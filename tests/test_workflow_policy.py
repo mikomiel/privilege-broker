@@ -362,3 +362,39 @@ def test_checks_asserts_the_lockfile_is_current() -> None:
     runs = [item.get("run") for item in steps]
     sync = runs.index("uv sync --frozen")
     assert runs.index("uv lock --check") == sync + 1
+
+
+def test_the_squash_message_is_the_pull_request_without_co_author_trailers() -> None:
+    """GitHub appends a Co-authored-by trailer per commit author unless the merge sends a message."""
+    module = automation_module()
+    title, body = module.squash_message(
+        7,
+        "fix:  tidy\nthe title",
+        "Body line.\r\n\r\nCo-authored-by: Someone <someone@example.com>\n  co-authored-by:x\nRefs #3\n",
+    )
+    assert title == "fix: tidy the title (#7)"
+    assert body == "Body line.\n\nRefs #3"
+    assert module.squash_message(8, "docs: x", None) == ("docs: x (#8)", "")
+    for bad in ("", "   ", None):
+        with pytest.raises(module.ApiError):
+            module.squash_message(9, bad, "body")
+
+
+def test_the_merge_request_carries_an_explicit_title_and_message() -> None:
+    module = automation_module()
+    head, merge_sha = "a" * 40, "b" * 40
+    sent = []
+
+    class Recording(module.GitHub):
+        def request(self, path, method="GET", body=None):
+            sent.append((path, method, body))
+            if method == "PUT":
+                return {"merged": True, "sha": merge_sha}
+            return {"merged": True, "state": "closed", "head": {"sha": head}, "merge_commit_sha": merge_sha}
+
+    Recording(apply=True).merge(5, head, "feat: add x", "Adds x.\n\nCo-authored-by: Bot <bot@example.com>")
+    assert sent[0] == (
+        "pulls/5/merge",
+        "PUT",
+        {"sha": head, "merge_method": "squash", "commit_title": "feat: add x (#5)", "commit_message": "Adds x."},
+    )
