@@ -39,6 +39,7 @@ GRANT_SCHEMA = "unifi-firewall-approval.v1"
 REQUEST_TTL = 300
 GRANT_TTL = 90
 MAX_PROPOSAL_BYTES = 32_768
+_BACKFILL_BATCH_SIZE = 100
 Operation = Literal["create", "update", "delete"]
 Rule = dict[str, JsonValue]
 
@@ -63,6 +64,44 @@ def _scope_key_from_proposal_json(raw_proposal: str) -> str | None:
     except ValueError:
         return None
     return _target_scope_key(target)
+
+
+def _work_approved_sql(scope_count: int) -> str:
+    placeholders = ", ".join("?" for _ in range(scope_count))
+    return f"""
+        SELECT request_id FROM unifi_broker_requests
+        WHERE status = 'approved'
+          AND claimed_at IS NULL
+          AND scope_key IN ({placeholders})
+          AND expires_at > ?
+        ORDER BY expires_at, request_id LIMIT 20
+    """
+
+
+def _work_recover_sql(scope_count: int) -> str:
+    placeholders = ", ".join("?" for _ in range(scope_count))
+    return f"""
+        SELECT request_id FROM unifi_broker_requests
+        WHERE claimed_by = ?
+          AND result IS NULL
+          AND scope_key IN ({placeholders})
+          AND min(expires_at, claimed_at + ?) <= ?
+        ORDER BY claimed_at, request_id LIMIT 20
+    """
+
+
+def _missing_scope_sql(*, after_cursor: bool) -> str:
+    if after_cursor:
+        return """
+            SELECT request_id, proposal FROM unifi_broker_requests
+            WHERE scope_key IS NULL AND request_id > ?
+            ORDER BY request_id LIMIT ?
+        """
+    return """
+        SELECT request_id, proposal FROM unifi_broker_requests
+        WHERE scope_key IS NULL
+        ORDER BY request_id LIMIT ?
+    """
 
 
 class UniFiTarget(BaseModel):
@@ -190,16 +229,31 @@ def install_unifi_routes(
         columns = {row["name"] for row in table.execute("PRAGMA table_info(unifi_broker_requests)").fetchall()}
         if "scope_key" not in columns:
             table.execute("ALTER TABLE unifi_broker_requests ADD COLUMN scope_key TEXT")
-        missing = table.execute(
-            "SELECT request_id, proposal FROM unifi_broker_requests WHERE scope_key IS NULL"
-        ).fetchall()
-        for row in missing:
-            key = _scope_key_from_proposal_json(row["proposal"])
-            if key is not None:
-                table.execute(
-                    "UPDATE unifi_broker_requests SET scope_key = ? WHERE request_id = ?",
-                    (key, row["request_id"]),
-                )
+        table.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_unifi_scope_key_missing
+                ON unifi_broker_requests (request_id)
+                WHERE scope_key IS NULL
+            """
+        )
+        last_id: str | None = None
+        while True:
+            if last_id is None:
+                batch = table.execute(_missing_scope_sql(after_cursor=False), (_BACKFILL_BATCH_SIZE,)).fetchall()
+            else:
+                batch = table.execute(
+                    _missing_scope_sql(after_cursor=True), (last_id, _BACKFILL_BATCH_SIZE)
+                ).fetchall()
+            if not batch:
+                break
+            for row in batch:
+                key = _scope_key_from_proposal_json(row["proposal"])
+                if key is not None:
+                    table.execute(
+                        "UPDATE unifi_broker_requests SET scope_key = ? WHERE request_id = ?",
+                        (key, row["request_id"]),
+                    )
+            last_id = batch[-1]["request_id"]
         table.execute(
             """
             CREATE INDEX IF NOT EXISTS idx_unifi_work_approved
@@ -415,29 +469,15 @@ def install_unifi_routes(
         worker = _client(request, execution=True)
         if not allowed_scopes:
             return {"request_ids": [], "recover_ids": []}
-        placeholders = ", ".join("?" for _ in allowed_scopes)
+        scope_count = len(allowed_scopes)
         with store._lock:
             now = int(time.time())
             rows = table.execute(
-                f"""
-                SELECT request_id FROM unifi_broker_requests
-                WHERE status = 'approved'
-                  AND claimed_at IS NULL
-                  AND scope_key IN ({placeholders})
-                  AND expires_at > ?
-                ORDER BY expires_at, request_id LIMIT 20
-                """,
+                _work_approved_sql(scope_count),
                 (*allowed_scopes, now),
             ).fetchall()
             recover = table.execute(
-                f"""
-                SELECT request_id FROM unifi_broker_requests
-                WHERE claimed_by = ?
-                  AND result IS NULL
-                  AND scope_key IN ({placeholders})
-                  AND min(expires_at, claimed_at + ?) <= ?
-                ORDER BY claimed_at, request_id LIMIT 20
-                """,
+                _work_recover_sql(scope_count),
                 (worker.identity, *allowed_scopes, GRANT_TTL, now),
             ).fetchall()
         return {

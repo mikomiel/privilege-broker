@@ -9,10 +9,17 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from privilege_broker import unifi as unifi_mod
 from privilege_broker.pve.authorization import LeaseSigner, b64decode, b64encode
 from privilege_broker.pve.common import Policy
 from privilege_broker.pve.service import BrokerPasskey, BrokerStore, create_broker_app
-from privilege_broker.unifi import API_PREFIX, UniFiPolicy
+from privilege_broker.unifi import (
+    API_PREFIX,
+    UniFiPolicy,
+    _missing_scope_sql,
+    _work_approved_sql,
+    _work_recover_sql,
+)
 
 SITE = "a0000000-0000-4000-8000-000000000001"
 OTHER_SITE = "a0000000-0000-4000-8000-000000000099"
@@ -288,7 +295,8 @@ def test_work_filters_revoked_targets_in_sqlite_before_limit(tmp_path):
         reopened.close()
 
 
-def test_legacy_table_without_scope_key_is_migrated_and_backfilled(tmp_path):
+def test_legacy_table_without_scope_key_is_migrated_and_backfilled(tmp_path, monkeypatch):
+    monkeypatch.setattr(unifi_mod, "_BACKFILL_BATCH_SIZE", 1)
     db = tmp_path / "legacy.sqlite"
     store = BrokerStore(db)
     allowed_prop = proposal("update", site_id=SITE)
@@ -369,38 +377,59 @@ def test_work_queries_use_covering_scope_indexes(tmp_path):
             (f"zone:{SITE}:{SOURCE}:{DESTINATION}",),
             (f"zone:{SITE}:{SOURCE}:{DESTINATION}", f"zone:{OTHER_SITE}:{SOURCE}:{DESTINATION}"),
         ):
-            placeholders = ", ".join("?" for _ in scopes)
             approved_plan = "\n".join(
                 row["detail"]
                 for row in store.connection.execute(
-                    f"""
-                    EXPLAIN QUERY PLAN
-                    SELECT request_id FROM unifi_broker_requests
-                    WHERE status = 'approved'
-                      AND claimed_at IS NULL
-                      AND scope_key IN ({placeholders})
-                      AND expires_at > ?
-                    ORDER BY expires_at, request_id LIMIT 20
-                    """,
+                    f"EXPLAIN QUERY PLAN {_work_approved_sql(len(scopes))}",
                     (*scopes, 1000),
                 ).fetchall()
             )
             recover_plan = "\n".join(
                 row["detail"]
                 for row in store.connection.execute(
-                    f"""
-                    EXPLAIN QUERY PLAN
-                    SELECT request_id FROM unifi_broker_requests
-                    WHERE claimed_by = ?
-                      AND result IS NULL
-                      AND scope_key IN ({placeholders})
-                      AND min(expires_at, claimed_at + ?) <= ?
-                    ORDER BY claimed_at, request_id LIMIT 20
-                    """,
+                    f"EXPLAIN QUERY PLAN {_work_recover_sql(len(scopes))}",
                     ("executor-example", *scopes, 90, 1000),
                 ).fetchall()
             )
             assert "COVERING INDEX idx_unifi_work_approved" in approved_plan, approved_plan
             assert "COVERING INDEX idx_unifi_work_recover" in recover_plan, recover_plan
+
+        first_missing_plan = "\n".join(
+            row["detail"]
+            for row in store.connection.execute(
+                f"EXPLAIN QUERY PLAN {_missing_scope_sql(after_cursor=False)}",
+                (100,),
+            ).fetchall()
+        )
+        next_missing_plan = "\n".join(
+            row["detail"]
+            for row in store.connection.execute(
+                f"EXPLAIN QUERY PLAN {_missing_scope_sql(after_cursor=True)}",
+                ("0", 100),
+            ).fetchall()
+        )
+        assert "INDEX idx_unifi_scope_key_missing" in first_missing_plan, first_missing_plan
+        assert "INDEX idx_unifi_scope_key_missing" in next_missing_plan, next_missing_plan
+    finally:
+        store.close()
+
+
+def test_recovery_rejects_tampered_proposal_digest(tmp_path):
+    store, client = app_at(tmp_path / "digest.sqlite", LeaseSigner.generate())
+    try:
+        request_id = client.post(API_PREFIX, json=proposal("update"), headers=REQUESTER).json()["request_id"]
+        url = f"{API_PREFIX}/{request_id}"
+        credential = approve(client, url)
+        assert client.post(f"{url}/approval", json=credential, headers=OPERATOR).status_code == 200
+        assert client.post(f"{url}/claim", headers=WORKER).status_code == 200
+        altered = proposal("update")
+        altered["reason"] = "Altered after approval"
+        encoded = json.dumps(altered, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+        with store._lock, store._transaction():
+            store.connection.execute(
+                "UPDATE unifi_broker_requests SET expires_at = 0, proposal = ? WHERE request_id = ?",
+                (encoded, request_id),
+            )
+        assert client.get(f"{url}/recovery", headers=WORKER).status_code == 409
     finally:
         store.close()
