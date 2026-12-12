@@ -270,6 +270,23 @@ UniFiProposal = Annotated[
 _PROPOSAL_ADAPTER: TypeAdapter[UniFiProposal] = TypeAdapter(UniFiProposal)
 
 
+class _LegacyOrder(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    beforeSystemDefined: list[UUID] = Field(max_length=2000)
+    afterSystemDefined: list[UUID] = Field(max_length=2000)
+
+
+class _LegacyPolicyRecovery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    operation: Literal["create", "update", "delete"]
+    target: UniFiTarget
+    policy_id: UUID | None
+    before: Rule | None
+    after: Rule | None
+    order: _LegacyOrder
+    reason: Reason
+
+
 class UniFiPolicy(BaseModel):
     """Explicit requester, executor, and target scope for this provider."""
 
@@ -277,22 +294,48 @@ class UniFiPolicy(BaseModel):
     requesters: dict[str, str | list[str]] = Field(min_length=1)
     executor: str = Field(min_length=1)
     executor_sources: list[str] = Field(min_length=1)
-    targets: list[UniFiTarget] = Field(min_length=1)
+    targets: list[UniFiTarget] = Field(default_factory=list)
     traffic_list_sites: list[UUID] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def check_identities(self) -> UniFiPolicy:
         if self.executor in self.requesters or any(not name.strip() for name in self.requesters):
             raise ValueError("request and execution identities must be distinct")
+        if not self.targets and not self.traffic_list_sites:
+            raise ValueError("at least one target zone pair or traffic-list site is required")
         return self
 
 
-def _authorize_proposal(proposal: UniFiProposal, policy: UniFiPolicy) -> None:
+def _scope_ref(proposal: UniFiProposal) -> UniFiTarget | UUID:
     if isinstance(proposal, (UniFiPolicyProposal, UniFiReorderProposal)):
-        if proposal.target not in policy.targets:
+        return proposal.target
+    return proposal.site_id
+
+
+def _scope_in_policy(scope: UniFiTarget | UUID, policy: UniFiPolicy) -> bool:
+    if isinstance(scope, UniFiTarget):
+        return scope in policy.targets
+    return scope in policy.traffic_list_sites
+
+
+def _authorize_scope(scope: UniFiTarget | UUID, policy: UniFiPolicy) -> None:
+    if not _scope_in_policy(scope, policy):
+        if isinstance(scope, UniFiTarget):
             raise HTTPException(403, "firewall zone pair is outside the broker policy")
-    elif proposal.site_id not in policy.traffic_list_sites:
         raise HTTPException(403, "traffic matching list site is outside the broker policy")
+
+
+def _authorize_proposal(proposal: UniFiProposal, policy: UniFiPolicy) -> None:
+    _authorize_scope(_scope_ref(proposal), policy)
+
+
+def _parse_recovery_proposal(raw_proposal: str) -> tuple[dict[str, Any], UniFiTarget | UUID]:
+    try:
+        proposal = _PROPOSAL_ADAPTER.validate_json(raw_proposal)
+        return proposal.model_dump(mode="json"), _scope_ref(proposal)
+    except ValueError:
+        legacy = _LegacyPolicyRecovery.model_validate_json(raw_proposal)
+        return legacy.model_dump(mode="json"), legacy.target
 
 
 class Assertion(BaseModel):
@@ -585,23 +628,43 @@ def install_unifi_routes(
             now = int(time.time())
             rows = table.execute(
                 """
-                SELECT request_id FROM unifi_broker_requests
+                SELECT request_id, proposal FROM unifi_broker_requests
                 WHERE status = 'approved' AND claimed_at IS NULL AND expires_at > ?
-                ORDER BY expires_at, request_id LIMIT 20
+                ORDER BY expires_at, request_id
                 """,
                 (now,),
-            ).fetchall()
+            )
+            request_ids: list[str] = []
+            for row in rows:
+                try:
+                    proposal = _PROPOSAL_ADAPTER.validate_json(row["proposal"])
+                except ValueError:
+                    continue
+                if _scope_in_policy(_scope_ref(proposal), policy):
+                    request_ids.append(row["request_id"])
+                    if len(request_ids) == 20:
+                        break
             recover = table.execute(
                 """
-                SELECT request_id FROM unifi_broker_requests
+                SELECT request_id, proposal FROM unifi_broker_requests
                 WHERE claimed_by = ? AND result IS NULL AND min(expires_at, claimed_at + ?) <= ?
-                ORDER BY claimed_at, request_id LIMIT 20
+                ORDER BY claimed_at, request_id
                 """,
                 (worker.identity, GRANT_TTL, now),
-            ).fetchall()
+            )
+            recover_ids: list[str] = []
+            for row in recover:
+                try:
+                    _, scope = _parse_recovery_proposal(row["proposal"])
+                except ValueError:
+                    continue
+                if _scope_in_policy(scope, policy):
+                    recover_ids.append(row["request_id"])
+                    if len(recover_ids) == 20:
+                        break
         return {
-            "request_ids": [row["request_id"] for row in rows],
-            "recover_ids": [row["request_id"] for row in recover],
+            "request_ids": request_ids,
+            "recover_ids": recover_ids,
         }
 
     @app.get(API_PREFIX + "/{request_id}/recovery")
@@ -613,9 +676,14 @@ def install_unifi_routes(
                 raise HTTPException(409, "reconciliation is unavailable")
             if int(time.time()) < min(row["expires_at"], row["claimed_at"] + GRANT_TTL):
                 raise HTTPException(409, "claim is still within its execution window")
-            proposal = _PROPOSAL_ADAPTER.validate_json(row["proposal"])
-            _authorize_proposal(proposal, policy)
-            return {"proposal": proposal.model_dump(mode="json")}
+            if hashlib.sha256(row["proposal"].encode()).hexdigest() != row["digest"]:
+                raise HTTPException(409, "approval digest does not match")
+            try:
+                proposal_dict, scope = _parse_recovery_proposal(row["proposal"])
+            except ValueError:
+                raise HTTPException(409, "stored proposal cannot be reconciled") from None
+            _authorize_scope(scope, policy)
+            return {"proposal": proposal_dict}
 
     @app.post(API_PREFIX + "/{request_id}/claim")
     def claim(request_id: UUID, request: Request) -> dict[str, Any]:
@@ -625,7 +693,10 @@ def install_unifi_routes(
             now = int(time.time())
             if _state(row, now) != "approved" or row["claimed_at"] is not None:
                 raise HTTPException(409, "execution authorization is unavailable")
-            proposal = _PROPOSAL_ADAPTER.validate_json(row["proposal"])
+            try:
+                proposal = _PROPOSAL_ADAPTER.validate_json(row["proposal"])
+            except ValueError:
+                raise HTTPException(409, "stored proposal is no longer eligible for execution") from None
             _authorize_proposal(proposal, policy)
             if hashlib.sha256(row["proposal"].encode()).hexdigest() != row["digest"]:
                 raise HTTPException(409, "approval digest does not match")

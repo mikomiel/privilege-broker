@@ -4,11 +4,13 @@ import hashlib
 import html
 import json
 import re
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from privilege_broker.pve.authorization import LeaseSigner, b64decode, b64encode
 from privilege_broker.pve.common import Policy
@@ -570,5 +572,119 @@ def test_traffic_list_refusals_and_result_exclusivity(tmp_path):
             "observed_list_id": TRAFFIC_LIST,
         }
         assert client.post(f"{url}/result", json=both, headers=WORKER).status_code == 422
+    finally:
+        store.close()
+
+
+def test_work_filters_revoked_rows_before_page_limit(tmp_path):
+    signer = LeaseSigner.generate()
+    db = tmp_path / "broker.sqlite"
+    store, client = app_at(db, signer, traffic_list_sites=[SITE, OTHER_SITE])
+    revoked_body = traffic_list_proposal("traffic_list_update", site_id=OTHER_SITE)
+    allowed_body = traffic_list_proposal("traffic_list_update", site_id=SITE)
+    revoked_recover_ids: list[str] = []
+    revoked_claim_ids: list[str] = []
+    try:
+        # Create 21 revoked recovery rows and 21 revoked unclaimed approved rows ahead of 1 allowed row each.
+        for _ in range(21):
+            req_id = client.post(API_PREFIX, json=revoked_body, headers=REQUESTER).json()["request_id"]
+            url = f"{API_PREFIX}/{req_id}"
+            cred = approve(client, url)
+            assert client.post(f"{url}/approval", json=cred, headers=OPERATOR).status_code == 200
+            assert client.post(f"{url}/claim", headers=WORKER).status_code == 200
+            revoked_recover_ids.append(req_id)
+        allowed_recover_id = client.post(API_PREFIX, json=allowed_body, headers=REQUESTER).json()["request_id"]
+        url = f"{API_PREFIX}/{allowed_recover_id}"
+        cred = approve(client, url)
+        assert client.post(f"{url}/approval", json=cred, headers=OPERATOR).status_code == 200
+        assert client.post(f"{url}/claim", headers=WORKER).status_code == 200
+        store.connection.execute("UPDATE unifi_broker_requests SET expires_at = 0")
+
+        for _ in range(21):
+            req_id = client.post(API_PREFIX, json=revoked_body, headers=REQUESTER).json()["request_id"]
+            url = f"{API_PREFIX}/{req_id}"
+            cred = approve(client, url)
+            assert client.post(f"{url}/approval", json=cred, headers=OPERATOR).status_code == 200
+            revoked_claim_ids.append(req_id)
+        allowed_claim_id = client.post(API_PREFIX, json=allowed_body, headers=REQUESTER).json()["request_id"]
+        url = f"{API_PREFIX}/{allowed_claim_id}"
+        cred = approve(client, url)
+        assert client.post(f"{url}/approval", json=cred, headers=OPERATOR).status_code == 200
+    finally:
+        store.close()
+
+    reopened, narrowed = app_at(db, signer, traffic_list_sites=[SITE])
+    try:
+        work = narrowed.get("/v1/unifi/work", headers=WORKER).json()
+        assert work == {
+            "request_ids": [allowed_claim_id],
+            "recover_ids": [allowed_recover_id],
+        }
+        assert narrowed.get(f"{API_PREFIX}/{revoked_recover_ids[0]}/recovery", headers=WORKER).status_code == 403
+        assert narrowed.post(f"{API_PREFIX}/{revoked_claim_ids[0]}/claim", headers=WORKER).status_code == 403
+    finally:
+        reopened.close()
+
+
+def test_traffic_list_only_policy_starts_and_refuses_empty_policy(tmp_path):
+    with pytest.raises(ValidationError):
+        UniFiPolicy(
+            requesters={"agent-example": "192.0.2.10"},
+            executor="executor-example",
+            executor_sources=["192.0.2.12"],
+            targets=[],
+            traffic_list_sites=[],
+        )
+
+    store, client = app_at(
+        tmp_path / "broker.sqlite",
+        LeaseSigner.generate(),
+        targets=[],
+        traffic_list_sites=[SITE],
+    )
+    try:
+        assert client.post(API_PREFIX, json=traffic_list_proposal(), headers=REQUESTER).status_code == 201
+        assert client.post(API_PREFIX, json=proposal("create"), headers=REQUESTER).status_code == 403
+        assert client.post(API_PREFIX, json=reorder_proposal(), headers=REQUESTER).status_code == 403
+    finally:
+        store.close()
+
+
+def test_legacy_v030_row_allows_recovery_but_not_new_claim(tmp_path):
+    store, client = app_at(tmp_path / "broker.sqlite", LeaseSigner.generate())
+    legacy = proposal("update")
+    legacy["order"] = {"beforeSystemDefined": [RULE], "afterSystemDefined": [RULE]}
+    legacy["before"]["index"] = 2_147_483_647
+    encoded = json.dumps(legacy, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    digest = hashlib.sha256(encoded.encode()).hexdigest()
+    recover_id = "b0000000-0000-4000-8000-000000000001"
+    unclaimed_id = "b0000000-0000-4000-8000-000000000002"
+    future = int(time.time()) + 300
+    try:
+        with store._lock, store._transaction():
+            store.connection.execute(
+                """
+                INSERT INTO unifi_broker_requests
+                    (request_id, proposal, digest, requester, source, status, expires_at,
+                     approved_by, claimed_at, claimed_by)
+                VALUES (?, ?, ?, 'agent-example', '192.0.2.10', 'approved', 0,
+                        'operator-example', 0, 'executor-example')
+                """,
+                (recover_id, encoded, digest),
+            )
+            store.connection.execute(
+                """
+                INSERT INTO unifi_broker_requests
+                    (request_id, proposal, digest, requester, source, status, expires_at, approved_by)
+                VALUES (?, ?, ?, 'agent-example', '192.0.2.10', 'approved', ?, 'operator-example')
+                """,
+                (unclaimed_id, encoded, digest, future),
+            )
+        work = client.get("/v1/unifi/work", headers=WORKER).json()
+        assert work == {"request_ids": [], "recover_ids": [recover_id]}
+        recovered = client.get(f"{API_PREFIX}/{recover_id}/recovery", headers=WORKER)
+        assert recovered.status_code == 200, recovered.text
+        assert recovered.json() == {"proposal": legacy}
+        assert client.post(f"{API_PREFIX}/{unclaimed_id}/claim", headers=WORKER).status_code == 409
     finally:
         store.close()

@@ -101,14 +101,17 @@ fields.
   of observed addresses.
 - `executor` and `executor_sources` identify the one executor and its
   allowed observed addresses.
-- `targets` lists allowed objects with `site_id`, `source_zone`, and
-  `destination_zone` UUIDs for firewall policy (`create`, `update`, `delete`)
-  and zone-pair ordering (`reorder`) proposals. Configure only intended data
-  zone pairs.
+- `targets` (optional when `traffic_list_sites` is non-empty, default `[]`)
+  lists allowed objects with `site_id`, `source_zone`, and `destination_zone`
+  UUIDs for firewall policy (`create`, `update`, `delete`) and zone-pair
+  ordering (`reorder`) proposals. Configure only intended data zone pairs.
 - `traffic_list_sites` (optional, default `[]`) lists site UUIDs where
   site-scoped traffic-matching-list proposals (`traffic_list_create`,
   `traffic_list_update`, `traffic_list_delete`) are permitted. Leaving it
-  omitted or empty refuses all traffic-matching-list proposals.
+  omitted or empty refuses all traffic-matching-list proposals. At least one of
+  `targets` or `traffic_list_sites` must be non-empty. Traffic-matching lists
+  are site-wide: editing a shared list affects every policy on that site that
+  references it, including policies outside the zone pairs listed in `targets`.
 
 Keep requester and executor certificate subjects distinct from each other and
 from the PVE clients. The trusted TLS frontend supplies the verified client
