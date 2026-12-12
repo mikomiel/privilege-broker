@@ -47,6 +47,24 @@ def _canonical(data: object) -> str:
     return json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
 
 
+def _target_scope_key(target: UniFiTarget) -> str:
+    return f"zone:{target.site_id}:{target.source_zone}:{target.destination_zone}"
+
+
+def _scope_key_from_proposal_json(raw_proposal: str) -> str | None:
+    try:
+        payload = json.loads(raw_proposal)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(payload, dict) or not isinstance(payload.get("target"), dict):
+        return None
+    try:
+        target = UniFiTarget.model_validate(payload["target"])
+    except ValueError:
+        return None
+    return _target_scope_key(target)
+
+
 class UniFiTarget(BaseModel):
     """Configured tuple of controller identities that can be changed."""
 
@@ -146,8 +164,9 @@ def install_unifi_routes(
         raise ValueError("the UniFi operator proxy token must be configured")
     requesters = TrustedProxyMtlsExtractor(policy.requesters)
     executor = TrustedProxyMtlsExtractor({policy.executor: policy.executor_sources})
+    allowed_scopes = tuple(dict.fromkeys(_target_scope_key(target) for target in policy.targets))
     table = store.connection
-    with store._lock:
+    with store._lock, store._transaction():
         table.execute(
             """
             CREATE TABLE IF NOT EXISTS unifi_broker_requests (
@@ -163,8 +182,36 @@ def install_unifi_routes(
                 approved_by TEXT,
                 claimed_at INTEGER,
                 claimed_by TEXT,
-                result TEXT
+                result TEXT,
+                scope_key TEXT
             )
+            """
+        )
+        columns = {row["name"] for row in table.execute("PRAGMA table_info(unifi_broker_requests)").fetchall()}
+        if "scope_key" not in columns:
+            table.execute("ALTER TABLE unifi_broker_requests ADD COLUMN scope_key TEXT")
+        missing = table.execute(
+            "SELECT request_id, proposal FROM unifi_broker_requests WHERE scope_key IS NULL"
+        ).fetchall()
+        for row in missing:
+            key = _scope_key_from_proposal_json(row["proposal"])
+            if key is not None:
+                table.execute(
+                    "UPDATE unifi_broker_requests SET scope_key = ? WHERE request_id = ?",
+                    (key, row["request_id"]),
+                )
+        table.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_unifi_work_approved
+                ON unifi_broker_requests (status, claimed_at, scope_key, expires_at, request_id)
+                WHERE claimed_at IS NULL
+            """
+        )
+        table.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_unifi_work_recover
+                ON unifi_broker_requests (claimed_by, result, scope_key, claimed_at, request_id, expires_at)
+                WHERE result IS NULL
             """
         )
 
@@ -226,14 +273,15 @@ def install_unifi_routes(
         digest = hashlib.sha256(proposal.encode()).hexdigest()
         request_id = str(uuid4())
         now = int(time.time())
+        scope_key = _target_scope_key(body.target)
         with store._lock, store._transaction():
             table.execute(
                 """
                 INSERT INTO unifi_broker_requests
-                    (request_id, proposal, digest, requester, source, status, expires_at)
-                VALUES (?, ?, ?, ?, ?, 'pending', ?)
+                    (request_id, proposal, digest, requester, source, status, expires_at, scope_key)
+                VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)
                 """,
-                (request_id, proposal, digest, client.identity, client.source_ip, now + REQUEST_TTL),
+                (request_id, proposal, digest, client.identity, client.source_ip, now + REQUEST_TTL, scope_key),
             )
             store._audit(
                 request_id, "unifi_request_created", f"{body.operation} by {client.identity}, digest {digest}", now
@@ -365,23 +413,32 @@ def install_unifi_routes(
     @app.get("/v1/unifi/work")
     def work(request: Request) -> dict[str, list[str]]:
         worker = _client(request, execution=True)
+        if not allowed_scopes:
+            return {"request_ids": [], "recover_ids": []}
+        placeholders = ", ".join("?" for _ in allowed_scopes)
         with store._lock:
             now = int(time.time())
             rows = table.execute(
-                """
+                f"""
                 SELECT request_id FROM unifi_broker_requests
-                WHERE status = 'approved' AND claimed_at IS NULL AND expires_at > ?
+                WHERE status = 'approved'
+                  AND claimed_at IS NULL
+                  AND scope_key IN ({placeholders})
+                  AND expires_at > ?
                 ORDER BY expires_at, request_id LIMIT 20
                 """,
-                (now,),
+                (*allowed_scopes, now),
             ).fetchall()
             recover = table.execute(
-                """
+                f"""
                 SELECT request_id FROM unifi_broker_requests
-                WHERE claimed_by = ? AND result IS NULL AND min(expires_at, claimed_at + ?) <= ?
+                WHERE claimed_by = ?
+                  AND result IS NULL
+                  AND scope_key IN ({placeholders})
+                  AND min(expires_at, claimed_at + ?) <= ?
                 ORDER BY claimed_at, request_id LIMIT 20
                 """,
-                (worker.identity, GRANT_TTL, now),
+                (worker.identity, *allowed_scopes, GRANT_TTL, now),
             ).fetchall()
         return {
             "request_ids": [row["request_id"] for row in rows],
@@ -397,6 +454,8 @@ def install_unifi_routes(
                 raise HTTPException(409, "reconciliation is unavailable")
             if int(time.time()) < min(row["expires_at"], row["claimed_at"] + GRANT_TTL):
                 raise HTTPException(409, "claim is still within its execution window")
+            if hashlib.sha256(row["proposal"].encode()).hexdigest() != row["digest"]:
+                raise HTTPException(409, "approval digest does not match")
             proposal = UniFiProposal.model_validate_json(row["proposal"])
             if proposal.target not in policy.targets:
                 raise HTTPException(403, "firewall zone pair is outside the broker policy")
