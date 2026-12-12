@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import html
+import ipaddress
 import json
 import secrets
 import time
@@ -14,7 +15,7 @@ from uuid import UUID, uuid4
 
 from fastapi import BackgroundTasks, HTTPException, Request
 from fastapi.responses import HTMLResponse
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, TypeAdapter, model_validator
 from webauthn import generate_authentication_options
 from webauthn.helpers import options_to_json
 from webauthn.helpers.structs import PublicKeyCredentialDescriptor, UserVerificationRequirement
@@ -39,8 +40,21 @@ GRANT_SCHEMA = "unifi-firewall-approval.v1"
 REQUEST_TTL = 300
 GRANT_TTL = 90
 MAX_PROPOSAL_BYTES = 32_768
-Operation = Literal["create", "update", "delete"]
+Operation = Literal[
+    "create",
+    "update",
+    "delete",
+    "reorder",
+    "traffic_list_create",
+    "traffic_list_update",
+    "traffic_list_delete",
+]
 Rule = dict[str, JsonValue]
+Reason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+_TRAFFIC_LIST_TYPES = frozenset({"PORTS", "IPV4_ADDRESSES", "IPV6_ADDRESSES"})
+_TRAFFIC_LIST_WRITE_KEYS = frozenset({"name", "type", "items"})
+_TRAFFIC_LIST_READ_KEYS = frozenset({"id", "name", "type", "items"})
+_MAX_TRAFFIC_LIST_ITEMS = 2000
 
 
 def _canonical(data: object) -> str:
@@ -63,21 +77,105 @@ class UniFiOrder(BaseModel):
     beforeSystemDefined: list[UUID] = Field(max_length=2000)
     afterSystemDefined: list[UUID] = Field(max_length=2000)
 
+    @model_validator(mode="after")
+    def verify_unique(self) -> UniFiOrder:
+        combined = self.beforeSystemDefined + self.afterSystemDefined
+        if len(combined) != len(set(combined)):
+            raise ValueError("firewall ordering contains duplicate policy IDs")
+        return self
 
-class UniFiProposal(BaseModel):
-    """A complete, controller-state-bound approval preview."""
+
+def _validate_port_item(item: dict[str, Any]) -> None:
+    item_type = item.get("type")
+    if item_type == "PORT_NUMBER":
+        if set(item) != {"type", "value"}:
+            raise ValueError("invalid PORT_NUMBER item keys")
+        value = item["value"]
+        if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 65535:
+            raise ValueError("invalid port number")
+        return
+    if item_type == "PORT_NUMBER_RANGE":
+        if set(item) != {"type", "start", "stop"}:
+            raise ValueError("invalid PORT_NUMBER_RANGE item keys")
+        start, stop = item["start"], item["stop"]
+        if (
+            isinstance(start, bool)
+            or isinstance(stop, bool)
+            or not isinstance(start, int)
+            or not isinstance(stop, int)
+            or not 1 <= start <= stop <= 65535
+        ):
+            raise ValueError("invalid port range")
+        return
+    raise ValueError("unsupported port traffic-list item type")
+
+
+def _validate_ip_item(item: dict[str, Any], *, ipv6: bool) -> None:
+    addr_cls = ipaddress.IPv6Address if ipv6 else ipaddress.IPv4Address
+    net_cls = ipaddress.IPv6Network if ipv6 else ipaddress.IPv4Network
+    item_type = item.get("type")
+    if item_type == "IP_ADDRESS":
+        if set(item) != {"type", "value"} or not isinstance(item["value"], str):
+            raise ValueError("invalid IP_ADDRESS item")
+        addr_cls(item["value"])
+        return
+    if item_type == "SUBNET":
+        if set(item) != {"type", "value"} or not isinstance(item["value"], str) or "/" not in item["value"]:
+            raise ValueError("invalid SUBNET item")
+        net_cls(item["value"], strict=False)
+        return
+    if item_type == "IP_ADDRESS_RANGE":
+        if (
+            set(item) != {"type", "start", "stop"}
+            or not isinstance(item["start"], str)
+            or not isinstance(item["stop"], str)
+        ):
+            raise ValueError("invalid IP_ADDRESS_RANGE item")
+        if addr_cls(item["start"]) > addr_cls(item["stop"]):
+            raise ValueError("IP range start exceeds stop")
+        return
+    raise ValueError("unsupported IP traffic-list item type")
+
+
+def _validate_traffic_list_body(body: Rule, *, expect_id: UUID | None) -> str:
+    expected_keys = _TRAFFIC_LIST_READ_KEYS if expect_id is not None else _TRAFFIC_LIST_WRITE_KEYS
+    if set(body) != expected_keys:
+        raise ValueError("traffic-list body keys do not match the supported schema")
+    if expect_id is not None and body.get("id") != str(expect_id):
+        raise ValueError("traffic-list preview ID does not match list_id")
+    name = body.get("name")
+    if not isinstance(name, str) or not 1 <= len(name.strip()) <= 128:
+        raise ValueError("traffic-list name must be 1 to 128 characters")
+    list_type = body.get("type")
+    if not isinstance(list_type, str) or list_type not in _TRAFFIC_LIST_TYPES:
+        raise ValueError("unsupported traffic-list type")
+    items = body.get("items")
+    if not isinstance(items, list) or not 1 <= len(items) <= _MAX_TRAFFIC_LIST_ITEMS:
+        raise ValueError("traffic-list items must be a non-empty list within bounds")
+    for item in items:
+        if not isinstance(item, dict):
+            raise ValueError("traffic-list items must be objects")
+        if list_type == "PORTS":
+            _validate_port_item(item)
+        else:
+            _validate_ip_item(item, ipv6=(list_type == "IPV6_ADDRESSES"))
+    return list_type
+
+
+class UniFiPolicyProposal(BaseModel):
+    """A complete, controller-state-bound firewall policy approval preview."""
 
     model_config = ConfigDict(extra="forbid")
-    operation: Operation
+    operation: Literal["create", "update", "delete"]
     target: UniFiTarget
     policy_id: UUID | None
     before: Rule | None
     after: Rule | None
     order: UniFiOrder
-    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+    reason: Reason
 
     @model_validator(mode="after")
-    def check_operation(self) -> UniFiProposal:
+    def check_operation(self) -> UniFiPolicyProposal:
         if self.operation == "create":
             if self.policy_id is not None or self.before is not None or self.after is None:
                 raise ValueError("create needs a new rule preview")
@@ -87,7 +185,11 @@ class UniFiProposal(BaseModel):
             if self.policy_id is None or self.before is None or self.before.get("id") != str(self.policy_id):
                 raise ValueError("update and delete need the existing rule preview")
             metadata = self.before.get("metadata")
-            if not isinstance(metadata, dict) or metadata.get("origin") != "USER_DEFINED":
+            if (
+                not isinstance(metadata, dict)
+                or metadata.get("origin") != "USER_DEFINED"
+                or self.before.get("index") == 2_147_483_647
+            ):
                 raise ValueError("only user-defined policies may be changed")
             if (self.after is None) != (self.operation == "delete"):
                 raise ValueError("the proposed after state does not match the operation")
@@ -102,6 +204,72 @@ class UniFiProposal(BaseModel):
         return self
 
 
+class UniFiReorderProposal(BaseModel):
+    """A complete, zone-pair policy ordering approval preview."""
+
+    model_config = ConfigDict(extra="forbid")
+    operation: Literal["reorder"]
+    target: UniFiTarget
+    order: UniFiOrder
+    after_order: UniFiOrder
+    reason: Reason
+
+    @model_validator(mode="after")
+    def check_reorder(self) -> UniFiReorderProposal:
+        before_ids = self.order.beforeSystemDefined + self.order.afterSystemDefined
+        after_ids = self.after_order.beforeSystemDefined + self.after_order.afterSystemDefined
+        if not before_ids:
+            raise ValueError("reorder requires at least one user-defined policy")
+        if len(after_ids) != len(before_ids) or set(after_ids) != set(before_ids):
+            raise ValueError("after_order must be an exact permutation of order")
+        if self.after_order == self.order:
+            raise ValueError("reorder must change the current ordering")
+        return self
+
+
+class UniFiTrafficListProposal(BaseModel):
+    """A complete, site-scoped traffic-matching-list approval preview."""
+
+    model_config = ConfigDict(extra="forbid")
+    operation: Literal["traffic_list_create", "traffic_list_update", "traffic_list_delete"]
+    site_id: UUID
+    list_id: UUID | None
+    before: Rule | None
+    after: Rule | None
+    reason: Reason
+
+    @model_validator(mode="after")
+    def check_traffic_list(self) -> UniFiTrafficListProposal:
+        if self.operation == "traffic_list_create":
+            if self.list_id is not None or self.before is not None or self.after is None:
+                raise ValueError("traffic_list_create needs a new traffic-list body")
+            _validate_traffic_list_body(self.after, expect_id=None)
+            return self
+        if self.list_id is None or self.before is None:
+            raise ValueError("traffic-list update and delete need the existing list preview")
+        before_type = _validate_traffic_list_body(self.before, expect_id=self.list_id)
+        if self.operation == "traffic_list_delete":
+            if self.after is not None:
+                raise ValueError("traffic_list_delete must not include an after body")
+            return self
+        if self.after is None:
+            raise ValueError("traffic_list_update needs an after body")
+        after_type = _validate_traffic_list_body(self.after, expect_id=None)
+        if before_type != after_type:
+            raise ValueError("traffic-list type cannot change on update")
+        before_write = {key: self.before[key] for key in _TRAFFIC_LIST_WRITE_KEYS}
+        if before_write == self.after:
+            raise ValueError("traffic_list_update must change at least one field")
+        return self
+
+
+UniFiProposal = Annotated[
+    UniFiPolicyProposal | UniFiReorderProposal | UniFiTrafficListProposal,
+    Field(discriminator="operation"),
+]
+_PROPOSAL_ADAPTER: TypeAdapter[UniFiProposal] = TypeAdapter(UniFiProposal)
+
+
 class UniFiPolicy(BaseModel):
     """Explicit requester, executor, and target scope for this provider."""
 
@@ -110,12 +278,21 @@ class UniFiPolicy(BaseModel):
     executor: str = Field(min_length=1)
     executor_sources: list[str] = Field(min_length=1)
     targets: list[UniFiTarget] = Field(min_length=1)
+    traffic_list_sites: list[UUID] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def check_identities(self) -> UniFiPolicy:
         if self.executor in self.requesters or any(not name.strip() for name in self.requesters):
             raise ValueError("request and execution identities must be distinct")
         return self
+
+
+def _authorize_proposal(proposal: UniFiProposal, policy: UniFiPolicy) -> None:
+    if isinstance(proposal, (UniFiPolicyProposal, UniFiReorderProposal)):
+        if proposal.target not in policy.targets:
+            raise HTTPException(403, "firewall zone pair is outside the broker policy")
+    elif proposal.site_id not in policy.traffic_list_sites:
+        raise HTTPException(403, "traffic matching list site is outside the broker policy")
 
 
 class Assertion(BaseModel):
@@ -127,6 +304,23 @@ class UniFiResult(BaseModel):
     state: Literal["succeeded", "refused", "failed", "uncertain"]
     code: Annotated[str, StringConstraints(pattern=r"^[A-Z][A-Z0-9_]{0,63}$")]
     observed_policy_id: UUID | None = None
+    observed_list_id: UUID | None = None
+
+    @model_validator(mode="after")
+    def check_observed_ids(self) -> UniFiResult:
+        if self.observed_policy_id is not None and self.observed_list_id is not None:
+            raise ValueError("result cannot report both observed_policy_id and observed_list_id")
+        return self
+
+    def encoded_dict(self) -> dict[str, Any]:
+        data: dict[str, Any] = {
+            "state": self.state,
+            "code": self.code,
+            "observed_policy_id": str(self.observed_policy_id) if self.observed_policy_id else None,
+        }
+        if self.observed_list_id is not None:
+            data["observed_list_id"] = str(self.observed_list_id)
+        return data
 
 
 def install_unifi_routes(
@@ -215,8 +409,7 @@ def install_unifi_routes(
     @app.post(API_PREFIX, status_code=201)
     def create(body: UniFiProposal, request: Request, background_tasks: BackgroundTasks) -> dict[str, Any]:
         client = _client(request)
-        if body.target not in policy.targets:
-            raise HTTPException(403, "firewall zone pair is outside the broker policy")
+        _authorize_proposal(body, policy)
         try:
             proposal = _canonical(body.model_dump(mode="json"))
         except ValueError:
@@ -258,17 +451,40 @@ def install_unifi_routes(
         with store._lock:
             row = _row(request_id)
         proposal = json.loads(row["proposal"])
-        details = {
-            "action": proposal["operation"],
+        operation = proposal["operation"]
+        details: dict[str, Any] = {
+            "action": operation,
             "reason": proposal["reason"],
             "mtls_identity": row["requester"],
             "digest": row["digest"],
-            "target": _canonical(proposal["target"]),
-            "policy_id": proposal["policy_id"],
-            "before": _canonical(proposal["before"]),
-            "after": _canonical(proposal["after"]),
-            "ordering": _canonical(proposal["order"]),
         }
+        if operation == "reorder":
+            details.update(
+                {
+                    "target": _canonical(proposal["target"]),
+                    "ordering": _canonical(proposal["order"]),
+                    "after_ordering": _canonical(proposal["after_order"]),
+                }
+            )
+        elif operation in ("traffic_list_create", "traffic_list_update", "traffic_list_delete"):
+            details.update(
+                {
+                    "site_id": proposal["site_id"],
+                    "list_id": proposal["list_id"],
+                    "before": _canonical(proposal["before"]),
+                    "after": _canonical(proposal["after"]),
+                }
+            )
+        else:
+            details.update(
+                {
+                    "target": _canonical(proposal["target"]),
+                    "policy_id": proposal["policy_id"],
+                    "before": _canonical(proposal["before"]),
+                    "after": _canonical(proposal["after"]),
+                    "ordering": _canonical(proposal["order"]),
+                }
+            )
 
         def json_attribute(value: object) -> str:
             return html.escape(_canonical(value), quote=True)
@@ -397,9 +613,8 @@ def install_unifi_routes(
                 raise HTTPException(409, "reconciliation is unavailable")
             if int(time.time()) < min(row["expires_at"], row["claimed_at"] + GRANT_TTL):
                 raise HTTPException(409, "claim is still within its execution window")
-            proposal = UniFiProposal.model_validate_json(row["proposal"])
-            if proposal.target not in policy.targets:
-                raise HTTPException(403, "firewall zone pair is outside the broker policy")
+            proposal = _PROPOSAL_ADAPTER.validate_json(row["proposal"])
+            _authorize_proposal(proposal, policy)
             return {"proposal": proposal.model_dump(mode="json")}
 
     @app.post(API_PREFIX + "/{request_id}/claim")
@@ -410,9 +625,8 @@ def install_unifi_routes(
             now = int(time.time())
             if _state(row, now) != "approved" or row["claimed_at"] is not None:
                 raise HTTPException(409, "execution authorization is unavailable")
-            proposal = UniFiProposal.model_validate_json(row["proposal"])
-            if proposal.target not in policy.targets:
-                raise HTTPException(403, "firewall zone pair is outside the broker policy")
+            proposal = _PROPOSAL_ADAPTER.validate_json(row["proposal"])
+            _authorize_proposal(proposal, policy)
             if hashlib.sha256(row["proposal"].encode()).hexdigest() != row["digest"]:
                 raise HTTPException(409, "approval digest does not match")
             grant = {
@@ -436,7 +650,7 @@ def install_unifi_routes(
     @app.post(API_PREFIX + "/{request_id}/result")
     def result(request_id: UUID, body: UniFiResult, request: Request) -> dict[str, Any]:
         client = _client(request, execution=True)
-        encoded = _canonical(body.model_dump(mode="json"))
+        encoded = _canonical(body.encoded_dict())
         with store._lock, store._transaction():
             row = _row(request_id)
             if row["claimed_by"] != client.identity or row["result"] not in (None, encoded):
