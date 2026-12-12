@@ -115,9 +115,12 @@ is explicit constructor input.
 ### UniFi firewall provider
 
 The optional provider uses the shared credential store and audit journal.
-A browser challenge binds the frozen proposal. The configured UniFi
-executor atomically claims an approved request and receives a signed
-grant for that proposal. A result is accepted from that executor and
+It binds a browser passkey challenge to one immutable proposal for a
+user-defined firewall policy (`create`, `update`, `delete`), zone-pair policy
+ordering (`reorder`), or an opted-in site traffic-matching list
+(`traffic_list_create`, `traffic_list_update`, `traffic_list_delete`). The
+configured UniFi executor atomically claims an approved request and receives a
+signed grant for that proposal. A result is accepted from that executor and
 shown to the original requester. See the deployment requirements in
 [configuration](configuration.md#unifi-firewall-approvals).
 

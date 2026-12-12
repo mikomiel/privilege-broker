@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 import hashlib
+import html
 import json
+import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from privilege_broker import unifi as unifi_mod
 from privilege_broker.pve.authorization import LeaseSigner, b64decode, b64encode
@@ -26,6 +29,9 @@ OTHER_SITE = "a0000000-0000-4000-8000-000000000099"
 SOURCE = "a0000000-0000-4000-8000-000000000002"
 DESTINATION = "a0000000-0000-4000-8000-000000000003"
 RULE = "a0000000-0000-4000-8000-000000000004"
+RULE_TWO = "a0000000-0000-4000-8000-000000000005"
+RULE_THREE = "a0000000-0000-4000-8000-000000000006"
+TRAFFIC_LIST = "a0000000-0000-4000-8000-000000000007"
 PROXY_TOKEN = "synthetic-operator-proxy-test-value"
 PASSKEY_ID = b64encode(b"synthetic-passkey")
 OPERATOR = {"x-unifi-broker-operator": PROXY_TOKEN, "origin": "https://broker.example.test"}
@@ -67,7 +73,69 @@ def proposal(operation: str = "create", *, site_id: str = SITE) -> dict:
     }
 
 
-def app_at(db: Path, signer: LeaseSigner, *, enabled: bool = True, targets: list[dict] | None = None):
+def reorder_proposal(*, site_id: str = SITE, reason: str = "Reorder <rules> & verify") -> dict:
+    return {
+        "operation": "reorder",
+        "target": {"site_id": site_id, "source_zone": SOURCE, "destination_zone": DESTINATION},
+        "order": {"beforeSystemDefined": [RULE], "afterSystemDefined": [RULE_TWO]},
+        "after_order": {"beforeSystemDefined": [RULE_TWO, RULE], "afterSystemDefined": []},
+        "reason": reason,
+    }
+
+
+def traffic_list_proposal(
+    operation: str = "traffic_list_create",
+    *,
+    site_id: str = SITE,
+    list_type: str = "PORTS",
+    items: list[dict] | None = None,
+    after_items: list[dict] | None = None,
+    reason: str = "Manage traffic list",
+) -> dict:
+    base_items = [{"type": "PORT_NUMBER", "value": 443}] if items is None else items
+    next_items = [{"type": "PORT_NUMBER_RANGE", "start": 8000, "stop": 8080}] if after_items is None else after_items
+    before = (
+        None
+        if operation == "traffic_list_create"
+        else {"id": TRAFFIC_LIST, "name": "Example List", "type": list_type, "items": base_items}
+    )
+    after = (
+        None
+        if operation == "traffic_list_delete"
+        else {
+            "name": "Example List Updated" if operation == "traffic_list_update" else "Example List",
+            "type": list_type,
+            "items": next_items if operation == "traffic_list_update" else base_items,
+        }
+    )
+    return {
+        "operation": operation,
+        "site_id": site_id,
+        "list_id": None if before is None else TRAFFIC_LIST,
+        "before": before,
+        "after": after,
+        "reason": reason,
+    }
+
+
+def _extract_details_and_labels(page_html: str) -> tuple[dict, set[str]]:
+    details_match = re.search(r'data-details="([^"]+)"', page_html)
+    assert details_match is not None
+    details = json.loads(html.unescape(details_match.group(1)))
+    labels_match = re.search(r"const labels = \{([^}]+)\};", page_html)
+    assert labels_match is not None
+    label_keys = set(re.findall(r"([a-z_]+):", labels_match.group(1)))
+    return details, label_keys
+
+
+def app_at(
+    db: Path,
+    signer: LeaseSigner,
+    *,
+    enabled: bool = True,
+    targets: list[dict] | None = None,
+    traffic_list_sites: list[str] | None = None,
+):
     store = BrokerStore(db)
     if not store.has_passkey():
         store.add_passkey(BrokerPasskey(PASSKEY_ID, "operator-example", b"example", 0))
@@ -76,6 +144,7 @@ def app_at(db: Path, signer: LeaseSigner, *, enabled: bool = True, targets: list
         executor="executor-example",
         executor_sources=["192.0.2.12"],
         targets=targets if targets is not None else [proposal()["target"]],
+        traffic_list_sites=traffic_list_sites if traffic_list_sites is not None else [],
     )
     app = create_broker_app(
         store,
@@ -306,6 +375,7 @@ def test_legacy_table_without_scope_key_is_migrated_and_backfilled(tmp_path, mon
     allowed_id = "b0000000-0000-4000-8000-000000000001"
     revoked_id = "b0000000-0000-4000-8000-000000000002"
     corrupt_id = "b0000000-0000-4000-8000-000000000003"
+    tampered_id = "b0000000-0000-4000-8000-000000000004"
     try:
         with store._lock, store._transaction():
             store.connection.execute(
@@ -327,10 +397,11 @@ def test_legacy_table_without_scope_key_is_migrated_and_backfilled(tmp_path, mon
                 )
                 """
             )
-            for req_id, raw in (
-                (revoked_id, revoked_json),
-                (allowed_id, allowed_json),
-                (corrupt_id, "not-valid-json"),
+            for req_id, raw, digest in (
+                (revoked_id, revoked_json, hashlib.sha256(revoked_json.encode()).hexdigest()),
+                (allowed_id, allowed_json, hashlib.sha256(allowed_json.encode()).hexdigest()),
+                (corrupt_id, "not-valid-json", hashlib.sha256(b"not-valid-json").hexdigest()),
+                (tampered_id, allowed_json, "0" * 64),
             ):
                 store.connection.execute(
                     """
@@ -340,7 +411,7 @@ def test_legacy_table_without_scope_key_is_migrated_and_backfilled(tmp_path, mon
                     VALUES (?, ?, ?, 'agent-example', '192.0.2.10', 'approved', 100,
                             'operator-example', 100, 'executor-example')
                     """,
-                    (req_id, raw, hashlib.sha256(raw.encode()).hexdigest()),
+                    (req_id, raw, digest),
                 )
     finally:
         store.close()
@@ -356,6 +427,7 @@ def test_legacy_table_without_scope_key_is_migrated_and_backfilled(tmp_path, mon
         assert rows[allowed_id] == f"zone:{SITE}:{SOURCE}:{DESTINATION}"
         assert rows[revoked_id] == f"zone:{OTHER_SITE}:{SOURCE}:{DESTINATION}"
         assert rows[corrupt_id] is None
+        assert rows[tampered_id] is None
         assert client.get("/v1/unifi/work", headers=WORKER).json() == {
             "request_ids": [],
             "recover_ids": [allowed_id],
@@ -376,6 +448,7 @@ def test_work_queries_use_covering_scope_indexes(tmp_path):
         for scopes in (
             (f"zone:{SITE}:{SOURCE}:{DESTINATION}",),
             (f"zone:{SITE}:{SOURCE}:{DESTINATION}", f"zone:{OTHER_SITE}:{SOURCE}:{DESTINATION}"),
+            (f"zone:{SITE}:{SOURCE}:{DESTINATION}", f"site:{SITE}"),
         ):
             approved_plan = "\n".join(
                 row["detail"]
@@ -555,3 +628,358 @@ def test_work_multi_scope_global_order_and_limit_cap(tmp_path):
         assert work["recover_ids"] == [req_id for _, req_id in sorted(expected_recovers)[:20]]
     finally:
         store.close()
+
+
+def test_reorder_approved_lifecycle(tmp_path):
+    signer = LeaseSigner.generate()
+    store, client = app_at(tmp_path / "reorder.sqlite", signer)
+    payload = reorder_proposal()
+    try:
+        created = client.post(API_PREFIX, json=payload, headers=REQUESTER)
+        assert created.status_code == 201, created.text
+        request_id = created.json()["request_id"]
+        url = f"{API_PREFIX}/{request_id}"
+        page = client.get(f"{url}/approval", headers=OPERATOR)
+        assert page.status_code == 200
+        assert "<rules>" not in page.text
+        details, label_keys = _extract_details_and_labels(page.text)
+        assert set(details) <= label_keys
+        assert "after_ordering" in details
+        credential = approve(client, url)
+        assert client.post(f"{url}/approval", json=credential, headers=OPERATOR).status_code == 200
+        assert client.get("/v1/unifi/work", headers=WORKER).json() == {"request_ids": [request_id], "recover_ids": []}
+        claimed = client.post(f"{url}/claim", headers=WORKER)
+        assert claimed.status_code == 200, claimed.text
+        body = claimed.json()
+        signed_bytes = json.dumps(body["grant"], sort_keys=True, separators=(",", ":")).encode()
+        signer.private_key.public_key().verify(b64decode(body["signature"]), signed_bytes)
+        proposed = json.dumps(body["proposal"], sort_keys=True, separators=(",", ":")).encode()
+        assert body["grant"]["proposal_digest"] == hashlib.sha256(proposed).hexdigest()
+        assert body["proposal"] == payload
+        result = {"state": "succeeded", "code": "UNIFI_VERIFIED"}
+        assert client.post(f"{url}/result", json=result, headers=WORKER).status_code == 200
+        assert client.get(url, headers=REQUESTER).json()["result"] == {
+            "state": "succeeded",
+            "code": "UNIFI_VERIFIED",
+            "observed_policy_id": None,
+        }
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize(
+    ("operation", "list_type", "items", "after_items"),
+    [
+        ("traffic_list_create", "PORTS", [{"type": "PORT_NUMBER", "value": 443}], None),
+        (
+            "traffic_list_update",
+            "IPV4_ADDRESSES",
+            [{"type": "IP_ADDRESS", "value": "192.0.2.10"}],
+            [
+                {"type": "SUBNET", "value": "192.0.2.0/24"},
+                {"type": "IP_ADDRESS_RANGE", "start": "192.0.2.1", "stop": "192.0.2.5"},
+            ],
+        ),
+        (
+            "traffic_list_update",
+            "IPV6_ADDRESSES",
+            [{"type": "IP_ADDRESS", "value": "2001:db8::1"}],
+            [
+                {"type": "SUBNET", "value": "2001:db8::/64"},
+                {"type": "IP_ADDRESS_RANGE", "start": "2001:db8::1", "stop": "2001:db8::10"},
+            ],
+        ),
+        ("traffic_list_delete", "PORTS", [{"type": "PORT_NUMBER", "value": 53}], None),
+    ],
+)
+def test_traffic_list_approved_lifecycle(tmp_path, operation, list_type, items, after_items):
+    signer = LeaseSigner.generate()
+    store, client = app_at(tmp_path / "tlist.sqlite", signer, traffic_list_sites=[SITE])
+    payload = traffic_list_proposal(
+        operation, list_type=list_type, items=items, after_items=after_items, reason="Update <list> & verify"
+    )
+    try:
+        created = client.post(API_PREFIX, json=payload, headers=REQUESTER)
+        assert created.status_code == 201, created.text
+        request_id = created.json()["request_id"]
+        url = f"{API_PREFIX}/{request_id}"
+        page = client.get(f"{url}/approval", headers=OPERATOR)
+        assert page.status_code == 200
+        assert "<list>" not in page.text
+        details, label_keys = _extract_details_and_labels(page.text)
+        assert set(details) <= label_keys
+        assert details["site_id"] == SITE
+        assert "list_id" in details
+        credential = approve(client, url)
+        assert client.post(f"{url}/approval", json=credential, headers=OPERATOR).status_code == 200
+        claimed = client.post(f"{url}/claim", headers=WORKER)
+        assert claimed.status_code == 200, claimed.text
+        body = claimed.json()
+        signed_bytes = json.dumps(body["grant"], sort_keys=True, separators=(",", ":")).encode()
+        signer.private_key.public_key().verify(b64decode(body["signature"]), signed_bytes)
+        proposed = json.dumps(body["proposal"], sort_keys=True, separators=(",", ":")).encode()
+        assert body["grant"]["proposal_digest"] == hashlib.sha256(proposed).hexdigest()
+        assert body["proposal"] == payload
+        result = {"state": "succeeded", "code": "UNIFI_VERIFIED", "observed_list_id": TRAFFIC_LIST}
+        assert client.post(f"{url}/result", json=result, headers=WORKER).status_code == 200
+        assert client.get(url, headers=REQUESTER).json()["result"] == {
+            "state": "succeeded",
+            "code": "UNIFI_VERIFIED",
+            "observed_policy_id": None,
+            "observed_list_id": TRAFFIC_LIST,
+        }
+    finally:
+        store.close()
+
+
+def test_reorder_and_traffic_list_recovery_and_policy_revocation(tmp_path):
+    signer = LeaseSigner.generate()
+    db = tmp_path / "revoke.sqlite"
+    store, client = app_at(db, signer, traffic_list_sites=[SITE])
+    reorder_body = reorder_proposal()
+    tlist_body = traffic_list_proposal("traffic_list_update")
+    try:
+        r_id = client.post(API_PREFIX, json=reorder_body, headers=REQUESTER).json()["request_id"]
+        t_id = client.post(API_PREFIX, json=tlist_body, headers=REQUESTER).json()["request_id"]
+        for req_id in (r_id, t_id):
+            url = f"{API_PREFIX}/{req_id}"
+            cred = approve(client, url)
+            assert client.post(f"{url}/approval", json=cred, headers=OPERATOR).status_code == 200
+            assert client.post(f"{url}/claim", headers=WORKER).status_code == 200
+        store.connection.execute("UPDATE unifi_broker_requests SET expires_at = 0")
+        assert client.get(f"{API_PREFIX}/{r_id}/recovery", headers=WORKER).json() == {"proposal": reorder_body}
+        assert client.get(f"{API_PREFIX}/{t_id}/recovery", headers=WORKER).json() == {"proposal": tlist_body}
+
+        r_claim_id = client.post(API_PREFIX, json=reorder_body, headers=REQUESTER).json()["request_id"]
+        t_claim_id = client.post(API_PREFIX, json=tlist_body, headers=REQUESTER).json()["request_id"]
+        for req_id in (r_claim_id, t_claim_id):
+            url = f"{API_PREFIX}/{req_id}"
+            cred = approve(client, url)
+            assert client.post(f"{url}/approval", json=cred, headers=OPERATOR).status_code == 200
+    finally:
+        store.close()
+
+    other_target = {"site_id": OTHER_SITE, "source_zone": SOURCE, "destination_zone": DESTINATION}
+    reopened, narrowed = app_at(db, signer, targets=[other_target], traffic_list_sites=[])
+    try:
+        assert narrowed.get("/v1/unifi/work", headers=WORKER).json() == {"request_ids": [], "recover_ids": []}
+        assert narrowed.get(f"{API_PREFIX}/{r_id}/recovery", headers=WORKER).status_code == 403
+        assert narrowed.get(f"{API_PREFIX}/{t_id}/recovery", headers=WORKER).status_code == 403
+        assert narrowed.post(f"{API_PREFIX}/{r_claim_id}/claim", headers=WORKER).status_code == 403
+        assert narrowed.post(f"{API_PREFIX}/{t_claim_id}/claim", headers=WORKER).status_code == 403
+    finally:
+        reopened.close()
+
+
+def test_reorder_and_policy_refusals(tmp_path):
+    store, client = app_at(tmp_path / "refusals.sqlite", LeaseSigner.generate())
+    try:
+        out_of_scope = reorder_proposal(site_id=OTHER_SITE)
+        assert client.post(API_PREFIX, json=out_of_scope, headers=REQUESTER).status_code == 403
+
+        invalid_payloads = []
+        added = reorder_proposal()
+        added["after_order"]["afterSystemDefined"] = [RULE, RULE_THREE]
+        invalid_payloads.append(added)
+
+        dropped = reorder_proposal()
+        dropped["after_order"]["beforeSystemDefined"] = [RULE_TWO]
+        invalid_payloads.append(dropped)
+
+        dup_before = reorder_proposal()
+        dup_before["order"] = {"beforeSystemDefined": [RULE], "afterSystemDefined": [RULE]}
+        invalid_payloads.append(dup_before)
+
+        dup_after = reorder_proposal()
+        dup_after["after_order"] = {"beforeSystemDefined": [RULE, RULE], "afterSystemDefined": []}
+        invalid_payloads.append(dup_after)
+
+        noop = reorder_proposal()
+        noop["after_order"] = noop["order"]
+        invalid_payloads.append(noop)
+
+        empty = reorder_proposal()
+        empty["order"] = {"beforeSystemDefined": [], "afterSystemDefined": []}
+        empty["after_order"] = {"beforeSystemDefined": [], "afterSystemDefined": []}
+        invalid_payloads.append(empty)
+
+        sentinel = proposal("update")
+        sentinel["before"]["index"] = 2_147_483_647
+        invalid_payloads.append(sentinel)
+
+        dup_policy_order = proposal("create")
+        dup_policy_order["order"] = {"beforeSystemDefined": [RULE], "afterSystemDefined": [RULE]}
+        invalid_payloads.append(dup_policy_order)
+
+        for bad in invalid_payloads:
+            assert client.post(API_PREFIX, json=bad, headers=REQUESTER).status_code == 422, bad
+    finally:
+        store.close()
+
+
+def test_traffic_list_refusals_and_result_exclusivity(tmp_path):
+    store_closed, closed_client = app_at(tmp_path / "closed.sqlite", LeaseSigner.generate())
+    try:
+        assert closed_client.post(API_PREFIX, json=traffic_list_proposal(), headers=REQUESTER).status_code == 403
+    finally:
+        store_closed.close()
+
+    store, client = app_at(tmp_path / "open.sqlite", LeaseSigner.generate(), traffic_list_sites=[SITE])
+    try:
+        assert (
+            client.post(API_PREFIX, json=traffic_list_proposal(site_id=OTHER_SITE), headers=REQUESTER).status_code
+            == 403
+        )
+        invalid_payloads = [
+            traffic_list_proposal(list_type="DOMAINS", items=[{"type": "DOMAIN", "value": "example.test"}]),
+            traffic_list_proposal(items=[]),
+            traffic_list_proposal(list_type="PORTS", items=[{"type": "IP_ADDRESS", "value": "192.0.2.1"}]),
+            traffic_list_proposal(list_type="PORTS", items=[{"type": "PORT_NUMBER", "value": 0}]),
+            traffic_list_proposal(list_type="PORTS", items=[{"type": "PORT_NUMBER", "value": 65536}]),
+            traffic_list_proposal(list_type="PORTS", items=[{"type": "PORT_NUMBER", "value": True}]),
+            traffic_list_proposal(
+                list_type="PORTS",
+                items=[{"type": "PORT_NUMBER_RANGE", "start": 9000, "stop": 8000}],
+            ),
+            traffic_list_proposal(list_type="IPV4_ADDRESSES", items=[{"type": "PORT_NUMBER", "value": 443}]),
+            traffic_list_proposal(
+                list_type="IPV4_ADDRESSES",
+                items=[{"type": "IP_ADDRESS_RANGE", "start": "192.0.2.20", "stop": "192.0.2.10"}],
+            ),
+            traffic_list_proposal(list_type="IPV4_ADDRESSES", items=[{"type": "SUBNET", "value": "192.0.2.1"}]),
+            traffic_list_proposal(list_type="IPV6_ADDRESSES", items=[{"type": "IP_ADDRESS", "value": "192.0.2.1"}]),
+            traffic_list_proposal(list_type="IPV6_ADDRESSES", items=[{"type": "IP_ADDRESS", "value": "fe80::1%eth0"}]),
+            traffic_list_proposal(
+                list_type="IPV6_ADDRESSES",
+                items=[{"type": "IP_ADDRESS_RANGE", "start": "fe80::1%eth0", "stop": "fe80::2%eth0"}],
+            ),
+        ]
+        with_id = traffic_list_proposal("traffic_list_create")
+        with_id["after"]["id"] = TRAFFIC_LIST
+        invalid_payloads.append(with_id)
+
+        type_change = traffic_list_proposal("traffic_list_update")
+        type_change["after"]["type"] = "IPV4_ADDRESSES"
+        type_change["after"]["items"] = [{"type": "IP_ADDRESS", "value": "192.0.2.1"}]
+        invalid_payloads.append(type_change)
+
+        noop_update = traffic_list_proposal("traffic_list_update")
+        noop_update["after"] = {k: v for k, v in noop_update["before"].items() if k != "id"}
+        invalid_payloads.append(noop_update)
+
+        bad_delete = traffic_list_proposal("traffic_list_delete")
+        bad_delete["after"] = {"name": "Nope", "type": "PORTS", "items": [{"type": "PORT_NUMBER", "value": 80}]}
+        invalid_payloads.append(bad_delete)
+
+        mismatch = traffic_list_proposal("traffic_list_delete")
+        mismatch["before"]["id"] = RULE
+        invalid_payloads.append(mismatch)
+
+        for bad in invalid_payloads:
+            assert client.post(API_PREFIX, json=bad, headers=REQUESTER).status_code == 422, bad
+
+        req_id = client.post(API_PREFIX, json=traffic_list_proposal(), headers=REQUESTER).json()["request_id"]
+        url = f"{API_PREFIX}/{req_id}"
+        cred = approve(client, url)
+        assert client.post(f"{url}/approval", json=cred, headers=OPERATOR).status_code == 200
+        assert client.post(f"{url}/claim", headers=WORKER).status_code == 200
+        both = {
+            "state": "succeeded",
+            "code": "UNIFI_VERIFIED",
+            "observed_policy_id": RULE,
+            "observed_list_id": TRAFFIC_LIST,
+        }
+        assert client.post(f"{url}/result", json=both, headers=WORKER).status_code == 422
+    finally:
+        store.close()
+
+
+def test_traffic_list_only_policy_starts_and_refuses_empty_policy(tmp_path):
+    with pytest.raises(ValidationError):
+        UniFiPolicy(
+            requesters={"agent-example": "192.0.2.10"},
+            executor="executor-example",
+            executor_sources=["192.0.2.12"],
+            targets=[],
+            traffic_list_sites=[],
+        )
+
+    store, client = app_at(
+        tmp_path / "site_only.sqlite",
+        LeaseSigner.generate(),
+        targets=[],
+        traffic_list_sites=[SITE],
+    )
+    try:
+        assert client.post(API_PREFIX, json=traffic_list_proposal(), headers=REQUESTER).status_code == 201
+        assert client.post(API_PREFIX, json=proposal("create"), headers=REQUESTER).status_code == 403
+        assert client.post(API_PREFIX, json=reorder_proposal(), headers=REQUESTER).status_code == 403
+    finally:
+        store.close()
+
+
+def test_legacy_v030_row_allows_recovery_but_not_new_claim(tmp_path):
+    db = tmp_path / "legacy_v030.sqlite"
+    store = BrokerStore(db)
+    legacy = proposal("update")
+    legacy["order"] = {"beforeSystemDefined": [RULE], "afterSystemDefined": [RULE]}
+    legacy["before"]["index"] = 2_147_483_647
+    encoded = json.dumps(legacy, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    digest = hashlib.sha256(encoded.encode()).hexdigest()
+    recover_id = "d0000000-0000-4000-8000-000000000001"
+    unclaimed_id = "d0000000-0000-4000-8000-000000000002"
+    future = int(time.time()) + 300
+    try:
+        with store._lock, store._transaction():
+            store.connection.execute(
+                """
+                CREATE TABLE unifi_broker_requests (
+                    request_id TEXT PRIMARY KEY,
+                    proposal TEXT NOT NULL,
+                    digest TEXT NOT NULL,
+                    requester TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    expires_at INTEGER NOT NULL,
+                    challenge BLOB,
+                    challenge_expires INTEGER,
+                    approved_by TEXT,
+                    claimed_at INTEGER,
+                    claimed_by TEXT,
+                    result TEXT
+                )
+                """
+            )
+            store.connection.execute(
+                """
+                INSERT INTO unifi_broker_requests
+                    (request_id, proposal, digest, requester, source, status, expires_at,
+                     approved_by, claimed_at, claimed_by)
+                VALUES (?, ?, ?, 'agent-example', '192.0.2.10', 'approved', 0,
+                        'operator-example', 0, 'executor-example')
+                """,
+                (recover_id, encoded, digest),
+            )
+            store.connection.execute(
+                """
+                INSERT INTO unifi_broker_requests
+                    (request_id, proposal, digest, requester, source, status, expires_at, approved_by)
+                VALUES (?, ?, ?, 'agent-example', '192.0.2.10', 'approved', ?, 'operator-example')
+                """,
+                (unclaimed_id, encoded, digest, future),
+            )
+    finally:
+        store.close()
+
+    reopened, client = app_at(db, LeaseSigner.generate())
+    try:
+        assert client.get("/v1/unifi/work", headers=WORKER).json() == {
+            "request_ids": [],
+            "recover_ids": [recover_id],
+        }
+        recovered = client.get(f"{API_PREFIX}/{recover_id}/recovery", headers=WORKER)
+        assert recovered.status_code == 200, recovered.text
+        assert recovered.json() == {"proposal": legacy}
+        assert client.post(f"{API_PREFIX}/{unclaimed_id}/claim", headers=WORKER).status_code == 409
+    finally:
+        reopened.close()

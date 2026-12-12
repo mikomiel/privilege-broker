@@ -30,7 +30,8 @@ The extracted source can:
 - Dispatch on the target node through a fixed-argv typed dispatcher that claims each lease once in a durable SQLite store.
 
 The optional UniFi provider binds a passkey approval to a typed firewall
-policy proposal and supplies a signed, single-use grant to its executor.
+policy, zone-pair ordering, or traffic-matching-list proposal and supplies a
+signed, single-use grant to its executor.
 See [UniFi configuration](docs/configuration.md#unifi-firewall-approvals).
 
 ## Try the local example
