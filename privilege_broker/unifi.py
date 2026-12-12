@@ -158,6 +158,8 @@ def _validate_ip_item(item: dict[str, Any], *, ipv6: bool) -> None:
     if item_type == "IP_ADDRESS":
         if set(item) != {"type", "value"} or not isinstance(item["value"], str):
             raise ValueError("invalid IP_ADDRESS item")
+        if ipv6 and "%" in item["value"]:
+            raise ValueError("scoped IPv6 address is not allowed")
         addr = addr_cls(item["value"])
         if ipv6 and getattr(addr, "scope_id", None) is not None:
             raise ValueError("scoped IPv6 address is not allowed")
@@ -165,6 +167,11 @@ def _validate_ip_item(item: dict[str, Any], *, ipv6: bool) -> None:
     if item_type == "SUBNET":
         if set(item) != {"type", "value"} or not isinstance(item["value"], str) or "/" not in item["value"]:
             raise ValueError("invalid SUBNET item")
+        if ipv6 and "%" in item["value"]:
+            raise ValueError("scoped IPv6 subnet is not allowed")
+        prefix_addr = addr_cls(item["value"].split("/", 1)[0])
+        if ipv6 and getattr(prefix_addr, "scope_id", None) is not None:
+            raise ValueError("scoped IPv6 subnet is not allowed")
         net_cls(item["value"], strict=False)
         return
     if item_type == "IP_ADDRESS_RANGE":
@@ -174,6 +181,8 @@ def _validate_ip_item(item: dict[str, Any], *, ipv6: bool) -> None:
             or not isinstance(item["stop"], str)
         ):
             raise ValueError("invalid IP_ADDRESS_RANGE item")
+        if ipv6 and ("%" in item["start"] or "%" in item["stop"]):
+            raise ValueError("scoped IPv6 address is not allowed")
         start_addr = addr_cls(item["start"])
         stop_addr = addr_cls(item["stop"])
         if ipv6 and (
@@ -211,6 +220,42 @@ def _validate_traffic_list_body(body: Rule, *, expect_id: UUID | None) -> str:
     return list_type
 
 
+def _validate_policy_fields(
+    operation: Literal["create", "update", "delete"],
+    target: UniFiTarget,
+    policy_id: UUID | None,
+    before: Rule | None,
+    after: Rule | None,
+    *,
+    reject_sentinel_index: bool,
+) -> None:
+    if operation == "create":
+        if policy_id is not None or before is not None or after is None:
+            raise ValueError("create needs a new rule preview")
+        if after.get("enabled") is not False:
+            raise ValueError("create needs a disabled rule")
+    else:
+        if policy_id is None or before is None or before.get("id") != str(policy_id):
+            raise ValueError("update and delete need the existing rule preview")
+        metadata = before.get("metadata")
+        if (
+            not isinstance(metadata, dict)
+            or metadata.get("origin") != "USER_DEFINED"
+            or (reject_sentinel_index and before.get("index") == 2_147_483_647)
+        ):
+            raise ValueError("only user-defined policies may be changed")
+        if (after is None) != (operation == "delete"):
+            raise ValueError("the proposed after state does not match the operation")
+
+    for rule in (before, after):
+        if rule is None:
+            continue
+        for side, zone in (("source", target.source_zone), ("destination", target.destination_zone)):
+            selector = rule.get(side)
+            if not isinstance(selector, dict) or selector.get("zoneId") != str(zone):
+                raise ValueError("the rule zone does not match its target")
+
+
 class UniFiPolicyProposal(BaseModel):
     """A complete, controller-state-bound firewall policy approval preview."""
 
@@ -225,31 +270,14 @@ class UniFiPolicyProposal(BaseModel):
 
     @model_validator(mode="after")
     def check_operation(self) -> UniFiPolicyProposal:
-        if self.operation == "create":
-            if self.policy_id is not None or self.before is not None or self.after is None:
-                raise ValueError("create needs a new rule preview")
-            if self.after.get("enabled") is not False:
-                raise ValueError("create needs a disabled rule")
-        else:
-            if self.policy_id is None or self.before is None or self.before.get("id") != str(self.policy_id):
-                raise ValueError("update and delete need the existing rule preview")
-            metadata = self.before.get("metadata")
-            if (
-                not isinstance(metadata, dict)
-                or metadata.get("origin") != "USER_DEFINED"
-                or self.before.get("index") == 2_147_483_647
-            ):
-                raise ValueError("only user-defined policies may be changed")
-            if (self.after is None) != (self.operation == "delete"):
-                raise ValueError("the proposed after state does not match the operation")
-
-        for rule in (self.before, self.after):
-            if rule is None:
-                continue
-            for side, zone in (("source", self.target.source_zone), ("destination", self.target.destination_zone)):
-                selector = rule.get(side)
-                if not isinstance(selector, dict) or selector.get("zoneId") != str(zone):
-                    raise ValueError("the rule zone does not match its target")
+        _validate_policy_fields(
+            self.operation,
+            self.target,
+            self.policy_id,
+            self.before,
+            self.after,
+            reject_sentinel_index=True,
+        )
         return self
 
 
@@ -334,6 +362,18 @@ class _LegacyPolicyRecovery(BaseModel):
     after: Rule | None
     order: _LegacyOrder
     reason: Reason
+
+    @model_validator(mode="after")
+    def check_operation(self) -> _LegacyPolicyRecovery:
+        _validate_policy_fields(
+            self.operation,
+            self.target,
+            self.policy_id,
+            self.before,
+            self.after,
+            reject_sentinel_index=False,
+        )
+        return self
 
 
 class UniFiPolicy(BaseModel):
@@ -436,6 +476,22 @@ class UniFiResult(BaseModel):
         return data
 
 
+_SCOPE_KEY_VERSION = "2"
+
+
+def _all_rows_scope_sql(*, after_cursor: bool) -> str:
+    if after_cursor:
+        return """
+            SELECT request_id, proposal, digest, claimed_at, scope_key FROM unifi_broker_requests
+            WHERE request_id > ?
+            ORDER BY request_id LIMIT ?
+        """
+    return """
+        SELECT request_id, proposal, digest, claimed_at, scope_key FROM unifi_broker_requests
+        ORDER BY request_id LIMIT ?
+    """
+
+
 def install_unifi_routes(
     app: FastAPI,
     store: BrokerStore,
@@ -482,6 +538,14 @@ def install_unifi_routes(
                 )
                 """
             )
+            table.execute(
+                """
+                CREATE TABLE IF NOT EXISTS unifi_broker_meta (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                )
+                """
+            )
             columns = {row["name"] for row in table.execute("PRAGMA table_info(unifi_broker_requests)").fetchall()}
             if "scope_key" not in columns:
                 table.execute("ALTER TABLE unifi_broker_requests ADD COLUMN scope_key TEXT")
@@ -505,31 +569,38 @@ def install_unifi_routes(
                 ).fetchone()
                 is not None
             )
+            version_row = table.execute(
+                "SELECT value FROM unifi_broker_meta WHERE key = 'scope_key_version'"
+            ).fetchone()
+            needs_full_revalidation = version_row is None or version_row["value"] != _SCOPE_KEY_VERSION
 
         last_id: str | None = None
-        while True:
-            if last_id is None:
-                batch = table.execute(_missing_scope_sql(after_cursor=False), (_BACKFILL_BATCH_SIZE,)).fetchall()
-            else:
-                batch = table.execute(
-                    _missing_scope_sql(after_cursor=True), (last_id, _BACKFILL_BATCH_SIZE)
-                ).fetchall()
-            if not batch:
-                break
-            updates: list[tuple[str, str]] = []
-            for row in batch:
-                key = _scope_key_from_row(row["proposal"], row["digest"], claimed=row["claimed_at"] is not None)
-                if key is not None:
-                    updates.append((key, row["request_id"]))
-            if updates:
-                with store._transaction():
-                    table.executemany(
-                        "UPDATE unifi_broker_requests SET scope_key = ? WHERE request_id = ?",
-                        updates,
+        if needs_full_revalidation:
+            while True:
+                if last_id is None:
+                    batch = table.execute(
+                        _all_rows_scope_sql(after_cursor=False), (_BACKFILL_BATCH_SIZE,)
+                    ).fetchall()
+                else:
+                    batch = table.execute(
+                        _all_rows_scope_sql(after_cursor=True), (last_id, _BACKFILL_BATCH_SIZE)
+                    ).fetchall()
+                if not batch:
+                    break
+                updates: list[tuple[str | None, str]] = []
+                for row in batch:
+                    expected_key = _scope_key_from_row(
+                        row["proposal"], row["digest"], claimed=row["claimed_at"] is not None
                     )
-            last_id = batch[-1]["request_id"]
-
-        if not has_missing_index:
+                    if row["scope_key"] != expected_key:
+                        updates.append((expected_key, row["request_id"]))
+                if updates:
+                    with store._transaction():
+                        table.executemany(
+                            "UPDATE unifi_broker_requests SET scope_key = ? WHERE request_id = ?",
+                            updates,
+                        )
+                last_id = batch[-1]["request_id"]
             with store._transaction():
                 table.execute(
                     """
@@ -538,6 +609,45 @@ def install_unifi_routes(
                         WHERE scope_key IS NULL
                     """
                 )
+                table.execute(
+                    "INSERT OR REPLACE INTO unifi_broker_meta (key, value) VALUES ('scope_key_version', ?)",
+                    (_SCOPE_KEY_VERSION,),
+                )
+        else:
+            while True:
+                if last_id is None:
+                    batch = table.execute(
+                        _missing_scope_sql(after_cursor=False), (_BACKFILL_BATCH_SIZE,)
+                    ).fetchall()
+                else:
+                    batch = table.execute(
+                        _missing_scope_sql(after_cursor=True), (last_id, _BACKFILL_BATCH_SIZE)
+                    ).fetchall()
+                if not batch:
+                    break
+                updates = []
+                for row in batch:
+                    key = _scope_key_from_row(
+                        row["proposal"], row["digest"], claimed=row["claimed_at"] is not None
+                    )
+                    if key is not None:
+                        updates.append((key, row["request_id"]))
+                if updates:
+                    with store._transaction():
+                        table.executemany(
+                            "UPDATE unifi_broker_requests SET scope_key = ? WHERE request_id = ?",
+                            updates,
+                        )
+                last_id = batch[-1]["request_id"]
+            if not has_missing_index:
+                with store._transaction():
+                    table.execute(
+                        """
+                        CREATE INDEX IF NOT EXISTS idx_unifi_scope_key_missing
+                            ON unifi_broker_requests (request_id)
+                            WHERE scope_key IS NULL
+                        """
+                    )
 
     def _client(request: Request, *, execution: bool = False) -> VerifiedClient:
         extractor = executor if execution else requesters
@@ -649,6 +759,10 @@ def install_unifi_routes(
                 {
                     "site_id": proposal["site_id"],
                     "list_id": proposal["list_id"],
+                    "effect": (
+                        "Site-wide traffic list: changes can affect every policy on this site "
+                        "referencing this list, including policies outside configured zone pairs."
+                    ),
                     "before": _canonical(proposal["before"]),
                     "after": _canonical(proposal["after"]),
                 }

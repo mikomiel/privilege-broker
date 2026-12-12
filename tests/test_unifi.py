@@ -710,6 +710,7 @@ def test_traffic_list_approved_lifecycle(tmp_path, operation, list_type, items, 
         assert set(details) <= label_keys
         assert details["site_id"] == SITE
         assert "list_id" in details
+        assert "Site-wide traffic list:" in details["effect"]
         credential = approve(client, url)
         assert client.post(f"{url}/approval", json=credential, headers=OPERATOR).status_code == 200
         claimed = client.post(f"{url}/claim", headers=WORKER)
@@ -849,6 +850,7 @@ def test_traffic_list_refusals_and_result_exclusivity(tmp_path):
             traffic_list_proposal(list_type="IPV4_ADDRESSES", items=[{"type": "SUBNET", "value": "192.0.2.1"}]),
             traffic_list_proposal(list_type="IPV6_ADDRESSES", items=[{"type": "IP_ADDRESS", "value": "192.0.2.1"}]),
             traffic_list_proposal(list_type="IPV6_ADDRESSES", items=[{"type": "IP_ADDRESS", "value": "fe80::1%eth0"}]),
+            traffic_list_proposal(list_type="IPV6_ADDRESSES", items=[{"type": "SUBNET", "value": "fe80::1%eth0/64"}]),
             traffic_list_proposal(
                 list_type="IPV6_ADDRESSES",
                 items=[{"type": "IP_ADDRESS_RANGE", "start": "fe80::1%eth0", "stop": "fe80::2%eth0"}],
@@ -980,6 +982,114 @@ def test_legacy_v030_row_allows_recovery_but_not_new_claim(tmp_path):
         recovered = client.get(f"{API_PREFIX}/{recover_id}/recovery", headers=WORKER)
         assert recovered.status_code == 200, recovered.text
         assert recovered.json() == {"proposal": legacy}
+        assert client.post(f"{API_PREFIX}/{unclaimed_id}/claim", headers=WORKER).status_code == 409
+    finally:
+        reopened.close()
+
+
+def test_already_indexed_upgrade_revalidates_populated_scope_keys(tmp_path, monkeypatch):
+    monkeypatch.setattr(unifi_mod, "_BACKFILL_BATCH_SIZE", 1)
+    db = tmp_path / "indexed_upgrade.sqlite"
+    store = BrokerStore(db)
+    scope = f"zone:{SITE}:{SOURCE}:{DESTINATION}"
+    legacy = proposal("update")
+    legacy["order"] = {"beforeSystemDefined": [RULE], "afterSystemDefined": [RULE]}
+    legacy["before"]["index"] = 2_147_483_647
+    legacy_json = json.dumps(legacy, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    legacy_digest = hashlib.sha256(legacy_json.encode()).hexdigest()
+
+    invalid_origin = proposal("update")
+    invalid_origin["before"]["metadata"]["origin"] = "SYSTEM_DEFINED"
+    invalid_json = json.dumps(invalid_origin, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    invalid_digest = hashlib.sha256(invalid_json.encode()).hexdigest()
+
+    recover_id = "e0000000-0000-4000-8000-000000000001"
+    unclaimed_id = "e0000000-0000-4000-8000-000000000002"
+    bad_recover_id = "e0000000-0000-4000-8000-000000000003"
+    future = int(time.time()) + 300
+    try:
+        with store._lock, store._transaction():
+            store.connection.execute(
+                """
+                CREATE TABLE unifi_broker_requests (
+                    request_id TEXT PRIMARY KEY,
+                    proposal TEXT NOT NULL,
+                    digest TEXT NOT NULL,
+                    requester TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    expires_at INTEGER NOT NULL,
+                    challenge BLOB,
+                    challenge_expires INTEGER,
+                    approved_by TEXT,
+                    claimed_at INTEGER,
+                    claimed_by TEXT,
+                    result TEXT,
+                    scope_key TEXT
+                )
+                """
+            )
+            store.connection.execute(
+                """
+                CREATE INDEX idx_unifi_scope_key_missing
+                    ON unifi_broker_requests (request_id)
+                    WHERE scope_key IS NULL
+                """
+            )
+            store.connection.execute(
+                """
+                INSERT INTO unifi_broker_requests
+                    (request_id, proposal, digest, requester, source, status, expires_at,
+                     approved_by, claimed_at, claimed_by, scope_key)
+                VALUES (?, ?, ?, 'agent-example', '192.0.2.10', 'approved', 0,
+                        'operator-example', 0, 'executor-example', ?)
+                """,
+                (recover_id, legacy_json, legacy_digest, scope),
+            )
+            store.connection.execute(
+                """
+                INSERT INTO unifi_broker_requests
+                    (request_id, proposal, digest, requester, source, status, expires_at,
+                     approved_by, scope_key)
+                VALUES (?, ?, ?, 'agent-example', '192.0.2.10', 'approved', ?,
+                        'operator-example', ?)
+                """,
+                (unclaimed_id, legacy_json, legacy_digest, future, scope),
+            )
+            store.connection.execute(
+                """
+                INSERT INTO unifi_broker_requests
+                    (request_id, proposal, digest, requester, source, status, expires_at,
+                     approved_by, claimed_at, claimed_by, scope_key)
+                VALUES (?, ?, ?, 'agent-example', '192.0.2.10', 'approved', 0,
+                        'operator-example', 0, 'executor-example', ?)
+                """,
+                (bad_recover_id, invalid_json, invalid_digest, scope),
+            )
+    finally:
+        store.close()
+
+    reopened, client = app_at(db, LeaseSigner.generate())
+    try:
+        rows = {
+            row["request_id"]: row["scope_key"]
+            for row in reopened.connection.execute(
+                "SELECT request_id, scope_key FROM unifi_broker_requests"
+            ).fetchall()
+        }
+        assert rows[recover_id] == scope
+        assert rows[unclaimed_id] is None
+        assert rows[bad_recover_id] is None
+        meta = reopened.connection.execute(
+            "SELECT value FROM unifi_broker_meta WHERE key = 'scope_key_version'"
+        ).fetchone()
+        assert meta is not None and meta["value"] == "2"
+        assert client.get("/v1/unifi/work", headers=WORKER).json() == {
+            "request_ids": [],
+            "recover_ids": [recover_id],
+        }
+        assert client.get(f"{API_PREFIX}/{recover_id}/recovery", headers=WORKER).json() == {"proposal": legacy}
+        assert client.get(f"{API_PREFIX}/{bad_recover_id}/recovery", headers=WORKER).status_code == 409
         assert client.post(f"{API_PREFIX}/{unclaimed_id}/claim", headers=WORKER).status_code == 409
     finally:
         reopened.close()
