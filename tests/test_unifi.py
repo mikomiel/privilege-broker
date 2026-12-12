@@ -433,3 +433,125 @@ def test_recovery_rejects_tampered_proposal_digest(tmp_path):
         assert client.get(f"{url}/recovery", headers=WORKER).status_code == 409
     finally:
         store.close()
+
+
+def test_interrupted_backfill_resumes_and_creates_missing_index(tmp_path, monkeypatch):
+    monkeypatch.setattr(unifi_mod, "_BACKFILL_BATCH_SIZE", 1)
+    db = tmp_path / "resumed.sqlite"
+    store = BrokerStore(db)
+    allowed_prop = proposal("update", site_id=SITE)
+    encoded = json.dumps(allowed_prop, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    digest = hashlib.sha256(encoded.encode()).hexdigest()
+    already_done_id = "c0000000-0000-4000-8000-000000000001"
+    remaining_id = "c0000000-0000-4000-8000-000000000002"
+    scope = f"zone:{SITE}:{SOURCE}:{DESTINATION}"
+    try:
+        with store._lock, store._transaction():
+            store.connection.execute(
+                """
+                CREATE TABLE unifi_broker_requests (
+                    request_id TEXT PRIMARY KEY,
+                    proposal TEXT NOT NULL,
+                    digest TEXT NOT NULL,
+                    requester TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    expires_at INTEGER NOT NULL,
+                    challenge BLOB,
+                    challenge_expires INTEGER,
+                    approved_by TEXT,
+                    claimed_at INTEGER,
+                    claimed_by TEXT,
+                    result TEXT,
+                    scope_key TEXT
+                )
+                """
+            )
+            store.connection.execute(
+                """
+                INSERT INTO unifi_broker_requests
+                    (request_id, proposal, digest, requester, source, status, expires_at,
+                     approved_by, claimed_at, claimed_by, scope_key)
+                VALUES (?, ?, ?, 'agent-example', '192.0.2.10', 'approved', 100,
+                        'operator-example', 100, 'executor-example', ?)
+                """,
+                (already_done_id, encoded, digest, scope),
+            )
+            store.connection.execute(
+                """
+                INSERT INTO unifi_broker_requests
+                    (request_id, proposal, digest, requester, source, status, expires_at,
+                     approved_by, claimed_at, claimed_by, scope_key)
+                VALUES (?, ?, ?, 'agent-example', '192.0.2.10', 'approved', 100,
+                        'operator-example', 100, 'executor-example', NULL)
+                """,
+                (remaining_id, encoded, digest),
+            )
+    finally:
+        store.close()
+
+    reopened, client = app_at(db, LeaseSigner.generate(), targets=[allowed_prop["target"]])
+    try:
+        idx = reopened.connection.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_unifi_scope_key_missing'"
+        ).fetchone()
+        assert idx is not None
+        assert client.get("/v1/unifi/work", headers=WORKER).json() == {
+            "request_ids": [],
+            "recover_ids": [already_done_id, remaining_id],
+        }
+    finally:
+        reopened.close()
+
+
+def test_work_multi_scope_global_order_and_limit_cap(tmp_path):
+    signer = LeaseSigner.generate()
+    primary_target = proposal(site_id=SITE)["target"]
+    other_target = proposal(site_id=OTHER_SITE)["target"]
+    store, client = app_at(tmp_path / "multi.sqlite", signer, targets=[primary_target, other_target])
+    future = int(time.time()) + 300
+    expected_claims: list[tuple[int, str]] = []
+    expected_recovers: list[tuple[int, str]] = []
+    try:
+        # 24 approved-unclaimed rows interleaved across both targets.
+        for idx in range(24):
+            site = SITE if idx % 2 == 0 else OTHER_SITE
+            req_id = client.post(API_PREFIX, json=proposal("create", site_id=site), headers=REQUESTER).json()[
+                "request_id"
+            ]
+            url = f"{API_PREFIX}/{req_id}"
+            cred = approve(client, url)
+            assert client.post(f"{url}/approval", json=cred, headers=OPERATOR).status_code == 200
+            expires_at = future + idx
+            expected_claims.append((expires_at, req_id))
+            with store._lock, store._transaction():
+                store.connection.execute(
+                    "UPDATE unifi_broker_requests SET expires_at = ? WHERE request_id = ?",
+                    (expires_at, req_id),
+                )
+
+        # 24 expired claimed recovery rows interleaved across both targets.
+        for idx in range(24):
+            site = OTHER_SITE if idx % 2 == 0 else SITE
+            req_id = client.post(API_PREFIX, json=proposal("update", site_id=site), headers=REQUESTER).json()[
+                "request_id"
+            ]
+            url = f"{API_PREFIX}/{req_id}"
+            cred = approve(client, url)
+            assert client.post(f"{url}/approval", json=cred, headers=OPERATOR).status_code == 200
+            assert client.post(f"{url}/claim", headers=WORKER).status_code == 200
+            claimed_at = 100 + idx
+            expected_recovers.append((claimed_at, req_id))
+            with store._lock, store._transaction():
+                store.connection.execute(
+                    "UPDATE unifi_broker_requests SET claimed_at = ?, expires_at = ? WHERE request_id = ?",
+                    (claimed_at, claimed_at, req_id),
+                )
+
+        work = client.get("/v1/unifi/work", headers=WORKER).json()
+        assert len(work["request_ids"]) == 20
+        assert len(work["recover_ids"]) == 20
+        assert work["request_ids"] == [req_id for _, req_id in sorted(expected_claims)[:20]]
+        assert work["recover_ids"] == [req_id for _, req_id in sorted(expected_recovers)[:20]]
+    finally:
+        store.close()

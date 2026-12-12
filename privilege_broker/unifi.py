@@ -72,6 +72,7 @@ def _work_approved_sql(scope_count: int) -> str:
         SELECT request_id FROM unifi_broker_requests
         WHERE status = 'approved'
           AND claimed_at IS NULL
+          AND scope_key IS NOT NULL
           AND scope_key IN ({placeholders})
           AND expires_at > ?
         ORDER BY expires_at, request_id LIMIT 20
@@ -84,6 +85,7 @@ def _work_recover_sql(scope_count: int) -> str:
         SELECT request_id FROM unifi_broker_requests
         WHERE claimed_by = ?
           AND result IS NULL
+          AND scope_key IS NOT NULL
           AND scope_key IN ({placeholders})
           AND min(expires_at, claimed_at + ?) <= ?
         ORDER BY claimed_at, request_id LIMIT 20
@@ -205,69 +207,106 @@ def install_unifi_routes(
     executor = TrustedProxyMtlsExtractor({policy.executor: policy.executor_sources})
     allowed_scopes = tuple(dict.fromkeys(_target_scope_key(target) for target in policy.targets))
     table = store.connection
-    with store._lock, store._transaction():
-        table.execute(
-            """
-            CREATE TABLE IF NOT EXISTS unifi_broker_requests (
-                request_id TEXT PRIMARY KEY,
-                proposal TEXT NOT NULL,
-                digest TEXT NOT NULL,
-                requester TEXT NOT NULL,
-                source TEXT NOT NULL,
-                status TEXT NOT NULL,
-                expires_at INTEGER NOT NULL,
-                challenge BLOB,
-                challenge_expires INTEGER,
-                approved_by TEXT,
-                claimed_at INTEGER,
-                claimed_by TEXT,
-                result TEXT,
-                scope_key TEXT
+    with store._lock:
+        with store._transaction():
+            table.execute(
+                """
+                CREATE TABLE IF NOT EXISTS unifi_broker_requests (
+                    request_id TEXT PRIMARY KEY,
+                    proposal TEXT NOT NULL,
+                    digest TEXT NOT NULL,
+                    requester TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    expires_at INTEGER NOT NULL,
+                    challenge BLOB,
+                    challenge_expires INTEGER,
+                    approved_by TEXT,
+                    claimed_at INTEGER,
+                    claimed_by TEXT,
+                    result TEXT,
+                    scope_key TEXT
+                )
+                """
             )
-            """
-        )
-        columns = {row["name"] for row in table.execute("PRAGMA table_info(unifi_broker_requests)").fetchall()}
-        if "scope_key" not in columns:
-            table.execute("ALTER TABLE unifi_broker_requests ADD COLUMN scope_key TEXT")
-        table.execute(
-            """
-            CREATE INDEX IF NOT EXISTS idx_unifi_scope_key_missing
-                ON unifi_broker_requests (request_id)
-                WHERE scope_key IS NULL
-            """
-        )
+            columns = {row["name"] for row in table.execute("PRAGMA table_info(unifi_broker_requests)").fetchall()}
+            if "scope_key" not in columns:
+                table.execute("ALTER TABLE unifi_broker_requests ADD COLUMN scope_key TEXT")
+            table.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_unifi_work_approved
+                    ON unifi_broker_requests (status, claimed_at, scope_key, expires_at, request_id)
+                    WHERE claimed_at IS NULL AND scope_key IS NOT NULL
+                """
+            )
+            table.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_unifi_work_recover
+                    ON unifi_broker_requests (claimed_by, result, scope_key, claimed_at, request_id, expires_at)
+                    WHERE result IS NULL AND scope_key IS NOT NULL
+                """
+            )
+            has_missing_index = (
+                table.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_unifi_scope_key_missing'"
+                ).fetchone()
+                is not None
+            )
+
         last_id: str | None = None
         while True:
-            if last_id is None:
-                batch = table.execute(_missing_scope_sql(after_cursor=False), (_BACKFILL_BATCH_SIZE,)).fetchall()
+            if has_missing_index:
+                if last_id is None:
+                    batch = table.execute(
+                        _missing_scope_sql(after_cursor=False), (_BACKFILL_BATCH_SIZE,)
+                    ).fetchall()
+                else:
+                    batch = table.execute(
+                        _missing_scope_sql(after_cursor=True), (last_id, _BACKFILL_BATCH_SIZE)
+                    ).fetchall()
+            elif last_id is None:
+                batch = table.execute(
+                    """
+                    SELECT request_id, proposal, scope_key FROM unifi_broker_requests
+                    ORDER BY request_id LIMIT ?
+                    """,
+                    (_BACKFILL_BATCH_SIZE,),
+                ).fetchall()
             else:
                 batch = table.execute(
-                    _missing_scope_sql(after_cursor=True), (last_id, _BACKFILL_BATCH_SIZE)
+                    """
+                    SELECT request_id, proposal, scope_key FROM unifi_broker_requests
+                    WHERE request_id > ?
+                    ORDER BY request_id LIMIT ?
+                    """,
+                    (last_id, _BACKFILL_BATCH_SIZE),
                 ).fetchall()
             if not batch:
                 break
+            updates: list[tuple[str, str]] = []
             for row in batch:
+                if not has_missing_index and row["scope_key"] is not None:
+                    continue
                 key = _scope_key_from_proposal_json(row["proposal"])
                 if key is not None:
-                    table.execute(
+                    updates.append((key, row["request_id"]))
+            if updates:
+                with store._transaction():
+                    table.executemany(
                         "UPDATE unifi_broker_requests SET scope_key = ? WHERE request_id = ?",
-                        (key, row["request_id"]),
+                        updates,
                     )
             last_id = batch[-1]["request_id"]
-        table.execute(
-            """
-            CREATE INDEX IF NOT EXISTS idx_unifi_work_approved
-                ON unifi_broker_requests (status, claimed_at, scope_key, expires_at, request_id)
-                WHERE claimed_at IS NULL
-            """
-        )
-        table.execute(
-            """
-            CREATE INDEX IF NOT EXISTS idx_unifi_work_recover
-                ON unifi_broker_requests (claimed_by, result, scope_key, claimed_at, request_id, expires_at)
-                WHERE result IS NULL
-            """
-        )
+
+        if not has_missing_index:
+            with store._transaction():
+                table.execute(
+                    """
+                    CREATE INDEX IF NOT EXISTS idx_unifi_scope_key_missing
+                        ON unifi_broker_requests (request_id)
+                        WHERE scope_key IS NULL
+                    """
+                )
 
     def _client(request: Request, *, execution: bool = False) -> VerifiedClient:
         extractor = executor if execution else requesters
