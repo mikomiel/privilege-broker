@@ -139,7 +139,8 @@ IDs at `/v1/unifi/work`, then claim a request once through
 `reorder`, and `traffic_list`. Omitting the header defaults to `policy`
 (`create`, `update`, `delete`) so an unupgraded executor cannot discover or
 consume a `reorder` or `traffic_list_*` approval during a mixed-version
-rollout; sending an empty or unknown capability fails closed with `400`. The
+rollout; sending an empty, unknown, or repeated capability header fails closed
+with `400`. The
 claim response contains the proposal, its signed Ed25519 grant, and a
 base64url signature. The grant expires after 90 seconds or at the request
 deadline, whichever comes first. The claimed executor reports an outcome at

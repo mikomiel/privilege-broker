@@ -427,8 +427,8 @@ def test_legacy_table_without_scope_key_is_migrated_and_backfilled(tmp_path, mon
                 "SELECT request_id, scope_key FROM unifi_broker_requests"
             ).fetchall()
         }
-        assert rows[allowed_id] == f"policy:{SITE}:{SOURCE}:{DESTINATION}"
-        assert rows[revoked_id] == f"policy:{OTHER_SITE}:{SOURCE}:{DESTINATION}"
+        assert rows[allowed_id] == f"zone:{SITE}:{SOURCE}:{DESTINATION}"
+        assert rows[revoked_id] == f"zone:{OTHER_SITE}:{SOURCE}:{DESTINATION}"
         assert rows[corrupt_id] is None
         assert rows[tampered_id] is None
         assert client.get("/v1/unifi/work", headers=WORKER).json() == {
@@ -449,10 +449,10 @@ def test_work_queries_use_covering_scope_indexes(tmp_path):
     )
     try:
         for scopes in (
-            (f"policy:{SITE}:{SOURCE}:{DESTINATION}",),
-            (f"policy:{SITE}:{SOURCE}:{DESTINATION}", f"reorder:{SITE}:{SOURCE}:{DESTINATION}"),
+            (f"zone:{SITE}:{SOURCE}:{DESTINATION}",),
+            (f"zone:{SITE}:{SOURCE}:{DESTINATION}", f"reorder:{SITE}:{SOURCE}:{DESTINATION}"),
             (
-                f"policy:{SITE}:{SOURCE}:{DESTINATION}",
+                f"zone:{SITE}:{SOURCE}:{DESTINATION}",
                 f"reorder:{SITE}:{SOURCE}:{DESTINATION}",
                 f"traffic_list:{SITE}",
             ),
@@ -879,6 +879,15 @@ def test_traffic_list_refusals_and_result_exclusivity(tmp_path):
         noop_update["after"] = {k: v for k, v in noop_update["before"].items() if k != "id"}
         invalid_payloads.append(noop_update)
 
+        semantic_noop_ipv6 = traffic_list_proposal(
+            "traffic_list_update",
+            list_type="IPV6_ADDRESSES",
+            items=[{"type": "IP_ADDRESS", "value": "2001:0db8:0000::1"}],
+            after_items=[{"type": "IP_ADDRESS", "value": "2001:db8::1"}],
+        )
+        semantic_noop_ipv6["after"]["name"] = semantic_noop_ipv6["before"]["name"]
+        invalid_payloads.append(semantic_noop_ipv6)
+
         bad_delete = traffic_list_proposal("traffic_list_delete")
         bad_delete["after"] = {"name": "Nope", "type": "PORTS", "items": [{"type": "PORT_NUMBER", "value": 80}]}
         invalid_payloads.append(bad_delete)
@@ -1087,13 +1096,13 @@ def test_already_indexed_upgrade_revalidates_populated_scope_keys(tmp_path, monk
                 "SELECT request_id, scope_key FROM unifi_broker_requests"
             ).fetchall()
         }
-        assert rows[recover_id] == f"policy:{SITE}:{SOURCE}:{DESTINATION}"
+        assert rows[recover_id] == f"zone:{SITE}:{SOURCE}:{DESTINATION}"
         assert rows[unclaimed_id] is None
         assert rows[bad_recover_id] is None
         meta = reopened.connection.execute(
             "SELECT value FROM unifi_broker_meta WHERE key = 'scope_key_version'"
         ).fetchone()
-        assert meta is not None and meta["value"] == "3"
+        assert meta is not None and meta["value"] == "2"
         assert client.get("/v1/unifi/work", headers=WORKER).json() == {
             "request_ids": [],
             "recover_ids": [recover_id],
@@ -1146,12 +1155,21 @@ def test_mixed_version_executor_cannot_discover_or_consume_unsupported_operation
         assert client.post(f"{API_PREFIX}/{r_id}/claim", headers=WORKER).status_code == 409
         assert client.post(f"{API_PREFIX}/{t_id}/claim", headers=WORKER).status_code == 409
 
-        # Malformed or empty capability headers fail closed with 400.
+        # Malformed, empty, or repeated capability headers fail closed with 400 without consuming approvals.
         for bad_value in ("", "policy,unknown", "reorder,"):
             bad_headers = {**WORKER, "x-unifi-executor-capabilities": bad_value}
             assert client.get("/v1/unifi/work", headers=bad_headers).status_code == 400
             assert client.post(f"{API_PREFIX}/{r_id}/claim", headers=bad_headers).status_code == 400
             assert client.get(f"{API_PREFIX}/{r_id}/recovery", headers=bad_headers).status_code == 400
+        for second_value in ("invalid", "traffic_list"):
+            repeated_headers = [
+                *WORKER.items(),
+                ("x-unifi-executor-capabilities", "policy,reorder"),
+                ("x-unifi-executor-capabilities", second_value),
+            ]
+            assert client.get("/v1/unifi/work", headers=repeated_headers).status_code == 400
+            assert client.post(f"{API_PREFIX}/{r_id}/claim", headers=repeated_headers).status_code == 400
+            assert client.get(f"{API_PREFIX}/{r_id}/recovery", headers=repeated_headers).status_code == 400
 
         # Capable executor discovers all three and claims reorder + traffic_list cleanly (still unclaimed).
         v2_work = client.get("/v1/unifi/work", headers=WORKER_V2).json()
@@ -1294,3 +1312,94 @@ def test_result_rejects_mismatched_observed_id_for_operation(tmp_path):
         )
     finally:
         store.close()
+
+
+def test_upgrade_rollback_reupgrade_preserves_policy_discovery_and_filters_legacy(tmp_path):
+    signer = LeaseSigner.generate()
+    db = tmp_path / "rollback.sqlite"
+    zone_scope = f"zone:{SITE}:{SOURCE}:{DESTINATION}"
+    future = int(time.time()) + 300
+
+    # 1. Start upgraded broker, create an in-flight policy claim + approved reorder + traffic list.
+    store, client = app_at(db, signer, allow_reorder=True, traffic_list_sites=[SITE])
+    try:
+        in_flight_id = client.post(API_PREFIX, json=proposal("update"), headers=REQUESTER).json()["request_id"]
+        reorder_id = client.post(API_PREFIX, json=reorder_proposal(), headers=REQUESTER).json()["request_id"]
+        tlist_id = client.post(API_PREFIX, json=traffic_list_proposal(), headers=REQUESTER).json()["request_id"]
+        for req_id in (in_flight_id, reorder_id, tlist_id):
+            url = f"{API_PREFIX}/{req_id}"
+            cred = approve(client, url)
+            assert client.post(f"{url}/approval", json=cred, headers=OPERATOR).status_code == 200
+        assert client.post(f"{API_PREFIX}/{in_flight_id}/claim", headers=WORKER).status_code == 200
+        with store._lock, store._transaction():
+            store.connection.execute(
+                "UPDATE unifi_broker_requests SET claimed_at = 100, expires_at = 100 WHERE request_id = ?",
+                (in_flight_id,),
+            )
+    finally:
+        store.close()
+
+    # 2. Simulate rollback to the indexed base (queries only `zone:...` and inserts `zone:...` rows).
+    rolled_back = BrokerStore(db)
+    rollback_valid_id = "f1000000-0000-4000-8000-000000000001"
+    rollback_invalid_id = "f1000000-0000-4000-8000-000000000002"
+    try:
+        now = int(time.time())
+        base_approved = [
+            row["request_id"]
+            for row in rolled_back.connection.execute(_work_approved_sql(1), (zone_scope, now)).fetchall()
+        ]
+        base_recover = [
+            row["request_id"]
+            for row in rolled_back.connection.execute(
+                _work_recover_sql(1), ("executor-example", zone_scope, 90, now)
+            ).fetchall()
+        ]
+        assert base_approved == []
+        assert base_recover == [in_flight_id]
+
+        valid_prop = proposal("create")
+        valid_json = json.dumps(valid_prop, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+        valid_digest = hashlib.sha256(valid_json.encode()).hexdigest()
+
+        legacy_prop = proposal("update")
+        legacy_prop["order"] = {"beforeSystemDefined": [RULE], "afterSystemDefined": [RULE]}
+        legacy_json = json.dumps(legacy_prop, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+        legacy_digest = hashlib.sha256(legacy_json.encode()).hexdigest()
+
+        with rolled_back._lock, rolled_back._transaction():
+            for req_id, raw, digest in (
+                (rollback_valid_id, valid_json, valid_digest),
+                (rollback_invalid_id, legacy_json, legacy_digest),
+            ):
+                rolled_back.connection.execute(
+                    """
+                    INSERT INTO unifi_broker_requests
+                        (request_id, proposal, digest, requester, source, status, expires_at,
+                         approved_by, scope_key)
+                    VALUES (?, ?, ?, 'agent-example', '192.0.2.10', 'approved', ?,
+                            'operator-example', ?)
+                    """,
+                    (req_id, raw, digest, future, zone_scope),
+                )
+    finally:
+        rolled_back.close()
+
+    # 3. Re-upgrade: in-flight recovery and valid rollback request are discovered; invalid rollback row is cleared.
+    reupgraded, client = app_at(db, signer, allow_reorder=True, traffic_list_sites=[SITE])
+    try:
+        assert client.get("/v1/unifi/work", headers=WORKER).json() == {
+            "request_ids": [rollback_valid_id],
+            "recover_ids": [in_flight_id],
+        }
+        v2_work = client.get("/v1/unifi/work", headers=WORKER_V2).json()
+        assert set(v2_work["request_ids"]) == {rollback_valid_id, reorder_id, tlist_id}
+        assert v2_work["recover_ids"] == [in_flight_id]
+        cleared = reupgraded.connection.execute(
+            "SELECT scope_key FROM unifi_broker_requests WHERE request_id = ?",
+            (rollback_invalid_id,),
+        ).fetchone()
+        assert cleared is not None and cleared["scope_key"] is None
+        assert client.post(f"{API_PREFIX}/{rollback_invalid_id}/claim", headers=WORKER_V2).status_code == 409
+    finally:
+        reupgraded.close()

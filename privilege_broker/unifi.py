@@ -308,6 +308,31 @@ class UniFiReorderProposal(BaseModel):
         return self
 
 
+def _normalized_traffic_list_write(body: Rule, list_type: str) -> dict[str, Any]:
+    if list_type == "PORTS":
+        return {"name": body["name"], "type": list_type, "items": body["items"]}
+    ipv6 = list_type == "IPV6_ADDRESSES"
+    addr_cls = ipaddress.IPv6Address if ipv6 else ipaddress.IPv4Address
+    net_cls = ipaddress.IPv6Network if ipv6 else ipaddress.IPv4Network
+    normalized_items: list[dict[str, Any]] = []
+    for item in body["items"]:
+        assert isinstance(item, dict)
+        item_type = item["type"]
+        if item_type == "IP_ADDRESS":
+            normalized_items.append({"type": item_type, "value": str(addr_cls(str(item["value"])))})
+        elif item_type == "SUBNET":
+            normalized_items.append({"type": item_type, "value": str(net_cls(str(item["value"]), strict=False))})
+        else:
+            normalized_items.append(
+                {
+                    "type": item_type,
+                    "start": str(addr_cls(str(item["start"]))),
+                    "stop": str(addr_cls(str(item["stop"]))),
+                }
+            )
+    return {"name": body["name"], "type": list_type, "items": normalized_items}
+
+
 class UniFiTrafficListProposal(BaseModel):
     """A complete, site-scoped traffic-matching-list approval preview."""
 
@@ -339,7 +364,9 @@ class UniFiTrafficListProposal(BaseModel):
         if before_type != after_type:
             raise ValueError("traffic-list type cannot change on update")
         before_write = {key: self.before[key] for key in _TRAFFIC_LIST_WRITE_KEYS}
-        if before_write == self.after:
+        if _normalized_traffic_list_write(before_write, before_type) == _normalized_traffic_list_write(
+            self.after, after_type
+        ):
             raise ValueError("traffic_list_update must change at least one field")
         return self
 
@@ -417,8 +444,10 @@ def _proposal_capability(proposal: UniFiProposal) -> ExecutorCapability:
 
 
 def _scope_key(capability: ExecutorCapability, scope: UniFiTarget | UUID) -> str:
-    if isinstance(scope, UniFiTarget):
-        return f"{capability}:{scope.site_id}:{scope.source_zone}:{scope.destination_zone}"
+    if capability == "policy" and isinstance(scope, UniFiTarget):
+        return f"zone:{scope.site_id}:{scope.source_zone}:{scope.destination_zone}"
+    if capability == "reorder" and isinstance(scope, UniFiTarget):
+        return f"reorder:{scope.site_id}:{scope.source_zone}:{scope.destination_zone}"
     return f"traffic_list:{scope}"
 
 
@@ -474,10 +503,12 @@ def _scope_key_from_row(raw_proposal: str, digest: str, *, claimed: bool) -> str
 
 
 def _executor_capabilities(request: Request) -> frozenset[str]:
-    if EXECUTOR_CAPABILITIES_HEADER not in request.headers:
+    values = request.headers.getlist(EXECUTOR_CAPABILITIES_HEADER)
+    if not values:
         return _DEFAULT_EXECUTOR_CAPABILITIES
-    raw = request.headers[EXECUTOR_CAPABILITIES_HEADER]
-    tokens = [item.strip() for item in raw.split(",")]
+    if len(values) > 1:
+        raise HTTPException(400, "repeated UniFi executor capabilities header is not allowed")
+    tokens = [item.strip() for item in values[0].split(",")]
     if not tokens or any(token not in _ALL_CAPABILITIES for token in tokens):
         raise HTTPException(400, "invalid UniFi executor capabilities header")
     return frozenset(tokens)
@@ -522,7 +553,30 @@ class UniFiResult(BaseModel):
         return data
 
 
-_SCOPE_KEY_VERSION = "3"
+_SCOPE_KEY_VERSION = "2"
+
+
+def _live_approved_scope_sql(*, after_cursor: bool) -> str:
+    if after_cursor:
+        return """
+            SELECT request_id, proposal, digest, expires_at FROM unifi_broker_requests
+            WHERE status = 'approved'
+              AND claimed_at IS NULL
+              AND scope_key IS NOT NULL
+              AND scope_key = ?
+              AND expires_at > ?
+              AND (expires_at > ? OR (expires_at = ? AND request_id > ?))
+            ORDER BY expires_at, request_id LIMIT ?
+        """
+    return """
+        SELECT request_id, proposal, digest, expires_at FROM unifi_broker_requests
+        WHERE status = 'approved'
+          AND claimed_at IS NULL
+          AND scope_key IS NOT NULL
+          AND scope_key = ?
+          AND expires_at > ?
+        ORDER BY expires_at, request_id LIMIT ?
+    """
 
 
 def _all_rows_scope_sql(*, after_cursor: bool) -> str:
@@ -688,6 +742,34 @@ def install_unifi_routes(
                             WHERE scope_key IS NULL
                         """
                     )
+            startup_now = int(time.time())
+            for zone_scope in dict.fromkeys(_scope_key("policy", target) for target in policy.targets):
+                cursor: tuple[int, str] | None = None
+                while True:
+                    if cursor is None:
+                        live_batch = table.execute(
+                            _live_approved_scope_sql(after_cursor=False),
+                            (zone_scope, startup_now, _BACKFILL_BATCH_SIZE),
+                        ).fetchall()
+                    else:
+                        live_batch = table.execute(
+                            _live_approved_scope_sql(after_cursor=True),
+                            (zone_scope, startup_now, cursor[0], cursor[0], cursor[1], _BACKFILL_BATCH_SIZE),
+                        ).fetchall()
+                    if not live_batch:
+                        break
+                    live_updates: list[tuple[str | None, str]] = []
+                    for row in live_batch:
+                        expected_key = _scope_key_from_row(row["proposal"], row["digest"], claimed=False)
+                        if expected_key != zone_scope:
+                            live_updates.append((expected_key, row["request_id"]))
+                    if live_updates:
+                        with store._transaction():
+                            table.executemany(
+                                "UPDATE unifi_broker_requests SET scope_key = ? WHERE request_id = ?",
+                                live_updates,
+                            )
+                    cursor = (live_batch[-1]["expires_at"], live_batch[-1]["request_id"])
 
     def _client(request: Request, *, execution: bool = False) -> VerifiedClient:
         extractor = executor if execution else requesters
