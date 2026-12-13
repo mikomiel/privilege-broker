@@ -42,7 +42,7 @@ const id = JSON.parse(document.body.dataset.requestId);
 const details = JSON.parse(document.body.dataset.details);
 const bytes = value => Uint8Array.from(atob(value.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
 const b64 = value => btoa(String.fromCharCode(...new Uint8Array(value))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-const labels = {{action: 'Action', ct_id: 'CT', reason: 'Reason', requester: 'Requester (self-declared)', self_reported_hostname: 'Self-reported hostname', mtls_identity: 'mTLS identity (verified)', observed_source_ip: 'Source IP', ssh_fingerprint: 'SSH public key fingerprint', digest: 'Request digest', expires_at: 'Expires', effect: 'Effect', target: 'Site and zones', policy_id: 'Policy ID', before: 'Before', after: 'After', ordering: 'Current ordering'}};
+const labels = {{action: 'Action', ct_id: 'CT', reason: 'Reason', requester: 'Requester (self-declared)', self_reported_hostname: 'Self-reported hostname', mtls_identity: 'mTLS identity (verified)', observed_source_ip: 'Source IP', ssh_fingerprint: 'SSH public key fingerprint', digest: 'Request digest', expires_at: 'Expires', effect: 'Effect', target: 'Site and zones', policy_id: 'Policy ID', site_id: 'Site ID', list_id: 'Traffic list ID', before: 'Before', after: 'After', ordering: 'Current ordering', after_ordering: 'Proposed ordering'}};
 const list = document.getElementById('details');
 Object.entries(details).forEach(([key, value]) => {{ const term = document.createElement('dt'); const description = document.createElement('dd'); term.textContent = labels[key]; description.textContent = key === 'expires_at' ? new Date(value * 1000).toLocaleString() : value; list.append(term, description); }});
 
@@ -101,7 +101,9 @@ const decide = async decision => {{
   approveBtn.disabled = true;
   denyBtn.disabled = true;
   try {{
-    const options = await fetch(`{request_api_prefix}/${{id}}/approval/options`).then(r => r.json());
+    const optionsResp = await fetch(`{request_api_prefix}/${{id}}/approval/options`);
+    const options = await optionsResp.json();
+    if (!optionsResp.ok) {{ setFinal('error', typeof options.detail === 'string' ? options.detail : 'Passkey challenge was not completed.'); return; }}
     options.challenge = bytes(options.challenge); options.allowCredentials.forEach(c => c.id = bytes(c.id));
     const credential = await navigator.credentials.get({{publicKey: options}});
     const payload = {{id: credential.id, rawId: b64(credential.rawId), type: credential.type, response: {{
