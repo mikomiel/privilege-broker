@@ -41,6 +41,10 @@ REQUEST_TTL = 300
 GRANT_TTL = 90
 MAX_PROPOSAL_BYTES = 32_768
 _BACKFILL_BATCH_SIZE = 100
+EXECUTOR_CAPABILITIES_HEADER = "x-unifi-executor-capabilities"
+ExecutorCapability = Literal["policy", "reorder", "traffic_list"]
+_ALL_CAPABILITIES = frozenset({"policy", "reorder", "traffic_list"})
+_DEFAULT_EXECUTOR_CAPABILITIES = frozenset({"policy"})
 Operation = Literal[
     "create",
     "update",
@@ -384,6 +388,7 @@ class UniFiPolicy(BaseModel):
     executor: str = Field(min_length=1)
     executor_sources: list[str] = Field(min_length=1)
     targets: list[UniFiTarget] = Field(default_factory=list)
+    allow_reorder: bool = False
     traffic_list_sites: list[UUID] = Field(default_factory=list)
 
     @model_validator(mode="after")
@@ -392,13 +397,29 @@ class UniFiPolicy(BaseModel):
             raise ValueError("request and execution identities must be distinct")
         if not self.targets and not self.traffic_list_sites:
             raise ValueError("at least one target zone pair or traffic-list site is required")
+        if self.allow_reorder and not self.targets:
+            raise ValueError("allow_reorder requires at least one target zone pair")
         return self
 
 
-def _scope_key(scope: UniFiTarget | UUID) -> str:
+def _operation_capability(operation: str) -> ExecutorCapability:
+    if operation in ("create", "update", "delete"):
+        return "policy"
+    if operation == "reorder":
+        return "reorder"
+    if operation in ("traffic_list_create", "traffic_list_update", "traffic_list_delete"):
+        return "traffic_list"
+    raise ValueError("unsupported UniFi operation")
+
+
+def _proposal_capability(proposal: UniFiProposal) -> ExecutorCapability:
+    return _operation_capability(proposal.operation)
+
+
+def _scope_key(capability: ExecutorCapability, scope: UniFiTarget | UUID) -> str:
     if isinstance(scope, UniFiTarget):
-        return f"zone:{scope.site_id}:{scope.source_zone}:{scope.destination_zone}"
-    return f"site:{scope}"
+        return f"{capability}:{scope.site_id}:{scope.source_zone}:{scope.destination_zone}"
+    return f"traffic_list:{scope}"
 
 
 def _scope_ref(proposal: UniFiProposal) -> UniFiTarget | UUID:
@@ -407,30 +428,34 @@ def _scope_ref(proposal: UniFiProposal) -> UniFiTarget | UUID:
     return proposal.site_id
 
 
-def _scope_in_policy(scope: UniFiTarget | UUID, policy: UniFiPolicy) -> bool:
-    if isinstance(scope, UniFiTarget):
-        return scope in policy.targets
-    return scope in policy.traffic_list_sites
+def _scope_in_policy(capability: ExecutorCapability, scope: UniFiTarget | UUID, policy: UniFiPolicy) -> bool:
+    if capability == "policy":
+        return isinstance(scope, UniFiTarget) and scope in policy.targets
+    if capability == "reorder":
+        return policy.allow_reorder and isinstance(scope, UniFiTarget) and scope in policy.targets
+    return isinstance(scope, UUID) and scope in policy.traffic_list_sites
 
 
-def _authorize_scope(scope: UniFiTarget | UUID, policy: UniFiPolicy) -> None:
-    if not _scope_in_policy(scope, policy):
+def _authorize_scope(capability: ExecutorCapability, scope: UniFiTarget | UUID, policy: UniFiPolicy) -> None:
+    if not _scope_in_policy(capability, scope, policy):
+        if capability == "reorder" and not policy.allow_reorder:
+            raise HTTPException(403, "firewall policy reordering is not enabled in the broker policy")
         if isinstance(scope, UniFiTarget):
             raise HTTPException(403, "firewall zone pair is outside the broker policy")
         raise HTTPException(403, "traffic matching list site is outside the broker policy")
 
 
 def _authorize_proposal(proposal: UniFiProposal, policy: UniFiPolicy) -> None:
-    _authorize_scope(_scope_ref(proposal), policy)
+    _authorize_scope(_proposal_capability(proposal), _scope_ref(proposal), policy)
 
 
-def _parse_recovery_proposal(raw_proposal: str) -> tuple[dict[str, Any], UniFiTarget | UUID]:
+def _parse_recovery_proposal(raw_proposal: str) -> tuple[dict[str, Any], ExecutorCapability, UniFiTarget | UUID]:
     try:
         proposal = _PROPOSAL_ADAPTER.validate_json(raw_proposal)
-        return proposal.model_dump(mode="json"), _scope_ref(proposal)
+        return proposal.model_dump(mode="json"), _proposal_capability(proposal), _scope_ref(proposal)
     except ValueError:
         legacy = _LegacyPolicyRecovery.model_validate_json(raw_proposal)
-        return legacy.model_dump(mode="json"), legacy.target
+        return legacy.model_dump(mode="json"), "policy", legacy.target
 
 
 def _scope_key_from_row(raw_proposal: str, digest: str, *, claimed: bool) -> str | None:
@@ -440,12 +465,33 @@ def _scope_key_from_row(raw_proposal: str, digest: str, *, claimed: bool) -> str
         return None
     try:
         if claimed:
-            _, scope = _parse_recovery_proposal(raw_proposal)
-            return _scope_key(scope)
+            _, capability, scope = _parse_recovery_proposal(raw_proposal)
+            return _scope_key(capability, scope)
         proposal = _PROPOSAL_ADAPTER.validate_json(raw_proposal)
-        return _scope_key(_scope_ref(proposal))
+        return _scope_key(_proposal_capability(proposal), _scope_ref(proposal))
     except ValueError:
         return None
+
+
+def _executor_capabilities(request: Request) -> frozenset[str]:
+    if EXECUTOR_CAPABILITIES_HEADER not in request.headers:
+        return _DEFAULT_EXECUTOR_CAPABILITIES
+    raw = request.headers[EXECUTOR_CAPABILITIES_HEADER]
+    tokens = [item.strip() for item in raw.split(",")]
+    if not tokens or any(token not in _ALL_CAPABILITIES for token in tokens):
+        raise HTTPException(400, "invalid UniFi executor capabilities header")
+    return frozenset(tokens)
+
+
+def _scopes_for_capabilities(policy: UniFiPolicy, capabilities: frozenset[str]) -> tuple[str, ...]:
+    scopes: list[str] = []
+    if "policy" in capabilities:
+        scopes.extend(_scope_key("policy", target) for target in policy.targets)
+    if "reorder" in capabilities and policy.allow_reorder:
+        scopes.extend(_scope_key("reorder", target) for target in policy.targets)
+    if "traffic_list" in capabilities:
+        scopes.extend(_scope_key("traffic_list", site_id) for site_id in policy.traffic_list_sites)
+    return tuple(dict.fromkeys(scopes))
 
 
 class Assertion(BaseModel):
@@ -476,7 +522,7 @@ class UniFiResult(BaseModel):
         return data
 
 
-_SCOPE_KEY_VERSION = "2"
+_SCOPE_KEY_VERSION = "3"
 
 
 def _all_rows_scope_sql(*, after_cursor: bool) -> str:
@@ -509,12 +555,6 @@ def install_unifi_routes(
         raise ValueError("the UniFi operator proxy token must be configured")
     requesters = TrustedProxyMtlsExtractor(policy.requesters)
     executor = TrustedProxyMtlsExtractor({policy.executor: policy.executor_sources})
-    allowed_scopes = tuple(
-        dict.fromkeys(
-            [_scope_key(target) for target in policy.targets]
-            + [_scope_key(site_id) for site_id in policy.traffic_list_sites]
-        )
-    )
     table = store.connection
     with store._lock:
         with store._transaction():
@@ -693,6 +733,17 @@ def install_unifi_routes(
             "result": result,
         }
 
+    def _pending_proposal_error(row: dict[str, Any]) -> str | None:
+        if hashlib.sha256(row["proposal"].encode()).hexdigest() != row["digest"]:
+            return "stored proposal digest is invalid; request a fresh proposal"
+        try:
+            proposal = _PROPOSAL_ADAPTER.validate_json(row["proposal"])
+        except ValueError:
+            return "stored proposal is no longer eligible for approval; request a fresh proposal"
+        if not _scope_in_policy(_proposal_capability(proposal), _scope_ref(proposal), policy):
+            return "stored proposal is outside the current broker policy; request a fresh proposal"
+        return None
+
     @app.post(API_PREFIX, status_code=201)
     def create(body: UniFiProposal, request: Request, background_tasks: BackgroundTasks) -> dict[str, Any]:
         client = _client(request)
@@ -706,7 +757,7 @@ def install_unifi_routes(
         digest = hashlib.sha256(proposal.encode()).hexdigest()
         request_id = str(uuid4())
         now = int(time.time())
-        scope_key = _scope_key(_scope_ref(body))
+        scope_key = _scope_key(_proposal_capability(body), _scope_ref(body))
         with store._lock, store._transaction():
             table.execute(
                 """
@@ -777,6 +828,10 @@ def install_unifi_routes(
                     "ordering": _canonical(proposal["order"]),
                 }
             )
+        if _state(row, int(time.time())) == "pending":
+            ineligible = _pending_proposal_error(row)
+            if ineligible is not None:
+                details["effect"] = ineligible
 
         def json_attribute(value: object) -> str:
             return html.escape(_canonical(value), quote=True)
@@ -806,6 +861,9 @@ def install_unifi_routes(
             now = int(time.time())
             if _state(row, now) != "pending":
                 raise HTTPException(409, "request is not awaiting approval")
+            ineligible = _pending_proposal_error(row)
+            if ineligible is not None:
+                raise HTTPException(409, ineligible)
             passkeys = store.list_passkeys()
             if not passkeys:
                 raise HTTPException(409, "no registered passkeys")
@@ -831,6 +889,9 @@ def install_unifi_routes(
             now = int(time.time())
             if _state(row, now) != "pending" or row["challenge"] is None or now >= row["challenge_expires"]:
                 raise HTTPException(409, "request or challenge is no longer pending")
+            ineligible = _pending_proposal_error(row)
+            if ineligible is not None:
+                raise HTTPException(409, ineligible)
             key = next((key for key in store.list_passkeys() if key.credential_id == body.credential.get("id")), None)
             if key is None:
                 raise HTTPException(409, "credential is not registered")
@@ -873,18 +934,19 @@ def install_unifi_routes(
     @app.get("/v1/unifi/work")
     def work(request: Request) -> dict[str, list[str]]:
         worker = _client(request, execution=True)
-        if not allowed_scopes:
+        scopes = _scopes_for_capabilities(policy, _executor_capabilities(request))
+        if not scopes:
             return {"request_ids": [], "recover_ids": []}
-        scope_count = len(allowed_scopes)
+        scope_count = len(scopes)
         with store._lock:
             now = int(time.time())
             rows = table.execute(
                 _work_approved_sql(scope_count),
-                (*allowed_scopes, now),
+                (*scopes, now),
             ).fetchall()
             recover = table.execute(
                 _work_recover_sql(scope_count),
-                (worker.identity, *allowed_scopes, GRANT_TTL, now),
+                (worker.identity, *scopes, GRANT_TTL, now),
             ).fetchall()
         return {
             "request_ids": [row["request_id"] for row in rows],
@@ -894,6 +956,7 @@ def install_unifi_routes(
     @app.get(API_PREFIX + "/{request_id}/recovery")
     def recovery(request_id: UUID, request: Request) -> dict[str, Any]:
         worker = _client(request, execution=True)
+        caps = _executor_capabilities(request)
         with store._lock:
             row = _row(request_id)
             if row["claimed_by"] != worker.identity or row["result"] is not None:
@@ -903,15 +966,18 @@ def install_unifi_routes(
             if hashlib.sha256(row["proposal"].encode()).hexdigest() != row["digest"]:
                 raise HTTPException(409, "approval digest does not match")
             try:
-                proposal_dict, scope = _parse_recovery_proposal(row["proposal"])
+                proposal_dict, capability, scope = _parse_recovery_proposal(row["proposal"])
             except ValueError:
                 raise HTTPException(409, "stored proposal cannot be reconciled") from None
-            _authorize_scope(scope, policy)
+            _authorize_scope(capability, scope, policy)
+            if capability not in caps:
+                raise HTTPException(409, "executor does not advertise required capability")
             return {"proposal": proposal_dict}
 
     @app.post(API_PREFIX + "/{request_id}/claim")
     def claim(request_id: UUID, request: Request) -> dict[str, Any]:
         client = _client(request, execution=True)
+        caps = _executor_capabilities(request)
         with store._lock, store._transaction():
             row = _row(request_id)
             now = int(time.time())
@@ -924,6 +990,8 @@ def install_unifi_routes(
             _authorize_proposal(proposal, policy)
             if hashlib.sha256(row["proposal"].encode()).hexdigest() != row["digest"]:
                 raise HTTPException(409, "approval digest does not match")
+            if _proposal_capability(proposal) not in caps:
+                raise HTTPException(409, "executor does not advertise required capability")
             grant = {
                 "schema": GRANT_SCHEMA,
                 "request_id": str(request_id),
@@ -948,7 +1016,19 @@ def install_unifi_routes(
         encoded = _canonical(body.encoded_dict())
         with store._lock, store._transaction():
             row = _row(request_id)
-            if row["claimed_by"] != client.identity or row["result"] not in (None, encoded):
+            if row["claimed_by"] != client.identity:
+                raise HTTPException(409, "result has no claim or conflicts with a stored result")
+            operation = json.loads(row["proposal"]).get("operation")
+            if operation in ("create", "update", "delete") and body.observed_list_id is not None:
+                raise HTTPException(422, "policy operation cannot report observed_list_id")
+            if operation == "reorder" and (body.observed_policy_id is not None or body.observed_list_id is not None):
+                raise HTTPException(422, "reorder operation cannot report observed_policy_id or observed_list_id")
+            if (
+                operation in ("traffic_list_create", "traffic_list_update", "traffic_list_delete")
+                and body.observed_policy_id is not None
+            ):
+                raise HTTPException(422, "traffic-list operation cannot report observed_policy_id")
+            if row["result"] not in (None, encoded):
                 raise HTTPException(409, "result has no claim or conflicts with a stored result")
             now = int(time.time())
             if row["result"] is None:

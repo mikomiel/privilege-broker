@@ -103,8 +103,13 @@ fields.
   allowed observed addresses.
 - `targets` (optional when `traffic_list_sites` is non-empty, default `[]`)
   lists allowed objects with `site_id`, `source_zone`, and `destination_zone`
-  UUIDs for firewall policy (`create`, `update`, `delete`) and zone-pair
-  ordering (`reorder`) proposals. Configure only intended data zone pairs.
+  UUIDs for firewall policy (`create`, `update`, `delete`) proposals.
+  Configure only intended data zone pairs.
+- `allow_reorder` (optional boolean, default `false`) explicitly opts in to
+  zone-pair policy ordering (`reorder`) proposals for the zone pairs in
+  `targets`. Leaving it omitted or `false` restricts `targets` to the legacy
+  `create`, `update`, and `delete` operations. Setting `allow_reorder` to
+  `true` requires non-empty `targets`.
 - `traffic_list_sites` (optional, default `[]`) lists site UUIDs where
   site-scoped traffic-matching-list proposals (`traffic_list_create`,
   `traffic_list_update`, `traffic_list_delete`) are permitted. Leaving it
@@ -128,14 +133,21 @@ encoded proposal up to 32 KiB.
 
 Requester routes start at `/v1/unifi/requests`. An executor can list approved
 IDs at `/v1/unifi/work`, then claim a request once through
-`/v1/unifi/requests/{id}/claim`. The response contains the proposal, its
-signed Ed25519 grant, and a base64url signature. The grant expires after
-90 seconds or at the request deadline, whichever comes first. The claimed
-executor reports an outcome at `/v1/unifi/requests/{id}/result`; repeating
-the same outcome is idempotent. A claimed request with an expired grant
-and no result reports uncertainty to its original requester. The executor
-can retrieve such a proposal through the read-back-only recovery route. The
-recovery route returns the proposal without an execution grant.
+`/v1/unifi/requests/{id}/claim`. On `/v1/unifi/work`, `/claim`, and
+`/recovery`, an executor declares its supported operation classes in the
+`X-UniFi-Executor-Capabilities` header as a comma-separated subset of `policy`,
+`reorder`, and `traffic_list`. Omitting the header defaults to `policy`
+(`create`, `update`, `delete`) so an unupgraded executor cannot discover or
+consume a `reorder` or `traffic_list_*` approval during a mixed-version
+rollout; sending an empty or unknown capability fails closed with `400`. The
+claim response contains the proposal, its signed Ed25519 grant, and a
+base64url signature. The grant expires after 90 seconds or at the request
+deadline, whichever comes first. The claimed executor reports an outcome at
+`/v1/unifi/requests/{id}/result`; repeating the same outcome is idempotent. A
+claimed request with an expired grant and no result reports uncertainty to its
+original requester. The executor can retrieve such a proposal through the
+read-back-only recovery route. The recovery route returns the proposal without
+an execution grant.
 
 ## Agent bridge and worker
 

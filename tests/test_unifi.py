@@ -44,6 +44,7 @@ def headers(identity: str, address: str) -> dict[str, str]:
 REQUESTER = headers("agent-example", "192.0.2.10")
 OTHER = headers("agent-other", "192.0.2.11")
 WORKER = headers("executor-example", "192.0.2.12")
+WORKER_V2 = {**WORKER, "x-unifi-executor-capabilities": "policy,reorder,traffic_list"}
 
 
 class TestVerifier:
@@ -134,6 +135,7 @@ def app_at(
     *,
     enabled: bool = True,
     targets: list[dict] | None = None,
+    allow_reorder: bool = False,
     traffic_list_sites: list[str] | None = None,
 ):
     store = BrokerStore(db)
@@ -144,6 +146,7 @@ def app_at(
         executor="executor-example",
         executor_sources=["192.0.2.12"],
         targets=targets if targets is not None else [proposal()["target"]],
+        allow_reorder=allow_reorder,
         traffic_list_sites=traffic_list_sites if traffic_list_sites is not None else [],
     )
     app = create_broker_app(
@@ -424,8 +427,8 @@ def test_legacy_table_without_scope_key_is_migrated_and_backfilled(tmp_path, mon
                 "SELECT request_id, scope_key FROM unifi_broker_requests"
             ).fetchall()
         }
-        assert rows[allowed_id] == f"zone:{SITE}:{SOURCE}:{DESTINATION}"
-        assert rows[revoked_id] == f"zone:{OTHER_SITE}:{SOURCE}:{DESTINATION}"
+        assert rows[allowed_id] == f"policy:{SITE}:{SOURCE}:{DESTINATION}"
+        assert rows[revoked_id] == f"policy:{OTHER_SITE}:{SOURCE}:{DESTINATION}"
         assert rows[corrupt_id] is None
         assert rows[tampered_id] is None
         assert client.get("/v1/unifi/work", headers=WORKER).json() == {
@@ -446,9 +449,13 @@ def test_work_queries_use_covering_scope_indexes(tmp_path):
     )
     try:
         for scopes in (
-            (f"zone:{SITE}:{SOURCE}:{DESTINATION}",),
-            (f"zone:{SITE}:{SOURCE}:{DESTINATION}", f"zone:{OTHER_SITE}:{SOURCE}:{DESTINATION}"),
-            (f"zone:{SITE}:{SOURCE}:{DESTINATION}", f"site:{SITE}"),
+            (f"policy:{SITE}:{SOURCE}:{DESTINATION}",),
+            (f"policy:{SITE}:{SOURCE}:{DESTINATION}", f"reorder:{SITE}:{SOURCE}:{DESTINATION}"),
+            (
+                f"policy:{SITE}:{SOURCE}:{DESTINATION}",
+                f"reorder:{SITE}:{SOURCE}:{DESTINATION}",
+                f"traffic_list:{SITE}",
+            ),
         ):
             approved_plan = "\n".join(
                 row["detail"]
@@ -632,7 +639,7 @@ def test_work_multi_scope_global_order_and_limit_cap(tmp_path):
 
 def test_reorder_approved_lifecycle(tmp_path):
     signer = LeaseSigner.generate()
-    store, client = app_at(tmp_path / "reorder.sqlite", signer)
+    store, client = app_at(tmp_path / "reorder.sqlite", signer, allow_reorder=True)
     payload = reorder_proposal()
     try:
         created = client.post(API_PREFIX, json=payload, headers=REQUESTER)
@@ -647,8 +654,11 @@ def test_reorder_approved_lifecycle(tmp_path):
         assert "after_ordering" in details
         credential = approve(client, url)
         assert client.post(f"{url}/approval", json=credential, headers=OPERATOR).status_code == 200
-        assert client.get("/v1/unifi/work", headers=WORKER).json() == {"request_ids": [request_id], "recover_ids": []}
-        claimed = client.post(f"{url}/claim", headers=WORKER)
+        assert client.get("/v1/unifi/work", headers=WORKER_V2).json() == {
+            "request_ids": [request_id],
+            "recover_ids": [],
+        }
+        claimed = client.post(f"{url}/claim", headers=WORKER_V2)
         assert claimed.status_code == 200, claimed.text
         body = claimed.json()
         signed_bytes = json.dumps(body["grant"], sort_keys=True, separators=(",", ":")).encode()
@@ -657,7 +667,7 @@ def test_reorder_approved_lifecycle(tmp_path):
         assert body["grant"]["proposal_digest"] == hashlib.sha256(proposed).hexdigest()
         assert body["proposal"] == payload
         result = {"state": "succeeded", "code": "UNIFI_VERIFIED"}
-        assert client.post(f"{url}/result", json=result, headers=WORKER).status_code == 200
+        assert client.post(f"{url}/result", json=result, headers=WORKER_V2).status_code == 200
         assert client.get(url, headers=REQUESTER).json()["result"] == {
             "state": "succeeded",
             "code": "UNIFI_VERIFIED",
@@ -713,7 +723,7 @@ def test_traffic_list_approved_lifecycle(tmp_path, operation, list_type, items, 
         assert "Site-wide traffic list:" in details["effect"]
         credential = approve(client, url)
         assert client.post(f"{url}/approval", json=credential, headers=OPERATOR).status_code == 200
-        claimed = client.post(f"{url}/claim", headers=WORKER)
+        claimed = client.post(f"{url}/claim", headers=WORKER_V2)
         assert claimed.status_code == 200, claimed.text
         body = claimed.json()
         signed_bytes = json.dumps(body["grant"], sort_keys=True, separators=(",", ":")).encode()
@@ -722,7 +732,7 @@ def test_traffic_list_approved_lifecycle(tmp_path, operation, list_type, items, 
         assert body["grant"]["proposal_digest"] == hashlib.sha256(proposed).hexdigest()
         assert body["proposal"] == payload
         result = {"state": "succeeded", "code": "UNIFI_VERIFIED", "observed_list_id": TRAFFIC_LIST}
-        assert client.post(f"{url}/result", json=result, headers=WORKER).status_code == 200
+        assert client.post(f"{url}/result", json=result, headers=WORKER_V2).status_code == 200
         assert client.get(url, headers=REQUESTER).json()["result"] == {
             "state": "succeeded",
             "code": "UNIFI_VERIFIED",
@@ -736,7 +746,7 @@ def test_traffic_list_approved_lifecycle(tmp_path, operation, list_type, items, 
 def test_reorder_and_traffic_list_recovery_and_policy_revocation(tmp_path):
     signer = LeaseSigner.generate()
     db = tmp_path / "revoke.sqlite"
-    store, client = app_at(db, signer, traffic_list_sites=[SITE])
+    store, client = app_at(db, signer, allow_reorder=True, traffic_list_sites=[SITE])
     reorder_body = reorder_proposal()
     tlist_body = traffic_list_proposal("traffic_list_update")
     try:
@@ -746,10 +756,10 @@ def test_reorder_and_traffic_list_recovery_and_policy_revocation(tmp_path):
             url = f"{API_PREFIX}/{req_id}"
             cred = approve(client, url)
             assert client.post(f"{url}/approval", json=cred, headers=OPERATOR).status_code == 200
-            assert client.post(f"{url}/claim", headers=WORKER).status_code == 200
+            assert client.post(f"{url}/claim", headers=WORKER_V2).status_code == 200
         store.connection.execute("UPDATE unifi_broker_requests SET expires_at = 0")
-        assert client.get(f"{API_PREFIX}/{r_id}/recovery", headers=WORKER).json() == {"proposal": reorder_body}
-        assert client.get(f"{API_PREFIX}/{t_id}/recovery", headers=WORKER).json() == {"proposal": tlist_body}
+        assert client.get(f"{API_PREFIX}/{r_id}/recovery", headers=WORKER_V2).json() == {"proposal": reorder_body}
+        assert client.get(f"{API_PREFIX}/{t_id}/recovery", headers=WORKER_V2).json() == {"proposal": tlist_body}
 
         r_claim_id = client.post(API_PREFIX, json=reorder_body, headers=REQUESTER).json()["request_id"]
         t_claim_id = client.post(API_PREFIX, json=tlist_body, headers=REQUESTER).json()["request_id"]
@@ -761,19 +771,19 @@ def test_reorder_and_traffic_list_recovery_and_policy_revocation(tmp_path):
         store.close()
 
     other_target = {"site_id": OTHER_SITE, "source_zone": SOURCE, "destination_zone": DESTINATION}
-    reopened, narrowed = app_at(db, signer, targets=[other_target], traffic_list_sites=[])
+    reopened, narrowed = app_at(db, signer, targets=[other_target], allow_reorder=True, traffic_list_sites=[])
     try:
-        assert narrowed.get("/v1/unifi/work", headers=WORKER).json() == {"request_ids": [], "recover_ids": []}
-        assert narrowed.get(f"{API_PREFIX}/{r_id}/recovery", headers=WORKER).status_code == 403
-        assert narrowed.get(f"{API_PREFIX}/{t_id}/recovery", headers=WORKER).status_code == 403
-        assert narrowed.post(f"{API_PREFIX}/{r_claim_id}/claim", headers=WORKER).status_code == 403
-        assert narrowed.post(f"{API_PREFIX}/{t_claim_id}/claim", headers=WORKER).status_code == 403
+        assert narrowed.get("/v1/unifi/work", headers=WORKER_V2).json() == {"request_ids": [], "recover_ids": []}
+        assert narrowed.get(f"{API_PREFIX}/{r_id}/recovery", headers=WORKER_V2).status_code == 403
+        assert narrowed.get(f"{API_PREFIX}/{t_id}/recovery", headers=WORKER_V2).status_code == 403
+        assert narrowed.post(f"{API_PREFIX}/{r_claim_id}/claim", headers=WORKER_V2).status_code == 403
+        assert narrowed.post(f"{API_PREFIX}/{t_claim_id}/claim", headers=WORKER_V2).status_code == 403
     finally:
         reopened.close()
 
 
 def test_reorder_and_policy_refusals(tmp_path):
-    store, client = app_at(tmp_path / "refusals.sqlite", LeaseSigner.generate())
+    store, client = app_at(tmp_path / "refusals.sqlite", LeaseSigner.generate(), allow_reorder=True)
     try:
         out_of_scope = reorder_proposal(site_id=OTHER_SITE)
         assert client.post(API_PREFIX, json=out_of_scope, headers=REQUESTER).status_code == 403
@@ -884,14 +894,14 @@ def test_traffic_list_refusals_and_result_exclusivity(tmp_path):
         url = f"{API_PREFIX}/{req_id}"
         cred = approve(client, url)
         assert client.post(f"{url}/approval", json=cred, headers=OPERATOR).status_code == 200
-        assert client.post(f"{url}/claim", headers=WORKER).status_code == 200
+        assert client.post(f"{url}/claim", headers=WORKER_V2).status_code == 200
         both = {
             "state": "succeeded",
             "code": "UNIFI_VERIFIED",
             "observed_policy_id": RULE,
             "observed_list_id": TRAFFIC_LIST,
         }
-        assert client.post(f"{url}/result", json=both, headers=WORKER).status_code == 422
+        assert client.post(f"{url}/result", json=both, headers=WORKER_V2).status_code == 422
     finally:
         store.close()
 
@@ -1077,13 +1087,13 @@ def test_already_indexed_upgrade_revalidates_populated_scope_keys(tmp_path, monk
                 "SELECT request_id, scope_key FROM unifi_broker_requests"
             ).fetchall()
         }
-        assert rows[recover_id] == scope
+        assert rows[recover_id] == f"policy:{SITE}:{SOURCE}:{DESTINATION}"
         assert rows[unclaimed_id] is None
         assert rows[bad_recover_id] is None
         meta = reopened.connection.execute(
             "SELECT value FROM unifi_broker_meta WHERE key = 'scope_key_version'"
         ).fetchone()
-        assert meta is not None and meta["value"] == "2"
+        assert meta is not None and meta["value"] == "3"
         assert client.get("/v1/unifi/work", headers=WORKER).json() == {
             "request_ids": [],
             "recover_ids": [recover_id],
@@ -1093,3 +1103,194 @@ def test_already_indexed_upgrade_revalidates_populated_scope_keys(tmp_path, monk
         assert client.post(f"{API_PREFIX}/{unclaimed_id}/claim", headers=WORKER).status_code == 409
     finally:
         reopened.close()
+
+
+def test_reorder_requires_explicit_opt_in_and_targets(tmp_path):
+    with pytest.raises(ValidationError):
+        UniFiPolicy(
+            requesters={"agent-example": "192.0.2.10"},
+            executor="executor-example",
+            executor_sources=["192.0.2.12"],
+            targets=[],
+            allow_reorder=True,
+            traffic_list_sites=[SITE],
+        )
+
+    store, client = app_at(tmp_path / "opt_in.sqlite", LeaseSigner.generate())
+    try:
+        assert client.post(API_PREFIX, json=proposal("create"), headers=REQUESTER).status_code == 201
+        assert client.post(API_PREFIX, json=reorder_proposal(), headers=REQUESTER).status_code == 403
+    finally:
+        store.close()
+
+
+def test_mixed_version_executor_cannot_discover_or_consume_unsupported_operations(tmp_path):
+    signer = LeaseSigner.generate()
+    store, client = app_at(
+        tmp_path / "mixed.sqlite",
+        signer,
+        allow_reorder=True,
+        traffic_list_sites=[SITE],
+    )
+    try:
+        p_id = client.post(API_PREFIX, json=proposal("create"), headers=REQUESTER).json()["request_id"]
+        r_id = client.post(API_PREFIX, json=reorder_proposal(), headers=REQUESTER).json()["request_id"]
+        t_id = client.post(API_PREFIX, json=traffic_list_proposal(), headers=REQUESTER).json()["request_id"]
+        for req_id in (p_id, r_id, t_id):
+            url = f"{API_PREFIX}/{req_id}"
+            cred = approve(client, url)
+            assert client.post(f"{url}/approval", json=cred, headers=OPERATOR).status_code == 200
+
+        # Legacy v0.1.0 executor (no capability header) discovers only policy work and cannot consume reorder/list.
+        assert client.get("/v1/unifi/work", headers=WORKER).json() == {"request_ids": [p_id], "recover_ids": []}
+        assert client.post(f"{API_PREFIX}/{r_id}/claim", headers=WORKER).status_code == 409
+        assert client.post(f"{API_PREFIX}/{t_id}/claim", headers=WORKER).status_code == 409
+
+        # Malformed or empty capability headers fail closed with 400.
+        for bad_value in ("", "policy,unknown", "reorder,"):
+            bad_headers = {**WORKER, "x-unifi-executor-capabilities": bad_value}
+            assert client.get("/v1/unifi/work", headers=bad_headers).status_code == 400
+            assert client.post(f"{API_PREFIX}/{r_id}/claim", headers=bad_headers).status_code == 400
+            assert client.get(f"{API_PREFIX}/{r_id}/recovery", headers=bad_headers).status_code == 400
+
+        # Capable executor discovers all three and claims reorder + traffic_list cleanly (still unclaimed).
+        v2_work = client.get("/v1/unifi/work", headers=WORKER_V2).json()
+        assert set(v2_work["request_ids"]) == {p_id, r_id, t_id}
+        assert client.post(f"{API_PREFIX}/{r_id}/claim", headers=WORKER_V2).status_code == 200
+        assert client.post(f"{API_PREFIX}/{t_id}/claim", headers=WORKER_V2).status_code == 200
+
+        # After claim expiry, legacy executor cannot discover or fetch reorder/traffic-list recovery.
+        with store._lock, store._transaction():
+            store.connection.execute(
+                "UPDATE unifi_broker_requests SET expires_at = 0 WHERE request_id IN (?, ?)",
+                (r_id, t_id),
+            )
+        assert client.get("/v1/unifi/work", headers=WORKER).json() == {"request_ids": [p_id], "recover_ids": []}
+        assert client.get(f"{API_PREFIX}/{r_id}/recovery", headers=WORKER).status_code == 409
+        assert client.get(f"{API_PREFIX}/{t_id}/recovery", headers=WORKER).status_code == 409
+        v2_after = client.get("/v1/unifi/work", headers=WORKER_V2).json()
+        assert set(v2_after["recover_ids"]) == {r_id, t_id}
+        assert client.get(f"{API_PREFIX}/{r_id}/recovery", headers=WORKER_V2).status_code == 200
+        assert client.get(f"{API_PREFIX}/{t_id}/recovery", headers=WORKER_V2).status_code == 200
+    finally:
+        store.close()
+
+
+def test_ineligible_pending_legacy_request_refused_before_passkey(tmp_path):
+    db = tmp_path / "pending_legacy.sqlite"
+    store = BrokerStore(db)
+    legacy = proposal("update")
+    legacy["order"] = {"beforeSystemDefined": [RULE], "afterSystemDefined": [RULE]}
+    legacy["before"]["index"] = 2_147_483_647
+    encoded = json.dumps(legacy, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    digest = hashlib.sha256(encoded.encode()).hexdigest()
+    pending_id = "f0000000-0000-4000-8000-000000000001"
+    future = int(time.time()) + 300
+    try:
+        with store._lock, store._transaction():
+            store.connection.execute(
+                """
+                CREATE TABLE unifi_broker_requests (
+                    request_id TEXT PRIMARY KEY,
+                    proposal TEXT NOT NULL,
+                    digest TEXT NOT NULL,
+                    requester TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    expires_at INTEGER NOT NULL,
+                    challenge BLOB,
+                    challenge_expires INTEGER,
+                    approved_by TEXT,
+                    claimed_at INTEGER,
+                    claimed_by TEXT,
+                    result TEXT
+                )
+                """
+            )
+            store.connection.execute(
+                """
+                INSERT INTO unifi_broker_requests
+                    (request_id, proposal, digest, requester, source, status, expires_at)
+                VALUES (?, ?, ?, 'agent-example', '192.0.2.10', 'pending', ?)
+                """,
+                (pending_id, encoded, digest, future),
+            )
+    finally:
+        store.close()
+
+    reopened, client = app_at(db, LeaseSigner.generate())
+    try:
+        url = f"{API_PREFIX}/{pending_id}"
+        page = client.get(f"{url}/approval", headers=OPERATOR)
+        assert page.status_code == 200
+        details, _ = _extract_details_and_labels(page.text)
+        assert "no longer eligible for approval" in details["effect"]
+        options = client.get(f"{url}/approval/options", headers=OPERATOR)
+        assert options.status_code == 409
+        assert "request a fresh proposal" in options.json()["detail"]
+        row = reopened.connection.execute(
+            "SELECT challenge FROM unifi_broker_requests WHERE request_id = ?", (pending_id,)
+        ).fetchone()
+        assert row["challenge"] is None
+        with reopened._lock, reopened._transaction():
+            reopened.connection.execute(
+                "UPDATE unifi_broker_requests SET challenge = ?, challenge_expires = ? WHERE request_id = ?",
+                (b"x" * 32, future, pending_id),
+            )
+        cred = {"credential": {"id": PASSKEY_ID, "challenge": b64encode(b"x" * 32)}}
+        assert client.post(f"{url}/approval", json=cred, headers=OPERATOR).status_code == 409
+    finally:
+        reopened.close()
+
+
+def test_result_rejects_mismatched_observed_id_for_operation(tmp_path):
+    store, client = app_at(
+        tmp_path / "result_ids.sqlite",
+        LeaseSigner.generate(),
+        allow_reorder=True,
+        traffic_list_sites=[SITE],
+    )
+    try:
+        p_id = client.post(API_PREFIX, json=proposal("create"), headers=REQUESTER).json()["request_id"]
+        r_id = client.post(API_PREFIX, json=reorder_proposal(), headers=REQUESTER).json()["request_id"]
+        t_id = client.post(API_PREFIX, json=traffic_list_proposal(), headers=REQUESTER).json()["request_id"]
+        for req_id in (p_id, r_id, t_id):
+            url = f"{API_PREFIX}/{req_id}"
+            cred = approve(client, url)
+            assert client.post(f"{url}/approval", json=cred, headers=OPERATOR).status_code == 200
+            assert client.post(f"{url}/claim", headers=WORKER_V2).status_code == 200
+
+        assert (
+            client.post(
+                f"{API_PREFIX}/{p_id}/result",
+                json={"state": "succeeded", "code": "UNIFI_VERIFIED", "observed_list_id": TRAFFIC_LIST},
+                headers=WORKER_V2,
+            ).status_code
+            == 422
+        )
+        assert (
+            client.post(
+                f"{API_PREFIX}/{r_id}/result",
+                json={"state": "succeeded", "code": "UNIFI_VERIFIED", "observed_policy_id": RULE},
+                headers=WORKER_V2,
+            ).status_code
+            == 422
+        )
+        assert (
+            client.post(
+                f"{API_PREFIX}/{r_id}/result",
+                json={"state": "succeeded", "code": "UNIFI_VERIFIED", "observed_list_id": TRAFFIC_LIST},
+                headers=WORKER_V2,
+            ).status_code
+            == 422
+        )
+        assert (
+            client.post(
+                f"{API_PREFIX}/{t_id}/result",
+                json={"state": "succeeded", "code": "UNIFI_VERIFIED", "observed_policy_id": RULE},
+                headers=WORKER_V2,
+            ).status_code
+            == 422
+        )
+    finally:
+        store.close()

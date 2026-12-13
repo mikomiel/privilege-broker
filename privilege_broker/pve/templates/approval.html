@@ -101,7 +101,9 @@ const decide = async decision => {{
   approveBtn.disabled = true;
   denyBtn.disabled = true;
   try {{
-    const options = await fetch(`{request_api_prefix}/${{id}}/approval/options`).then(r => r.json());
+    const optionsResp = await fetch(`{request_api_prefix}/${{id}}/approval/options`);
+    const options = await optionsResp.json();
+    if (!optionsResp.ok) {{ setFinal('error', typeof options.detail === 'string' ? options.detail : 'Passkey challenge was not completed.'); return; }}
     options.challenge = bytes(options.challenge); options.allowCredentials.forEach(c => c.id = bytes(c.id));
     const credential = await navigator.credentials.get({{publicKey: options}});
     const payload = {{id: credential.id, rawId: b64(credential.rawId), type: credential.type, response: {{
