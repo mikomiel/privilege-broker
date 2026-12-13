@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.4.0](https://github.com/mikomiel/privilege-broker/compare/v0.3.0...v0.4.0) (2026-12-13)
+
+
+### Features
+
+* **unifi:** add passkey approvals for reorder and traffic matching lists ([#70](https://github.com/mikomiel/privilege-broker/issues/70)) ([93567dc](https://github.com/mikomiel/privilege-broker/commit/93567dcfe065f4ca5dd402939d7cc69e0356cb59))
+
+
+### Bug Fixes
+
+* **unifi:** index proposal scope for bounded work-queue queries ([#68](https://github.com/mikomiel/privilege-broker/issues/68)) ([8d37315](https://github.com/mikomiel/privilege-broker/commit/8d37315c4b78c8437c3a16902d940d1e6c17d70b))
+
 ## [0.3.0](https://github.com/mikomiel/privilege-broker/compare/v0.2.1...v0.3.0) (2026-11-18)
 
 
