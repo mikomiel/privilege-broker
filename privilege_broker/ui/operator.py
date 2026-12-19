@@ -126,7 +126,6 @@ def install_operator_ui(
             return None
         token_hash = _hash_token(raw_token)
         with store._lock:
-            table.execute("DELETE FROM broker_operator_sessions WHERE expires_at <= ?", (now,))
             row = table.execute(
                 """
                 SELECT operator, created_at, expires_at FROM broker_operator_sessions
@@ -147,9 +146,23 @@ def install_operator_ui(
     ) -> dict[str, Any]:
         items: list[dict[str, Any]] = []
         with store._lock:
-            pve_rows = table.execute("SELECT * FROM broker_requests").fetchall()
+            pve_rows = table.execute(
+                """
+                SELECT request_id, action, ct_id, reason, requester, mtls_identity,
+                       status, expires_at, approved_by, certificate_fetched, created_at
+                FROM broker_requests
+                ORDER BY created_at DESC, request_id DESC
+                """
+            ).fetchall()
             unifi_rows = (
-                table.execute("SELECT * FROM unifi_broker_requests").fetchall()
+                table.execute(
+                    """
+                    SELECT request_id, proposal, requester, status, expires_at,
+                           approved_by, claimed_at, result, created_at
+                    FROM unifi_broker_requests
+                    ORDER BY created_at DESC, request_id DESC
+                    """
+                ).fetchall()
                 if unifi_policy is not None
                 else []
             )
@@ -286,24 +299,21 @@ def install_operator_ui(
         if row is None or row["expires_at"] < now:
             raise HTTPException(status_code=409, detail="challenge is expired or missing")
 
-        with store._lock:
-            passkey = next((key for key in store.list_passkeys() if key.credential_id == credential_id), None)
-        if passkey is None:
-            raise HTTPException(status_code=409, detail="credential is not registered")
-
-        try:
-            operator, new_sign_count = verifier.verify(body.credential, row["challenge"], passkey)
-        except ValueError:
-            raise HTTPException(status_code=409, detail="passkey verification failed") from None
-        if operator != passkey.operator:
-            raise HTTPException(status_code=409, detail="credential operator mismatch")
-
         raw_token = secrets.token_urlsafe(32)
         token_hash = _hash_token(raw_token)
-        now = int(time.time())
-        expires_at = now + session_ttl
 
         with store._lock, store._transaction():
+            passkey = next((key for key in store.list_passkeys() if key.credential_id == credential_id), None)
+            if passkey is None:
+                raise HTTPException(status_code=409, detail="credential is not registered")
+            try:
+                operator, new_sign_count = verifier.verify(body.credential, row["challenge"], passkey)
+            except ValueError:
+                raise HTTPException(status_code=409, detail="passkey verification failed") from None
+            if operator != passkey.operator:
+                raise HTTPException(status_code=409, detail="credential operator mismatch")
+            now = int(time.time())
+            expires_at = now + session_ttl
             table.execute(
                 "UPDATE broker_passkeys SET sign_count = ? WHERE credential_id = ?",
                 (new_sign_count, passkey.credential_id),
