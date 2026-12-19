@@ -41,6 +41,27 @@ _MAX_ACTIVE_CHALLENGES = 100
 _VALID_PROVIDERS = frozenset({"all", "pve", "unifi"})
 _VALID_STATUSES = frozenset({"all", "pending", "approved", "denied", "expired", "cancelled"})
 _NO_STORE_HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
+_PENDING_INBOX_LIMIT = 100
+_PVE_EFF_STATUS = (
+    "CASE WHEN expires_at < ? AND "
+    "(status = 'pending' OR (status = 'approved' AND COALESCE(certificate_fetched, 0) = 0)) "
+    "THEN 'expired' ELSE status END"
+)
+_UNIFI_EFF_STATUS = (
+    "CASE WHEN claimed_at IS NULL AND status IN ('pending', 'approved') AND expires_at <= ? "
+    "THEN 'expired' ELSE status END"
+)
+_PVE_HISTORY_COLS = (
+    "request_id, action, ct_id, reason, requester, mtls_identity, "
+    "status, expires_at, approved_by, certificate_fetched, created_at"
+)
+_UNIFI_HISTORY_COLS = (
+    "request_id, proposal, requester, status, expires_at, approved_by, claimed_at, result, created_at"
+)
+_PVE_SEARCH_EXPR = (
+    "instr(lower(request_id || ' ' || action || ' ct ' || ct_id || ' ' || "
+    "reason || ' ' || requester || ' ' || mtls_identity || ' ' || COALESCE(approved_by, '')), ?) > 0"
+)
 
 _INDEX_HTML_TEMPLATE = files(__package__).joinpath("templates/index.html").read_text(encoding="utf-8")
 APPROVAL_HTML_TEMPLATE = files(__package__).joinpath("templates/approval.html").read_text(encoding="utf-8")
@@ -85,6 +106,9 @@ def install_operator_ui(
     origin: str,
     pve_labels: PveDisplayLabels,
     unifi_policy: UniFiPolicy | None,
+    pve_grant_ttl_seconds: int,
+    unifi_request_ttl_seconds: int,
+    unifi_grant_ttl_seconds: int,
     session_ttl_seconds: int = DEFAULT_OPERATOR_SESSION_TTL_SECONDS,
 ) -> None:
     """Install the passkey-gated operator console at ``/`` and ``/v1/operator/*``."""
@@ -135,6 +159,40 @@ def install_operator_ui(
             ).fetchone()
         return dict(row) if row is not None else None
 
+    def _pve_item(row: Any, now: int) -> dict[str, Any]:
+        return build_pve_history_item(row, pve_labels, now, grant_ttl_seconds=pve_grant_ttl_seconds)
+
+    def _unifi_item(row: Any, now: int) -> dict[str, Any]:
+        return build_unifi_history_item(
+            row,
+            unifi_labels,
+            now,
+            request_ttl_seconds=unifi_request_ttl_seconds,
+            grant_ttl_seconds=unifi_grant_ttl_seconds,
+        )
+
+    def _where_clause(clauses: list[str]) -> str:
+        return f"WHERE {' AND '.join(clauses)}" if clauses else ""
+
+    def _pve_search_predicate(query: str) -> tuple[str | None, list[Any]]:
+        if not query or query in "pve":
+            return None, []
+        matching_ct_ids = [ct_id for ct_id, lbl in pve_labels.containers.items() if query in lbl.lower()]
+        if matching_ct_ids:
+            placeholders = ", ".join("?" for _ in matching_ct_ids)
+            return f"({_PVE_SEARCH_EXPR} OR ct_id IN ({placeholders}))", [query, *matching_ct_ids]
+        return _PVE_SEARCH_EXPR, [query]
+
+    def _fetch_by_ids(table_name: str, cols: str, ids: list[str]) -> dict[str, Any]:
+        if not ids:
+            return {}
+        placeholders = ", ".join("?" for _ in ids)
+        rows = table.execute(
+            f"SELECT {cols} FROM {table_name} WHERE request_id IN ({placeholders})",
+            ids,
+        ).fetchall()
+        return {str(row["request_id"]): row for row in rows}
+
     def _query_history(
         *,
         provider: str,
@@ -144,61 +202,181 @@ def install_operator_ui(
         offset: int,
         now: int,
     ) -> dict[str, Any]:
-        items: list[dict[str, Any]] = []
+        query = q.lower()
+        has_unifi = unifi_policy is not None
+
         with store._lock:
-            pve_rows = table.execute(
-                """
-                SELECT request_id, action, ct_id, reason, requester, mtls_identity,
-                       status, expires_at, approved_by, certificate_fetched, created_at
-                FROM broker_requests
-                ORDER BY created_at DESC, request_id DESC
-                """
+            pve_all, pve_pending_cnt = table.execute(
+                f"SELECT COUNT(*), COALESCE(SUM(CASE WHEN {_PVE_EFF_STATUS} = 'pending' THEN 1 ELSE 0 END), 0) "
+                "FROM broker_requests",
+                (now,),
+            ).fetchone()
+            if has_unifi:
+                unifi_all, unifi_pending_cnt = table.execute(
+                    f"SELECT COUNT(*), COALESCE(SUM(CASE WHEN {_UNIFI_EFF_STATUS} = 'pending' THEN 1 ELSE 0 END), 0) "
+                    "FROM unifi_broker_requests",
+                    (now,),
+                ).fetchone()
+            else:
+                unifi_all, unifi_pending_cnt = 0, 0
+            counts = {
+                "all": int(pve_all) + int(unifi_all),
+                "pending": int(pve_pending_cnt) + int(unifi_pending_cnt),
+                "pve": int(pve_all),
+                "unifi": int(unifi_all),
+            }
+
+            pve_pending_rows = table.execute(
+                f"SELECT {_PVE_HISTORY_COLS} FROM broker_requests "
+                "WHERE status = 'pending' AND expires_at >= ? "
+                "ORDER BY expires_at ASC, request_id ASC LIMIT ?",
+                (now, _PENDING_INBOX_LIMIT),
             ).fetchall()
-            unifi_rows = (
+            unifi_pending_rows = (
                 table.execute(
-                    """
-                    SELECT request_id, proposal, requester, status, expires_at,
-                           approved_by, claimed_at, result, created_at
-                    FROM unifi_broker_requests
-                    ORDER BY created_at DESC, request_id DESC
-                    """
+                    f"SELECT {_UNIFI_HISTORY_COLS} FROM unifi_broker_requests "
+                    "WHERE status = 'pending' AND expires_at > ? "
+                    "ORDER BY expires_at ASC, request_id ASC LIMIT ?",
+                    (now, _PENDING_INBOX_LIMIT),
                 ).fetchall()
-                if unifi_policy is not None
+                if has_unifi
                 else []
             )
-        for row in pve_rows:
-            items.append(build_pve_history_item(row, pve_labels, now))
-        for row in unifi_rows:
-            items.append(build_unifi_history_item(row, unifi_labels, now))
+            pending = sorted(
+                [_pve_item(row, now) for row in pve_pending_rows]
+                + [_unifi_item(row, now) for row in unifi_pending_rows],
+                key=lambda entry: (entry["expires_at"], entry["request_id"]),
+            )[:_PENDING_INBOX_LIMIT]
 
-        pve_count = sum(1 for item in items if item["provider"] == "pve")
-        unifi_count = sum(1 for item in items if item["provider"] == "unifi")
-        pending = sorted(
-            (item for item in items if item["status"] == "pending"),
-            key=lambda entry: (entry["expires_at"], entry["request_id"]),
-        )
-        counts = {
-            "all": len(items),
-            "pending": len(pending),
-            "pve": pve_count,
-            "unifi": unifi_count,
-        }
+            pve_clauses: list[str] = []
+            pve_params: list[Any] = []
+            if status != "all":
+                pve_clauses.append(f"({_PVE_EFF_STATUS}) = ?")
+                pve_params.extend([now, status])
 
-        query = q.lower()
-        filtered = [
-            item
-            for item in items
-            if (provider == "all" or item["provider"] == provider)
-            and (status == "all" or item["status"] == status)
-            and (not query or query in item["search_text"])
-        ]
-        filtered.sort(key=lambda entry: (entry["created_at"], entry["request_id"]), reverse=True)
-        total = len(filtered)
-        page = filtered[offset : offset + limit]
+            unifi_clauses: list[str] = []
+            unifi_params: list[Any] = []
+            if status != "all":
+                unifi_clauses.append(f"({_UNIFI_EFF_STATUS}) = ?")
+                unifi_params.extend([now, status])
+
+            page_items: list[dict[str, Any]] = []
+            if not query:
+                pve_where = _where_clause(pve_clauses)
+                unifi_where = _where_clause(unifi_clauses)
+                if provider == "pve" or not has_unifi:
+                    total = int(
+                        table.execute(
+                            f"SELECT COUNT(*) FROM broker_requests {pve_where}", pve_params
+                        ).fetchone()[0]
+                    )
+                    rows = table.execute(
+                        f"SELECT {_PVE_HISTORY_COLS} FROM broker_requests {pve_where} "
+                        "ORDER BY created_at DESC, request_id ASC LIMIT ? OFFSET ?",
+                        [*pve_params, limit, offset],
+                    ).fetchall()
+                    page_items = [_pve_item(row, now) for row in rows]
+                elif provider == "unifi":
+                    total = int(
+                        table.execute(
+                            f"SELECT COUNT(*) FROM unifi_broker_requests {unifi_where}", unifi_params
+                        ).fetchone()[0]
+                    )
+                    rows = table.execute(
+                        f"SELECT {_UNIFI_HISTORY_COLS} FROM unifi_broker_requests {unifi_where} "
+                        "ORDER BY created_at DESC, request_id ASC LIMIT ? OFFSET ?",
+                        [*unifi_params, limit, offset],
+                    ).fetchall()
+                    page_items = [_unifi_item(row, now) for row in rows]
+                else:
+                    pve_total = int(
+                        table.execute(
+                            f"SELECT COUNT(*) FROM broker_requests {pve_where}", pve_params
+                        ).fetchone()[0]
+                    )
+                    unifi_total = int(
+                        table.execute(
+                            f"SELECT COUNT(*) FROM unifi_broker_requests {unifi_where}", unifi_params
+                        ).fetchone()[0]
+                    )
+                    total = pve_total + unifi_total
+                    key_rows = table.execute(
+                        f"""
+                        SELECT provider, request_id, created_at FROM (
+                            SELECT 'pve' AS provider, request_id, created_at FROM broker_requests {pve_where}
+                            UNION ALL
+                            SELECT 'unifi' AS provider, request_id, created_at FROM unifi_broker_requests {unifi_where}
+                        )
+                        ORDER BY created_at DESC, request_id ASC
+                        LIMIT ? OFFSET ?
+                        """,
+                        [*pve_params, *unifi_params, limit, offset],
+                    ).fetchall()
+                    pve_ids = [str(row["request_id"]) for row in key_rows if row["provider"] == "pve"]
+                    unifi_ids = [str(row["request_id"]) for row in key_rows if row["provider"] == "unifi"]
+                    pve_map = _fetch_by_ids("broker_requests", _PVE_HISTORY_COLS, pve_ids)
+                    unifi_map = _fetch_by_ids("unifi_broker_requests", _UNIFI_HISTORY_COLS, unifi_ids)
+                    for key_row in key_rows:
+                        rid = str(key_row["request_id"])
+                        if key_row["provider"] == "pve" and rid in pve_map:
+                            page_items.append(_pve_item(pve_map[rid], now))
+                        elif key_row["provider"] == "unifi" and rid in unifi_map:
+                            page_items.append(_unifi_item(unifi_map[rid], now))
+            else:
+                search_clause, search_params = _pve_search_predicate(query)
+                if search_clause is not None:
+                    pve_clauses.append(search_clause)
+                    pve_params.extend(search_params)
+                pve_where = _where_clause(pve_clauses)
+                unifi_where = _where_clause(unifi_clauses)
+                if provider == "pve" or not has_unifi:
+                    total = int(
+                        table.execute(
+                            f"SELECT COUNT(*) FROM broker_requests {pve_where}", pve_params
+                        ).fetchone()[0]
+                    )
+                    rows = table.execute(
+                        f"SELECT {_PVE_HISTORY_COLS} FROM broker_requests {pve_where} "
+                        "ORDER BY created_at DESC, request_id ASC LIMIT ? OFFSET ?",
+                        [*pve_params, limit, offset],
+                    ).fetchall()
+                    page_items = [_pve_item(row, now) for row in rows]
+                elif provider == "unifi":
+                    unifi_rows = table.execute(
+                        f"SELECT {_UNIFI_HISTORY_COLS} FROM unifi_broker_requests {unifi_where} "
+                        "ORDER BY created_at DESC, request_id ASC",
+                        unifi_params,
+                    ).fetchall()
+                    matched_unifi = [
+                        item
+                        for row in unifi_rows
+                        if query in (item := _unifi_item(row, now))["search_text"]
+                    ]
+                    total = len(matched_unifi)
+                    page_items = matched_unifi[offset : offset + limit]
+                else:
+                    pve_rows = table.execute(
+                        f"SELECT {_PVE_HISTORY_COLS} FROM broker_requests {pve_where} "
+                        "ORDER BY created_at DESC, request_id ASC",
+                        pve_params,
+                    ).fetchall()
+                    unifi_rows = table.execute(
+                        f"SELECT {_UNIFI_HISTORY_COLS} FROM unifi_broker_requests {unifi_where} "
+                        "ORDER BY created_at DESC, request_id ASC",
+                        unifi_params,
+                    ).fetchall()
+                    matched = [_pve_item(row, now) for row in pve_rows]
+                    for row in unifi_rows:
+                        item = _unifi_item(row, now)
+                        if query in item["search_text"]:
+                            matched.append(item)
+                    matched.sort(key=lambda entry: (-entry["created_at"], entry["request_id"]))
+                    total = len(matched)
+                    page_items = matched[offset : offset + limit]
 
         return {
             "pending": [_strip_internal(item) for item in pending],
-            "items": [_strip_internal(item) for item in page],
+            "items": [_strip_internal(item) for item in page_items],
             "total": total,
             "limit": limit,
             "offset": offset,
