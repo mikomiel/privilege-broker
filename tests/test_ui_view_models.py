@@ -8,13 +8,16 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
+from privilege_broker.pve.service import BROKER_GRANT_TTL_SECONDS
 from privilege_broker.ui.labels import PveDisplayLabels, UniFiDisplayLabels, load_pve_labels
 from privilege_broker.ui.view_models import (
     build_pve_approval_view,
     build_unifi_approval_view,
+    build_unifi_history_item,
     render_template,
     summarize_unifi_notification,
 )
+from privilege_broker.unifi import GRANT_TTL, REQUEST_TTL
 
 SITE = "a0000000-0000-4000-8000-000000000001"
 SRC = "a0000000-0000-4000-8000-000000000002"
@@ -182,6 +185,7 @@ def test_unifi_policy_update_diff_activation_negation_and_extra_fields():
         ineligible_reason=None,
         labels=_labels(),
         now=1_800_000_010,
+        request_ttl_seconds=REQUEST_TTL,
     )
     assert title == "UniFi firewall policy approval"
     assert heading == "UniFi firewall policy approval"
@@ -239,6 +243,7 @@ def test_unifi_policy_create_and_delete_callouts():
         ineligible_reason=None,
         labels=_labels(),
         now=1_800_000_000,
+        request_ttl_seconds=REQUEST_TTL,
     )
     assert c_view["severity"] == "info"
     assert any("Staged disabled" in c["text"] for c in c_view["callouts"])
@@ -262,6 +267,7 @@ def test_unifi_policy_create_and_delete_callouts():
         ineligible_reason=None,
         labels=_labels(),
         now=1_800_000_000,
+        request_ttl_seconds=REQUEST_TTL,
     )
     assert d_view["severity"] == "danger"
     assert any("permanently removed" in c["text"] for c in d_view["callouts"])
@@ -285,6 +291,7 @@ def test_unifi_reorder_lis_minimal_move_and_cross_section():
         ineligible_reason=None,
         labels=_labels(),
         now=1_800_000_000,
+        request_ttl_seconds=REQUEST_TTL,
     )
     assert title == "UniFi firewall policy reorder"
     assert view["kind"] == "unifi_reorder"
@@ -333,6 +340,7 @@ def test_unifi_traffic_list_diff_normalizes_ipv6_and_flags_blast_radius():
         ineligible_reason=None,
         labels=_labels(),
         now=1_800_000_000,
+        request_ttl_seconds=REQUEST_TTL,
     )
     assert title == "UniFi traffic list approval"
     assert view["traffic_list"]["name_changed"] is True
@@ -367,6 +375,7 @@ def test_pve_approval_view_separates_verified_and_self_declared_fields():
         snapshot_retention_days=14,
         pve_labels=PveDisplayLabels(version=1, containers={9001: "app-example"}),
         now=1_800_000_010,
+        grant_ttl_seconds=BROKER_GRANT_TTL_SECONDS,
     )
     assert view["severity"] == "danger"
     assert view["title"] == "CT 9001 (app-example)"
@@ -375,3 +384,72 @@ def test_pve_approval_view_separates_verified_and_self_declared_fields():
     assert details["effect"] == "removes broker-* snapshots older than 14 days"
     assert view["requester_context"]["requester"] == "declared-agent"
     assert view["verification"]["mtls_identity"] == "verified-agent"
+
+
+def test_unifi_history_search_text_includes_raw_ids():
+    base_row = _row(request_id="u-1", status="pending")
+    policy_prop = {
+        "operation": "delete",
+        "target": {"site_id": SITE, "source_zone": SRC, "destination_zone": DST},
+        "policy_id": RULE_1,
+        "before": {
+            "id": RULE_1,
+            "name": "Rule One",
+            "enabled": False,
+            "source": {"zoneId": SRC},
+            "destination": {"zoneId": DST},
+            "metadata": {"origin": "USER_DEFINED"},
+        },
+        "after": None,
+        "order": {"beforeSystemDefined": [RULE_1], "afterSystemDefined": []},
+        "reason": "Remove rule",
+    }
+    policy_item = build_unifi_history_item(
+        {**base_row, "proposal": json.dumps(policy_prop)},
+        _labels(),
+        1_800_000_010,
+        request_ttl_seconds=REQUEST_TTL,
+        grant_ttl_seconds=GRANT_TTL,
+    )
+    for raw_id in (SITE, SRC, DST, RULE_1):
+        assert raw_id.lower() in policy_item["search_text"]
+
+    reorder_prop = {
+        "operation": "reorder",
+        "target": {"site_id": SITE, "source_zone": SRC, "destination_zone": DST},
+        "order": {"beforeSystemDefined": [RULE_1, RULE_2, RULE_3], "afterSystemDefined": [RULE_4]},
+        "after_order": {"beforeSystemDefined": [RULE_3, RULE_1, RULE_2], "afterSystemDefined": [RULE_4]},
+        "reason": "Move rule 3",
+    }
+    reorder_item = build_unifi_history_item(
+        {**base_row, "request_id": "u-2", "proposal": json.dumps(reorder_prop)},
+        _labels(),
+        1_800_000_010,
+        request_ttl_seconds=REQUEST_TTL,
+        grant_ttl_seconds=GRANT_TTL,
+    )
+    for raw_id in (SITE, SRC, DST, RULE_3):
+        assert raw_id.lower() in reorder_item["search_text"]
+
+    tlist_prop = {
+        "operation": "traffic_list_delete",
+        "site_id": SITE,
+        "list_id": TLIST,
+        "before": {
+            "id": TLIST,
+            "name": "Ports",
+            "type": "PORTS",
+            "items": [{"type": "PORT_NUMBER", "value": 443}],
+        },
+        "after": None,
+        "reason": "Delete list",
+    }
+    tlist_item = build_unifi_history_item(
+        {**base_row, "request_id": "u-3", "proposal": json.dumps(tlist_prop)},
+        _labels(),
+        1_800_000_010,
+        request_ttl_seconds=REQUEST_TTL,
+        grant_ttl_seconds=GRANT_TTL,
+    )
+    for raw_id in (SITE, TLIST):
+        assert raw_id.lower() in tlist_item["search_text"]

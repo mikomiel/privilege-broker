@@ -10,7 +10,6 @@ request by default unless a verified mTLS context is supplied.
 from __future__ import annotations
 
 import hashlib
-import html
 import json
 import logging
 import os
@@ -55,7 +54,17 @@ from ..ui.operator import (
     validate_session_ttl,
 )
 from ..ui.view_models import build_pve_approval_view, html_json_attribute, render_template
-from ..unifi import UniFiPolicy, install_unifi_routes, load_unifi_policy
+from ..unifi import (
+    GRANT_TTL as UNIFI_GRANT_TTL,
+)
+from ..unifi import (
+    REQUEST_TTL as UNIFI_REQUEST_TTL,
+)
+from ..unifi import (
+    UniFiPolicy,
+    install_unifi_routes,
+    load_unifi_policy,
+)
 from .authorization import (
     EXCLUDED_ACTIONS,
     CanonicalRequest,
@@ -434,6 +443,13 @@ class BrokerStore:
             """
             CREATE INDEX IF NOT EXISTS idx_broker_requests_created
                 ON broker_requests (created_at DESC, request_id)
+            """
+        )
+        self._connection.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_broker_requests_pending
+                ON broker_requests (expires_at, request_id)
+                WHERE status = 'pending'
             """
         )
 
@@ -1090,15 +1106,6 @@ def _http_error(exc: ValueError) -> HTTPException:
     return HTTPException(status_code=409, detail=str(exc))
 
 
-def _html_json_attribute(value: object) -> str:
-    """JSON data for a quoted HTML attribute, never executable JavaScript.
-
-    HTML parsing decodes entities before the page reads its dataset. JSON
-    parsing then restores the value without interpreting it as markup/code.
-    """
-    return html.escape(json.dumps(value, ensure_ascii=True), quote=True)
-
-
 def _agent_status_view(row: dict[str, Any]) -> dict[str, Any]:
     """Build the agent-facing status contract for one broker request.
 
@@ -1446,7 +1453,7 @@ def create_broker_app(
 
     @app.get("/v1/broker/enroll/{enrollment_id}", response_class=HTMLResponse)
     def enrollment_page(enrollment_id: str) -> str:
-        return _ENROLLMENT_HTML_TEMPLATE.format(enrollment_id=_html_json_attribute(enrollment_id))
+        return _ENROLLMENT_HTML_TEMPLATE.format(enrollment_id=html_json_attribute(enrollment_id))
 
     # -- Approval ---------------------------------------------------------
 
@@ -1500,6 +1507,7 @@ def create_broker_app(
             snapshot_retention_days=policy.snapshot_retention_days,
             pve_labels=effective_pve_labels,
             now=now,
+            grant_ttl_seconds=BROKER_GRANT_TTL_SECONDS,
         )
         body = render_template(
             APPROVAL_HTML_TEMPLATE,
@@ -1545,6 +1553,9 @@ def create_broker_app(
         pve_labels=effective_pve_labels,
         unifi_policy=unifi_policy,
         session_ttl_seconds=operator_session_ttl_seconds,
+        pve_grant_ttl_seconds=BROKER_GRANT_TTL_SECONDS,
+        unifi_request_ttl_seconds=UNIFI_REQUEST_TTL,
+        unifi_grant_ttl_seconds=UNIFI_GRANT_TTL,
     )
     return app
 

@@ -70,9 +70,6 @@ _PVE_SEVERITY: dict[str, str] = {
     "ct.snapshot_prune": "danger",
 }
 _PVE_EXECUTION_NOTE = "Authorization only — broker does not observe PVE execution."
-_PVE_CREATE_TTL_FALLBACK = 300
-_UNIFI_CREATE_TTL_FALLBACK = 300
-_UNIFI_GRANT_TTL_FALLBACK = 90
 _MAX_DIFF_LIST_PREVIEW = 50
 
 
@@ -734,12 +731,12 @@ def _compute_traffic_list_view(
 
 
 def _unifi_execution_view(
-    row: Mapping[str, Any], now: int, grant_ttl: int = _UNIFI_GRANT_TTL_FALLBACK
+    row: Mapping[str, Any], now: int, *, grant_ttl_seconds: int
 ) -> tuple[str, Any]:
     result = json.loads(row["result"]) if row["result"] else None
     execution = "not_executed"
     if row["claimed_at"] is not None:
-        deadline = min(row["expires_at"], row["claimed_at"] + grant_ttl)
+        deadline = min(row["expires_at"], row["claimed_at"] + grant_ttl_seconds)
         execution = "executing" if now < deadline else "uncertain"
     if result is not None:
         execution = result["state"]
@@ -770,6 +767,7 @@ def build_unifi_approval_view(
     ineligible_reason: str | None,
     labels: UniFiDisplayLabels,
     now: int,
+    request_ttl_seconds: int,
 ) -> tuple[dict[str, Any], dict[str, Any], str, str]:
     """Build the structured view model and logically ordered raw details for UniFi."""
     operation = str(proposal["operation"])
@@ -788,7 +786,7 @@ def build_unifi_approval_view(
     created_at = (
         row["created_at"]
         if "created_at" in row.keys() and row["created_at"] is not None
-        else max(0, row["expires_at"] - _UNIFI_CREATE_TTL_FALLBACK)
+        else max(0, row["expires_at"] - request_ttl_seconds)
     )
     base_view: dict[str, Any] = {
         "provider": "unifi",
@@ -1044,6 +1042,7 @@ def build_pve_approval_view(
     snapshot_retention_days: int,
     pve_labels: PveDisplayLabels,
     now: int,
+    grant_ttl_seconds: int,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Build the structured view model and raw details for a PVE operation approval."""
     action = str(req["action"])
@@ -1065,7 +1064,7 @@ def build_pve_approval_view(
     created_at = (
         req["created_at"]
         if "created_at" in req.keys() and req["created_at"] is not None
-        else max(0, int(req["expires_at"]) - _PVE_CREATE_TTL_FALLBACK)
+        else max(0, int(req["expires_at"]) - grant_ttl_seconds)
     )
 
     ordered_details: dict[str, Any] = {
@@ -1129,7 +1128,13 @@ def build_pve_approval_view(
     return view, ordered_details
 
 
-def build_pve_history_item(row: Mapping[str, Any], pve_labels: PveDisplayLabels, now: int) -> dict[str, Any]:
+def build_pve_history_item(
+    row: Mapping[str, Any],
+    pve_labels: PveDisplayLabels,
+    now: int,
+    *,
+    grant_ttl_seconds: int,
+) -> dict[str, Any]:
     """Build a unified history row for one PVE request without mutating storage."""
     status = str(row["status"])
     expires_at = int(row["expires_at"])
@@ -1143,7 +1148,7 @@ def build_pve_history_item(row: Mapping[str, Any], pve_labels: PveDisplayLabels,
     created_at = (
         int(row["created_at"])
         if "created_at" in row.keys() and row["created_at"] is not None
-        else max(0, expires_at - _PVE_CREATE_TTL_FALLBACK)
+        else max(0, expires_at - grant_ttl_seconds)
     )
     target_text = f"CT {ct_id} ({ct_label})" if ct_label else f"CT {ct_id}"
     return {
@@ -1187,15 +1192,29 @@ def _unifi_change_snippet(proposal: Mapping[str, Any], labels: UniFiDisplayLabel
     operation = str(proposal.get("operation", "unknown"))
     if operation == "reorder":
         target = proposal.get("target") if isinstance(proposal.get("target"), dict) else {}
-        _, src_ref, dst_ref = _zone_pair_refs(target, labels)
+        site_ref, src_ref, dst_ref = _zone_pair_refs(target, labels)
         diff = _compute_reorder_diff(proposal.get("order", {}), proposal.get("after_order", {}))
         count = diff["moved_count"]
         title = f"{src_ref['display']} → {dst_ref['display']}"
         subtitle = f"{count} {'policy' if count == 1 else 'policies'} moved"
-        return "warning", title, subtitle, f"{src_ref['label'] or ''} {dst_ref['label'] or ''}"
+        moved_ids = " ".join(item["policy_id"] for item in diff["moved"])
+        extra = " ".join(
+            part
+            for part in (
+                src_ref["label"] or "",
+                dst_ref["label"] or "",
+                site_ref["id"] or "",
+                src_ref["id"] or "",
+                dst_ref["id"] or "",
+                moved_ids,
+            )
+            if part
+        )
+        return "warning", title, subtitle, extra
 
     if operation in _TRAFFIC_LIST_OPS:
         site_id = str(proposal.get("site_id", ""))
+        list_id = str(proposal.get("list_id") or "")
         site_ref = _format_ref(site_id, labels.site_label(site_id))
         tlist = _compute_traffic_list_view(operation, proposal.get("before"), proposal.get("after"))
         name = tlist["after_name"] or tlist["before_name"] or _short_id(proposal.get("list_id"))
@@ -1215,30 +1234,34 @@ def _unifi_change_snippet(proposal: Mapping[str, Any], labels: UniFiDisplayLabel
             parts.append("site-wide")
             snippet = " · ".join(parts)
             severity = "warning"
-        return severity, str(name), snippet, f"{site_ref['label'] or ''} {site_id} {tlist['list_type']}"
+        extra = " ".join(part for part in (site_ref["label"] or "", site_id, list_id, tlist["list_type"]) if part)
+        return severity, str(name), snippet, extra
 
     target = proposal.get("target") if isinstance(proposal.get("target"), dict) else {}
-    _, src_ref, dst_ref = _zone_pair_refs(target, labels)
+    site_ref, src_ref, dst_ref = _zone_pair_refs(target, labels)
+    policy_id = str(proposal.get("policy_id") or "")
     before = proposal.get("before") if isinstance(proposal.get("before"), dict) else None
     after = proposal.get("after") if isinstance(proposal.get("after"), dict) else None
     effective = after if after is not None else (before or {})
     rule_name = str(effective.get("name") or _short_id(proposal.get("policy_id")))
     zone_flow = f"{src_ref['label'] or src_ref['short_id']} → {dst_ref['label'] or dst_ref['short_id']}"
+    policy_extra = " ".join(
+        part
+        for part in (
+            src_ref["label"] or "",
+            dst_ref["label"] or "",
+            site_ref["id"] or "",
+            src_ref["id"] or "",
+            dst_ref["id"] or "",
+            policy_id,
+        )
+        if part
+    )
 
     if operation == "create":
-        return (
-            "info",
-            rule_name,
-            f"{zone_flow} · staged disabled",
-            f"{src_ref['label'] or ''} {dst_ref['label'] or ''}",
-        )
+        return "info", rule_name, f"{zone_flow} · staged disabled", policy_extra
     if operation == "delete":
-        return (
-            "danger",
-            rule_name,
-            f"{zone_flow} · delete policy",
-            f"{src_ref['label'] or ''} {dst_ref['label'] or ''}",
-        )
+        return "danger", rule_name, f"{zone_flow} · delete policy", policy_extra
 
     diff = _compute_policy_diff(before, after, labels)
     changed = diff["changed"]
@@ -1255,10 +1278,17 @@ def _unifi_change_snippet(proposal: Mapping[str, Any], labels: UniFiDisplayLabel
         change_text = f"{len(changed)} changes: {names}"
     else:
         change_text = "no write-field diff"
-    return severity, rule_name, f"{zone_flow} · {change_text}", f"{src_ref['label'] or ''} {dst_ref['label'] or ''}"
+    return severity, rule_name, f"{zone_flow} · {change_text}", policy_extra
 
 
-def build_unifi_history_item(row: Mapping[str, Any], labels: UniFiDisplayLabels, now: int) -> dict[str, Any]:
+def build_unifi_history_item(
+    row: Mapping[str, Any],
+    labels: UniFiDisplayLabels,
+    now: int,
+    *,
+    request_ttl_seconds: int,
+    grant_ttl_seconds: int,
+) -> dict[str, Any]:
     """Build a unified history row for one UniFi request without mutating storage."""
     request_id = str(row["request_id"])
     expires_at = int(row["expires_at"])
@@ -1268,9 +1298,9 @@ def build_unifi_history_item(row: Mapping[str, Any], labels: UniFiDisplayLabels,
     created_at = (
         int(row["created_at"])
         if "created_at" in row.keys() and row["created_at"] is not None
-        else max(0, expires_at - _UNIFI_CREATE_TTL_FALLBACK)
+        else max(0, expires_at - request_ttl_seconds)
     )
-    execution_state, result = _unifi_execution_view(row, now)
+    execution_state, result = _unifi_execution_view(row, now, grant_ttl_seconds=grant_ttl_seconds)
     execution_code = result.get("code") if isinstance(result, dict) else None
 
     try:
