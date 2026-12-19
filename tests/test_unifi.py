@@ -1627,3 +1627,80 @@ def test_retention_runs_on_startup_and_throttles_work_and_create(tmp_path, monke
         )
     finally:
         reopened.close()
+
+
+def test_unifi_policy_labels_validation_and_approval_page_view(tmp_path):
+    with pytest.raises(ValidationError):
+        UniFiPolicy(
+            requesters={"agent-example": "192.0.2.10"},
+            executor="executor-example",
+            executor_sources=["192.0.2.12"],
+            targets=[proposal()["target"]],
+            labels={"sites": {"not-a-uuid": "Bad"}},
+        )
+    policy = UniFiPolicy(
+        requesters={"agent-example": "192.0.2.10"},
+        executor="executor-example",
+        executor_sources=["192.0.2.12"],
+        targets=[proposal()["target"]],
+        labels={"sites": {SITE: "Lab Site"}, "zones": {SOURCE: "Zone A", DESTINATION: "Zone B"}},
+    )
+    assert policy.labels.site_label(SITE) == "Lab Site"
+    assert policy.labels.zone_label(SOURCE) == "Zone A"
+
+    sent: list[tuple[str, str]] = []
+    store = BrokerStore(tmp_path / "labels.sqlite")
+    store.add_passkey(BrokerPasskey(PASSKEY_ID, "operator-example", b"example", 0))
+    from privilege_broker.notifications import DiscordNotifier
+
+    class _CaptureNotifier(DiscordNotifier):
+        def __init__(self) -> None:
+            super().__init__(
+                "https://notify.example.test/synthetic",
+                lambda _url, payload: sent.append((_url, payload["content"])),
+            )
+
+    app = create_broker_app(
+        store,
+        LeaseSigner.generate(),
+        policy=Policy({}, 7),
+        verifier=TestVerifier(),
+        notifier=_CaptureNotifier(),
+        unifi_policy=policy,
+        unifi_operator_token=PROXY_TOKEN,
+    )
+    client = TestClient(app, client=("127.0.0.1", 40000))
+    try:
+        payload = proposal("update")
+        payload["after"]["enabled"] = True
+        created = client.post(API_PREFIX, json=payload, headers=REQUESTER)
+        assert created.status_code == 201
+        req_id = created.json()["request_id"]
+        url = f"{API_PREFIX}/{req_id}"
+        assert len(sent) == 1
+        assert r"Zone A \-\> Zone B" in sent[0][1]
+        assert r"enabled false \-\> true" in sent[0][1]
+        assert "UTC" in sent[0][1]
+
+        page = client.get(f"{url}/approval", headers=OPERATOR)
+        assert page.status_code == 200
+        for token in ("__TITLE__", "__HEADING__", "__REQUEST_ID__", "__DETAILS__", "__VIEW__", "__EXPIRES_AT__"):
+            assert token not in page.text
+        details, label_keys = _extract_details_and_labels(page.text)
+        assert set(details) <= label_keys
+        keys = list(details.keys())
+        assert keys.index("action") < keys.index("reason") < keys.index("before") < keys.index("after")
+        view_match = re.search(r'data-view="([^"]+)"', page.text)
+        assert view_match is not None
+        view = json.loads(html.unescape(view_match.group(1)))
+        assert view["status"] == "pending"
+        assert view["severity"] == "warning"
+        assert view["verification"]["source_zone"]["label"] == "Zone A"
+        assert view["verification"]["destination_zone"]["label"] == "Zone B"
+
+        assert client.post(f"{url}/denial", headers=OPERATOR).status_code == 200
+        terminal_page = client.get(f"{url}/approval", headers=OPERATOR)
+        t_view = json.loads(html.unescape(re.search(r'data-view="([^"]+)"', terminal_page.text).group(1)))
+        assert t_view["status"] == "denied"
+    finally:
+        store.close()

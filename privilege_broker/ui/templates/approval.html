@@ -1,0 +1,672 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__</title>
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #0b1120;
+  --surface: #131c31;
+  --surface-2: #1b2740;
+  --border: #2a3a5c;
+  --text: #e2e8f0;
+  --muted: #94a3b8;
+  --dim: #64748b;
+  --info-bg: #172554;
+  --info-fg: #93c5fd;
+  --info-bd: #1d4ed8;
+  --ok-bg: #14532d;
+  --ok-fg: #86efac;
+  --ok-bd: #15803d;
+  --warn-bg: #451a03;
+  --warn-fg: #fcd34d;
+  --warn-bd: #b45309;
+  --err-bg: #450a0a;
+  --err-fg: #fca5a5;
+  --err-bd: #b91c1c;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  min-height: 100vh;
+  padding: 1.25rem 1rem 5.5rem;
+  line-height: 1.45;
+}
+.container { max-width: 840px; margin: 0 auto; display: flex; flex-direction: column; gap: 1rem; }
+.topbar {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: .75rem; flex-wrap: wrap; font-size: .875rem;
+}
+.back-link {
+  color: var(--info-fg); text-decoration: none; font-weight: 500;
+  display: inline-flex; align-items: center; gap: .35rem;
+}
+.back-link:hover { text-decoration: underline; }
+.status-group { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
+.pill {
+  display: inline-flex; align-items: center; gap: .3rem;
+  padding: .2rem .55rem; border-radius: 999px;
+  font-size: .72rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase;
+  border: 1px solid transparent; white-space: nowrap;
+}
+.pill.info { background: var(--info-bg); color: var(--info-fg); border-color: var(--info-bd); }
+.pill.ok { background: var(--ok-bg); color: var(--ok-fg); border-color: var(--ok-bd); }
+.pill.warn { background: var(--warn-bg); color: var(--warn-fg); border-color: var(--warn-bd); }
+.pill.danger { background: var(--err-bg); color: var(--err-fg); border-color: var(--err-bd); }
+.pill.neutral { background: var(--surface-2); color: var(--muted); border-color: var(--border); }
+.countdown { font-variant-numeric: tabular-nums; font-size: .82rem; color: var(--muted); font-weight: 600; }
+.countdown.warn { color: var(--warn-fg); }
+.countdown.danger { color: var(--err-fg); }
+.card {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 12px; padding: 1.15rem 1.25rem;
+}
+.hero-badges { display: flex; gap: .45rem; flex-wrap: wrap; margin-bottom: .55rem; align-items: center; }
+h1 { font-size: 1.25rem; color: #f8fafc; font-weight: 700; }
+.hero-title { font-size: 1.05rem; color: var(--text); margin-top: .25rem; font-weight: 600; word-break: break-word; }
+.hero-sub { font-size: .84rem; color: var(--muted); margin-top: .2rem; font-family: var(--mono); word-break: break-word; }
+.card-title {
+  font-size: .74rem; text-transform: uppercase; letter-spacing: .07em;
+  color: var(--muted); font-weight: 700; margin-bottom: .75rem;
+  display: flex; align-items: center; justify-content: space-between; gap: .5rem; flex-wrap: wrap;
+}
+.callout {
+  padding: .75rem .95rem; border-radius: 9px; font-size: .87rem;
+  border: 1px solid var(--border); display: flex; gap: .55rem; align-items: flex-start;
+}
+.callout.info { background: rgba(23,37,84,.65); border-color: var(--info-bd); color: var(--info-fg); }
+.callout.warning { background: rgba(69,26,3,.75); border-color: var(--warn-bd); color: var(--warn-fg); }
+.callout.danger { background: rgba(69,10,10,.78); border-color: var(--err-bd); color: var(--err-fg); }
+.diff-table { width: 100%; border-collapse: collapse; font-size: .86rem; }
+.diff-table th {
+  text-align: left; font-size: .7rem; text-transform: uppercase; letter-spacing: .05em;
+  color: var(--dim); padding: .35rem .5rem; border-bottom: 1px solid var(--border);
+}
+.diff-table td { padding: .5rem; border-bottom: 1px solid rgba(42,58,92,.45); vertical-align: top; word-break: break-word; }
+.diff-table tr:last-child td { border-bottom: none; }
+.diff-field { font-weight: 600; color: var(--text); white-space: nowrap; }
+.diff-before { color: #fca5a5; font-family: var(--mono); font-size: .82rem; background: rgba(127,29,29,.22); border-radius: 4px; padding: .12rem .35rem; display: inline-block; }
+.diff-after { color: #86efac; font-family: var(--mono); font-size: .82rem; background: rgba(20,83,45,.28); border-radius: 4px; padding: .12rem .35rem; display: inline-block; }
+.diff-after.warn { color: #fcd34d; background: rgba(180,83,9,.28); }
+.diff-note { margin-top: .6rem; font-size: .78rem; color: var(--dim); }
+.kv { display: grid; grid-template-columns: 140px 1fr; gap: .5rem .9rem; font-size: .875rem; }
+.kv dt { color: var(--muted); font-size: .78rem; text-transform: uppercase; letter-spacing: .04em; padding-top: .1rem; }
+.kv dd { color: var(--text); word-break: break-word; min-width: 0; }
+.mono { font-family: var(--mono); font-size: .82rem; }
+.context-card {
+  background: rgba(27,39,64,.55); border: 1px dashed var(--border);
+  border-radius: 12px; padding: 1rem 1.25rem;
+}
+.context-text { font-size: .92rem; color: #f1f5f9; white-space: pre-wrap; word-break: break-word; }
+.flow-box { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; font-weight: 600; }
+.arrow { color: var(--dim); }
+.chips { display: flex; gap: .4rem; flex-wrap: wrap; }
+.chip {
+  background: var(--surface-2); border: 1px solid var(--border); color: var(--text);
+  padding: .15rem .5rem; border-radius: 6px; font-size: .78rem;
+}
+.chip.add { background: rgba(20,83,45,.38); border-color: var(--ok-bd); color: var(--ok-fg); font-family: var(--mono); }
+.chip.rem { background: rgba(127,29,29,.38); border-color: var(--err-bd); color: var(--err-fg); font-family: var(--mono); }
+.copy-row { display: flex; align-items: center; gap: .45rem; flex-wrap: wrap; min-width: 0; }
+.copy-btn {
+  background: var(--surface-2); border: 1px solid var(--border); color: var(--muted);
+  border-radius: 5px; padding: .15rem .45rem; font-size: .7rem; cursor: pointer;
+  font-weight: 600; flex: none;
+}
+.copy-btn:hover { color: var(--text); border-color: var(--info-bd); }
+.order-list { list-style: none; display: flex; flex-direction: column; gap: .22rem; font-family: var(--mono); font-size: .78rem; max-height: 280px; overflow-y: auto; }
+.order-item {
+  display: flex; align-items: center; gap: .55rem; padding: .22rem .5rem;
+  border-radius: 5px; background: rgba(11,17,32,.45);
+}
+.order-item.highlight { background: rgba(29,78,216,.28); border: 1px solid var(--info-bd); color: #fff; font-weight: 700; }
+.order-item.moved { background: rgba(180,83,9,.22); border: 1px solid var(--warn-bd); }
+.order-idx { color: var(--dim); min-width: 2.2rem; text-align: right; }
+.move-list { display: flex; flex-direction: column; gap: .4rem; }
+.move-row {
+  display: flex; align-items: center; justify-content: space-between; gap: .6rem; flex-wrap: wrap;
+  padding: .45rem .65rem; background: var(--surface-2); border: 1px solid var(--border); border-radius: 7px;
+  font-size: .84rem;
+}
+details { border-top: 1px solid rgba(42,58,92,.5); padding-top: .65rem; margin-top: .65rem; }
+details:first-of-type { border-top: none; padding-top: 0; margin-top: 0; }
+summary { cursor: pointer; font-size: .82rem; font-weight: 600; color: var(--muted); user-select: none; }
+summary:hover { color: var(--text); }
+.raw-block { margin-top: .65rem; }
+.raw-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: .3rem; font-size: .76rem; color: var(--muted); font-weight: 600; }
+pre.json-view {
+  background: #070b14; border: 1px solid var(--border); border-radius: 8px;
+  padding: .75rem; overflow-x: auto; font-family: var(--mono); font-size: .76rem;
+  color: #cbd5e1; max-height: 300px; overflow-y: auto; white-space: pre;
+}
+#details { margin-top: .75rem; font-size: .78rem; }
+#details dd { font-family: var(--mono); font-size: .76rem; color: var(--muted); word-break: break-all; }
+.decision-bar {
+  position: fixed; bottom: 0; left: 0; right: 0;
+  background: rgba(11,17,32,.92); backdrop-filter: blur(8px);
+  border-top: 1px solid var(--border); padding: .75rem 1rem;
+}
+.decision-inner {
+  max-width: 840px; margin: 0 auto; display: flex; align-items: center;
+  justify-content: space-between; gap: .75rem; flex-wrap: wrap;
+}
+#state {
+  padding: .45rem .8rem; border-radius: 8px; font-size: .85rem; font-weight: 600;
+  flex: 1; min-width: 180px;
+}
+#state.pending { background: var(--surface-2); color: var(--muted); border: 1px solid var(--border); }
+#state.approved { background: var(--ok-bg); color: var(--ok-fg); border: 1px solid var(--ok-bd); }
+#state.denied { background: var(--err-bg); color: var(--err-fg); border: 1px solid var(--err-bd); }
+#state.error { background: var(--err-bg); color: var(--err-fg); border: 1px solid var(--err-bd); }
+.buttons { display: flex; gap: .6rem; }
+.buttons button {
+  padding: .6rem 1.15rem; border: none; border-radius: 8px;
+  font-size: .9rem; font-weight: 700; cursor: pointer; transition: opacity .15s;
+}
+.buttons button:disabled { opacity: .35; cursor: not-allowed; }
+#approve { background: #16a34a; color: #fff; }
+#approve:hover:not(:disabled) { background: #15803d; }
+#deny { background: #dc2626; color: #fff; }
+#deny:hover:not(:disabled) { background: #b91c1c; }
+.hidden { display: none !important; }
+@media (max-width: 640px) {
+  body { padding: .85rem .7rem 7.5rem; }
+  .card, .context-card { padding: .95rem .95rem; }
+  .kv { grid-template-columns: 1fr; gap: .18rem; }
+  .kv dd { margin-bottom: .55rem; }
+  .diff-table thead { display: none; }
+  .diff-table tr { display: block; padding: .5rem 0; border-bottom: 1px solid rgba(42,58,92,.45); }
+  .diff-table td { display: block; border: none; padding: .15rem 0; }
+  .decision-inner { flex-direction: column; align-items: stretch; }
+  .buttons button { flex: 1; }
+}
+</style>
+</head>
+<body data-request-id="__REQUEST_ID__" data-details="__DETAILS__" data-view="__VIEW__" data-expires-at="__EXPIRES_AT__">
+<div class="container">
+  <div class="topbar">
+    <a class="back-link" href="/">&larr; All requests</a>
+    <div class="status-group">
+      <span id="status-pill" class="pill neutral">pending</span>
+      <span id="countdown" class="countdown"></span>
+    </div>
+  </div>
+
+  <section class="card">
+    <div class="hero-badges" id="hero-badges"></div>
+    <h1>__HEADING__</h1>
+    <div class="hero-title" id="hero-title"></div>
+    <div class="hero-sub" id="hero-sub"></div>
+  </section>
+
+  <div id="callouts" class="container" style="padding:0;max-width:none;gap:.55rem;"></div>
+  <div id="primary-sections" class="container" style="padding:0;max-width:none;gap:1rem;"></div>
+
+  <section class="context-card">
+    <div class="card-title">Requester-stated context (not enforced)</div>
+    <dl class="kv" id="context-kv"></dl>
+  </section>
+
+  <section class="card">
+    <div class="card-title">Verification &amp; Audit</div>
+    <dl class="kv" id="audit-kv"></dl>
+    <details id="ordering-drawer" class="hidden">
+      <summary id="ordering-summary">Ordering context</summary>
+      <div id="ordering-content" style="margin-top:.65rem;"></div>
+    </details>
+    <details>
+      <summary>Raw canonical JSON &amp; bound fields</summary>
+      <div id="raw-sections"></div>
+      <dl id="details" class="kv"></dl>
+    </details>
+  </section>
+</div>
+
+<div class="decision-bar">
+  <div class="decision-inner">
+    <p id="state" class="pending">Choose an action.</p>
+    <div class="buttons">
+      <button id="approve">Approve with passkey</button>
+      <button id="deny">Deny</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const id = JSON.parse(document.body.dataset.requestId);
+const details = JSON.parse(document.body.dataset.details);
+const view = JSON.parse(document.body.dataset.view);
+const expiresAt = JSON.parse(document.body.dataset.expiresAt);
+const bytes = value => Uint8Array.from(atob(value.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+const b64 = value => btoa(String.fromCharCode(...new Uint8Array(value))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const labels = {action: 'Action', ct_id: 'CT', reason: 'Reason', requester: 'Requester (self-declared)', self_reported_hostname: 'Self-reported hostname', mtls_identity: 'mTLS identity (verified)', observed_source_ip: 'Source IP', ssh_fingerprint: 'SSH public key fingerprint', digest: 'Request digest', expires_at: 'Expires', effect: 'Effect', target: 'Site and zones', policy_id: 'Policy ID', site_id: 'Site ID', list_id: 'Traffic list ID', before: 'Before', after: 'After', ordering: 'Current ordering', after_ordering: 'Proposed ordering'};
+
+const el = (tag, cls, text) => {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text !== undefined && text !== null) node.textContent = String(text);
+  return node;
+};
+
+const addKvRow = (dl, keyText, valueNodeOrText) => {
+  const dt = el('dt', '', keyText);
+  const dd = el('dd');
+  if (valueNodeOrText instanceof Node) dd.append(valueNodeOrText);
+  else dd.textContent = valueNodeOrText === null || valueNodeOrText === undefined || valueNodeOrText === '' ? '—' : String(valueNodeOrText);
+  dl.append(dt, dd);
+};
+
+const copyable = (text, displayText) => {
+  const wrap = el('span', 'copy-row');
+  wrap.append(el('span', 'mono', displayText || text));
+  const btn = el('button', 'copy-btn', 'Copy');
+  btn.type = 'button';
+  btn.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(String(text));
+      btn.textContent = 'Copied';
+      setTimeout(() => { btn.textContent = 'Copy'; }, 1400);
+    } catch (_) {
+      btn.textContent = 'Unavailable';
+    }
+  };
+  wrap.append(btn);
+  return wrap;
+};
+
+const formatTs = ts => (typeof ts === 'number' && ts > 0) ? new Date(ts * 1000).toLocaleString() : '—';
+
+const statusPill = document.getElementById('status-pill');
+const setStatusBadge = status => {
+  const clsMap = {pending: 'info', approved: 'ok', denied: 'danger', expired: 'neutral', cancelled: 'neutral'};
+  statusPill.className = 'pill ' + (clsMap[status] || 'neutral');
+  statusPill.textContent = status;
+};
+
+const severityClass = sev => sev === 'danger' ? 'danger' : (sev === 'warning' ? 'warn' : 'info');
+
+const heroBadges = document.getElementById('hero-badges');
+heroBadges.append(el('span', 'pill neutral', view.provider === 'pve' ? 'PVE' : 'UniFi'));
+heroBadges.append(el('span', 'pill ' + severityClass(view.severity), String(view.operation).replace(/_/g, ' ')));
+if (view.execution_state && view.execution_state !== 'not_executed') {
+  const exCls = view.execution_state === 'succeeded' ? 'ok' : (view.execution_state === 'executing' ? 'info' : 'danger');
+  heroBadges.append(el('span', 'pill ' + exCls, 'Exec: ' + view.execution_state));
+}
+document.getElementById('hero-title').textContent = view.title || '';
+document.getElementById('hero-sub').textContent = view.subtitle || '';
+
+const calloutsEl = document.getElementById('callouts');
+(view.callouts || []).forEach(c => {
+  const box = el('div', 'callout ' + (c.level || 'info'));
+  const icon = c.level === 'danger' ? '!' : (c.level === 'warning' ? '▲' : 'i');
+  box.append(el('strong', '', icon), el('span', '', c.text));
+  calloutsEl.append(box);
+});
+
+const renderOrderList = (title, items, highlightId, showMoves) => {
+  const wrap = el('div', '', '');
+  wrap.style.marginBottom = '.75rem';
+  wrap.append(el('div', 'raw-header', `${title} (${items.length})`));
+  if (!items.length) {
+    wrap.append(el('div', 'diff-note', 'None'));
+    return wrap;
+  }
+  const ul = el('ul', 'order-list');
+  items.forEach(entry => {
+    const pid = typeof entry === 'string' ? entry : entry.policy_id;
+    const isHi = highlightId && pid === highlightId;
+    const isMoved = showMoves && typeof entry === 'object' && entry.moved;
+    const li = el('li', 'order-item' + (isHi ? ' highlight' : (isMoved ? ' moved' : '')));
+    const idx = typeof entry === 'object' && entry.index ? entry.index : (ul.children.length + 1);
+    li.append(el('span', 'order-idx', '#' + idx));
+    li.append(el('span', '', pid));
+    if (isHi) li.append(el('span', 'pill info', 'this rule'));
+    if (isMoved) li.append(el('span', 'pill warn', 'moved'));
+    ul.append(li);
+  });
+  wrap.append(ul);
+  return wrap;
+};
+
+const primary = document.getElementById('primary-sections');
+
+if (view.kind === 'unifi_policy') {
+  const diff = view.diff || {changed: [], unchanged_count: 0, omitted_readonly: []};
+  if (view.operation === 'update') {
+    const diffCard = el('section', 'card');
+    diffCard.append(el('div', 'card-title', `Changes (${diff.changed.length} ${diff.changed.length === 1 ? 'field' : 'fields'} modified)`));
+    if (!diff.changed.length) {
+      diffCard.append(el('p', 'diff-note', 'No write-field differences detected after normalization.'));
+    } else {
+      const table = el('table', 'diff-table');
+      const thead = el('thead');
+      const hr = el('tr');
+      ['Field', 'Before', 'After'].forEach(h => hr.append(el('th', '', h)));
+      thead.append(hr);
+      table.append(thead);
+      const tbody = el('tbody');
+      diff.changed.forEach(row => {
+        const tr = el('tr');
+        const tdField = el('td', 'diff-field');
+        tdField.append(document.createTextNode(row.label));
+        if (row.is_activation) {
+          tdField.append(document.createTextNode(' '));
+          tdField.append(el('span', 'pill warn', 'ACTIVATES'));
+        }
+        if (row.is_extra) {
+          tdField.append(document.createTextNode(' '));
+          tdField.append(el('span', 'pill danger', 'EXTRA'));
+        }
+        const tdBefore = el('td');
+        tdBefore.append(el('span', 'diff-before', row.before_text));
+        const tdAfter = el('td');
+        tdAfter.append(el('span', 'diff-after' + (row.is_activation || row.is_extra ? ' warn' : ''), row.after_text));
+        tr.append(tdField, tdBefore, tdAfter);
+        tbody.append(tr);
+      });
+      table.append(tbody);
+      diffCard.append(table);
+    }
+    const notes = [];
+    if (diff.unchanged_count > 0) notes.push(`${diff.unchanged_count} unchanged write ${diff.unchanged_count === 1 ? 'field' : 'fields'}`);
+    if (diff.omitted_readonly && diff.omitted_readonly.length) notes.push(`read-only metadata omitted from diff (${diff.omitted_readonly.join(', ')})`);
+    if (notes.length) diffCard.append(el('div', 'diff-note', notes.join(' · ')));
+    primary.append(diffCard);
+  }
+
+  const rule = view.rule;
+  if (rule) {
+    const ruleCard = el('section', 'card');
+    ruleCard.append(el('div', 'card-title', view.operation === 'delete' ? 'Rule being deleted' : 'Effective rule (after approval)'));
+    const dl = el('dl', 'kv');
+    const flow = el('span', 'flow-box');
+    flow.append(el('span', '', view.verification.source_zone.display), el('span', 'arrow', '→'), el('span', '', view.verification.destination_zone.display));
+    addKvRow(dl, 'Flow', flow);
+    const act = el('span', 'chips');
+    const aType = rule.action.type;
+    act.append(el('span', 'pill ' + (aType === 'ALLOW' ? 'ok' : 'danger'), rule.action.summary));
+    act.append(el('span', 'pill ' + (rule.enabled ? 'warn' : 'neutral'), rule.enabled ? 'ENABLED' : 'DISABLED'));
+    addKvRow(dl, 'Action', act);
+    const protoNode = el('span', 'copy-row');
+    protoNode.append(el('span', '', rule.protocol_text));
+    if (rule.protocol_negated) protoNode.append(el('span', 'pill warn', 'EXCEPT'));
+    addKvRow(dl, 'Protocol', protoNode);
+
+    const renderSide = (label, side) => {
+      const box = el('span', 'copy-row');
+      box.append(el('span', 'mono', side.target_text));
+      if (side.port_text && side.port_text !== 'Any') box.append(el('span', 'chip', 'Port: ' + side.port_text));
+      else box.append(el('span', 'chip', 'Port: Any'));
+      if (side.negated) box.append(el('span', 'pill warn', 'EXCEPT'));
+      addKvRow(dl, label, box);
+    };
+    renderSide('Source', rule.source);
+    renderSide('Destination', rule.destination);
+
+    const pos = view.position;
+    if (pos && pos.found) {
+      addKvRow(dl, 'Position', `#${pos.index} of ${pos.total_in_section} in ${pos.section} (${pos.before_count} before / ${pos.after_count} after)`);
+    } else if (pos) {
+      addKvRow(dl, 'Ordering', `${pos.before_count} before / ${pos.after_count} after system-defined`);
+    }
+    const opts = el('span', 'chips');
+    opts.append(el('span', 'chip', 'Logging: ' + (rule.logging_enabled ? 'ON' : (rule.logging_enabled === false ? 'OFF' : '—'))));
+    opts.append(el('span', 'chip', 'Flow report: ' + (rule.report_flow_enabled ? 'ON' : (rule.report_flow_enabled === false ? 'OFF' : '—'))));
+    opts.append(el('span', 'chip', 'Schedule: ' + rule.schedule_text));
+    if (rule.connection_states && rule.connection_states.length) opts.append(el('span', 'chip', 'States: ' + rule.connection_states.join(', ')));
+    if (rule.ipsec_filter) opts.append(el('span', 'chip', 'IPsec: ' + rule.ipsec_filter));
+    addKvRow(dl, 'Options', opts);
+    if (rule.description) addKvRow(dl, 'Description', rule.description);
+    ruleCard.append(dl);
+
+    const extras = rule.extra_fields || {};
+    const extraKeys = Object.keys(extras);
+    if (extraKeys.length) {
+      const exTitle = el('div', 'card-title', 'Other fields (unrecognized by structured view)');
+      exTitle.style.marginTop = '1rem';
+      const exDl = el('dl', 'kv');
+      extraKeys.forEach(k => addKvRow(exDl, k, el('span', 'mono', extras[k])));
+      ruleCard.append(exTitle, exDl);
+    }
+    primary.append(ruleCard);
+  }
+
+  const ord = view.ordering_preview;
+  if (ord && (ord.before_system_defined.length || ord.after_system_defined.length)) {
+    const drawer = document.getElementById('ordering-drawer');
+    drawer.classList.remove('hidden');
+    document.getElementById('ordering-summary').textContent = `Ordering context (${ord.before_count} before / ${ord.after_count} after system-defined)`;
+    const content = document.getElementById('ordering-content');
+    content.append(renderOrderList('beforeSystemDefined', ord.before_system_defined, ord.highlight_id, false));
+    content.append(renderOrderList('afterSystemDefined', ord.after_system_defined, ord.highlight_id, false));
+  }
+} else if (view.kind === 'unifi_reorder') {
+  const r = view.reorder;
+  const moveCard = el('section', 'card');
+  moveCard.append(el('div', 'card-title', `Moved policies (${r.moved_count} of ${r.total_count})`));
+  const list = el('div', 'move-list');
+  r.moved.forEach(m => {
+    const row = el('div', 'move-row');
+    row.append(copyable(m.policy_id, m.policy_id));
+    const where = m.cross_section
+      ? `${m.before_section} #${m.before_index} → ${m.after_section} #${m.after_index}`
+      : `${m.after_section}: #${m.before_index} → #${m.after_index} (${m.delta < 0 ? '↑' : '↓'}${Math.abs(m.delta)})`;
+    row.append(el('span', 'pill ' + (m.cross_section ? 'danger' : 'warn'), where));
+    list.append(row);
+  });
+  moveCard.append(list);
+  primary.append(moveCard);
+
+  const drawer = document.getElementById('ordering-drawer');
+  drawer.classList.remove('hidden');
+  document.getElementById('ordering-summary').textContent = `Full proposed ordering (${r.total_count} rules)`;
+  const content = document.getElementById('ordering-content');
+  content.append(renderOrderList('beforeSystemDefined (proposed)', r.before_system_defined_after, null, true));
+  content.append(renderOrderList('afterSystemDefined (proposed)', r.after_system_defined_after, null, true));
+} else if (view.kind === 'unifi_traffic_list') {
+  const t = view.traffic_list;
+  const card = el('section', 'card');
+  card.append(el('div', 'card-title', 'Traffic matching list change'));
+  const dl = el('dl', 'kv');
+  if (t.name_changed) addKvRow(dl, 'Name', `${t.before_name} → ${t.after_name}`);
+  else addKvRow(dl, 'Name', t.after_name || t.before_name);
+  addKvRow(dl, 'Type', el('span', 'pill info', t.list_type));
+  addKvRow(dl, 'Item count', `${t.before_count} → ${t.after_count}`);
+  if (view.operation === 'traffic_list_update') {
+    const addBox = el('div', 'chips');
+    t.added.forEach(item => addBox.append(el('span', 'chip add', '+ ' + item)));
+    if (t.added_truncated) addBox.append(el('span', 'chip', `… +${t.added_truncated} more`));
+    if (!t.added.length) addBox.append(el('span', 'diff-note', 'None'));
+    addKvRow(dl, 'Added', addBox);
+
+    const remBox = el('div', 'chips');
+    t.removed.forEach(item => remBox.append(el('span', 'chip rem', '- ' + item)));
+    if (t.removed_truncated) remBox.append(el('span', 'chip', `… +${t.removed_truncated} more`));
+    if (!t.removed.length) remBox.append(el('span', 'diff-note', 'None'));
+    addKvRow(dl, 'Removed', remBox);
+    addKvRow(dl, 'Unchanged', `${t.unchanged_count} ${t.unchanged_count === 1 ? 'item' : 'items'}`);
+  } else {
+    const box = el('div', 'chips');
+    const cls = view.operation === 'traffic_list_delete' ? 'chip rem' : 'chip add';
+    t.items.forEach(item => box.append(el('span', cls, item)));
+    if (t.items_truncated) box.append(el('span', 'chip', `… +${t.items_truncated} more`));
+    addKvRow(dl, 'Items', box);
+  }
+  card.append(dl);
+  primary.append(card);
+} else if (view.kind === 'pve_operation') {
+  const card = el('section', 'card');
+  card.append(el('div', 'card-title', 'Operation target'));
+  const dl = el('dl', 'kv');
+  addKvRow(dl, 'Container', el('span', 'pill ' + severityClass(view.severity), view.title));
+  addKvRow(dl, 'Action', el('span', 'mono', view.operation));
+  addKvRow(dl, 'Execution', view.execution_note);
+  if (view.status === 'approved') {
+    addKvRow(dl, 'Certificate', view.certificate_fetched ? 'Issued (fetched by worker)' : 'Not yet fetched');
+  }
+  card.append(dl);
+  primary.append(card);
+}
+
+const ctxDl = document.getElementById('context-kv');
+const ctx = view.requester_context || {};
+const reasonNode = el('div', 'context-text', ctx.reason || '—');
+addKvRow(ctxDl, 'Reason', reasonNode);
+if (ctx.requester) addKvRow(ctxDl, 'Requester (self)', ctx.requester);
+if (ctx.self_reported_hostname) addKvRow(ctxDl, 'Hostname (self)', ctx.self_reported_hostname);
+
+const auditDl = document.getElementById('audit-kv');
+const ver = view.verification || {};
+addKvRow(auditDl, 'mTLS identity', el('span', 'mono', ver.mtls_identity || view.mtls_identity));
+if (ver.observed_source_ip) addKvRow(auditDl, 'Source IP', el('span', 'mono', ver.observed_source_ip));
+if (ver.ssh_fingerprint) addKvRow(auditDl, 'SSH fingerprint', copyable(ver.ssh_fingerprint));
+if (ver.site) addKvRow(auditDl, 'Site', copyable(ver.site.id || '', ver.site.display));
+if (ver.policy_id) addKvRow(auditDl, 'Policy ID', copyable(ver.policy_id));
+if (ver.list_id) addKvRow(auditDl, 'Traffic list ID', copyable(ver.list_id));
+addKvRow(auditDl, 'Request ID', copyable(view.request_id));
+addKvRow(auditDl, 'Request digest', copyable(view.digest));
+addKvRow(auditDl, 'Created', formatTs(view.created_at));
+addKvRow(auditDl, 'Expires', formatTs(view.expires_at));
+if (view.approved_by) addKvRow(auditDl, 'Approved by', view.approved_by);
+if (view.execution_state && view.provider === 'unifi') {
+  const resText = view.result && view.result.code ? `${view.execution_state} (${view.result.code})` : view.execution_state;
+  addKvRow(auditDl, 'Execution', resText);
+}
+
+const rawWrap = document.getElementById('raw-sections');
+(view.raw_sections || []).forEach(sec => {
+  const block = el('div', 'raw-block');
+  const hdr = el('div', 'raw-header');
+  hdr.append(el('span', '', sec.title));
+  const cbtn = el('button', 'copy-btn', 'Copy');
+  cbtn.type = 'button';
+  cbtn.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(sec.content);
+      cbtn.textContent = 'Copied';
+      setTimeout(() => { cbtn.textContent = 'Copy'; }, 1400);
+    } catch (_) { cbtn.textContent = 'Unavailable'; }
+  };
+  hdr.append(cbtn);
+  const pre = el('pre', 'json-view', sec.content);
+  block.append(hdr, pre);
+  rawWrap.append(block);
+});
+
+const list = document.getElementById('details');
+Object.entries(details).forEach(([key, value]) => {
+  const term = document.createElement('dt');
+  const description = document.createElement('dd');
+  term.textContent = labels[key] || key;
+  description.textContent = key === 'expires_at' ? new Date(value * 1000).toLocaleString() : value;
+  list.append(term, description);
+});
+
+const stateEl = document.getElementById('state');
+const approveBtn = document.getElementById('approve');
+const denyBtn = document.getElementById('deny');
+const countdownEl = document.getElementById('countdown');
+let pollTimer = null;
+let countdownTimer = null;
+
+function setFinal(className, text, statusName) {
+  if (pollTimer) clearInterval(pollTimer);
+  if (countdownTimer) clearInterval(countdownTimer);
+  stateEl.className = className;
+  stateEl.textContent = text;
+  if (statusName) setStatusBadge(statusName);
+  approveBtn.disabled = true;
+  denyBtn.disabled = true;
+}
+
+function updateCountdown() {
+  const remaining = Math.max(0, Math.floor((expiresAt * 1000 - Date.now()) / 1000));
+  const min = Math.floor(remaining / 60);
+  const sec = remaining % 60;
+  countdownEl.textContent = remaining > 0 ? `Expires in ${min}:${String(sec).padStart(2, '0')}` : 'Expired';
+  countdownEl.className = 'countdown' + (remaining === 0 ? ' danger' : (remaining < 60 ? ' warn' : ''));
+  if (remaining <= 0) {
+    if (countdownTimer) clearInterval(countdownTimer);
+    approveBtn.disabled = true;
+    denyBtn.disabled = true;
+  }
+}
+
+setStatusBadge(view.status);
+
+if (view.status === 'approved') {
+  setFinal('approved', 'Approval recorded.', 'approved');
+} else if (view.status === 'denied') {
+  setFinal('denied', 'Denied. No action will run.', 'denied');
+} else if (view.status === 'cancelled' || view.status === 'expired') {
+  setFinal('denied', (view.status.charAt(0).toUpperCase() + view.status.slice(1)) + '. No action will run.', view.status);
+} else {
+  if (view.ineligible_reason) {
+    stateEl.className = 'error';
+    stateEl.textContent = view.ineligible_reason;
+    approveBtn.disabled = true;
+  }
+  updateCountdown();
+  countdownTimer = setInterval(updateCountdown, 1000);
+  pollTimer = setInterval(async () => {
+    try {
+      const r = await fetch(`__REQUEST_API_PREFIX__/${id}/status`);
+      if (!r.ok) return;
+      const data = await r.json();
+      if (data.status === 'approved') setFinal('approved', 'Approval recorded.', 'approved');
+      else if (data.status === 'denied') setFinal('denied', 'Denied. No action will run.', 'denied');
+      else if (data.status === 'cancelled' || data.status === 'expired') {
+        setFinal('denied', (data.status.charAt(0).toUpperCase() + data.status.slice(1)) + '. No action will run.', data.status);
+      }
+    } catch (_) { /* ignore network errors */ }
+  }, 3000);
+}
+
+const decide = async decision => {
+  if (pollTimer) clearInterval(pollTimer);
+  if (countdownTimer) clearInterval(countdownTimer);
+  if (decision === 'denial') {
+    try {
+      const result = await fetch(`__REQUEST_API_PREFIX__/${id}/denial`, {method: 'POST'});
+      if (!result.ok) throw new Error('denial failed');
+      setFinal('denied', 'Denied. No action will run.', 'denied');
+    } catch (_) { setFinal('error', 'Denial failed.'); }
+    return;
+  }
+  stateEl.className = 'pending';
+  stateEl.textContent = 'Waiting for passkey confirmation...';
+  approveBtn.disabled = true;
+  denyBtn.disabled = true;
+  try {
+    const optionsResp = await fetch(`__REQUEST_API_PREFIX__/${id}/approval/options`);
+    const options = await optionsResp.json();
+    if (!optionsResp.ok) {
+      setFinal('error', typeof options.detail === 'string' ? options.detail : 'Passkey challenge was not completed.');
+      return;
+    }
+    options.challenge = bytes(options.challenge);
+    options.allowCredentials.forEach(c => c.id = bytes(c.id));
+    const credential = await navigator.credentials.get({publicKey: options});
+    const payload = {id: credential.id, rawId: b64(credential.rawId), type: credential.type, response: {
+      authenticatorData: b64(credential.response.authenticatorData),
+      clientDataJSON: b64(credential.response.clientDataJSON),
+      signature: b64(credential.response.signature),
+      userHandle: credential.response.userHandle ? b64(credential.response.userHandle) : null
+    }};
+    const result = await fetch(`__REQUEST_API_PREFIX__/${id}/${decision}`, {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({credential: payload})
+    });
+    if (!result.ok) throw new Error('decision rejected');
+    setFinal('approved', 'Approval recorded.', 'approved');
+  } catch (_) { setFinal('error', 'Passkey challenge was not completed.'); }
+};
+approveBtn.onclick = () => decide('approval');
+denyBtn.onclick = () => decide('denial');
+</script>
+</body>
+</html>

@@ -48,6 +48,8 @@ SQLite connection at shutdown.
 | `PVE_BROKER_CA_KEY_PATH` | Optional private, unencrypted OpenSSH CA key for local `ssh-keygen`; absent returns `not_ready` for certificate fetch |
 | `PVE_BROKER_CERT_SOURCE` | Required when CA signing is configured: one explicit restricted CIDR (lists are not supported) |
 | `PVE_BROKER_NOTIFY_WEBHOOK_FILE` | Optional private file containing the server-owned Discord webhook URL |
+| `PVE_BROKER_LABELS_FILE` | Optional version-1 JSON file mapping positive container ID strings to deployer-owned display labels (never grants authority; PVE `policy.json` remains unchanged) |
+| `PVE_BROKER_OPERATOR_SESSION_TTL_SECONDS` | Optional integer lifetime for read-only operator console sessions on `/` (default `28800` / 8 hours, bounds `300` to `86400`) |
 
 The factory does not create keys, install a TLS frontend, populate a target
 policy or provision credentials. Protect secret files and process access with
@@ -91,6 +93,32 @@ passkey; denial grants no authority. Protect these URLs against unwanted
 cancellation and metadata disclosure. There is no authenticated generic
 execution-outcome API yet.
 
+### Operator history console (`/`)
+
+`GET /` serves a passkey-gated read-only console listing pending and historical
+requests across PVE and (when enabled) UniFi. Unauthenticated requests to `/`
+receive only the sign-in screen with no request IDs, targets, counts, or rules;
+`GET /v1/operator/requests` returns `401`.
+
+Signing in via `POST /v1/operator/session/options` and
+`POST /v1/operator/session` requires a matching `Origin` header, consumes a
+single-use WebAuthn challenge, verifies an enrolled passkey with user
+verification required, and issues a server-stored session token in an
+`HttpOnly`, `SameSite=Strict` cookie (`__Host-broker_session` with `Secure`
+over HTTPS). `POST /v1/operator/logout` revokes the session server-side and
+clears the cookie.
+
+The session grants **read-only history access only**. Approving any request
+still requires a fresh per-request, digest-bound passkey assertion, and direct
+approval URLs remain reachable without signing in first. PVE history rows report
+authorization/certificate state only and never imply execution; UniFi rows
+report approval status separately from executor-reported execution outcomes.
+
+`PVE_BROKER_LABELS_FILE` uses the shape
+`{"version": 1, "containers": {"9001": "app-example"}}`. Unreadable files,
+extra keys, non-integer versions, non-positive or non-decimal container keys,
+and empty or overlong labels fail closed at startup.
+
 ## UniFi firewall approvals
 
 The optional UniFi provider uses the broker's enrolled passkeys and durable
@@ -121,6 +149,10 @@ fields.
   days, bounds `3600` to `315360000`) bounds how long terminal or expired rows
   stay in `unifi_broker_requests`. Booleans, floats, strings, and out-of-range
   values fail policy validation.
+- `labels` (optional object with `sites` and `zones` UUID-to-string maps,
+  default empty) supplies deployer-owned display names for approval pages,
+  history rows, and Discord notifications. Raw UUIDs always remain visible
+  alongside labels, and labels never grant authority.
 
 Keep requester and executor certificate subjects distinct from each other and
 from the PVE clients. The trusted TLS frontend supplies the verified client

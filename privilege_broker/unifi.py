@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import html
 import ipaddress
 import json
 import secrets
@@ -20,12 +19,20 @@ from webauthn import generate_authentication_options
 from webauthn.helpers import options_to_json
 from webauthn.helpers.structs import PublicKeyCredentialDescriptor, UserVerificationRequirement
 
+from .notifications import unifi_approval_message
 from .pve.authorization import (
     LeaseSigner,
     TrustedProxyMtlsExtractor,
     VerifiedClient,
     b64decode,
     b64encode,
+)
+from .ui.labels import UniFiDisplayLabels
+from .ui.view_models import (
+    build_unifi_approval_view,
+    html_json_attribute,
+    render_template,
+    summarize_unifi_notification,
 )
 
 if TYPE_CHECKING:
@@ -437,6 +444,7 @@ class UniFiPolicy(BaseModel):
     targets: list[UniFiTarget] = Field(default_factory=list)
     allow_reorder: bool = False
     traffic_list_sites: list[UUID] = Field(default_factory=list)
+    labels: UniFiDisplayLabels = Field(default_factory=UniFiDisplayLabels)
     request_retention_seconds: int = Field(
         default=_DEFAULT_REQUEST_RETENTION_SECONDS,
         ge=_MIN_REQUEST_RETENTION_SECONDS,
@@ -705,6 +713,29 @@ def install_unifi_routes(
             columns = {row["name"] for row in table.execute("PRAGMA table_info(unifi_broker_requests)").fetchall()}
             if "scope_key" not in columns:
                 table.execute("ALTER TABLE unifi_broker_requests ADD COLUMN scope_key TEXT")
+            if "created_at" not in columns:
+                table.execute("ALTER TABLE unifi_broker_requests ADD COLUMN created_at INTEGER")
+            table.execute(
+                """
+                UPDATE unifi_broker_requests
+                SET created_at = COALESCE(
+                    (
+                        SELECT MIN(e.created_at) FROM broker_audit_events e
+                        WHERE e.request_id = unifi_broker_requests.request_id
+                          AND e.event = 'unifi_request_created'
+                    ),
+                    MAX(0, expires_at - ?)
+                )
+                WHERE created_at IS NULL
+                """,
+                (REQUEST_TTL,),
+            )
+            table.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_unifi_requests_created
+                    ON unifi_broker_requests (created_at DESC, request_id)
+                """
+            )
             table.execute(
                 """
                 CREATE INDEX IF NOT EXISTS idx_unifi_work_approved
@@ -943,10 +974,19 @@ def install_unifi_routes(
                 table.execute(
                     """
                     INSERT INTO unifi_broker_requests
-                        (request_id, proposal, digest, requester, source, status, expires_at, scope_key)
-                    VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)
+                        (request_id, proposal, digest, requester, source, status, expires_at, scope_key, created_at)
+                    VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?)
                     """,
-                    (request_id, proposal, digest, client.identity, client.source_ip, now + REQUEST_TTL, scope_key),
+                    (
+                        request_id,
+                        proposal,
+                        digest,
+                        client.identity,
+                        client.source_ip,
+                        now + REQUEST_TTL,
+                        scope_key,
+                        now,
+                    ),
                 )
                 store._audit(
                     request_id, "unifi_request_created", f"{body.operation} by {client.identity}, digest {digest}", now
@@ -955,7 +995,18 @@ def install_unifi_routes(
                 last_prune_at = now
         url = f"{origin}{API_PREFIX}/{request_id}/approval"
         if notify is not None:
-            background_tasks.add_task(notify, request_id, f"UniFi firewall approval requested. {url}")
+            target_summary, change_summary = summarize_unifi_notification(
+                body.model_dump(mode="json"), policy.labels
+            )
+            content = unifi_approval_message(
+                operation=body.operation,
+                target_summary=target_summary,
+                change_summary=change_summary,
+                reason=body.reason,
+                expires_at=now + REQUEST_TTL,
+                approval_url=url,
+            )
+            background_tasks.add_task(notify, request_id, content)
         return {"request_id": request_id, "status": "pending", "approval_url": url}
 
     @app.get(API_PREFIX + "/{request_id}")
@@ -972,62 +1023,34 @@ def install_unifi_routes(
         _operator(request)
         with store._lock:
             row = _row(request_id)
+        now = int(time.time())
         proposal = json.loads(row["proposal"])
-        operation = proposal["operation"]
-        details: dict[str, Any] = {
-            "action": operation,
-            "reason": proposal["reason"],
-            "mtls_identity": row["requester"],
-            "digest": row["digest"],
-        }
-        if operation == "reorder":
-            details.update(
-                {
-                    "target": _canonical(proposal["target"]),
-                    "ordering": _canonical(proposal["order"]),
-                    "after_ordering": _canonical(proposal["after_order"]),
-                }
-            )
-        elif operation in ("traffic_list_create", "traffic_list_update", "traffic_list_delete"):
-            details.update(
-                {
-                    "site_id": proposal["site_id"],
-                    "list_id": proposal["list_id"],
-                    "effect": (
-                        "Site-wide traffic list: changes can affect every policy on this site "
-                        "referencing this list, including policies outside configured zone pairs."
-                    ),
-                    "before": _canonical(proposal["before"]),
-                    "after": _canonical(proposal["after"]),
-                }
-            )
-        else:
-            details.update(
-                {
-                    "target": _canonical(proposal["target"]),
-                    "policy_id": proposal["policy_id"],
-                    "before": _canonical(proposal["before"]),
-                    "after": _canonical(proposal["after"]),
-                    "ordering": _canonical(proposal["order"]),
-                }
-            )
-        if _state(row, int(time.time())) == "pending":
-            ineligible = _pending_proposal_error(row)
-            if ineligible is not None:
-                details["effect"] = ineligible
-
-        def json_attribute(value: object) -> str:
-            return html.escape(_canonical(value), quote=True)
-
-        body = template.format(
-            request_id=json_attribute(str(request_id)),
-            details=json_attribute(details),
-            expires_at=json_attribute(row["expires_at"]),
-            title="UniFi firewall policy approval",
-            heading="UniFi firewall policy approval",
-            request_api_prefix=API_PREFIX,
+        status_value = _state(row, now)
+        view_data = _view(row, now)
+        ineligible = _pending_proposal_error(row) if status_value == "pending" else None
+        view_model, details, page_title, page_heading = build_unifi_approval_view(
+            request_id=str(request_id),
+            proposal=proposal,
+            row=row,
+            status=status_value,
+            execution_state=view_data["execution_state"],
+            result=view_data["result"],
+            ineligible_reason=ineligible,
+            labels=policy.labels,
+            now=now,
         )
-
+        body = render_template(
+            template,
+            {
+                "__REQUEST_ID__": html_json_attribute(str(request_id)),
+                "__DETAILS__": html_json_attribute(details),
+                "__VIEW__": html_json_attribute(view_model),
+                "__EXPIRES_AT__": html_json_attribute(row["expires_at"]),
+                "__TITLE__": page_title,
+                "__HEADING__": page_heading,
+                "__REQUEST_API_PREFIX__": API_PREFIX,
+            },
+        )
         return HTMLResponse(body, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
 
     @app.get(API_PREFIX + "/{request_id}/status")
