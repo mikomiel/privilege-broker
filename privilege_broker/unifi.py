@@ -738,6 +738,13 @@ def install_unifi_routes(
             )
             table.execute(
                 """
+                CREATE INDEX IF NOT EXISTS idx_unifi_requests_pending
+                    ON unifi_broker_requests (expires_at, request_id)
+                    WHERE status = 'pending'
+                """
+            )
+            table.execute(
+                """
                 CREATE INDEX IF NOT EXISTS idx_unifi_work_approved
                     ON unifi_broker_requests (status, claimed_at, scope_key, expires_at, request_id)
                     WHERE claimed_at IS NULL AND scope_key IS NOT NULL
@@ -1038,6 +1045,7 @@ def install_unifi_routes(
             ineligible_reason=ineligible,
             labels=policy.labels,
             now=now,
+            request_ttl_seconds=REQUEST_TTL,
         )
         body = render_template(
             template,

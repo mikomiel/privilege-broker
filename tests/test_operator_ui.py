@@ -374,3 +374,239 @@ def test_env_factory_reads_labels_file_and_session_ttl(monkeypatch: pytest.Monke
     labels_path.write_text(json.dumps({"version": 99, "containers": {}}))
     with pytest.raises(RuntimeError, match="PVE_BROKER_LABELS_FILE"):
         create_broker_app_from_env()
+
+
+def test_history_raw_uuid_search_and_pve_label_search(tmp_path: Path):
+    rule_id = "a0000000-0000-4000-8000-000000000004"
+    rule_two = "a0000000-0000-4000-8000-000000000005"
+    rule_three = "a0000000-0000-4000-8000-000000000006"
+    list_id = "a0000000-0000-4000-8000-000000000008"
+    db = tmp_path / "search.sqlite3"
+    store = BrokerStore(db)
+    store.add_passkey(BrokerPasskey(PASSKEY_ID, "operator-alice", b"pk-bytes", 1))
+    unifi_policy = UniFiPolicy(
+        requesters={"unifi-req": "192.0.2.10"},
+        executor="unifi-exec",
+        executor_sources=["192.0.2.11"],
+        targets=[{"site_id": SITE, "source_zone": SRC, "destination_zone": DST}],
+        allow_reorder=True,
+        traffic_list_sites=[SITE],
+        labels=UniFiDisplayLabels(sites={SITE: "Lab Site"}, zones={SRC: "Zone A", DST: "Zone B"}),
+    )
+    app = create_broker_app(
+        store=store,
+        signer=LeaseSigner.generate(),
+        extractor=_PveExtractor(),
+        rp_id="broker.example.test",
+        origin=ORIGIN,
+        policy=Policy({"ct.reboot": frozenset({9001})}, 7),
+        verifier=_Verifier(),
+        unifi_policy=unifi_policy,
+        unifi_operator_token=PROXY_TOKEN,
+        pve_labels=PveDisplayLabels(version=1, containers={9001: "app-example"}),
+    )
+    client = TestClient(app, base_url=ORIGIN, client=("127.0.0.1", 40000))
+    try:
+        pve_id = client.post(
+            "/v1/broker/requests",
+            headers=PVE_REQ,
+            json={
+                "action": "ct.reboot",
+                "ct_id": 9001,
+                "reason": "Scheduled maintenance",
+                "requester": "demo",
+                "ssh_public_key": _ssh_pubkey(),
+            },
+        ).json()["request_id"]
+        delete_id = client.post(
+            API_PREFIX,
+            headers=UNIFI_REQ,
+            json={
+                "operation": "delete",
+                "target": {"site_id": SITE, "source_zone": SRC, "destination_zone": DST},
+                "policy_id": rule_id,
+                "before": {
+                    "id": rule_id,
+                    "name": "Temp rule",
+                    "enabled": False,
+                    "source": {"zoneId": SRC},
+                    "destination": {"zoneId": DST},
+                    "metadata": {"origin": "USER_DEFINED"},
+                },
+                "after": None,
+                "order": {"beforeSystemDefined": [rule_id], "afterSystemDefined": []},
+                "reason": "Remove temp rule",
+            },
+        ).json()["request_id"]
+        reorder_id = client.post(
+            API_PREFIX,
+            headers=UNIFI_REQ,
+            json={
+                "operation": "reorder",
+                "target": {"site_id": SITE, "source_zone": SRC, "destination_zone": DST},
+                "order": {"beforeSystemDefined": [rule_two, rule_three, rule_id], "afterSystemDefined": []},
+                "after_order": {"beforeSystemDefined": [rule_id, rule_two, rule_three], "afterSystemDefined": []},
+                "reason": "Swap order",
+            },
+        ).json()["request_id"]
+        tlist_id = client.post(
+            API_PREFIX,
+            headers=UNIFI_REQ,
+            json={
+                "operation": "traffic_list_delete",
+                "site_id": SITE,
+                "list_id": list_id,
+                "before": {
+                    "id": list_id,
+                    "name": "Old ports",
+                    "type": "PORTS",
+                    "items": [{"type": "PORT_NUMBER", "value": 443}],
+                },
+                "after": None,
+                "reason": "Drop old list",
+            },
+        ).json()["request_id"]
+
+        _sign_in(client)
+        assert {i["request_id"] for i in client.get(f"/v1/operator/requests?q={SITE}").json()["items"]} == {
+            delete_id,
+            reorder_id,
+            tlist_id,
+        }
+        assert {i["request_id"] for i in client.get(f"/v1/operator/requests?q={SRC}").json()["items"]} == {
+            delete_id,
+            reorder_id,
+        }
+        assert {i["request_id"] for i in client.get(f"/v1/operator/requests?q={DST}").json()["items"]} == {
+            delete_id,
+            reorder_id,
+        }
+        assert {i["request_id"] for i in client.get(f"/v1/operator/requests?q={rule_id}").json()["items"]} == {
+            delete_id,
+            reorder_id,
+        }
+        assert {i["request_id"] for i in client.get(f"/v1/operator/requests?q={list_id}").json()["items"]} == {
+            tlist_id,
+        }
+        assert {i["request_id"] for i in client.get("/v1/operator/requests?q=app-example").json()["items"]} == {
+            pve_id,
+        }
+        assert {i["request_id"] for i in client.get("/v1/operator/requests?q=9001").json()["items"]} == {
+            pve_id,
+        }
+        assert {i["request_id"] for i in client.get("/v1/operator/requests?q=pve").json()["items"]} == {
+            pve_id,
+        }
+    finally:
+        store.close()
+
+
+def test_history_sql_pagination_bounds_row_decoding_and_uses_indexes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from privilege_broker.ui import operator as operator_mod
+
+    pve_calls = 0
+    unifi_calls = 0
+    orig_pve = operator_mod.build_pve_history_item
+    orig_unifi = operator_mod.build_unifi_history_item
+
+    def _spy_pve(*args, **kwargs):
+        nonlocal pve_calls
+        pve_calls += 1
+        return orig_pve(*args, **kwargs)
+
+    def _spy_unifi(*args, **kwargs):
+        nonlocal unifi_calls
+        unifi_calls += 1
+        return orig_unifi(*args, **kwargs)
+
+    monkeypatch.setattr(operator_mod, "build_pve_history_item", _spy_pve)
+    monkeypatch.setattr(operator_mod, "build_unifi_history_item", _spy_unifi)
+
+    store, client = _make_app(tmp_path)
+    try:
+        now = int(time.time())
+        with store._lock, store._transaction():
+            for idx in range(20):
+                ts = now - 1000 + idx * 2
+                store.connection.execute(
+                    """
+                    INSERT INTO broker_requests (
+                      request_id, action, ct_id, reason, requester, self_reported_hostname,
+                      mtls_identity, observed_source_ip, ssh_public_key, ssh_fingerprint,
+                      request_nonce, canonical, digest, status, expires_at,
+                      approved_by, lease_id, lease_json, certificate_fetched, created_at
+                    ) VALUES (?, 'ct.start', 9001, ?, 'demo', 'host', 'pve-agent', '192.0.2.20',
+                              'ssh-ed25519 AAAA', 'SHA256:x', ?, '{}', 'd', 'denied', ?,
+                              NULL, NULL, NULL, 0, ?)
+                    """,
+                    (f"pve-{idx:02d}", f"pve reason {idx}", f"n-{idx}", ts + 300, ts),
+                )
+                prop = json.dumps(
+                    {
+                        "operation": "create",
+                        "target": {"site_id": SITE, "source_zone": SRC, "destination_zone": DST},
+                        "policy_id": None,
+                        "before": None,
+                        "after": {"name": f"Rule {idx}", "enabled": False, "source": {"zoneId": SRC},
+                                  "destination": {"zoneId": DST}},
+                        "order": {"beforeSystemDefined": [], "afterSystemDefined": []},
+                        "reason": f"unifi reason {idx}",
+                    }
+                )
+                store.connection.execute(
+                    """
+                    INSERT INTO unifi_broker_requests (
+                      request_id, proposal, digest, requester, source, status,
+                      expires_at, challenge, challenge_expires, approved_by,
+                      claimed_at, claimed_by, result, scope_key, created_at
+                    ) VALUES (?, ?, 'd', 'unifi-req', '192.0.2.10', 'denied',
+                              ?, NULL, NULL, NULL, NULL, NULL, NULL, NULL, ?)
+                    """,
+                    (f"unifi-{idx:02d}", prop, ts + 301, ts + 1),
+                )
+
+        _sign_in(client)
+
+        pve_calls = unifi_calls = 0
+        all_resp = client.get("/v1/operator/requests?limit=5&offset=5").json()
+        assert all_resp["total"] == 40
+        assert all_resp["counts"] == {"all": 40, "pending": 0, "pve": 20, "unifi": 20}
+        assert len(all_resp["items"]) == 5
+        assert pve_calls + unifi_calls <= 5
+
+        pve_calls = unifi_calls = 0
+        pve_resp = client.get("/v1/operator/requests?provider=pve&limit=5&offset=5").json()
+        assert pve_resp["total"] == 20
+        assert len(pve_resp["items"]) == 5
+        assert pve_calls == 5 and unifi_calls == 0
+
+        pve_calls = unifi_calls = 0
+        unifi_resp = client.get("/v1/operator/requests?provider=unifi&limit=5&offset=5").json()
+        assert unifi_resp["total"] == 20
+        assert len(unifi_resp["items"]) == 5
+        assert pve_calls == 0 and unifi_calls == 5
+
+        # Verify query plans use created_at DESC indexes without temp B-tree sorting.
+        pve_plan = " ".join(
+            row[3]
+            for row in store.connection.execute(
+                "EXPLAIN QUERY PLAN SELECT request_id FROM broker_requests "
+                "ORDER BY created_at DESC, request_id ASC LIMIT 5 OFFSET 5"
+            ).fetchall()
+        )
+        assert "idx_broker_requests_created" in pve_plan
+        assert "TEMP B-TREE" not in pve_plan.upper()
+
+        unifi_plan = " ".join(
+            row[3]
+            for row in store.connection.execute(
+                "EXPLAIN QUERY PLAN SELECT request_id FROM unifi_broker_requests "
+                "ORDER BY created_at DESC, request_id ASC LIMIT 5 OFFSET 5"
+            ).fetchall()
+        )
+        assert "idx_unifi_requests_created" in unifi_plan
+        assert "TEMP B-TREE" not in unifi_plan.upper()
+    finally:
+        store.close()
