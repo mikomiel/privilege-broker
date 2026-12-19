@@ -13,7 +13,9 @@ instead of leaving `main` stale. Ordinary feature PRs do not hand-edit the
 changelog or bump versions.
 
 The repository uses squash merges so each pull request adds one conventional
-commit. Older changelog sections can repeat a change when both the topic
+commit. The automerge workflow sends the pull request title and
+description as the squash message, without `Co-authored-by` lines, so GitHub
+adds no co-author trailers. Older changelog sections can repeat a change when both the topic
 commit and the merge commit had the same subject. Keep those generated sections
 as published.
 

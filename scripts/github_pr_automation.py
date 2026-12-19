@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -160,10 +161,17 @@ class GitHub:
             f"statuses/{head}", "POST", {"context": policy.GATE_CONTEXT, "state": state, "description": description}
         )
 
-    def merge(self, number, head):
+    def merge(self, number, head, title, body):
         if not self.apply or type(number) is not int or not policy.valid_sha(head):
             raise ApiError("merge_write_refused")
-        result = self.request(f"pulls/{number}/merge", "PUT", {"sha": head, "merge_method": "squash"})
+        commit_title, commit_message = squash_message(number, title, body)
+        # An explicit message replaces GitHub's generated squash body, which
+        # otherwise appends a Co-authored-by trailer for every commit author.
+        result = self.request(
+            f"pulls/{number}/merge",
+            "PUT",
+            {"sha": head, "merge_method": "squash", "commit_title": commit_title, "commit_message": commit_message},
+        )
         if not isinstance(result, dict) or result.get("merged") is not True or not policy.valid_sha(result.get("sha")):
             raise ApiError("merge_not_confirmed")
         # Never repeat a merge after an uncertain write. Inspect the actual PR postcondition.
@@ -175,6 +183,18 @@ class GitHub:
             or after.get("merge_commit_sha") != result["sha"]
         ):
             raise ApiError("merge_postcondition_unproven")
+
+
+_CO_AUTHOR = re.compile(r"^\s*co-authored-by\s*:", re.IGNORECASE)
+
+
+def squash_message(number, title, body):
+    """Return the squash commit title and body: the PR title and description, no co-author trailers."""
+    if not isinstance(title, str) or not title.strip():
+        raise ApiError("pull_title_unusable")
+    text = body if isinstance(body, str) else ""
+    lines = [line for line in text.replace("\r\n", "\n").split("\n") if not _CO_AUTHOR.match(line)]
+    return f"{' '.join(title.split())} (#{number})", "\n".join(lines).strip()
 
 
 def collect_reviews(api, known_heads):
@@ -272,7 +292,7 @@ def run_merge(api, apply=False):
         decision.update(eligible=eligible, reason=reason)
         if eligible:
             if apply:
-                api.merge(number, head)
+                api.merge(number, head, current["title"], current.get("body"))
                 decision["merged"] = True
             # One admitted merge per run; after it the base changes. A fresh run decides others.
             break
