@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.5.0](https://github.com/mikomiel/privilege-broker/compare/v0.4.0...v0.5.0) (2026-12-19)
+
+
+### Features
+
+* **ui:** redesign approval pages and add passkey-gated history console ([#75](https://github.com/mikomiel/privilege-broker/issues/75)) ([71ed24d](https://github.com/mikomiel/privilege-broker/commit/71ed24d2e1dce38b7111071c712b6bbd3ea3349f))
+* **unifi:** add bounded retention for terminal request history ([#72](https://github.com/mikomiel/privilege-broker/issues/72)) ([0b9e1de](https://github.com/mikomiel/privilege-broker/commit/0b9e1de87d66c51b15088bae4f4b314ed07f84e8))
+
 ## [0.4.0](https://github.com/mikomiel/privilege-broker/compare/v0.3.0...v0.4.0) (2026-12-13)
 
 
