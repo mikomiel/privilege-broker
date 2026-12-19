@@ -17,9 +17,13 @@ from privilege_broker.pve.authorization import LeaseSigner, b64decode, b64encode
 from privilege_broker.pve.common import Policy
 from privilege_broker.pve.service import BrokerPasskey, BrokerStore, create_broker_app
 from privilege_broker.unifi import (
+    _PRUNE_TERMINAL_SQL,
+    _PRUNE_UNCLAIMED_SQL,
     API_PREFIX,
+    GRANT_TTL,
     UniFiPolicy,
     _missing_scope_sql,
+    _prune_terminal_requests,
     _work_approved_sql,
     _work_recover_sql,
 )
@@ -1403,3 +1407,223 @@ def test_upgrade_rollback_reupgrade_preserves_policy_discovery_and_filters_legac
         assert client.post(f"{API_PREFIX}/{rollback_invalid_id}/claim", headers=WORKER_V2).status_code == 409
     finally:
         reupgraded.close()
+
+
+def test_retention_policy_rejects_invalid_values():
+    base = {
+        "requesters": {"agent-example": "192.0.2.10"},
+        "executor": "executor-example",
+        "executor_sources": ["192.0.2.12"],
+        "targets": [proposal()["target"]],
+    }
+    assert UniFiPolicy(**base).request_retention_seconds == 30 * 86400
+    for bad in (True, False, 3599, 3650 * 86400 + 1, 3600.0, "3600"):
+        with pytest.raises(ValidationError):
+            UniFiPolicy(**base, request_retention_seconds=bad)
+
+
+def test_retention_prunes_only_expired_and_completed_rows_and_preserves_audit(tmp_path):
+    store, client = app_at(tmp_path / "retention.sqlite", LeaseSigner.generate())
+    retention = 3600
+    now = int(time.time())
+    cutoff = now - retention
+    try:
+        ids = {
+            name: client.post(API_PREFIX, json=proposal("update"), headers=REQUESTER).json()["request_id"]
+            for name in (
+                "old_pending",
+                "old_approved",
+                "old_denied",
+                "old_done",
+                "old_unreconciled",
+                "old_unknown_status",
+                "recent_denied",
+                "active_pending",
+                "grant_not_past_cutoff",
+            )
+        }
+        # Approve and claim rows that exercise claimed retention rules.
+        for name in ("old_approved", "old_done", "old_unreconciled", "grant_not_past_cutoff"):
+            url = f"{API_PREFIX}/{ids[name]}"
+            cred = approve(client, url)
+            assert client.post(f"{url}/approval", json=cred, headers=OPERATOR).status_code == 200
+        for name in ("old_done", "old_unreconciled", "grant_not_past_cutoff"):
+            url = f"{API_PREFIX}/{ids[name]}"
+            assert client.post(f"{url}/claim", headers=WORKER).status_code == 200
+        for name in ("old_done", "grant_not_past_cutoff"):
+            url = f"{API_PREFIX}/{ids[name]}"
+            assert (
+                client.post(
+                    f"{url}/result",
+                    json={"state": "succeeded", "code": "UNIFI_VERIFIED", "observed_policy_id": RULE},
+                    headers=WORKER,
+                ).status_code
+                == 200
+            )
+        for name in ("old_denied", "recent_denied"):
+            assert client.post(f"{API_PREFIX}/{ids[name]}/denial", headers=OPERATOR).status_code == 200
+
+        with store._lock, store._transaction():
+            store.connection.execute(
+                "UPDATE unifi_broker_requests SET expires_at = ? WHERE request_id IN (?, ?, ?)",
+                (cutoff, ids["old_pending"], ids["old_approved"], ids["old_denied"]),
+            )
+            store.connection.execute(
+                "UPDATE unifi_broker_requests SET claimed_at = ?, expires_at = ? WHERE request_id = ?",
+                (cutoff - GRANT_TTL, cutoff, ids["old_done"]),
+            )
+            store.connection.execute(
+                "UPDATE unifi_broker_requests SET claimed_at = ?, expires_at = ? WHERE request_id = ?",
+                (cutoff - GRANT_TTL - 10, cutoff - 10, ids["old_unreconciled"]),
+            )
+            store.connection.execute(
+                "UPDATE unifi_broker_requests SET status = 'unexpected', expires_at = ? WHERE request_id = ?",
+                (cutoff - 10, ids["old_unknown_status"]),
+            )
+            store.connection.execute(
+                "UPDATE unifi_broker_requests SET expires_at = ? WHERE request_id = ?",
+                (cutoff + 1, ids["recent_denied"]),
+            )
+            store.connection.execute(
+                "UPDATE unifi_broker_requests SET claimed_at = ?, expires_at = ? WHERE request_id = ?",
+                (cutoff - GRANT_TTL + 1, cutoff - 10, ids["grant_not_past_cutoff"]),
+            )
+
+        with store._lock, store._transaction():
+            deleted = _prune_terminal_requests(store, now, retention)
+        assert deleted == 4
+
+        remaining = {
+            row["request_id"]
+            for row in store.connection.execute("SELECT request_id FROM unifi_broker_requests").fetchall()
+        }
+        assert remaining == {
+            ids["old_unreconciled"],
+            ids["old_unknown_status"],
+            ids["recent_denied"],
+            ids["active_pending"],
+            ids["grant_not_past_cutoff"],
+        }
+
+        # Prior audit events for pruned rows stay intact and prune records a summary entry.
+        for name in ("old_pending", "old_approved", "old_denied", "old_done"):
+            events = store.audit_events(ids[name])
+            assert any(event["event"] == "unifi_request_created" for event in events)
+        prune_events = store.audit_events("unifi-retention")
+        assert len(prune_events) == 1
+        assert prune_events[0]["event"] == "unifi_requests_pruned"
+        assert "pruned 4 " in prune_events[0]["summary"]
+    finally:
+        store.close()
+
+
+def test_retention_respects_batch_cap_and_runs_with_indexes(tmp_path):
+    store, client = app_at(tmp_path / "batch.sqlite", LeaseSigner.generate())
+    now = int(time.time())
+    cutoff = now - 3600
+    try:
+        created = [
+            client.post(API_PREFIX, json=proposal("create"), headers=REQUESTER).json()["request_id"]
+            for _ in range(3)
+        ]
+        with store._lock, store._transaction():
+            for idx, req_id in enumerate(created):
+                store.connection.execute(
+                    "UPDATE unifi_broker_requests SET expires_at = ? WHERE request_id = ?",
+                    (cutoff - idx, req_id),
+                )
+
+        with store._lock, store._transaction():
+            assert _prune_terminal_requests(store, now, 3600, batch_size=2) == 2
+        left = store.connection.execute("SELECT COUNT(*) FROM unifi_broker_requests").fetchone()[0]
+        assert left == 1
+
+        with store._lock, store._transaction():
+            assert _prune_terminal_requests(store, now, 3600, batch_size=2) == 1
+        assert store.connection.execute("SELECT COUNT(*) FROM unifi_broker_requests").fetchone()[0] == 0
+
+        unclaimed_plan = "\n".join(
+            row["detail"]
+            for row in store.connection.execute(
+                f"EXPLAIN QUERY PLAN {_PRUNE_UNCLAIMED_SQL}", (cutoff, 100)
+            ).fetchall()
+        )
+        terminal_plan = "\n".join(
+            row["detail"]
+            for row in store.connection.execute(
+                f"EXPLAIN QUERY PLAN {_PRUNE_TERMINAL_SQL}", (cutoff - GRANT_TTL, cutoff, 100)
+            ).fetchall()
+        )
+        assert "SEARCH unifi_broker_requests USING" in unclaimed_plan, unclaimed_plan
+        assert "INDEX idx_unifi_prune_unclaimed" in unclaimed_plan, unclaimed_plan
+        assert "SEARCH unifi_broker_requests USING" in terminal_plan, terminal_plan
+        assert "INDEX idx_unifi_prune_terminal" in terminal_plan, terminal_plan
+    finally:
+        store.close()
+
+
+def test_retention_runs_on_startup_and_throttles_work_and_create(tmp_path, monkeypatch):
+    clock = [1_700_000_000]
+    monkeypatch.setattr("privilege_broker.unifi.time.time", lambda: clock[0])
+    db = tmp_path / "startup_prune.sqlite"
+    store, client = app_at(db, LeaseSigner.generate())
+    try:
+        old_id = client.post(API_PREFIX, json=proposal("create"), headers=REQUESTER).json()["request_id"]
+        with store._lock, store._transaction():
+            store.connection.execute(
+                "UPDATE unifi_broker_requests SET expires_at = ? WHERE request_id = ?",
+                (clock[0] - 31 * 86400, old_id),
+            )
+    finally:
+        store.close()
+
+    reopened, client = app_at(db, LeaseSigner.generate())
+    try:
+        assert (
+            reopened.connection.execute(
+                "SELECT COUNT(*) FROM unifi_broker_requests WHERE request_id = ?", (old_id,)
+            ).fetchone()[0]
+            == 0
+        )
+
+        def _insert_expired() -> str:
+            req_id = client.post(API_PREFIX, json=proposal("create"), headers=REQUESTER).json()["request_id"]
+            with reopened._lock, reopened._transaction():
+                reopened.connection.execute(
+                    "UPDATE unifi_broker_requests SET expires_at = ? WHERE request_id = ?",
+                    (clock[0] - 31 * 86400, req_id),
+                )
+            return req_id
+
+        throttled_id = _insert_expired()
+        clock[0] += 59
+        assert client.get("/v1/unifi/work", headers=WORKER).status_code == 200
+        assert client.post(API_PREFIX, json=proposal("create"), headers=REQUESTER).status_code == 201
+        assert (
+            reopened.connection.execute(
+                "SELECT COUNT(*) FROM unifi_broker_requests WHERE request_id = ?", (throttled_id,)
+            ).fetchone()[0]
+            == 1
+        )
+
+        clock[0] += 1
+        assert client.get("/v1/unifi/work", headers=WORKER).status_code == 200
+        assert (
+            reopened.connection.execute(
+                "SELECT COUNT(*) FROM unifi_broker_requests WHERE request_id = ?", (throttled_id,)
+            ).fetchone()[0]
+            == 0
+        )
+
+        create_pruned_id = _insert_expired()
+        clock[0] += 60
+        fresh = client.post(API_PREFIX, json=proposal("create"), headers=REQUESTER)
+        assert fresh.status_code == 201, fresh.text
+        assert (
+            reopened.connection.execute(
+                "SELECT COUNT(*) FROM unifi_broker_requests WHERE request_id = ?", (create_pruned_id,)
+            ).fetchone()[0]
+            == 0
+        )
+    finally:
+        reopened.close()

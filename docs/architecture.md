@@ -121,8 +121,11 @@ ordering (`reorder`), or an opted-in site traffic-matching list
 (`traffic_list_create`, `traffic_list_update`, `traffic_list_delete`). The
 configured UniFi executor atomically claims an approved request and receives a
 signed grant for that proposal. A result is accepted from that executor and
-shown to the original requester. See the deployment requirements in
-[configuration](configuration.md#unifi-firewall-approvals).
+shown to the original requester. Bounded retention prunes expired, denied,
+and completed rows past `request_retention_seconds` from
+`unifi_broker_requests` while preserving `broker_audit_events` and never
+deleting unreconciled claims without a stored result. See the deployment
+requirements in [configuration](configuration.md#unifi-firewall-approvals).
 
 ## Compatibility and extraction adaptations
 

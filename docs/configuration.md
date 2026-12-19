@@ -117,6 +117,10 @@ fields.
   `targets` or `traffic_list_sites` must be non-empty. Traffic-matching lists
   are site-wide: editing a shared list affects every policy on that site that
   references it, including policies outside the zone pairs listed in `targets`.
+- `request_retention_seconds` (optional strict integer, default `2592000` / 30
+  days, bounds `3600` to `315360000`) bounds how long terminal or expired rows
+  stay in `unifi_broker_requests`. Booleans, floats, strings, and out-of-range
+  values fail policy validation.
 
 Keep requester and executor certificate subjects distinct from each other and
 from the PVE clients. The trusted TLS frontend supplies the verified client
@@ -149,6 +153,18 @@ claimed request with an expired grant and no result reports uncertainty to its
 original requester. The executor can retrieve such a proposal through the
 read-back-only recovery route. The recovery route returns the proposal without
 an execution grant.
+
+Bounded retention runs at startup and at most once per 60 seconds during
+request creation or work polling, deleting at most 100 rows per pass from
+`unifi_broker_requests`. Eligible rows are strictly at least
+`request_retention_seconds` past their deadline: unclaimed rows in `pending`,
+`approved`, `denied`, or `expired` with `expires_at <= now - retention`, and
+claimed rows with a recorded `result` and
+`max(expires_at, claimed_at + 90) <= now - retention`. Active rows, recently
+terminal rows, unknown statuses, and unreconciled claims (`claimed_at IS NOT
+NULL AND result IS NULL`) are never deleted. Matching `broker_audit_events`
+rows are preserved, and each non-empty prune pass appends one
+`unifi_requests_pruned` audit record under `unifi-retention`.
 
 ## Agent bridge and worker
 
