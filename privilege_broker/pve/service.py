@@ -47,6 +47,14 @@ from webauthn.helpers.structs import (
 )
 
 from ..notifications import DiscordNotifier, approval_message, describe_error
+from ..ui.labels import PveDisplayLabels, load_pve_labels
+from ..ui.operator import (
+    APPROVAL_HTML_TEMPLATE,
+    DEFAULT_OPERATOR_SESSION_TTL_SECONDS,
+    install_operator_ui,
+    validate_session_ttl,
+)
+from ..ui.view_models import build_pve_approval_view, html_json_attribute, render_template
 from ..unifi import UniFiPolicy, install_unifi_routes, load_unifi_policy
 from .authorization import (
     EXCLUDED_ACTIONS,
@@ -405,6 +413,29 @@ class BrokerStore:
         columns = {row["name"] for row in self._connection.execute("PRAGMA table_info(broker_requests)")}
         if "certificate_serial" not in columns:
             self._connection.execute("ALTER TABLE broker_requests ADD COLUMN certificate_serial INTEGER")
+        if "created_at" not in columns:
+            self._connection.execute("ALTER TABLE broker_requests ADD COLUMN created_at INTEGER")
+        self._connection.execute(
+            """
+            UPDATE broker_requests
+            SET created_at = COALESCE(
+                (
+                    SELECT MIN(e.created_at) FROM broker_audit_events e
+                    WHERE e.request_id = broker_requests.request_id
+                      AND e.event = 'request_created'
+                ),
+                MAX(0, expires_at - ?)
+            )
+            WHERE created_at IS NULL
+            """,
+            (BROKER_GRANT_TTL_SECONDS,),
+        )
+        self._connection.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_broker_requests_created
+                ON broker_requests (created_at DESC, request_id)
+            """
+        )
 
     def _audit(self, request_id: str, event: str, summary: str, now: int) -> None:
         # Serialize the shared connection even for callers without a larger
@@ -659,8 +690,8 @@ class BrokerStore:
                     self_reported_hostname, mtls_identity, observed_source_ip,
                     ssh_public_key, ssh_fingerprint, request_nonce,
                     canonical, digest, status, expires_at,
-                    approved_by, lease_id, lease_json, certificate_fetched
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, NULL, NULL, NULL, 0)""",
+                    approved_by, lease_id, lease_json, certificate_fetched, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, NULL, NULL, NULL, 0, ?)""",
                 (
                     request_id,
                     canonical.action,
@@ -676,6 +707,7 @@ class BrokerStore:
                     canonical.canonical(),
                     canonical.digest(),
                     expires_at,
+                    now,
                 ),
             )
             self._audit(
@@ -1133,6 +1165,8 @@ def create_broker_app(
     lifespan: Any = None,
     unifi_policy: UniFiPolicy | None = None,
     unifi_operator_token: str = "",
+    pve_labels: PveDisplayLabels | None = None,
+    operator_session_ttl_seconds: int = DEFAULT_OPERATOR_SESSION_TTL_SECONDS,
 ) -> FastAPI:
     """Create the broker FastAPI application.
 
@@ -1175,6 +1209,8 @@ def create_broker_app(
     """
     if store is None or signer is None:
         raise ValueError("an explicit store and lease signer are required")
+    effective_pve_labels = pve_labels if pve_labels is not None else PveDisplayLabels()
+    validate_session_ttl(operator_session_ttl_seconds)
     extractor = extractor or RejectingExtractor()
     lease_factory = LeaseFactory(signer, policy)
     verifier = verifier or WebAuthnAssertionVerifier(rp_id, origin)
@@ -1246,6 +1282,7 @@ def create_broker_app(
                 reason=canonical.reason,
                 expires_at=expires_at,
                 approval_url=f"{origin}/v1/broker/requests/{request_id}/approval",
+                ct_label=effective_pve_labels.ct_label(canonical.ct_id),
             )
             background_tasks.add_task(_notify, notifier, store, request_id, content)
         return {
@@ -1451,34 +1488,32 @@ def create_broker_app(
 
     @app.get("/v1/broker/requests/{request_id}/approval", response_class=HTMLResponse)
     @limiter.limit("30/minute", key_func=get_remote_address)
-    def broker_approval_page(request_id: str, request: Request, response: Response) -> str:
+    def broker_approval_page(request_id: str, request: Request, response: Response) -> HTMLResponse:
         try:
             req = store.get_broker_request(request_id)
         except ValueError as exc:
             raise HTTPException(status_code=404, detail="request not found") from exc
-        shown: dict[str, Any] = {
-            "action": req["action"],
-            "ct_id": req["ct_id"],
-            "reason": req["reason"],
-            "requester": req["requester"],
-            "self_reported_hostname": req["self_reported_hostname"],
-            "mtls_identity": req["mtls_identity"],
-            "observed_source_ip": req["observed_source_ip"],
-            "ssh_fingerprint": req["ssh_fingerprint"],
-            "digest": req["digest"],
-            "expires_at": req["expires_at"],
-        }
-        if req["action"] == "ct.snapshot_prune":
-            # The action takes no argument; what it deletes comes from policy.
-            shown["effect"] = f"removes broker-* snapshots older than {policy.snapshot_retention_days} days"
-        return _APPROVAL_HTML_TEMPLATE.format(
-            request_id=_html_json_attribute(request_id),
-            details=_html_json_attribute(shown),
-            expires_at=_html_json_attribute(req["expires_at"]),
-            title="PVE Approval",
-            heading="PVE operation approval",
-            request_api_prefix="/v1/broker/requests",
+        now = int(time.time())
+        view_model, shown = build_pve_approval_view(
+            request_id=request_id,
+            req=req,
+            snapshot_retention_days=policy.snapshot_retention_days,
+            pve_labels=effective_pve_labels,
+            now=now,
         )
+        body = render_template(
+            APPROVAL_HTML_TEMPLATE,
+            {
+                "__REQUEST_ID__": html_json_attribute(request_id),
+                "__DETAILS__": html_json_attribute(shown),
+                "__VIEW__": html_json_attribute(view_model),
+                "__EXPIRES_AT__": html_json_attribute(req["expires_at"]),
+                "__TITLE__": "PVE Approval",
+                "__HEADING__": "PVE operation approval",
+                "__REQUEST_API_PREFIX__": "/v1/broker/requests",
+            },
+        )
+        return HTMLResponse(body, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
 
     # -- Browser status poll -----------------------------------------------
 
@@ -1498,8 +1533,19 @@ def create_broker_app(
 
         install_unifi_routes(
             app, store, signer, verifier, unifi_policy, unifi_operator_token,
-            rp_id, origin, _APPROVAL_HTML_TEMPLATE, notify_unifi,
+            rp_id, origin, APPROVAL_HTML_TEMPLATE, notify_unifi,
         )
+    install_operator_ui(
+        app,
+        store,
+        verifier,
+        limiter,
+        rp_id=rp_id,
+        origin=origin,
+        pve_labels=effective_pve_labels,
+        unifi_policy=unifi_policy,
+        session_ttl_seconds=operator_session_ttl_seconds,
+    )
     return app
 
 
@@ -1580,6 +1626,25 @@ def create_broker_app_from_env() -> FastAPI:
     if notifier is None:
         _LOG.info("approval notifications disabled: no webhook file")
 
+    pve_labels_path = os.environ.get("PVE_BROKER_LABELS_FILE", "")
+    pve_labels: PveDisplayLabels | None = None
+    if pve_labels_path:
+        try:
+            pve_labels = load_pve_labels(Path(pve_labels_path))
+        except ValueError as exc:
+            raise RuntimeError(f"PVE_BROKER_LABELS_FILE is invalid: {exc}") from exc
+
+    operator_ttl_raw = os.environ.get("PVE_BROKER_OPERATOR_SESSION_TTL_SECONDS", "")
+    operator_session_ttl = DEFAULT_OPERATOR_SESSION_TTL_SECONDS
+    if operator_ttl_raw:
+        try:
+            parsed_ttl = int(operator_ttl_raw)
+            if str(parsed_ttl) != operator_ttl_raw.strip():
+                raise ValueError("must be a plain integer")
+            operator_session_ttl = validate_session_ttl(parsed_ttl)
+        except ValueError as exc:
+            raise RuntimeError(f"PVE_BROKER_OPERATOR_SESSION_TTL_SECONDS is invalid: {exc}") from exc
+
     signer = LeaseSigner.from_pem_file(key_path)
     store = BrokerStore(Path(database_path), enrollment_key)
 
@@ -1605,6 +1670,8 @@ def create_broker_app_from_env() -> FastAPI:
             lifespan=lifespan,
             unifi_policy=unifi_policy,
             unifi_operator_token=unifi_operator_token,
+            pve_labels=pve_labels,
+            operator_session_ttl_seconds=operator_session_ttl,
         )
     except Exception:
         store.close()
@@ -1616,5 +1683,3 @@ def create_broker_app_from_env() -> FastAPI:
 # ---------------------------------------------------------------------------
 
 _ENROLLMENT_HTML_TEMPLATE = files(__package__).joinpath("templates/enrollment.html").read_text(encoding="utf-8")
-
-_APPROVAL_HTML_TEMPLATE = files(__package__).joinpath("templates/approval.html").read_text(encoding="utf-8")

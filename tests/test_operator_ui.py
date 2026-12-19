@@ -1,0 +1,376 @@
+"""Integration tests for the passkey-gated operator console and history API."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from privilege_broker.pve.authorization import LeaseSigner, b64encode
+from privilege_broker.pve.common import Policy
+from privilege_broker.pve.service import BrokerPasskey, BrokerStore, create_broker_app, create_broker_app_from_env
+from privilege_broker.ui.labels import PveDisplayLabels, UniFiDisplayLabels
+from privilege_broker.unifi import API_PREFIX, UniFiPolicy
+
+ORIGIN = "https://broker.example.test"
+SITE = "a0000000-0000-4000-8000-000000000001"
+SRC = "a0000000-0000-4000-8000-000000000002"
+DST = "a0000000-0000-4000-8000-000000000003"
+PROXY_TOKEN = "synthetic-operator-proxy-test-value"
+PASSKEY_ID = b64encode(b"operator-test-passkey")
+UNIFI_REQ = {"x-pve-broker-mtls-identity": "unifi-req", "x-pve-broker-mtls-source-ip": "192.0.2.10"}
+UNIFI_OP = {"x-unifi-broker-operator": PROXY_TOKEN, "origin": ORIGIN}
+PVE_REQ = {"x-pve-broker-mtls-identity": "pve-agent", "x-pve-broker-mtls-source-ip": "192.0.2.20"}
+
+
+class _Verifier:
+    def verify(self, credential, challenge, passkey):
+        if credential.get("challenge") != b64encode(challenge):
+            raise ValueError("challenge mismatch")
+        return passkey.operator, passkey.sign_count + 1
+
+
+class _PveExtractor:
+    def extract(self, request):
+        from privilege_broker.pve.authorization import VerifiedClient
+
+        ident = request.headers.get("x-pve-broker-mtls-identity")
+        ip = request.headers.get("x-pve-broker-mtls-source-ip")
+        if ident == "pve-agent" and ip == "192.0.2.20":
+            return VerifiedClient(identity=ident, source_ip=ip)
+        raise PermissionError("not authorized")
+
+
+def _ssh_pubkey() -> str:
+    return LeaseSigner.generate().public_key_openssh()
+
+
+def _make_app(tmp_path: Path, *, with_unifi: bool = True, with_passkey: bool = True):
+    db = tmp_path / "broker.sqlite3"
+    store = BrokerStore(db)
+    if with_passkey:
+        store.add_passkey(BrokerPasskey(PASSKEY_ID, "operator-alice", b"pk-bytes", 1))
+    unifi_policy = (
+        UniFiPolicy(
+            requesters={"unifi-req": "192.0.2.10"},
+            executor="unifi-exec",
+            executor_sources=["192.0.2.11"],
+            targets=[{"site_id": SITE, "source_zone": SRC, "destination_zone": DST}],
+            labels=UniFiDisplayLabels(sites={SITE: "Lab Site"}, zones={SRC: "Zone A", DST: "Zone B"}),
+        )
+        if with_unifi
+        else None
+    )
+    app = create_broker_app(
+        store=store,
+        signer=LeaseSigner.generate(),
+        extractor=_PveExtractor(),
+        rp_id="broker.example.test",
+        origin=ORIGIN,
+        policy=Policy({"ct.reboot": frozenset({9001}), "ct.start": frozenset({9001})}, 7),
+        verifier=_Verifier(),
+        unifi_policy=unifi_policy,
+        unifi_operator_token=PROXY_TOKEN,
+        pve_labels=PveDisplayLabels(version=1, containers={9001: "app-example"}),
+    )
+    client = TestClient(app, base_url=ORIGIN, client=("127.0.0.1", 40000))
+    return store, client
+
+
+def _sign_in(client: TestClient) -> dict:
+    opt = client.post("/v1/operator/session/options", headers={"origin": ORIGIN})
+    assert opt.status_code == 200, opt.text
+    challenge_id = opt.json()["challenge_id"]
+    challenge = opt.json()["options"]["challenge"]
+    resp = client.post(
+        "/v1/operator/session",
+        headers={"origin": ORIGIN},
+        json={"challenge_id": challenge_id, "credential": {"id": PASSKEY_ID, "challenge": challenge}},
+    )
+    assert resp.status_code == 200, resp.text
+    return {"challenge_id": challenge_id, "challenge": challenge, "response": resp}
+
+
+def _create_unifi_create(client: TestClient, *, name: str = "Allow Test", reason: str = "Rule <script>") -> str:
+    body = {
+        "operation": "create",
+        "target": {"site_id": SITE, "source_zone": SRC, "destination_zone": DST},
+        "policy_id": None,
+        "before": None,
+        "after": {
+            "name": name,
+            "enabled": False,
+            "source": {"zoneId": SRC},
+            "destination": {"zoneId": DST},
+        },
+        "order": {"beforeSystemDefined": [], "afterSystemDefined": []},
+        "reason": reason,
+    }
+    created = client.post(API_PREFIX, json=body, headers=UNIFI_REQ)
+    assert created.status_code == 201, created.text
+    return created.json()["request_id"]
+
+
+def test_unauthenticated_root_leaks_nothing_and_api_returns_401(tmp_path: Path):
+    store, client = _make_app(tmp_path)
+    try:
+        pve_id = client.post(
+            "/v1/broker/requests",
+            headers=PVE_REQ,
+            json={
+                "action": "ct.reboot",
+                "ct_id": 9001,
+                "reason": "SECRET-PVE-REASON",
+                "requester": "demo",
+                "ssh_public_key": _ssh_pubkey(),
+            },
+        ).json()["request_id"]
+        unifi_id = _create_unifi_create(client, name="SECRET-RULE-NAME", reason="SECRET-UNIFI-REASON")
+
+        page = client.get("/")
+        assert page.status_code == 200
+        assert page.headers["cache-control"] == "no-store"
+        assert page.headers["referrer-policy"] == "no-referrer"
+        assert page.text.count("</script>") == 1
+        assert "__SESSION__" not in page.text
+        for leaked in (pve_id, unifi_id, "SECRET-PVE-REASON", "SECRET-RULE-NAME", "SECRET-UNIFI-REASON"):
+            assert leaked not in page.text
+
+        assert client.get("/v1/operator/requests").status_code == 401
+        assert client.post("/v1/operator/session/options").status_code == 403
+        assert (
+            client.post("/v1/operator/session/options", headers={"origin": "https://evil.example.test"}).status_code
+            == 403
+        )
+        assert client.post("/v1/operator/logout").status_code == 403
+    finally:
+        store.close()
+
+
+def test_session_cookie_flags_replay_refusal_and_logout(tmp_path: Path):
+    store, client = _make_app(tmp_path)
+    try:
+        signed = _sign_in(client)
+        resp = signed["response"]
+        set_cookie = resp.headers["set-cookie"].lower()
+        assert "__host-broker_session=" in set_cookie
+        assert "httponly" in set_cookie
+        assert "secure" in set_cookie
+        assert "samesite=strict" in set_cookie
+
+        # Passkey sign_count incremented and audit recorded.
+        assert store.list_passkeys()[0].sign_count == 2
+        events = [r["event"] for r in store.audit_events("operator-session")]
+        assert "operator_session_created" in events
+
+        # Replaying the exact same challenge fails closed with 409.
+        replay = client.post(
+            "/v1/operator/session",
+            headers={"origin": ORIGIN},
+            json={
+                "challenge_id": signed["challenge_id"],
+                "credential": {"id": PASSKEY_ID, "challenge": signed["challenge"]},
+            },
+        )
+        assert replay.status_code == 409
+
+        # Authenticated API works.
+        assert client.get("/v1/operator/requests").status_code == 200
+
+        # Logout revokes session server-side even if the old cookie is replayed.
+        old_cookie = resp.cookies.get("__Host-broker_session")
+        assert old_cookie is not None
+        out = client.post("/v1/operator/logout", headers={"origin": ORIGIN})
+        assert out.status_code == 200
+        assert client.get("/v1/operator/requests").status_code == 401
+        assert (
+            client.get("/v1/operator/requests", cookies={"__Host-broker_session": old_cookie}).status_code == 401
+        )
+    finally:
+        store.close()
+
+
+def test_unified_history_filters_pagination_xss_and_honest_states(tmp_path: Path):
+    store, client = _make_app(tmp_path)
+    try:
+        pve_id = client.post(
+            "/v1/broker/requests",
+            headers=PVE_REQ,
+            json={
+                "action": "ct.reboot",
+                "ct_id": 9001,
+                "reason": "Reboot </script><script>alert(1)</script>",
+                "requester": "demo",
+                "ssh_public_key": _ssh_pubkey(),
+            },
+        ).json()["request_id"]
+        unifi_id = _create_unifi_create(
+            client,
+            name="Rule </script><img src=x>",
+            reason="Test UniFi entry",
+        )
+        _sign_in(client)
+
+        home = client.get("/")
+        assert home.status_code == 200
+        assert "</script><script>" not in home.text
+        assert "<img src=x>" not in home.text
+        assert home.text.count("</script>") == 1
+
+        all_data = client.get("/v1/operator/requests").json()
+        assert all_data["counts"] == {"all": 2, "pending": 2, "pve": 1, "unifi": 1}
+        by_id = {item["request_id"]: item for item in all_data["items"]}
+        assert by_id[pve_id]["provider"] == "pve"
+        assert by_id[pve_id]["title"] == "CT 9001 (app-example)"
+        assert by_id[pve_id]["execution_state"] is None
+        assert by_id[pve_id]["certificate_fetched"] is False
+        assert by_id[unifi_id]["provider"] == "unifi"
+        assert by_id[unifi_id]["execution_state"] == "not_executed"
+        assert "Zone A" in by_id[unifi_id]["subtitle"]
+
+        # Provider / search / status filters and pagination.
+        assert client.get("/v1/operator/requests?provider=pve").json()["total"] == 1
+        assert client.get("/v1/operator/requests?provider=unifi").json()["total"] == 1
+        assert client.get("/v1/operator/requests?q=zone%20a").json()["total"] == 1
+        assert client.get("/v1/operator/requests?status=denied").json()["total"] == 0
+        paged = client.get("/v1/operator/requests?limit=1&offset=1").json()
+        assert paged["total"] == 2
+        assert len(paged["items"]) == 1
+
+        # Invalid filters fail closed with 400.
+        assert client.get("/v1/operator/requests?provider=other").status_code == 400
+        assert client.get("/v1/operator/requests?status=bogus").status_code == 400
+        assert client.get("/v1/operator/requests?limit=0").status_code == 400
+        assert client.get("/v1/operator/requests?offset=-1").status_code == 400
+
+        # Active operator session cookie NEVER authorizes approval without per-request passkey.
+        bad_approve = client.post(
+            f"/v1/broker/requests/{pve_id}/approval",
+            json={"credential": {"id": PASSKEY_ID, "challenge": "not-valid"}},
+        )
+        assert bad_approve.status_code == 409
+        bad_unifi_approve = client.post(
+            f"{API_PREFIX}/{unifi_id}/approval",
+            headers=UNIFI_OP,
+            json={"credential": {"id": PASSKEY_ID, "challenge": "not-valid"}},
+        )
+        assert bad_unifi_approve.status_code == 409
+    finally:
+        store.close()
+
+
+def test_expired_session_is_rejected_and_legacy_created_at_migrates(tmp_path: Path):
+    db = tmp_path / "legacy.sqlite3"
+    now = int(time.time())
+    # Create a legacy broker_requests table without created_at.
+    conn = sqlite3.connect(db)
+    conn.executescript(
+        """
+        CREATE TABLE broker_requests (
+          request_id TEXT PRIMARY KEY,
+          action TEXT NOT NULL,
+          ct_id INTEGER NOT NULL,
+          reason TEXT NOT NULL,
+          requester TEXT NOT NULL,
+          self_reported_hostname TEXT NOT NULL,
+          mtls_identity TEXT NOT NULL,
+          observed_source_ip TEXT NOT NULL,
+          ssh_public_key TEXT NOT NULL,
+          ssh_fingerprint TEXT NOT NULL,
+          request_nonce TEXT NOT NULL,
+          canonical TEXT NOT NULL,
+          digest TEXT NOT NULL,
+          status TEXT NOT NULL,
+          expires_at INTEGER NOT NULL,
+          approved_by TEXT,
+          lease_id TEXT,
+          lease_json TEXT,
+          certificate_fetched INTEGER DEFAULT 0
+        );
+        CREATE TABLE broker_audit_events (
+          event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+          created_at INTEGER NOT NULL,
+          request_id TEXT NOT NULL,
+          event TEXT NOT NULL,
+          summary TEXT NOT NULL
+        );
+        """
+    )
+    conn.execute(
+        """
+        INSERT INTO broker_requests VALUES (
+          'legacy-1', 'ct.start', 9001, 'legacy test', 'demo', 'host',
+          'pve-agent', '192.0.2.20', 'ssh-ed25519 AAAA', 'SHA256:x', 'nonce',
+          '{}', 'digest', 'approved', ?, 'alice', 'lease', '{}', 1
+        )
+        """,
+        (now + 300,),
+    )
+    conn.execute(
+        "INSERT INTO broker_audit_events (created_at, request_id, event, summary) "
+        "VALUES (?, 'legacy-1', 'request_created', 'ok')",
+        (now - 42,),
+    )
+    conn.commit()
+    conn.close()
+
+    store = BrokerStore(db)
+    try:
+        row = store.connection.execute(
+            "SELECT created_at FROM broker_requests WHERE request_id = 'legacy-1'"
+        ).fetchone()
+        assert row["created_at"] == now - 42
+        store.add_passkey(BrokerPasskey(PASSKEY_ID, "alice", b"pk", 0))
+        app = create_broker_app(
+            store=store,
+            signer=LeaseSigner.generate(),
+            extractor=_PveExtractor(),
+            rp_id="broker.example.test",
+            origin=ORIGIN,
+            policy=Policy({"ct.start": frozenset({9001})}, 7),
+            verifier=_Verifier(),
+        )
+        client = TestClient(app, base_url=ORIGIN, client=("127.0.0.1", 40000))
+        _sign_in(client)
+        # Expire session in SQLite directly.
+        with store._lock, store._transaction():
+            store.connection.execute("UPDATE broker_operator_sessions SET expires_at = ?", (now - 1,))
+        assert client.get("/v1/operator/requests").status_code == 401
+    finally:
+        store.close()
+
+
+def test_env_factory_reads_labels_file_and_session_ttl(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    key_path = tmp_path / "lease.pem"
+    key_path.write_bytes(LeaseSigner.generate().to_pem())
+    key_path.chmod(0o600)
+    policy_path = tmp_path / "policy.json"
+    policy_path.write_text(json.dumps({"version": 2, "grants": {"ct.reboot": [9001]}, "snapshot_retention_days": 7}))
+    labels_path = tmp_path / "labels.json"
+    labels_path.write_text(json.dumps({"version": 1, "containers": {"9001": "app-example"}}))
+    monkeypatch.setenv("PVE_BROKER_DATABASE", str(tmp_path / "state.sqlite3"))
+    monkeypatch.setenv("PVE_BROKER_LEASE_KEY_PATH", str(key_path))
+    monkeypatch.setenv("PVE_BROKER_POLICY_FILE", str(policy_path))
+    monkeypatch.setenv("PVE_BROKER_RP_ID", "broker.example.test")
+    monkeypatch.setenv("PVE_BROKER_ORIGIN", ORIGIN)
+    monkeypatch.setenv("PVE_BROKER_ENROLLMENT_KEY", "synthetic-enrollment-key")
+    monkeypatch.setenv("PVE_BROKER_LABELS_FILE", str(labels_path))
+    monkeypatch.setenv("PVE_BROKER_OPERATOR_SESSION_TTL_SECONDS", "600")
+    monkeypatch.delenv("UNIFI_BROKER_POLICY_FILE", raising=False)
+
+    app = create_broker_app_from_env()
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert client.get("/").status_code == 200
+
+    monkeypatch.setenv("PVE_BROKER_OPERATOR_SESSION_TTL_SECONDS", "60")
+    with pytest.raises(RuntimeError, match="PVE_BROKER_OPERATOR_SESSION_TTL_SECONDS"):
+        create_broker_app_from_env()
+
+    monkeypatch.setenv("PVE_BROKER_OPERATOR_SESSION_TTL_SECONDS", "600")
+    labels_path.write_text(json.dumps({"version": 99, "containers": {}}))
+    with pytest.raises(RuntimeError, match="PVE_BROKER_LABELS_FILE"):
+        create_broker_app_from_env()

@@ -64,10 +64,39 @@ def neutralise(text: str, limit: int = REASON_LIMIT) -> str:
     return escaped.replace("@", "@\u200b").replace("://", ":\u200b//")
 
 
-def approval_message(*, action: str, ct_id: int, reason: str, expires_at: int, approval_url: str) -> str:
+def approval_message(
+    *,
+    action: str,
+    ct_id: int,
+    reason: str,
+    expires_at: int,
+    approval_url: str,
+    ct_label: str | None = None,
+) -> str:
+    expiry = datetime.fromtimestamp(expires_at, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    target = f"CT {int(ct_id)} ({neutralise(ct_label, 64)})" if ct_label else f"CT {int(ct_id)}"
+    return (
+        f"🔐 Approval requested: {neutralise(action, 64)} on {target}\n"
+        f"Reason: {neutralise(reason)}\n"
+        f"Expires: {expiry}\n"
+        f"{approval_url}"
+    )
+
+
+def unifi_approval_message(
+    *,
+    operation: str,
+    target_summary: str,
+    change_summary: str,
+    reason: str,
+    expires_at: int,
+    approval_url: str,
+) -> str:
     expiry = datetime.fromtimestamp(expires_at, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     return (
-        f"🔐 Approval requested: {neutralise(action, 64)} on CT {int(ct_id)}\n"
+        f"🔐 UniFi approval requested: {neutralise(operation, 64)}\n"
+        f"Target: {neutralise(target_summary, 160)}\n"
+        f"Change: {neutralise(change_summary, 200)}\n"
         f"Reason: {neutralise(reason)}\n"
         f"Expires: {expiry}\n"
         f"{approval_url}"

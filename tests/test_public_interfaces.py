@@ -21,6 +21,10 @@ DOCUMENTED_MODULES = (
     "privilege_broker.pve.dispatcher",
     "privilege_broker.pve.service",
     "privilege_broker.pve.worker",
+    "privilege_broker.ui",
+    "privilege_broker.ui.labels",
+    "privilege_broker.ui.operator",
+    "privilege_broker.ui.view_models",
 )
 
 

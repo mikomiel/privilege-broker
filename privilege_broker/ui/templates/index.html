@@ -1,0 +1,429 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privilege Broker · Requests</title>
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #0b1120;
+  --surface: #131c31;
+  --surface-2: #1b2740;
+  --border: #2a3a5c;
+  --text: #e2e8f0;
+  --muted: #94a3b8;
+  --dim: #64748b;
+  --info-bg: #172554;
+  --info-fg: #93c5fd;
+  --info-bd: #1d4ed8;
+  --ok-bg: #14532d;
+  --ok-fg: #86efac;
+  --ok-bd: #15803d;
+  --warn-bg: #451a03;
+  --warn-fg: #fcd34d;
+  --warn-bd: #b45309;
+  --err-bg: #450a0a;
+  --err-fg: #fca5a5;
+  --err-bd: #b91c1c;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  background: var(--bg); color: var(--text); min-height: 100vh; padding: 1.5rem 1rem 3rem;
+  line-height: 1.45;
+}
+.signin-wrap { min-height: calc(100vh - 4rem); display: flex; align-items: center; justify-content: center; }
+.signin-card {
+  max-width: 460px; width: 100%; background: var(--surface); border: 1px solid var(--border);
+  border-radius: 14px; padding: 2rem; text-align: center; box-shadow: 0 8px 32px rgba(0,0,0,.35);
+}
+.signin-card h1 { font-size: 1.35rem; color: #f8fafc; margin-bottom: .5rem; }
+.signin-card p { font-size: .9rem; color: var(--muted); margin-bottom: 1.15rem; }
+.signin-note { font-size: .78rem; color: var(--dim); margin-top: 1rem; }
+.primary-btn {
+  width: 100%; padding: .75rem 1.1rem; border: none; border-radius: 9px;
+  background: #2563eb; color: #fff; font-size: .95rem; font-weight: 700; cursor: pointer;
+}
+.primary-btn:hover:not(:disabled) { background: #1d4ed8; }
+.primary-btn:disabled { opacity: .4; cursor: not-allowed; }
+.signin-msg { margin-top: .8rem; font-size: .84rem; color: var(--err-fg); min-height: 1.1em; }
+.container { max-width: 1080px; margin: 0 auto; display: flex; flex-direction: column; gap: 1.1rem; }
+.header {
+  display: flex; align-items: center; justify-content: space-between; gap: .75rem; flex-wrap: wrap;
+}
+.header h1 { font-size: 1.35rem; color: #f8fafc; }
+.session-meta { display: flex; align-items: center; gap: .7rem; flex-wrap: wrap; font-size: .83rem; color: var(--muted); }
+.ghost-btn {
+  background: var(--surface-2); border: 1px solid var(--border); color: var(--text);
+  padding: .4rem .75rem; border-radius: 7px; font-size: .8rem; font-weight: 600; cursor: pointer;
+}
+.ghost-btn:hover:not(:disabled) { border-color: var(--info-bd); }
+.ghost-btn:disabled { opacity: .4; cursor: not-allowed; }
+.card {
+  background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 1.1rem 1.2rem;
+}
+.section-head {
+  display: flex; align-items: center; justify-content: space-between; gap: .6rem; flex-wrap: wrap;
+  margin-bottom: .8rem;
+}
+.section-title { font-size: .78rem; text-transform: uppercase; letter-spacing: .07em; font-weight: 700; color: var(--muted); }
+.pill {
+  display: inline-flex; align-items: center; padding: .16rem .5rem; border-radius: 999px;
+  font-size: .7rem; font-weight: 700; text-transform: uppercase; letter-spacing: .04em;
+  border: 1px solid transparent; white-space: nowrap;
+}
+.pill.info { background: var(--info-bg); color: var(--info-fg); border-color: var(--info-bd); }
+.pill.ok { background: var(--ok-bg); color: var(--ok-fg); border-color: var(--ok-bd); }
+.pill.warn { background: var(--warn-bg); color: var(--warn-fg); border-color: var(--warn-bd); }
+.pill.danger { background: var(--err-bg); color: var(--err-fg); border-color: var(--err-bd); }
+.pill.neutral { background: var(--surface-2); color: var(--muted); border-color: var(--border); }
+.pending-list { display: flex; flex-direction: column; gap: .6rem; }
+.pending-item {
+  display: flex; align-items: center; justify-content: space-between; gap: .8rem; flex-wrap: wrap;
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: .8rem .95rem;
+}
+.pending-main { min-width: 0; flex: 1; }
+.pending-title { font-weight: 700; font-size: .95rem; color: #f8fafc; margin-top: .25rem; word-break: break-word; }
+.pending-sub { font-size: .82rem; color: var(--muted); margin-top: .15rem; word-break: break-word; }
+.review-link {
+  background: #16a34a; color: #fff; text-decoration: none; padding: .48rem .9rem;
+  border-radius: 8px; font-weight: 700; font-size: .84rem; white-space: nowrap;
+}
+.review-link:hover { background: #15803d; }
+.controls { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; margin-bottom: .85rem; }
+.tabs { display: flex; gap: .35rem; }
+.tab {
+  background: var(--surface-2); border: 1px solid var(--border); color: var(--muted);
+  padding: .38rem .72rem; border-radius: 7px; font-size: .8rem; font-weight: 600; cursor: pointer;
+}
+.tab.active { background: var(--info-bg); color: var(--info-fg); border-color: var(--info-bd); }
+select, input[type="search"] {
+  background: #0b1120; border: 1px solid var(--border); color: var(--text);
+  padding: .4rem .65rem; border-radius: 7px; font-size: .82rem;
+}
+input[type="search"] { flex: 1; min-width: 180px; }
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: .84rem; }
+th {
+  text-align: left; font-size: .7rem; text-transform: uppercase; letter-spacing: .05em;
+  color: var(--dim); padding: .45rem .55rem; border-bottom: 1px solid var(--border); white-space: nowrap;
+}
+td { padding: .65rem .55rem; border-bottom: 1px solid rgba(42,58,92,.45); vertical-align: top; }
+tr.req-row { cursor: pointer; transition: background .1s; }
+tr.req-row:hover { background: rgba(27,39,64,.65); }
+.row-title { font-weight: 600; color: #f1f5f9; word-break: break-word; }
+.row-sub { font-size: .78rem; color: var(--muted); margin-top: .15rem; word-break: break-word; }
+.row-meta { font-size: .73rem; color: var(--dim); margin-top: .15rem; font-family: var(--mono); }
+.empty { color: var(--dim); font-size: .86rem; padding: 1rem 0; }
+.pager {
+  display: flex; align-items: center; justify-content: space-between; gap: .6rem;
+  margin-top: .85rem; font-size: .8rem; color: var(--muted); flex-wrap: wrap;
+}
+.pager-btns { display: flex; gap: .45rem; }
+.hidden { display: none !important; }
+@media (max-width: 720px) {
+  table thead { display: none; }
+  table, tbody, tr, td { display: block; width: 100%; }
+  tr.req-row { border-bottom: 1px solid var(--border); padding: .55rem 0; }
+  td { border: none; padding: .2rem 0; }
+}
+</style>
+</head>
+<body data-session="__SESSION__">
+<div id="signin-view" class="signin-wrap hidden">
+  <div class="signin-card">
+    <div style="margin-bottom:.75rem;"><span class="pill info">Read-only console</span></div>
+    <h1>Privilege Broker</h1>
+    <p>Sign in with an enrolled passkey to view pending and historical requests.</p>
+    <button id="signin-btn" class="primary-btn">Sign in with passkey</button>
+    <div id="signin-msg" class="signin-msg"></div>
+    <p class="signin-note">Approving any request still requires a fresh per-request passkey confirmation. Direct approval links continue to open without signing in.</p>
+  </div>
+</div>
+
+<div id="console-view" class="container hidden">
+  <header class="header">
+    <div>
+      <h1>Privilege Broker &middot; Requests</h1>
+    </div>
+    <div class="session-meta">
+      <span id="operator-label"></span>
+      <button id="logout-btn" class="ghost-btn">Sign out</button>
+    </div>
+  </header>
+
+  <section class="card">
+    <div class="section-head">
+      <span class="section-title" id="pending-heading">Pending approval</span>
+      <span style="font-size:.75rem;color:var(--dim);">Auto-refresh &middot; 10s</span>
+    </div>
+    <div id="pending-list" class="pending-list"></div>
+  </section>
+
+  <section class="card">
+    <div class="section-head">
+      <span class="section-title">History</span>
+      <button id="refresh-btn" class="ghost-btn" type="button">Refresh</button>
+    </div>
+    <div class="controls">
+      <div class="tabs" id="provider-tabs"></div>
+      <select id="status-filter" aria-label="Filter by status">
+        <option value="all">All statuses</option>
+        <option value="pending">Pending</option>
+        <option value="approved">Approved</option>
+        <option value="denied">Denied</option>
+        <option value="expired">Expired</option>
+        <option value="cancelled">Cancelled</option>
+      </select>
+      <input id="search-input" type="search" placeholder="Search target, reason, requester…" aria-label="Search requests">
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Provider</th>
+            <th>Operation &amp; Target</th>
+            <th>Approval</th>
+            <th>Execution / Cert</th>
+            <th>Created</th>
+          </tr>
+        </thead>
+        <tbody id="history-body"></tbody>
+      </table>
+      <div id="history-empty" class="empty hidden">No matching requests.</div>
+    </div>
+    <div class="pager">
+      <span id="pager-info"></span>
+      <div class="pager-btns">
+        <button id="prev-btn" class="ghost-btn" type="button">Previous</button>
+        <button id="next-btn" class="ghost-btn" type="button">Next</button>
+      </div>
+    </div>
+  </section>
+</div>
+
+<script>
+const sessionData = JSON.parse(document.body.dataset.session);
+const bytes = value => Uint8Array.from(atob(value.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+const b64 = value => btoa(String.fromCharCode(...new Uint8Array(value))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const el = (tag, cls, text) => {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text !== undefined && text !== null) node.textContent = String(text);
+  return node;
+};
+const formatTs = ts => (typeof ts === 'number' && ts > 0) ? new Date(ts * 1000).toLocaleString() : '—';
+const formatRemaining = expiresAt => {
+  const rem = Math.max(0, Math.floor((expiresAt * 1000 - Date.now()) / 1000));
+  if (rem <= 0) return 'Expired';
+  const m = Math.floor(rem / 60);
+  const s = rem % 60;
+  return `${m}:${String(s).padStart(2, '0')} left`;
+};
+const approvalBadge = status => {
+  const map = {pending: 'info', approved: 'ok', denied: 'danger', expired: 'neutral', cancelled: 'neutral'};
+  return el('span', 'pill ' + (map[status] || 'neutral'), status);
+};
+const execBadge = item => {
+  if (item.provider === 'pve') {
+    if (item.status !== 'approved') return el('span', 'row-meta', '—');
+    return el('span', 'pill ' + (item.certificate_fetched ? 'ok' : 'neutral'), item.certificate_fetched ? 'Cert issued' : 'Awaiting worker');
+  }
+  const st = item.execution_state || 'not_executed';
+  if (st === 'not_executed') return el('span', 'row-meta', '—');
+  const map = {succeeded: 'ok', executing: 'info', refused: 'warn', failed: 'danger', uncertain: 'danger'};
+  const wrap = el('div');
+  wrap.append(el('span', 'pill ' + (map[st] || 'neutral'), st));
+  if (item.execution_code) wrap.append(el('div', 'row-meta', item.execution_code));
+  return wrap;
+};
+
+if (!sessionData.authenticated) {
+  document.getElementById('signin-view').classList.remove('hidden');
+  const btn = document.getElementById('signin-btn');
+  const msg = document.getElementById('signin-msg');
+  if (!sessionData.has_passkey) {
+    btn.disabled = true;
+    msg.textContent = 'No passkey is enrolled yet. Complete bootstrap enrollment first.';
+  }
+  btn.onclick = async () => {
+    btn.disabled = true;
+    msg.textContent = 'Waiting for passkey confirmation...';
+    try {
+      const optResp = await fetch('/v1/operator/session/options', {method: 'POST'});
+      const optData = await optResp.json();
+      if (!optResp.ok) {
+        msg.textContent = typeof optData.detail === 'string' ? optData.detail : 'Unable to start passkey sign-in.';
+        btn.disabled = false;
+        return;
+      }
+      const options = optData.options;
+      options.challenge = bytes(options.challenge);
+      options.allowCredentials.forEach(c => c.id = bytes(c.id));
+      const credential = await navigator.credentials.get({publicKey: options});
+      const payload = {
+        challenge_id: optData.challenge_id,
+        credential: {
+          id: credential.id,
+          rawId: b64(credential.rawId),
+          type: credential.type,
+          response: {
+            authenticatorData: b64(credential.response.authenticatorData),
+            clientDataJSON: b64(credential.response.clientDataJSON),
+            signature: b64(credential.response.signature),
+            userHandle: credential.response.userHandle ? b64(credential.response.userHandle) : null
+          }
+        }
+      };
+      const sessResp = await fetch('/v1/operator/session', {
+        method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)
+      });
+      if (!sessResp.ok) {
+        const err = await sessResp.json().catch(() => ({}));
+        msg.textContent = typeof err.detail === 'string' ? err.detail : 'Passkey sign-in failed.';
+        btn.disabled = false;
+        return;
+      }
+      window.location.reload();
+    } catch (_) {
+      msg.textContent = 'Passkey sign-in was not completed.';
+      btn.disabled = false;
+    }
+  };
+} else {
+  document.getElementById('console-view').classList.remove('hidden');
+  document.getElementById('operator-label').textContent = `Signed in: ${sessionData.operator} · until ${formatTs(sessionData.expires_at)}`;
+  document.getElementById('logout-btn').onclick = async () => {
+    await fetch('/v1/operator/logout', {method: 'POST'});
+    window.location.reload();
+  };
+
+  const state = {provider: 'all', status: 'all', q: '', limit: 25, offset: 0};
+  const providers = sessionData.providers || ['pve'];
+  const tabsEl = document.getElementById('provider-tabs');
+  const tabDefs = [['all', 'All'], ['pve', 'PVE']];
+  if (providers.includes('unifi')) tabDefs.push(['unifi', 'UniFi']);
+
+  const renderTabs = counts => {
+    tabsEl.textContent = '';
+    tabDefs.forEach(([key, label]) => {
+      const count = counts && typeof counts[key] === 'number' ? ` (${counts[key]})` : '';
+      const b = el('button', 'tab' + (state.provider === key ? ' active' : ''), label + count);
+      b.type = 'button';
+      b.onclick = () => { state.provider = key; state.offset = 0; load(); };
+      tabsEl.append(b);
+    });
+  };
+
+  const renderData = data => {
+    renderTabs(data.counts);
+    const pendingList = document.getElementById('pending-list');
+    pendingList.textContent = '';
+    const pending = data.pending || [];
+    document.getElementById('pending-heading').textContent = `Pending approval (${pending.length})`;
+    if (!pending.length) {
+      pendingList.append(el('div', 'empty', 'No requests are awaiting approval.'));
+    } else {
+      pending.forEach(item => {
+        const card = el('div', 'pending-item');
+        const main = el('div', 'pending-main');
+        const badges = el('div', '');
+        badges.style.display = 'flex';
+        badges.style.gap = '.4rem';
+        badges.style.flexWrap = 'wrap';
+        badges.append(el('span', 'pill neutral', item.provider === 'pve' ? 'PVE' : 'UniFi'));
+        const sevCls = item.severity === 'danger' ? 'danger' : (item.severity === 'warning' ? 'warn' : 'info');
+        badges.append(el('span', 'pill ' + sevCls, String(item.operation).replace(/_/g, ' ')));
+        const cd = el('span', 'pill info', formatRemaining(item.expires_at));
+        cd.dataset.expiresAt = String(item.expires_at);
+        badges.append(cd);
+        main.append(badges);
+        main.append(el('div', 'pending-title', item.title));
+        main.append(el('div', 'pending-sub', item.subtitle));
+        main.append(el('div', 'row-meta', `${item.requester} · ${formatTs(item.created_at)}`));
+        const link = el('a', 'review-link', 'Review →');
+        link.href = item.approval_url;
+        card.append(main, link);
+        pendingList.append(card);
+      });
+    }
+
+    const tbody = document.getElementById('history-body');
+    tbody.textContent = '';
+    const items = data.items || [];
+    const empty = document.getElementById('history-empty');
+    empty.classList.toggle('hidden', items.length > 0);
+    items.forEach(item => {
+      const tr = el('tr', 'req-row');
+      tr.onclick = () => { window.location.href = item.approval_url; };
+      const tdProv = el('td');
+      tdProv.append(el('span', 'pill neutral', item.provider === 'pve' ? 'PVE' : 'UniFi'));
+      const tdOp = el('td');
+      const titleLine = el('div', 'row-title', `${item.operation} · ${item.title}`);
+      tdOp.append(titleLine);
+      tdOp.append(el('div', 'row-sub', item.subtitle));
+      if (item.provider === 'unifi' && item.reason) tdOp.append(el('div', 'row-sub', 'Reason: ' + item.reason));
+      tdOp.append(el('div', 'row-meta', item.requester));
+      const tdAppr = el('td');
+      tdAppr.append(approvalBadge(item.status));
+      if (item.approved_by) tdAppr.append(el('div', 'row-meta', item.approved_by));
+      const tdExec = el('td');
+      tdExec.append(execBadge(item));
+      const tdTime = el('td');
+      tdTime.append(el('span', 'row-meta', formatTs(item.created_at)));
+      tr.append(tdProv, tdOp, tdAppr, tdExec, tdTime);
+      tbody.append(tr);
+    });
+
+    const total = data.total || 0;
+    const start = total ? (data.offset + 1) : 0;
+    const end = Math.min(total, data.offset + items.length);
+    document.getElementById('pager-info').textContent = total ? `Showing ${start}–${end} of ${total}` : '0 requests';
+    document.getElementById('prev-btn').disabled = data.offset <= 0;
+    document.getElementById('next-btn').disabled = (data.offset + data.limit) >= total;
+  };
+
+  let loading = false;
+  const load = async () => {
+    if (loading) return;
+    loading = true;
+    try {
+      const params = new URLSearchParams({
+        provider: state.provider,
+        status: state.status,
+        limit: String(state.limit),
+        offset: String(state.offset)
+      });
+      if (state.q) params.set('q', state.q);
+      const r = await fetch('/v1/operator/requests?' + params.toString());
+      if (r.status === 401) { window.location.reload(); return; }
+      if (!r.ok) return;
+      renderData(await r.json());
+    } finally {
+      loading = false;
+    }
+  };
+
+  document.getElementById('status-filter').onchange = e => { state.status = e.target.value; state.offset = 0; load(); };
+  let searchTimer = null;
+  document.getElementById('search-input').oninput = e => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => { state.q = e.target.value.trim(); state.offset = 0; load(); }, 250);
+  };
+  document.getElementById('refresh-btn').onclick = () => load();
+  document.getElementById('prev-btn').onclick = () => { state.offset = Math.max(0, state.offset - state.limit); load(); };
+  document.getElementById('next-btn').onclick = () => { state.offset += state.limit; load(); };
+
+  renderData(sessionData.initial_data);
+  setInterval(() => {
+    document.querySelectorAll('[data-expires-at]').forEach(node => {
+      node.textContent = formatRemaining(Number(node.dataset.expiresAt));
+    });
+  }, 1000);
+  setInterval(() => load(), 10000);
+}
+</script>
+</body>
+</html>
