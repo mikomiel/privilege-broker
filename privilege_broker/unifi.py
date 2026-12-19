@@ -41,6 +41,26 @@ REQUEST_TTL = 300
 GRANT_TTL = 90
 MAX_PROPOSAL_BYTES = 32_768
 _BACKFILL_BATCH_SIZE = 100
+_DEFAULT_REQUEST_RETENTION_SECONDS = 30 * 86400
+_MIN_REQUEST_RETENTION_SECONDS = 3600
+_MAX_REQUEST_RETENTION_SECONDS = 3650 * 86400
+_RETENTION_BATCH_SIZE = 100
+_RETENTION_INTERVAL_SECONDS = 60
+_PRUNE_UNCLAIMED_SQL = """
+    SELECT request_id FROM unifi_broker_requests
+    WHERE claimed_at IS NULL
+      AND status IN ('pending', 'approved', 'denied', 'expired')
+      AND expires_at <= ?
+    ORDER BY expires_at, request_id LIMIT ?
+"""
+_PRUNE_TERMINAL_SQL = """
+    SELECT request_id FROM unifi_broker_requests
+    WHERE claimed_at IS NOT NULL
+      AND result IS NOT NULL
+      AND claimed_at <= ?
+      AND expires_at <= ?
+    ORDER BY claimed_at, expires_at, request_id LIMIT ?
+"""
 EXECUTOR_CAPABILITIES_HEADER = "x-unifi-executor-capabilities"
 ExecutorCapability = Literal["policy", "reorder", "traffic_list"]
 _ALL_CAPABILITIES = frozenset({"policy", "reorder", "traffic_list"})
@@ -417,6 +437,12 @@ class UniFiPolicy(BaseModel):
     targets: list[UniFiTarget] = Field(default_factory=list)
     allow_reorder: bool = False
     traffic_list_sites: list[UUID] = Field(default_factory=list)
+    request_retention_seconds: int = Field(
+        default=_DEFAULT_REQUEST_RETENTION_SECONDS,
+        ge=_MIN_REQUEST_RETENTION_SECONDS,
+        le=_MAX_REQUEST_RETENTION_SECONDS,
+        strict=True,
+    )
 
     @model_validator(mode="after")
     def check_identities(self) -> UniFiPolicy:
@@ -592,6 +618,42 @@ def _all_rows_scope_sql(*, after_cursor: bool) -> str:
     """
 
 
+def _prune_terminal_requests(
+    store: BrokerStore,
+    now: int,
+    retention_seconds: int,
+    *,
+    batch_size: int = _RETENTION_BATCH_SIZE,
+) -> int:
+    """Delete bounded batches of expired, denied, or completed requests.
+
+    Unreconciled claims (``claimed_at IS NOT NULL AND result IS NULL``) and rows
+    with unknown statuses are never deleted. Matching ``broker_audit_events``
+    records are preserved.
+    """
+    cutoff = now - retention_seconds
+    table = store.connection
+    unclaimed = table.execute(_PRUNE_UNCLAIMED_SQL, (cutoff, batch_size)).fetchall()
+    remaining = batch_size - len(unclaimed)
+    terminal = (
+        table.execute(_PRUNE_TERMINAL_SQL, (cutoff - GRANT_TTL, cutoff, remaining)).fetchall()
+        if remaining > 0
+        else []
+    )
+    ids = [(row["request_id"],) for row in unclaimed] + [(row["request_id"],) for row in terminal]
+    if not ids:
+        return 0
+    table.executemany("DELETE FROM unifi_broker_requests WHERE request_id = ?", ids)
+    deleted = len(ids)
+    store._audit(
+        "unifi-retention",
+        "unifi_requests_pruned",
+        f"pruned {deleted} terminal/expired request(s) older than {cutoff}",
+        now,
+    )
+    return deleted
+
+
 def install_unifi_routes(
     app: FastAPI,
     store: BrokerStore,
@@ -655,6 +717,20 @@ def install_unifi_routes(
                 CREATE INDEX IF NOT EXISTS idx_unifi_work_recover
                     ON unifi_broker_requests (claimed_by, result, scope_key, claimed_at, request_id, expires_at)
                     WHERE result IS NULL AND scope_key IS NOT NULL
+                """
+            )
+            table.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_unifi_prune_unclaimed
+                    ON unifi_broker_requests (expires_at, request_id)
+                    WHERE claimed_at IS NULL AND status IN ('pending', 'approved', 'denied', 'expired')
+                """
+            )
+            table.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_unifi_prune_terminal
+                    ON unifi_broker_requests (claimed_at, expires_at, request_id)
+                    WHERE claimed_at IS NOT NULL AND result IS NOT NULL
                 """
             )
             has_missing_index = (
@@ -770,6 +846,24 @@ def install_unifi_routes(
                                 live_updates,
                             )
                     cursor = (live_batch[-1]["expires_at"], live_batch[-1]["request_id"])
+        startup_now = int(time.time())
+        with store._transaction():
+            _prune_terminal_requests(store, startup_now, policy.request_retention_seconds)
+        last_prune_at: int | None = startup_now
+
+    def _prune_due(now: int) -> bool:
+        return (
+            last_prune_at is None
+            or now < last_prune_at
+            or now - last_prune_at >= _RETENTION_INTERVAL_SECONDS
+        )
+
+    def _maybe_prune_with_transaction(now: int) -> None:
+        nonlocal last_prune_at
+        if _prune_due(now):
+            with store._transaction():
+                _prune_terminal_requests(store, now, policy.request_retention_seconds)
+            last_prune_at = now
 
     def _client(request: Request, *, execution: bool = False) -> VerifiedClient:
         extractor = executor if execution else requesters
@@ -828,6 +922,7 @@ def install_unifi_routes(
 
     @app.post(API_PREFIX, status_code=201)
     def create(body: UniFiProposal, request: Request, background_tasks: BackgroundTasks) -> dict[str, Any]:
+        nonlocal last_prune_at
         client = _client(request)
         _authorize_proposal(body, policy)
         try:
@@ -840,18 +935,24 @@ def install_unifi_routes(
         request_id = str(uuid4())
         now = int(time.time())
         scope_key = _scope_key(_proposal_capability(body), _scope_ref(body))
-        with store._lock, store._transaction():
-            table.execute(
-                """
-                INSERT INTO unifi_broker_requests
-                    (request_id, proposal, digest, requester, source, status, expires_at, scope_key)
-                VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)
-                """,
-                (request_id, proposal, digest, client.identity, client.source_ip, now + REQUEST_TTL, scope_key),
-            )
-            store._audit(
-                request_id, "unifi_request_created", f"{body.operation} by {client.identity}, digest {digest}", now
-            )
+        with store._lock:
+            with store._transaction():
+                did_prune = _prune_due(now)
+                if did_prune:
+                    _prune_terminal_requests(store, now, policy.request_retention_seconds)
+                table.execute(
+                    """
+                    INSERT INTO unifi_broker_requests
+                        (request_id, proposal, digest, requester, source, status, expires_at, scope_key)
+                    VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)
+                    """,
+                    (request_id, proposal, digest, client.identity, client.source_ip, now + REQUEST_TTL, scope_key),
+                )
+                store._audit(
+                    request_id, "unifi_request_created", f"{body.operation} by {client.identity}, digest {digest}", now
+                )
+            if did_prune:
+                last_prune_at = now
         url = f"{origin}{API_PREFIX}/{request_id}/approval"
         if notify is not None:
             background_tasks.add_task(notify, request_id, f"UniFi firewall approval requested. {url}")
@@ -1022,6 +1123,7 @@ def install_unifi_routes(
         scope_count = len(scopes)
         with store._lock:
             now = int(time.time())
+            _maybe_prune_with_transaction(now)
             rows = table.execute(
                 _work_approved_sql(scope_count),
                 (*scopes, now),
