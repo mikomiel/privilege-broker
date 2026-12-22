@@ -10,8 +10,10 @@ configured node; a node that does not host it answers ``not_on_this_node``
 Terminal result statuses written to ``results/{request_id}.json``::
 
     succeeded  dispatcher exited 0
-    failed     dispatcher exited non-zero
-    unknown    SSH timed out or capture aborted; execution may have happened
+    failed     dispatcher answered and exited non-zero
+    unknown    SSH timed out, was aborted or ended without a dispatcher answer,
+               or the worker stopped between the certificate and the result;
+               execution may have happened
     error      the dispatch could not be carried out at all
     denied | cancelled | expired   decided at the broker, never dispatched
 
@@ -23,6 +25,9 @@ poll, bounded by that local expiry; any other refusal is final. The
 certificate is issued once: if its response is lost after signing, the retry
 gets HTTP 409 and the request ends as ``error`` -- a second certificate is
 never issued for one approval, and an ambiguous dispatch is never repeated.
+Once the certificate file exists, a request is never dispatched again. After
+the result is published, the keys and then the input are deleted; a later poll
+finishes a cleanup that was interrupted.
 
 State directory layout::
 
@@ -121,8 +126,8 @@ def _dispatcher_outcome(stdout: str) -> dict[str, Any]:
     """Lift the typed dispatcher's own JSON result, when it produced one.
 
     The dispatcher prints a single JSON object. Anything else -- an sshd error,
-    a truncated stream -- is not fatal here, because the exit code already
-    classifies the run; the lifted fields are additional detail, not the verdict.
+    a truncated stream -- yields no fields; with a non-zero exit the caller then
+    reports the outcome as unknown.
     """
     try:
         parsed = json.loads(stdout)
@@ -263,9 +268,10 @@ def dispatch(
         # through, and only its JSON marks the node as the wrong one.
         if result.returncode == NOT_ON_THIS_NODE_EXIT and outcome.get("dispatcher_error") == "not_on_this_node":
             continue
-        if outcome.get("dispatcher_outcome") == "unknown":
-            # The dispatcher reported that the operation may have run. Keep that
-            # uncertainty: no failover and no redispatch.
+        if outcome.get("dispatcher_outcome") == "unknown" or (result.returncode != 0 and not outcome):
+            # The dispatcher reported that the operation may have run, or gave
+            # no answer (a lost connection, a crash). Keep that uncertainty: no
+            # failover and no redispatch.
             return {
                 "status": "unknown",
                 "node": target,
@@ -297,12 +303,17 @@ def _finish(
     results_dir = config.state_dir / "results"
     results_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     write_state_json(results_dir / f"{request_id}.json", result)
-    input_file.unlink(missing_ok=True)
+    _discard_request(config, input_file, key_id)
+    log.info("request %s: result %s", request_id, result["status"])
+
+
+def _discard_request(config: WorkerConfig, input_file: Path, key_id: object) -> None:
+    # The input goes last: it is the only record of which keys to delete.
     if isinstance(key_id, str):
         keys_dir = config.state_dir / "keys"
         (keys_dir / f"{key_id}.key").unlink(missing_ok=True)
         (keys_dir / f"{key_id}-cert.pub").unlink(missing_ok=True)
-    log.info("request %s: result %s", request_id, result["status"])
+    input_file.unlink(missing_ok=True)
 
 
 def process_pending_once(
@@ -325,8 +336,6 @@ def process_pending_once(
         if input_file.suffix != ".json":
             continue
         request_id = input_file.stem
-        if (results_dir / f"{request_id}.json").exists():
-            continue
         try:
             input_data = json.loads(input_file.read_text(encoding="utf-8"))
         except (ValueError, OSError):
@@ -336,6 +345,15 @@ def process_pending_once(
             log.warning("request %s: input file is not an object", request_id)
             continue
         key_id = input_data.get("key_id")
+        if (results_dir / f"{request_id}.json").exists():
+            _discard_request(config, input_file, key_id)
+            continue
+        if isinstance(key_id, str) and (config.state_dir / "keys" / f"{key_id}-cert.pub").exists():
+            # Written just before the first SSH, deleted after the result: an
+            # earlier run stopped in between, so the operation may have run.
+            error = "worker stopped during dispatch; remote outcome unknown"
+            _finish(config, request_id, input_file, key_id, {"status": "unknown", "error": error}, log)
+            continue
         expires_at = input_data.get("expires_at")
         if type(expires_at) is int and now > expires_at + config.expiry_grace:
             _finish(config, request_id, input_file, key_id, {"status": "expired"}, log)
