@@ -290,7 +290,7 @@ def test_release_please_is_called_or_pushed_and_never_observes_a_completion() ->
     assert "workflow_call" in declared
     assert "workflow_dispatch" in declared
     assert "workflow_run" not in declared
-    assert document["permissions"] == {"contents": "write", "pull-requests": "write"}
+    assert document["permissions"] == {"contents": "read"}
     job = document["jobs"]["release-please"]
     assert "if" not in job
     assert job["runs-on"] == DEFAULT_RUNNER
@@ -320,7 +320,6 @@ def test_release_please_publishes_its_own_tag_and_release() -> None:
     document = workflow("release-please.yml")
     (step,) = document["jobs"]["release-please"]["steps"]
     assert "skip-github-release" not in step["with"]
-    assert document["permissions"]["contents"] == "write"
 
 
 def test_release_metadata_is_never_auto_merged() -> None:

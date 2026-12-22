@@ -36,8 +36,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 # Tag and release creation are writes that must not interleave; a queued run
 # re-reads the tags and the labels, so cancelling one would leave a half-tagged
