@@ -21,8 +21,8 @@ No automatic stale-issue closer is installed.
 
 ## Review and merge
 
-Required checks are `checks`, `public-content` and `review`, all bound to
-GitHub Actions. Main requires strict current-base checks and keeps admin
+Required checks are `checks`, `public-content`, `dependency-review` and
+`review`, all bound to GitHub Actions. Main requires strict current-base checks and keeps admin
 enforcement, conversation resolution and force-push/deletion protection.
 The native approval count is zero: the required `review` status enforces
 exact-head independent approval instead of requesting a second native approval.
