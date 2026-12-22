@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.0](https://github.com/mikomiel/privilege-broker/compare/v0.5.0...v0.6.0) (2026-12-22)
+
+
+### Features
+
+* publish the image through the shared release actions ([#81](https://github.com/mikomiel/privilege-broker/issues/81)) ([12e1e21](https://github.com/mikomiel/privilege-broker/commit/12e1e2168169f2d45edfd5509b6e19ae46e60c42))
+
 ## [0.5.0](https://github.com/mikomiel/privilege-broker/compare/v0.4.0...v0.5.0) (2026-12-19)
 
 
