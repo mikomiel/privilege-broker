@@ -284,9 +284,13 @@ and never requests a second certificate. Dispatch uses fixed non-interactive SSH
 sends `{"action", "ct_id", "lease", "signature"}` on stdin, preserving the
 dispatcher wire contract. A node that does not host the target answers exit 3
 with `not_on_this_node` and the next configured node is tried with the same
-certificate. A transport timeout, capture-limit abort or capture I/O failure is
-`unknown`: the remote operation may have run, so no failover or redispatch is
-attempted. Stopping the local SSH process does not prove remote cancellation.
+certificate. A transport timeout, capture-limit abort, capture I/O failure or a
+non-zero exit without a dispatcher JSON answer is `unknown`: the remote
+operation may have run, so no failover or redispatch is attempted. A request
+whose certificate file exists without a result, because the worker stopped
+during dispatch, also ends as `unknown` without a broker call. After the result
+is published, the worker deletes the keys and then the input; the next poll
+finishes a cleanup that was interrupted. Stopping the local SSH process does not prove remote cancellation.
 Results in `results/{request_id}.json` are
 `succeeded`, `failed`, `unknown`, `error`,
 `denied`, `cancelled` or `expired`. Worker-generated diagnostics use fixed

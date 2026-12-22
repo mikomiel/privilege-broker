@@ -213,15 +213,22 @@ def test_approved_request_dispatches_and_succeeds(config: WorkerConfig) -> None:
     assert argv[-1] == "ops@node-a"
 
 
-def test_nonzero_dispatcher_exit_is_failed_not_dispatched(config: WorkerConfig) -> None:
+@pytest.mark.parametrize(
+    ("code", "stdout", "status"),
+    [
+        (255, json.dumps({"exit_code": 255, "lease_id": "lease-1"}), "failed"),
+        (255, "", "unknown"),  # the connection was lost
+        (1, '{"exit_code": 1, "lea', "unknown"),
+    ],
+)
+def test_only_a_dispatcher_answer_makes_a_nonzero_exit_a_failure(config: WorkerConfig, code, stdout, status) -> None:
     _write_input(config)
-    ssh = ScriptedSsh([(255, "CT 9001 already running\n")])
+    ssh = ScriptedSsh([(code, stdout)])
     process_pending_once(FakeBroker("approved"), config, now=NOW, ssh_runner=ssh)
     result = _result(config)
-    assert result["status"] == "failed"
-    assert result["exit_code"] == 255
-    # Non-JSON stdout lifts no dispatcher fields; the exit code is the verdict.
-    assert not [key for key in result if key.startswith("dispatcher_")]
+    assert result["status"] == status
+    assert result["exit_code"] == code
+    assert len(ssh.calls) == 1
 
 
 def test_ssh_timeout_is_unknown_and_never_retried(config: WorkerConfig) -> None:
@@ -253,7 +260,7 @@ def test_wrong_node_moves_to_the_next_target_with_the_same_certificate(config: W
 def test_exit_3_without_the_dispatcher_marker_is_final(config: WorkerConfig) -> None:
     """pct exit codes pass through the dispatcher; only its JSON says wrong node."""
     _write_input(config)
-    ssh = ScriptedSsh([(3, json.dumps({"exit_code": 3, "stdout": "", "stderr": "x"}))])
+    ssh = ScriptedSsh([(3, json.dumps({"exit_code": 3, "stderr": "x", "lease_id": "lease-1"}))])
     process_pending_once(FakeBroker("approved"), config, now=NOW, ssh_runner=ssh)
     result = _result(config)
     assert result["status"] == "failed"
@@ -411,14 +418,55 @@ def test_malformed_input_file_is_preserved_and_skipped(config: WorkerConfig) -> 
     assert not (config.state_dir / "results" / "bad.json").exists()
 
 
-def test_existing_result_skips_the_input(config: WorkerConfig) -> None:
-    _write_input(config)
+def test_existing_result_is_kept_and_its_cleanup_finished(config: WorkerConfig) -> None:
+    input_file = _write_input(config)
     results = config.state_dir / "results"
     results.mkdir(parents=True)
     (results / "req-1.json").write_text(json.dumps({"status": "succeeded"}))
     broker = FakeBroker("approved")
     process_pending_once(broker, config, now=NOW, ssh_runner=ScriptedSsh([]))
     assert broker.calls == 0
+    assert _result(config) == {"status": "succeeded"}
+    assert not input_file.exists()
+    assert not _key_and_cert_exist(config)
+
+
+@pytest.mark.parametrize("later", [0, 1000], ids=["before-expiry", "after-expiry"])
+def test_a_stop_during_dispatch_is_unknown_and_never_repeated(config: WorkerConfig, later: int) -> None:
+    input_file = _write_input(config)
+
+    def stopped(argv, **kwargs):
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        process_pending_once(FakeBroker("approved"), config, now=NOW, ssh_runner=stopped)
+    broker = FakeBroker("approved")
+    process_pending_once(broker, config, now=NOW + later, ssh_runner=ScriptedSsh([]))
+
+    assert _result(config)["status"] == "unknown"
+    assert broker.calls == 0
+    assert not input_file.exists()
+    assert not _key_and_cert_exist(config)
+
+
+def test_a_failed_key_cleanup_keeps_the_input_that_names_the_key(config: WorkerConfig, monkeypatch) -> None:
+    input_file = _write_input(config)
+    unlink = Path.unlink
+
+    def fail_key(path, *args, **kwargs):
+        if path.suffix == ".key":
+            raise OSError("synthetic unlink failure")
+        unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(Path, "unlink", fail_key)
+        with pytest.raises(OSError, match="synthetic unlink failure"):
+            process_pending_once(FakeBroker("denied"), config, now=NOW, ssh_runner=ScriptedSsh([]))
+    assert input_file.exists()
+
+    process_pending_once(FakeBroker("denied"), config, now=NOW, ssh_runner=ScriptedSsh([]))
+    assert not input_file.exists()
+    assert not _key_and_cert_exist(config)
 
 
 def test_missing_input_dir_is_a_noop(config: WorkerConfig) -> None:
