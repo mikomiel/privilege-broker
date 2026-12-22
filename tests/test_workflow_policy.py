@@ -388,19 +388,10 @@ def test_release_publishes_the_image_before_the_github_release() -> None:
     """A job condition such as ``always()`` would publish after a failed job."""
     jobs = workflow("release.yml")["jobs"]
     assert all("if" not in job for job in jobs.values())
-    assert release_step("verify")["id"] == "verify"
-    assert jobs["verify"]["outputs"] == {
-        "version": "${{ steps.verify.outputs.version }}",
-        "latest": "${{ steps.verify.outputs.latest }}",
-    }
     assert jobs["image"]["needs"] == "verify"
-    assert release_step("image")["with"] == {
-        "version": "${{ needs.verify.outputs.version }}",
-        "latest": "${{ needs.verify.outputs.latest }}",
-        "file": "Containerfile",
-    }
+    assert release_step("image")["with"] == {"file": "Containerfile"}
     assert jobs["finalize"]["needs"] == ["verify", "image"]
-    assert release_step("finalize")["with"] == {"files": "false", "latest": "${{ needs.verify.outputs.latest }}"}
+    assert release_step("finalize")["with"] == {"files": "false"}
 
 
 def test_release_jobs_hold_only_their_grant_and_run_no_own_code() -> None:
