@@ -389,7 +389,10 @@ def test_release_publishes_the_image_before_the_github_release() -> None:
     jobs = workflow("release.yml")["jobs"]
     assert all("if" not in job for job in jobs.values())
     assert jobs["image"]["needs"] == "verify"
-    assert release_step("image")["with"] == {"file": "Containerfile"}
+    assert release_step("image")["with"] == {
+        "image": "ghcr.io/mikomiel/privilege-broker",
+        "file": "Containerfile",
+    }
     assert jobs["finalize"]["needs"] == ["verify", "image"]
     assert release_step("finalize")["with"] == {"files": "false"}
 
