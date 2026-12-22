@@ -362,3 +362,72 @@ def test_checks_asserts_the_lockfile_is_current() -> None:
     runs = [item.get("run") for item in steps]
     sync = runs.index("uv sync --frozen")
     assert runs.index("uv lock --check") == sync + 1
+
+
+RELEASE_ACTION = "mikomiel/merge-guard/actions/release-"
+
+
+def release_step(job: str) -> dict:
+    (step,) = workflow("release.yml")["jobs"][job]["steps"]
+    return step
+
+
+def test_release_starts_only_from_a_version_tag_or_a_manual_run() -> None:
+    assert triggers(workflow("release.yml")) == {"push": {"tags": ["v*.*.*"]}, "workflow_dispatch": None}
+
+
+def test_release_uses_the_three_shared_actions_at_one_commit() -> None:
+    assert list(workflow("release.yml")["jobs"]) == ["verify", "image", "finalize"]
+    used = [release_step(job)["uses"] for job in ("verify", "image", "finalize")]
+    assert all(PINNED_ACTION.match(uses) for uses in used)
+    assert [uses.split("@")[0] for uses in used] == [RELEASE_ACTION + name for name in ("verify", "image", "finalize")]
+    assert len({uses.split("@")[1] for uses in used}) == 1
+
+
+def test_release_publishes_the_image_before_the_github_release() -> None:
+    """A job condition such as ``always()`` would publish after a failed job."""
+    jobs = workflow("release.yml")["jobs"]
+    assert all("if" not in job for job in jobs.values())
+    assert release_step("verify")["id"] == "verify"
+    assert jobs["verify"]["outputs"] == {
+        "version": "${{ steps.verify.outputs.version }}",
+        "latest": "${{ steps.verify.outputs.latest }}",
+    }
+    assert jobs["image"]["needs"] == "verify"
+    assert release_step("image")["with"] == {
+        "version": "${{ needs.verify.outputs.version }}",
+        "latest": "${{ needs.verify.outputs.latest }}",
+        "file": "Containerfile",
+    }
+    assert jobs["finalize"]["needs"] == ["verify", "image"]
+    assert release_step("finalize")["with"] == {"files": "false", "latest": "${{ needs.verify.outputs.latest }}"}
+
+
+def test_release_jobs_hold_only_their_grant_and_run_no_own_code() -> None:
+    document = workflow("release.yml")
+    assert document["permissions"] == {}
+    assert {name: job["permissions"] for name, job in document["jobs"].items()} == {
+        "verify": {"contents": "read"},
+        "image": {"contents": "read", "packages": "write", "id-token": "write", "attestations": "write"},
+        "finalize": {"contents": "write"},
+    }
+    for job in document["jobs"].values():
+        assert "secrets" not in job
+        assert all("run" not in step for step in job["steps"])
+    assert "secrets." not in (WORKFLOWS / "release.yml").read_text(encoding="utf-8")
+
+
+def test_the_container_workflow_only_smoke_tests_pull_requests() -> None:
+    document = workflow("container.yml")
+    assert sorted(triggers(document)) == ["pull_request"]
+    assert document["permissions"] == {"contents": "read"}
+    assert list(document["jobs"]) == ["smoke"]
+    assert "permissions" not in document["jobs"]["smoke"]
+
+
+def test_release_please_leaves_a_tagged_draft_for_the_release_workflow() -> None:
+    """Without the forced tag a draft release has no tag, so nothing starts ``release.yml``."""
+    config = json.loads((ROOT / "release-please-config.json").read_text(encoding="utf-8"))
+    assert config["draft"] is True
+    assert config["force-tag-creation"] is True
+    assert config["include-component-in-tag"] is False
