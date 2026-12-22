@@ -34,6 +34,45 @@ policy, zone-pair ordering, or traffic-matching-list proposal and supplies a
 signed, single-use grant to its executor.
 See [UniFi configuration](docs/configuration.md#unifi-firewall-approvals).
 
+## Install
+
+A release publishes a container image for `linux/amd64` and `linux/arm64`.
+Replace `X.Y.Z` with a version from
+[GitHub Releases](https://github.com/mikomiel/privilege-broker/releases):
+
+```sh
+docker pull ghcr.io/mikomiel/privilege-broker:X.Y.Z
+```
+
+To verify that this repository built the image, run:
+
+```sh
+gh attestation verify oci://ghcr.io/mikomiel/privilege-broker:X.Y.Z --repo mikomiel/privilege-broker
+```
+
+Pin the digest in a deployment. See
+[container image](docs/configuration.md#container-image) for how the image runs.
+
+### Install the package
+
+To install from source instead, run these commands in a clone of this repository:
+
+```sh
+uv build
+uv venv /tmp/privilege-broker-venv
+uv pip install --python /tmp/privilege-broker-venv/bin/python dist/*.whl
+cd /tmp
+/tmp/privilege-broker-venv/bin/python -I -m privilege_broker.pve.dispatcher --help
+```
+
+The second interpreter invocation runs outside the checkout with `-I`, so the
+source tree cannot shadow the installed wheel.
+
+The wheel is self-contained Python with explicit configuration: no private
+path, host name, credential or service is required to install it or to read the
+dispatcher help. See [supported interfaces](docs/architecture.md#supported-interfaces)
+for the complete surface and its known limits.
+
 ## Try the local example
 
 With Python 3.11+ and uv, from a clone of this repository:
@@ -52,24 +91,6 @@ PVE authorization example verified; no operation executed
 The example uses ephemeral keys in memory and synthetic data. It performs no
 network access, passkey approval, certificate signing or PVE operation.
 It is a library demonstration, not an authorization service.
-
-## Install the package
-
-```sh
-uv build
-uv venv /tmp/privilege-broker-venv
-uv pip install --python /tmp/privilege-broker-venv/bin/python dist/*.whl
-cd /tmp
-/tmp/privilege-broker-venv/bin/python -I -m privilege_broker.pve.dispatcher --help
-```
-
-The second interpreter invocation runs outside the checkout with `-I`, so the
-source tree cannot shadow the installed wheel.
-
-The wheel is self-contained Python with explicit configuration: no private
-path, host name, credential or service is required to install it or to read the
-dispatcher help. See [supported interfaces](docs/architecture.md#supported-interfaces)
-for the complete surface and its known limits.
 
 ## Documentation
 

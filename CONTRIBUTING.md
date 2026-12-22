@@ -90,6 +90,6 @@ diff and can reproduce its behaviour. Participation follows
 
 Contributions are accepted under AGPL-3.0-only. Confirm that you have the right
 to submit them. Release-please owns the version, the changelog, the tag and the
-GitHub Release; merging a release pull request publishes them. See
-[the release process](docs/releases.md). Packages, images and deployment
-remain separate maintainer decisions.
+GitHub Release; merging a release pull request publishes them and the container
+image. See [the release process](docs/releases.md). Deployment remains a separate
+maintainer decision.
