@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.1](https://github.com/mikomiel/privilege-broker/compare/v0.6.0...v0.6.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* **pve:** report an unanswered or interrupted dispatch as unknown ([#79](https://github.com/mikomiel/privilege-broker/issues/79)) ([6d2ffb8](https://github.com/mikomiel/privilege-broker/commit/6d2ffb868ccdb4f355846ac17567df565fc32855)), closes [#78](https://github.com/mikomiel/privilege-broker/issues/78)
+
 ## [0.6.0](https://github.com/mikomiel/privilege-broker/compare/v0.5.0...v0.6.0) (2026-12-22)
 
 
