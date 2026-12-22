@@ -1,14 +1,25 @@
 # syntax=docker/dockerfile:1
 
-# The wheel is built in a disposable stage; the runtime carries only the
-# installed wheel and its pinned runtime dependencies.
+# The virtualenv is built from uv.lock in a disposable stage and copied to the
+# runtime at the same path, because its scripts name the interpreter by absolute
+# path. Both stages use the same base image, so that interpreter exists in both.
 FROM python:3.12-slim AS build
 
+ENV UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    UV_PROJECT_ENVIRONMENT=/app/.venv \
+    UV_PYTHON_DOWNLOADS=never
+
+RUN python -m pip install --no-cache-dir --disable-pip-version-check uv==0.13.7
+
 WORKDIR /src
-COPY pyproject.toml README.md LICENSE ./
+# Dependencies first: this layer changes only when the manifest or the lock does.
+COPY pyproject.toml uv.lock ./
+RUN uv sync --frozen --no-dev --no-install-project
+COPY README.md LICENSE ./
 COPY privilege_broker ./privilege_broker
-RUN python -m pip install --no-cache-dir --disable-pip-version-check build \
- && python -m build --wheel --outdir /dist
+# Not editable: the runtime stage has no source tree.
+RUN uv sync --frozen --no-dev --no-editable
 
 FROM python:3.12-slim AS runtime
 
@@ -27,9 +38,8 @@ RUN groupadd --system --gid 10001 broker \
  && useradd --system --uid 10001 --gid broker --no-create-home \
       --home-dir /nonexistent --shell /usr/sbin/nologin broker
 
-COPY --from=build /dist/*.whl /tmp/wheel/
-RUN python -m pip install --no-cache-dir /tmp/wheel/*.whl \
- && rm -rf /tmp/wheel
+COPY --from=build /app/.venv /app/.venv
+ENV PATH="/app/.venv/bin:$PATH"
 
 USER 10001:10001
 EXPOSE 8940

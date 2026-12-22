@@ -1,7 +1,8 @@
 # Release automation under the repository's own merge policy: release-please
-# opens one release pull request on a release-relevant conventional commit, and
-# owns the version tag and the GitHub Release once that pull request merges.
-# The version tag starts container.yml, which publishes the release image.
+# opens one release pull request on a release-relevant conventional commit. Once
+# that pull request merges, it creates the version tag and a DRAFT GitHub
+# Release. The version tag starts release.yml, which publishes the release image
+# and publishes the draft last.
 #
 # The release pull request always changes a sensitive path (pyproject.toml, this
 # configuration or the manifest), so scripts/pr_policy.py never auto-merges it.
@@ -35,8 +36,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 # Tag and release creation are writes that must not interleave; a queued run
 # re-reads the tags and the labels, so cancelling one would leave a half-tagged
