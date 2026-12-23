@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.6.2](https://github.com/mikomiel/privilege-broker/compare/v0.6.1...v0.6.2) (2026-12-23)
+
+
+### Bug Fixes
+
+* **pve:** pin the passkey algorithms used at enrollment ([#112](https://github.com/mikomiel/privilege-broker/issues/112)) ([f8c562b](https://github.com/mikomiel/privilege-broker/commit/f8c562bd51e0a1af45a4c3535735a58c451079c0))
+* **pve:** store and sign one normalized SSH public key ([#93](https://github.com/mikomiel/privilege-broker/issues/93)) ([4691f27](https://github.com/mikomiel/privilege-broker/commit/4691f27308174050d575e2abc105bf6317fe2989)), closes [#92](https://github.com/mikomiel/privilege-broker/issues/92)
+* **ui:** decode documented rule values and order the policy notification ([#125](https://github.com/mikomiel/privilege-broker/issues/125)) ([1da5aec](https://github.com/mikomiel/privilege-broker/commit/1da5aec622464c07b4bce19310b6554c8f433456))
+* **ui:** show complete traffic lists with the widest entries first ([#97](https://github.com/mikomiel/privilege-broker/issues/97)) ([f2864a6](https://github.com/mikomiel/privilege-broker/commit/f2864a69f6b8b31b4ab07daad5e700a0c8d5f03a)), closes [#90](https://github.com/mikomiel/privilege-broker/issues/90)
+* **ui:** show every field of a firewall rule ([#123](https://github.com/mikomiel/privilege-broker/issues/123)) ([4e5c8df](https://github.com/mikomiel/privilege-broker/commit/4e5c8df7d064be73cab4d1ad4e6367786c6c3021)), closes [#98](https://github.com/mikomiel/privilege-broker/issues/98)
+
 ## [0.6.1](https://github.com/mikomiel/privilege-broker/compare/v0.6.0...v0.6.1) (2026-12-22)
 
 
