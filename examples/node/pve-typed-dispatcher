@@ -1,0 +1,11 @@
+#!/bin/sh
+# Install as /usr/local/libexec/pve-typed-dispatcher, owner root, mode 0755.
+# The broker certificate names this path. It takes no argument and ignores the
+# command that the SSH client asked for; the dispatcher reads one request from
+# standard input. "env -i" drops everything the caller could set.
+exec /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LANG=C.UTF-8 \
+    /usr/local/lib/privilege-broker/bin/privilege-broker-dispatcher \
+    --policy /etc/privilege-broker/policy.json \
+    --lease-public-key /etc/privilege-broker/lease.pub \
+    --claim-db /var/lib/privilege-broker-dispatcher/claims.sqlite3 \
+    --lxc-conf-dir /etc/pve/lxc
