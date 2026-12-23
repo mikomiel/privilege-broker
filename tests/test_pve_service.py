@@ -2646,7 +2646,7 @@ class TestRequestExpiry:
         first = "denied" if operation == "cancel" else "cancelled"
         with pytest.raises(ValueError, match="not awaiting approval|cannot be cancelled"):
             self._run_behind_writer(
-                tmp_path, f"UPDATE broker_requests SET status = '{first}'", operations[operation]
+                store, tmp_path, f"UPDATE broker_requests SET status = '{first}'", operations[operation]
             )
         row = store.get_broker_request(request_id, now=now)
         assert (row["status"], row["lease_json"]) == (first, None)
@@ -2668,6 +2668,7 @@ class TestRequestExpiry:
         store.begin_authentication(request_id, now=now)
         with pytest.raises(ValueError, match=reason):
             self._run_behind_writer(
+                store,
                 tmp_path,
                 change,
                 lambda: store.approve(
@@ -2685,6 +2686,7 @@ class TestRequestExpiry:
         request_id = self._create(store, extractor, 1_000_000)
         late = 1_000_000 + svc.BROKER_GRANT_TTL_SECONDS + 1
         row = self._run_behind_writer(
+            store,
             tmp_path,
             f"UPDATE broker_requests SET status = 'approved', expires_at = {late + 59}",
             lambda: store.get_broker_request(request_id, now=late),
@@ -2722,15 +2724,27 @@ class TestRequestExpiry:
         assert store.get_broker_request(request_id, now=late)["status"] == "expired"
 
     @staticmethod
-    def _run_behind_writer(tmp_path, change, operation):
-        """Run *operation* while another process holds an uncommitted *change*."""
+    def _run_behind_writer(store, tmp_path, change, operation):
+        """Run *operation* while another process holds an uncommitted *change*.
+
+        The change is committed when the operation has read the old state and
+        starts its write transaction.
+        """
+        reached = threading.Event()
+
+        def trace(statement: str) -> None:
+            if statement == "BEGIN IMMEDIATE":
+                reached.set()
+
         with closing(sqlite3.connect(tmp_path / "broker.sqlite3", isolation_level=None)) as other:
             other.execute("BEGIN IMMEDIATE")
             other.execute(change)
+            store.connection.set_trace_callback(trace)
             with ThreadPoolExecutor(1) as pool:
                 waiting = pool.submit(operation)
-                time.sleep(0.3)
+                began = reached.wait(timeout=10)
                 other.execute("COMMIT")
+                assert began, "the operation did not start a write transaction"
                 return waiting.result(timeout=10)
 
     @pytest.mark.parametrize("operation", ["lease", "certificate"])
