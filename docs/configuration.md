@@ -178,8 +178,8 @@ consume a `reorder` or `traffic_list_*` approval during a mixed-version
 rollout; sending an empty, unknown, or repeated capability header fails closed
 with `400`. The
 claim response contains the proposal, its signed Ed25519 grant, and a
-base64url signature. The grant expires after 90 seconds or at the request
-deadline, whichever comes first. The claimed executor reports an outcome at
+base64url signature. An approved request can be claimed for 90 seconds after
+approval, and the grant expires 90 seconds after the claim. The claimed executor reports an outcome at
 `/v1/unifi/requests/{id}/result`; repeating the same outcome is idempotent. A
 claimed request with an expired grant and no result reports uncertainty to its
 original requester. The executor can retrieve such a proposal through the
@@ -274,7 +274,9 @@ Run exactly one poller per state directory, including calls to
 coordination; the worker command locks its state directory. The worker polls `input/` once per
 `process_pending_once(client, worker_config)` call (or forever via `run`).
 A request past its deadline plus `expiry_grace` is
-expired locally without asking the broker, which bounds all retries. An input
+expired locally without asking the broker, which bounds all retries. Do not set
+`expiry_grace` below the 60-second minimum pickup time, or the worker can drop a
+request that was approved close to its decision deadline. An input
 file that is not a JSON object ends as `error` when it is older than
 `expiry_grace`, counted from its modification time. Such a file names no key, so
 an ephemeral key that belonged to it stays in `keys/`. A file that cannot be

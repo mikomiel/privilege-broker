@@ -18,6 +18,7 @@ from webauthn import generate_authentication_options
 from webauthn.helpers import options_to_json
 from webauthn.helpers.structs import PublicKeyCredentialDescriptor, UserVerificationRequirement
 
+from ..core.pickup import pickup_view
 from ..pve.authorization import b64decode
 from .labels import PveDisplayLabels, UniFiDisplayLabels
 from .view_models import (
@@ -53,10 +54,10 @@ _UNIFI_EFF_STATUS = (
 )
 _PVE_HISTORY_COLS = (
     "request_id, action, ct_id, reason, requester, mtls_identity, "
-    "status, expires_at, approved_by, certificate_fetched, created_at"
+    "status, expires_at, approved_by, certificate_fetched, created_at, pickup_deadline"
 )
 _UNIFI_HISTORY_COLS = (
-    "request_id, proposal, requester, status, expires_at, approved_by, claimed_at, result, created_at"
+    "request_id, proposal, requester, status, expires_at, approved_by, claimed_at, result, created_at, pickup_deadline"
 )
 _PVE_SEARCH_EXPR = (
     "instr(lower(request_id || ' ' || action || ' ct ' || ct_id || ' ' || "
@@ -160,16 +161,18 @@ def install_operator_ui(
         return dict(row) if row is not None else None
 
     def _pve_item(row: Any, now: int) -> dict[str, Any]:
-        return build_pve_history_item(row, pve_labels, now, grant_ttl_seconds=pve_grant_ttl_seconds)
+        item = build_pve_history_item(row, pve_labels, now, grant_ttl_seconds=pve_grant_ttl_seconds)
+        return item | pickup_view(item["status"], row["pickup_deadline"], picked_up=bool(row["certificate_fetched"]))
 
     def _unifi_item(row: Any, now: int) -> dict[str, Any]:
-        return build_unifi_history_item(
+        item = build_unifi_history_item(
             row,
             unifi_labels,
             now,
             request_ttl_seconds=unifi_request_ttl_seconds,
             grant_ttl_seconds=unifi_grant_ttl_seconds,
         )
+        return item | pickup_view(item["status"], row["pickup_deadline"], picked_up=row["claimed_at"] is not None)
 
     def _where_clause(clauses: list[str]) -> str:
         return f"WHERE {' AND '.join(clauses)}" if clauses else ""
