@@ -551,12 +551,64 @@ def test_traffic_list_breadth_callout(list_type, items, expected):
         assert len(dangers) == 1 and expected in dangers[0]
 
 
-def test_traffic_list_callout_covers_the_combination_with_kept_entries():
-    kept = [_subnet("198.18.0.0/17")]
-    view = _traffic_list("update", "IPV4_ADDRESSES", before=kept, after=[*kept, _subnet("198.18.128.0/17")])
-    assert _dangers(view) == [
-        "With the added entries, this list matches at least as many IPv4 addresses as a /16 network."
-    ]
+@pytest.mark.parametrize(
+    ("list_type", "before", "after", "expected"),
+    [
+        pytest.param(
+            "IPV4_ADDRESSES",
+            [_subnet("198.18.0.0/17")],
+            [_subnet("198.18.0.0/17"), _subnet("198.18.128.0/17")],
+            ["After this change, the list matches at least as many IPv4 addresses as a /16 network."],
+            id="narrow-parts",
+        ),
+        pytest.param(
+            "IPV4_ADDRESSES",
+            [_subnet("0.0.0.0/1")],
+            [_subnet("0.0.0.0/1"), _subnet("128.0.0.0/1")],
+            [
+                "Added entries match at least as many IPv4 addresses as a /1 network.",
+                "After this change, the list matches every IPv4 address.",
+            ],
+            id="broad-parts",
+        ),
+        pytest.param(
+            "PORTS",
+            [_ports(1, 32767)],
+            [_ports(1, 32767), _ports(32768, 65535)],
+            [
+                "Added entries match 32,768 of 65,535 ports.",
+                "After this change, the list matches every port.",
+            ],
+            id="ports",
+        ),
+        pytest.param(
+            "IPV4_ADDRESSES",
+            [_subnet("198.18.0.0/16"), _subnet("198.19.0.0/17")],
+            [_subnet("198.19.0.0/17"), _subnet("198.19.128.0/17")],
+            [
+                "After this change, the list matches at least as many IPv4 addresses as a /16 network.",
+                "Removed entries match at least as many IPv4 addresses as a /16 network.",
+            ],
+            id="replaced",
+        ),
+        pytest.param(
+            "IPV4_ADDRESSES",
+            [_subnet("0.0.0.0/0")],
+            [_subnet("0.0.0.0/0")],
+            ["After this change, the list matches every IPv4 address."],
+            id="entries-unchanged",
+        ),
+        pytest.param(
+            "IPV4_ADDRESSES",
+            [_subnet("192.0.2.0/24")],
+            [_subnet("192.0.2.0/24"), _subnet("0.0.0.0/0")],
+            ["Added entries match every IPv4 address."],
+            id="no-repeated-callout",
+        ),
+    ],
+)
+def test_traffic_list_update_reports_the_breadth_of_the_resulting_list(list_type, before, after, expected):
+    assert _dangers(_traffic_list("update", list_type, before=before, after=after)) == expected
 
 
 @pytest.mark.parametrize(
