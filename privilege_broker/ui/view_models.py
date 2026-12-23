@@ -358,14 +358,15 @@ def _widest_first(items: list[Any]) -> list[Any]:
 
 
 def _breadth_findings(items: list[Any], *, negated: bool = False) -> list[str]:
-    """Describe each selector space where the combined entries match a very broad range."""
+    """Describe entries of unknown size, and each selector space where the entries together are very broad."""
     spans: dict[str, list[tuple[int, int]]] = {}
     for item in items:
         span = _traffic_item_span(item)
         if span is not None:
             spans.setdefault(span[0], []).append(span[1:])
 
-    findings: list[str] = []
+    unknown = sum(_traffic_item_span(item) is None for item in items)
+    findings = [f"a range of unknown size ({unknown} {'entry' if unknown == 1 else 'entries'})"] if unknown else []
     for space, ranges in sorted(spans.items()):
         noun, total, broad = _SELECTOR_SPACES[space]
         covered = 0

@@ -546,6 +546,7 @@ def test_traffic_list_shows_every_entry_with_the_widest_first(operation):
         ("PORTS", [_ports(1, 1023), _ports(1024, 65535)], "every port"),
         ("PORTS", [_ports(1024, 65535)], "64,512 of 65,535 ports"),
         ("PORTS", [_ports(8000, 9000)], None),
+        ("IPV4_ADDRESSES", [_subnet("192.0.2.0/24"), _subnet("not-a-network")], "a range of unknown size (1 entry)"),
     ],
 )
 def test_traffic_list_breadth_callout(list_type, items, expected):
