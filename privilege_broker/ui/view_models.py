@@ -70,7 +70,14 @@ _PVE_SEVERITY: dict[str, str] = {
     "ct.snapshot_prune": "danger",
 }
 _PVE_EXECUTION_NOTE = "Authorization only — broker does not observe PVE execution."
-_MAX_DIFF_LIST_PREVIEW = 50
+
+# Selector spaces: (name of one member, number of members, "very broad" size).
+# Ports: half of the range. Addresses: an IPv4 /16 or an IPv6 /32.
+_SELECTOR_SPACES: dict[str, tuple[str, int, int]] = {
+    "port": ("port", 65_535, 32_768),
+    "ipv4": ("IPv4 address", 2**32, 2**16),
+    "ipv6": ("IPv6 address", 2**128, 2**96),
+}
 
 
 def html_json_attribute(value: object) -> str:
@@ -148,39 +155,101 @@ def _format_traffic_item(item: Any) -> str:
     return _compact_json(item)
 
 
-def _normalize_traffic_item(item: Any, list_type: str | None) -> tuple[str, dict[str, Any]]:
-    """Return (canonical_key, display_dict) normalizing IPv4/IPv6 spelling."""
-    if not isinstance(item, dict):
-        raw = _compact_json(item)
-        return raw, {"key": raw, "text": raw, "type": "UNKNOWN"}
+def _normalize_traffic_item(item: Any, list_type: str) -> Any:
+    """Return the entry with canonical IPv4/IPv6 spelling, or unchanged if it does not parse."""
+    if not isinstance(item, dict) or list_type not in ("IPV4_ADDRESSES", "IPV6_ADDRESSES"):
+        return item
     item_type = item.get("type")
-    if list_type in ("IPV4_ADDRESSES", "IPV6_ADDRESSES"):
-        try:
-            if item_type == "IP_ADDRESS" and isinstance(item.get("value"), str):
-                canonical_val = str(ipaddress.ip_address(item["value"]))
-                norm = {"type": item_type, "value": canonical_val}
-                return _compact_json(norm), {"key": _compact_json(norm), "text": canonical_val, "type": item_type}
-            if item_type == "SUBNET" and isinstance(item.get("value"), str):
-                canonical_val = str(ipaddress.ip_network(item["value"], strict=False))
-                norm = {"type": item_type, "value": canonical_val}
-                return _compact_json(norm), {"key": _compact_json(norm), "text": canonical_val, "type": item_type}
-            if (
-                item_type == "IP_ADDRESS_RANGE"
-                and isinstance(item.get("start"), str)
-                and isinstance(item.get("stop"), str)
-            ):
-                start = str(ipaddress.ip_address(item["start"]))
-                stop = str(ipaddress.ip_address(item["stop"]))
-                norm = {"type": item_type, "start": start, "stop": stop}
-                return _compact_json(norm), {
-                    "key": _compact_json(norm),
-                    "text": f"{start} – {stop}",
-                    "type": item_type,
-                }
-        except ValueError:
-            pass
-    key = _compact_json(item)
-    return key, {"key": key, "text": _format_traffic_item(item), "type": str(item_type or "UNKNOWN")}
+    try:
+        if item_type == "IP_ADDRESS" and isinstance(item.get("value"), str):
+            return {"type": item_type, "value": str(ipaddress.ip_address(item["value"]))}
+        if item_type == "SUBNET" and isinstance(item.get("value"), str):
+            return {"type": item_type, "value": str(ipaddress.ip_network(item["value"], strict=False))}
+        if (
+            item_type == "IP_ADDRESS_RANGE"
+            and isinstance(item.get("start"), str)
+            and isinstance(item.get("stop"), str)
+        ):
+            return {
+                "type": item_type,
+                "start": str(ipaddress.ip_address(item["start"])),
+                "stop": str(ipaddress.ip_address(item["stop"])),
+            }
+    except ValueError:
+        pass
+    return item
+
+
+def _traffic_item_span(item: Any) -> tuple[str, int, int] | None:
+    """Return (selector space, first, last) for one entry, or None when its size is unknown."""
+    if not isinstance(item, dict):
+        return None
+    item_type = item.get("type")
+    if item_type in ("PORT_NUMBER", "PORT_NUMBER_RANGE"):
+        keys = ("value", "value") if item_type == "PORT_NUMBER" else ("start", "stop")
+        first, last = (item.get(key) for key in keys)
+        if type(first) is not int or type(last) is not int or not 1 <= first <= last <= 65_535:
+            return None
+        return "port", first, last
+    try:
+        if item_type == "SUBNET":
+            network = ipaddress.ip_network(str(item.get("value")), strict=False)
+            return f"ipv{network.version}", int(network[0]), int(network[-1])
+        if item_type == "IP_ADDRESS":
+            start = stop = ipaddress.ip_address(str(item.get("value")))
+        elif item_type == "IP_ADDRESS_RANGE":
+            start = ipaddress.ip_address(str(item.get("start")))
+            stop = ipaddress.ip_address(str(item.get("stop")))
+        else:
+            return None
+    except ValueError:
+        return None
+    if start.version != stop.version or int(start) > int(stop):
+        return None
+    return f"ipv{start.version}", int(start), int(stop)
+
+
+def _widest_first(items: list[Any]) -> list[Any]:
+    """Order entries by the size of the range they match. Unknown sizes come first."""
+
+    def rank(item: Any) -> tuple[bool, int]:
+        span = _traffic_item_span(item)
+        return (False, 0) if span is None else (True, span[1] - span[2])
+
+    return sorted(items, key=rank)
+
+
+def _breadth_findings(items: list[Any], *, negated: bool = False) -> list[str]:
+    """Describe each selector space where the combined entries match a very broad range."""
+    spans: dict[str, list[tuple[int, int]]] = {}
+    for item in items:
+        span = _traffic_item_span(item)
+        if span is not None:
+            spans.setdefault(span[0], []).append(span[1:])
+
+    findings: list[str] = []
+    for space, ranges in sorted(spans.items()):
+        noun, total, broad = _SELECTOR_SPACES[space]
+        covered = 0
+        reached = -1
+        for first, last in sorted(ranges):
+            covered += max(0, last - max(first, reached + 1) + 1)
+            reached = max(reached, last)
+        matched = total - covered if negated else covered
+        if matched == total:
+            findings.append(f"every {noun}")
+        elif matched >= broad and space == "port":
+            findings.append(f"{matched:,} of {total:,} ports")
+        elif matched >= broad:
+            prefix = total.bit_length() - matched.bit_length()
+            findings.append(f"at least as many {noun}es as a /{prefix} network")
+    return findings
+
+
+def _selector_breadth(subject: str, items: Any, *, negated: bool) -> list[str]:
+    if not isinstance(items, list):
+        return []
+    return [f"{subject} matches {text}." for text in _breadth_findings(items, negated=negated)]
 
 
 def _format_port_filter(port_filter: Any) -> tuple[str, bool]:
@@ -192,7 +261,7 @@ def _format_port_filter(port_filter: Any) -> tuple[str, bool]:
     if ftype == "PORTS":
         items = port_filter.get("items")
         if isinstance(items, list):
-            formatted = ", ".join(_format_traffic_item(item) for item in items)
+            formatted = ", ".join(_format_traffic_item(item) for item in _widest_first(items))
             return f"{prefix}{formatted}" if formatted else "Any", negated
     if ftype == "TRAFFIC_MATCHING_LIST":
         list_id = port_filter.get("trafficMatchingListId")
@@ -209,7 +278,7 @@ def _format_address_filter(addr_filter: Any) -> tuple[str, bool]:
     if ftype == "IP_ADDRESSES":
         items = addr_filter.get("items")
         if isinstance(items, list):
-            formatted = ", ".join(_format_traffic_item(item) for item in items)
+            formatted = ", ".join(_format_traffic_item(item) for item in _widest_first(items))
             return f"{prefix}{formatted}" if formatted else "Any", negated
     if ftype == "TRAFFIC_MATCHING_LIST":
         list_id = addr_filter.get("trafficMatchingListId")
@@ -226,6 +295,7 @@ def _decode_traffic_side(side: Any, side_name: str, labels: UniFiDisplayLabels) 
             "port_text": "Any",
             "negated": False,
             "warnings": [],
+            "dangers": [],
             "selector_type": "UNKNOWN",
         }
     zone_id = str(side["zoneId"]) if side.get("zoneId") is not None else None
@@ -238,6 +308,7 @@ def _decode_traffic_side(side: Any, side_name: str, labels: UniFiDisplayLabels) 
             "port_text": "Any",
             "negated": False,
             "warnings": [],
+            "dangers": [],
             "selector_type": "ANY",
         }
     if not isinstance(traffic, dict):
@@ -247,10 +318,12 @@ def _decode_traffic_side(side: Any, side_name: str, labels: UniFiDisplayLabels) 
             "port_text": "Any",
             "negated": False,
             "warnings": [],
+            "dangers": [],
             "selector_type": "UNKNOWN",
         }
 
     warnings: list[str] = []
+    dangers: list[str] = []
     selector_type = str(traffic.get("type", "UNKNOWN"))
     target_text = "Any"
     target_negated = False
@@ -260,6 +333,10 @@ def _decode_traffic_side(side: Any, side_name: str, labels: UniFiDisplayLabels) 
     if selector_type == "IP_ADDRESS":
         addr_text, target_negated = _format_address_filter(traffic.get("ipAddressFilter"))
         target_text = f"IP: {addr_text}"
+        if isinstance(addr_filter := traffic.get("ipAddressFilter"), dict):
+            dangers += _selector_breadth(
+                f"{side_name} IP selector", addr_filter.get("items"), negated=target_negated
+            )
         if target_negated:
             warnings.append(f"{side_name} IP selector uses matchOpposite (EXCEPT / negated match)")
     elif selector_type == "NETWORK":
@@ -303,6 +380,10 @@ def _decode_traffic_side(side: Any, side_name: str, labels: UniFiDisplayLabels) 
 
     if traffic.get("portFilter") is not None:
         port_text, port_negated = _format_port_filter(traffic["portFilter"])
+        if isinstance(traffic["portFilter"], dict):
+            dangers += _selector_breadth(
+                f"{side_name} port selector", traffic["portFilter"].get("items"), negated=port_negated
+            )
         if port_negated:
             warnings.append(f"{side_name} port selector uses matchOpposite (EXCEPT / negated match)")
 
@@ -312,6 +393,7 @@ def _decode_traffic_side(side: Any, side_name: str, labels: UniFiDisplayLabels) 
         "port_text": port_text,
         "negated": target_negated or port_negated,
         "warnings": warnings,
+        "dangers": dangers,
         "selector_type": selector_type,
     }
 
@@ -477,6 +559,7 @@ def _decode_rule_summary(rule: dict[str, Any], labels: UniFiDisplayLabels) -> di
         "index": rule.get("index"),
         "origin": origin,
         "warnings": warnings,
+        "dangers": source["dangers"] + destination["dangers"],
         "extra_fields": extra_fields,
     }
 
@@ -654,6 +737,16 @@ def _compute_reorder_diff(before_order: Mapping[str, Any], after_order: Mapping[
     }
 
 
+def _normalized_items(items: list[Any], list_type: str) -> dict[str, Any]:
+    """Map each canonical entry key to its canonical entry. Equal spellings share one key."""
+    normalized = [_normalize_traffic_item(item, list_type) for item in items]
+    return {_compact_json(item): item for item in normalized}
+
+
+def _item_texts(items: list[Any]) -> list[str]:
+    return [_format_traffic_item(item) for item in _widest_first(items)]
+
+
 def _compute_traffic_list_view(
     operation: str,
     before: dict[str, Any] | None,
@@ -668,51 +761,28 @@ def _compute_traffic_list_view(
     before_raw = before.get("items", []) if isinstance(before, dict) and isinstance(before.get("items"), list) else []
     after_raw = after.get("items", []) if isinstance(after, dict) and isinstance(after.get("items"), list) else []
 
-    before_norm = dict(_normalize_traffic_item(item, list_type) for item in before_raw)
-    after_norm = dict(_normalize_traffic_item(item, list_type) for item in after_raw)
-
-    added_keys = [k for k in after_norm if k not in before_norm]
-    removed_keys = [k for k in before_norm if k not in after_norm]
-    unchanged_count = len([k for k in after_norm if k in before_norm])
-
+    before_norm = _normalized_items(before_raw, list_type)
+    after_norm = _normalized_items(after_raw, list_type)
+    added = [item for key, item in after_norm.items() if key not in before_norm]
+    removed = [item for key, item in before_norm.items() if key not in after_norm]
+    unchanged = [item for key, item in after_norm.items() if key in before_norm]
     if operation == "traffic_list_create":
-        display_items = list(after_norm.values())
-        return {
-            "list_type": list_type,
-            "before_name": None,
-            "after_name": after_name,
-            "name_changed": False,
-            "before_count": 0,
-            "after_count": len(display_items),
-            "added": [item["text"] for item in display_items[:_MAX_DIFF_LIST_PREVIEW]],
-            "added_truncated": max(0, len(display_items) - _MAX_DIFF_LIST_PREVIEW),
-            "removed": [],
-            "removed_truncated": 0,
-            "unchanged_count": 0,
-            "items": [item["text"] for item in display_items[:_MAX_DIFF_LIST_PREVIEW]],
-            "items_truncated": max(0, len(display_items) - _MAX_DIFF_LIST_PREVIEW),
-        }
+        listed = added
+    elif operation == "traffic_list_delete":
+        listed = removed
+    else:
+        listed = []
 
-    if operation == "traffic_list_delete":
-        display_items = list(before_norm.values())
-        return {
-            "list_type": list_type,
-            "before_name": before_name,
-            "after_name": None,
-            "name_changed": False,
-            "before_count": len(display_items),
-            "after_count": 0,
-            "added": [],
-            "added_truncated": 0,
-            "removed": [item["text"] for item in display_items[:_MAX_DIFF_LIST_PREVIEW]],
-            "removed_truncated": max(0, len(display_items) - _MAX_DIFF_LIST_PREVIEW),
-            "unchanged_count": 0,
-            "items": [item["text"] for item in display_items[:_MAX_DIFF_LIST_PREVIEW]],
-            "items_truncated": max(0, len(display_items) - _MAX_DIFF_LIST_PREVIEW),
-        }
+    dangers = [f"Added entries match {text}." for text in _breadth_findings(added)]
+    if added and not dangers:
+        already_broad = _breadth_findings(before_raw)
+        dangers = [
+            f"With the added entries, this list matches {text}."
+            for text in _breadth_findings(after_raw)
+            if text not in already_broad
+        ]
+    dangers += [f"Removed entries match {text}." for text in _breadth_findings(removed)]
 
-    added_list = [after_norm[k]["text"] for k in added_keys]
-    removed_list = [before_norm[k]["text"] for k in removed_keys]
     return {
         "list_type": list_type,
         "before_name": before_name,
@@ -720,13 +790,12 @@ def _compute_traffic_list_view(
         "name_changed": name_changed,
         "before_count": len(before_norm),
         "after_count": len(after_norm),
-        "added": added_list[:_MAX_DIFF_LIST_PREVIEW],
-        "added_truncated": max(0, len(added_list) - _MAX_DIFF_LIST_PREVIEW),
-        "removed": removed_list[:_MAX_DIFF_LIST_PREVIEW],
-        "removed_truncated": max(0, len(removed_list) - _MAX_DIFF_LIST_PREVIEW),
-        "unchanged_count": unchanged_count,
-        "items": [],
-        "items_truncated": 0,
+        "added": _item_texts(added),
+        "removed": _item_texts(removed),
+        "unchanged": _item_texts(unchanged),
+        "unchanged_count": len(unchanged),
+        "items": _item_texts(listed),
+        "dangers": dangers,
     }
 
 
@@ -861,6 +930,8 @@ def build_unifi_approval_view(
         after = proposal.get("after")
         tlist = _compute_traffic_list_view(operation, before, after)
 
+        for danger in tlist["dangers"]:
+            callouts.append({"level": "danger", "text": danger})
         callouts.append({"level": "warning", "text": _TRAFFIC_LIST_BLAST_RADIUS})
         if operation == "traffic_list_delete":
             callouts.append(
@@ -960,6 +1031,8 @@ def build_unifi_approval_view(
                 )
 
     if rule_summary is not None:
+        for danger in rule_summary["dangers"]:
+            callouts.append({"level": "danger", "text": danger})
         for warning in rule_summary["warnings"]:
             callouts.append({"level": "warning", "text": warning})
 
@@ -1228,8 +1301,8 @@ def _unifi_change_snippet(proposal: Mapping[str, Any], labels: UniFiDisplayLabel
             parts = [tlist["list_type"]]
             if tlist["name_changed"]:
                 parts.append("renamed")
-            added = len(tlist["added"]) + tlist["added_truncated"]
-            removed = len(tlist["removed"]) + tlist["removed_truncated"]
+            added = len(tlist["added"])
+            removed = len(tlist["removed"])
             parts.append(f"+{added} / -{removed} items")
             parts.append("site-wide")
             snippet = " · ".join(parts)
@@ -1371,8 +1444,8 @@ def summarize_unifi_notification(proposal: Mapping[str, Any], labels: UniFiDispl
             return target_summary, f"Create {tlist['list_type']} list {name} ({tlist['after_count']} items)"
         if operation == "traffic_list_delete":
             return target_summary, f"Delete {tlist['list_type']} list {name}"
-        added = len(tlist["added"]) + tlist["added_truncated"]
-        removed = len(tlist["removed"]) + tlist["removed_truncated"]
+        added = len(tlist["added"])
+        removed = len(tlist["removed"])
         return target_summary, f"Update {tlist['list_type']} list {name} (+{added} / -{removed})"
 
     target = proposal.get("target") if isinstance(proposal.get("target"), dict) else {}

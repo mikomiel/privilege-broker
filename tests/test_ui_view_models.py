@@ -453,3 +453,161 @@ def test_unifi_history_search_text_includes_raw_ids():
     )
     for raw_id in (SITE, TLIST):
         assert raw_id.lower() in tlist_item["search_text"]
+
+
+def _view(proposal):
+    view, _, _, _ = build_unifi_approval_view(
+        request_id="req-1",
+        proposal=proposal,
+        row=_row(),
+        status="pending",
+        execution_state="not_executed",
+        result=None,
+        ineligible_reason=None,
+        labels=_labels(),
+        now=1_800_000_000,
+        request_ttl_seconds=REQUEST_TTL,
+    )
+    return view
+
+
+def _dangers(view):
+    return [c["text"] for c in view["callouts"] if c["level"] == "danger"]
+
+
+def _traffic_list(operation, list_type, *, before=None, after=None):
+    body = {"name": "Synthetic list", "type": list_type}
+    return _view(
+        {
+            "operation": f"traffic_list_{operation}",
+            "site_id": SITE,
+            "list_id": None if operation == "create" else TLIST,
+            "before": None if before is None else {**body, "id": TLIST, "items": before},
+            "after": None if after is None else {**body, "items": after},
+            "reason": "Synthetic change",
+        }
+    )
+
+
+def _hosts(count):
+    return [{"type": "IP_ADDRESS", "value": f"198.18.{n // 256}.{n % 256}"} for n in range(count)]
+
+
+def _subnet(value):
+    return {"type": "SUBNET", "value": value}
+
+
+def _ports(start, stop):
+    return {"type": "PORT_NUMBER_RANGE", "start": start, "stop": stop}
+
+
+@pytest.mark.parametrize("operation", ["create", "update", "delete"])
+def test_traffic_list_shows_every_entry_with_the_widest_first(operation):
+    items = [*_hosts(1998), _subnet("198.51.100.0/24"), _subnet("0.0.0.0/0")]
+    kept = [{"type": "IP_ADDRESS", "value": "192.0.2.1"}]
+    view = _traffic_list(
+        operation,
+        "IPV4_ADDRESSES",
+        before={"create": None, "update": kept, "delete": items}[operation],
+        after={"create": items, "update": [*kept, *items], "delete": None}[operation],
+    )
+    shown = view["traffic_list"]["added" if operation == "update" else "items"]
+    assert len(shown) == 2000
+    assert set(shown) == {item["value"] for item in items}
+    assert shown[:2] == ["0.0.0.0/0", "198.51.100.0/24"]
+    assert view["traffic_list"]["unchanged"] == (["192.0.2.1"] if operation == "update" else [])
+    assert any("every IPv4 address" in text for text in _dangers(view))
+
+
+@pytest.mark.parametrize(
+    ("list_type", "items", "expected"),
+    [
+        ("IPV4_ADDRESSES", [_subnet("0.0.0.0/0")], "every IPv4 address"),
+        ("IPV4_ADDRESSES", [_subnet("192.0.2.1/0")], "every IPv4 address"),
+        ("IPV4_ADDRESSES", [_subnet("0.0.0.0/1"), _subnet("128.0.0.0/1")], "every IPv4 address"),
+        (
+            "IPV4_ADDRESSES",
+            [{"type": "IP_ADDRESS_RANGE", "start": "0.0.0.0", "stop": "255.255.255.255"}],
+            "every IPv4 address",
+        ),
+        ("IPV4_ADDRESSES", [_subnet("198.18.0.0/16")], "IPv4 addresses as a /16"),
+        ("IPV4_ADDRESSES", [_subnet("198.18.0.0/17"), _subnet("198.18.128.0/17")], "IPv4 addresses as a /16"),
+        ("IPV4_ADDRESSES", [_subnet("198.18.0.0/17"), _subnet("198.18.0.0/17")], None),
+        ("IPV4_ADDRESSES", [_subnet("198.18.0.0/17")], None),
+        ("IPV6_ADDRESSES", [_subnet("::/0")], "every IPv6 address"),
+        ("IPV6_ADDRESSES", [_subnet("2001:db8::/32")], "IPv6 addresses as a /32"),
+        ("IPV6_ADDRESSES", [_subnet("2001:db8::/33")], None),
+        ("PORTS", [_ports(1, 65535)], "every port"),
+        ("PORTS", [_ports(1, 1023), _ports(1024, 65535)], "every port"),
+        ("PORTS", [_ports(1024, 65535)], "64,512 of 65,535 ports"),
+        ("PORTS", [_ports(8000, 9000)], None),
+    ],
+)
+def test_traffic_list_breadth_callout(list_type, items, expected):
+    dangers = _dangers(_traffic_list("create", list_type, after=items))
+    if expected is None:
+        assert dangers == []
+    else:
+        assert len(dangers) == 1 and expected in dangers[0]
+
+
+def test_traffic_list_callout_covers_the_combination_with_kept_entries():
+    kept = [_subnet("198.18.0.0/17")]
+    view = _traffic_list("update", "IPV4_ADDRESSES", before=kept, after=[*kept, _subnet("198.18.128.0/17")])
+    assert _dangers(view) == [
+        "With the added entries, this list matches at least as many IPv4 addresses as a /16 network."
+    ]
+
+
+@pytest.mark.parametrize(
+    ("traffic", "expected"),
+    [
+        ({"items": [_subnet("192.0.2.0/24"), _subnet("0.0.0.0/0")]}, "every IPv4 address"),
+        ({"items": [_subnet("192.0.2.0/24")], "matchOpposite": True}, "IPv4 addresses as a /1 "),
+        ({"items": [_subnet("0.0.0.0/0")], "matchOpposite": True}, None),
+        ({"items": [_subnet("192.0.2.0/24")]}, None),
+    ],
+)
+def test_policy_breadth_callout_for_inline_addresses(traffic, expected):
+    dangers = _dangers(_policy_with_source({"ipAddressFilter": {"type": "IP_ADDRESSES", **traffic}}))
+    if expected is None:
+        assert dangers == []
+    else:
+        assert len(dangers) == 1 and expected in dangers[0]
+
+
+def test_policy_inline_selectors_list_the_widest_entry_first():
+    view = _policy_with_source(
+        {
+            "ipAddressFilter": {"type": "IP_ADDRESSES", "items": [*_hosts(60), _subnet("0.0.0.0/0")]},
+            "portFilter": {"type": "PORTS", "items": [{"type": "PORT_NUMBER", "value": 443}, _ports(1, 65535)]},
+        }
+    )
+    source = view["rule"]["source"]
+    assert source["target_text"].startswith("IP: 0.0.0.0/0, 198.18.0.0, ")
+    assert source["target_text"].count(",") == 60
+    assert source["port_text"] == "1–65535, 443"
+    assert _dangers(view) == [
+        "Source IP selector matches every IPv4 address.",
+        "Source port selector matches every port.",
+    ]
+
+
+def _policy_with_source(traffic):
+    return _view(
+        {
+            "operation": "create",
+            "target": {"site_id": SITE, "source_zone": SRC, "destination_zone": DST},
+            "policy_id": None,
+            "before": None,
+            "after": {
+                "name": "Synthetic rule",
+                "enabled": False,
+                "action": {"type": "ALLOW", "allowReturnTraffic": True},
+                "source": {"zoneId": SRC, "trafficFilter": {"type": "IP_ADDRESS", **traffic}},
+                "destination": {"zoneId": DST},
+            },
+            "order": {"beforeSystemDefined": [], "afterSystemDefined": []},
+            "reason": "Synthetic change",
+        }
+    )
