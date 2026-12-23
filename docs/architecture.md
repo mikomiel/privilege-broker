@@ -66,6 +66,25 @@ certificate issuance are authorization events, never execution evidence, and
 no agent-supplied execution evidence is accepted. An uncertain outcome is
 never reported as success.
 
+A PVE or UniFi request has two separate time limits. The operator must decide
+within 300 seconds of creation. After approval, the executor must pick up the
+request before a second deadline, or the approval ends unused:
+
+- PVE: the worker must fetch the certificate before the decision deadline, or
+  within 60 seconds of the approval if that is later. The worker runs one
+  operation at a time, so an early approval can wait for another operation. The
+  lease (at most 300 seconds) and the certificate (120 seconds) keep their own
+  limits.
+- UniFi: the executor must claim the request within 90 seconds of the approval.
+  The grant then starts at the claim and lasts 90 seconds. An approval can thus
+  give authority for up to 180 seconds, also after the decision deadline.
+
+`pickup_deadline` in a status response is this second deadline. It is `null`
+without an approval, and also for a request that an earlier version approved.
+`pickup_state` is `waiting`, `picked_up`, `expired_unused` or `null`; `picked_up`
+is not execution evidence. Only the PVE status for the agent also returns
+`expires_at`: the decision deadline, and after approval the pickup deadline.
+
 ## Supported interfaces
 
 The installed distribution is `privilege-broker` (import `privilege_broker`),
@@ -79,7 +98,7 @@ Python 3.11 or newer. These are the supported surfaces at this stage:
 | Agent bridge | `privilege_broker.pve.bridge.ApprovalBridge` with `BridgeConfig` | Create a typed request, publish pending input atomically, read the worker status |
 | Broker client | `privilege_broker.pve.client.BrokerClient` with `BrokerClientConfig` | mTLS HTTPS calls with explicit trust material; redirects refused |
 | Execution worker | `privilege_broker.pve.worker.WorkerConfig`, `process_pending_once`, `run` | Poll approvals, fetch the lease and certificate, dispatch, publish the result |
-| Target dispatcher | `python -m privilege_broker.pve.dispatcher` | Verify the lease, claim it durably, run one fixed argv or the policy-bounded prune |
+| Target dispatcher | `privilege-broker-dispatcher` or `python -m privilege_broker.pve.dispatcher` | Verify the lease, claim it durably, run one fixed argv or the policy-bounded prune |
 | Policy and lease helpers | `privilege_broker.pve.common`, `privilege_broker.pve.authorization` | Version 2 policy, canonical payloads, lease signing and verification, certificate argv |
 | Notifications | `privilege_broker.notifications` | Server-owned Discord delivery with credential-safe errors |
 
@@ -134,7 +153,8 @@ requirements in [configuration](configuration.md#unifi-firewall-approvals).
 
 The wire versions remain `pve-operate-v1`, `pve-approval-v1` and
 `pve-execution-v1`. Existing approval tables and PVE canonical payloads are
-retained. There is no database migration or consumer source-owner cutover.
+retained. New columns are added at startup and are nullable, so the previous
+version can still use the database. There is no consumer source-owner cutover.
 See [configuration](configuration.md) for the exact service requirements.
 
 Standalone adaptations remove the implicit shared temporary database,
@@ -149,6 +169,12 @@ keys with the same validator used for certificate issuance. A valid RSA key
 cannot enter an approval flow that could never issue its certificate. These
 refusals do not change valid PVE canonical requests. WebAuthn library errors
 become refusals, not successful approval or raw provider exceptions.
+
+A key must be one line of printable ASCII, at most 512 characters, with
+canonical base64. The service stores the key without its comment, so the
+request digest does not cover a comment. Certificate issue compares the
+submitted key with the stored key, signs the stored key and releases the
+certificate only when it holds that key.
 
 ## Verification and limits
 
