@@ -24,11 +24,13 @@ The bridge is a library. A harness normally starts one stdio MCP server for each
 
 An extra can only add dependencies. The base must therefore be the smallest set, and that is what the dispatcher needs: `cryptography`. The approval service moves to `server`. A separate `dispatcher` extra would be empty, so it is not added.
 
+The project does not publish to a package index, and the name is not registered there. An install by name could therefore fetch a package from somebody else. The documentation always gives pip the wheel file, with the extra after the file name.
+
 Alternative: a second distribution for the node. It would need its own version, release and compatibility matrix for the same wire contract.
 
 ### 2. Install the node part in its own virtual environment
 
-The guide creates `/usr/local/lib/privilege-broker` with the system Python 3.11 or newer and installs the verified wheel there. The directory belongs to root, and the dispatcher account cannot write to it. The system Python packages do not change, so an operating-system upgrade and the dispatcher do not compete for one `cryptography` version.
+The guide uses the system Python 3.11 or newer to create the virtual environment `/usr/local/lib/privilege-broker`, and installs the verified wheel there. The directory belongs to root, and the dispatcher account cannot write to it. The system Python packages do not change, so an operating-system upgrade and the dispatcher do not compete for one `cryptography` version.
 
 ### 3. The forced command is a fixed wrapper
 
@@ -36,7 +38,7 @@ The guide creates `/usr/local/lib/privilege-broker` with the system Python 3.11 
 
 ### 4. sudo repeats the target scope
 
-The sample sudo rules have one line for each granted action and container. They contain no wildcard for the container. A snapshot rule also pins the broker snapshot-name format. A defect in the dispatcher then cannot reach a container that the policy does not grant. This repeats the policy, so a policy change needs a matching sudo change; if they differ, sudo refuses.
+The sample sudo rules have one line for each granted action and container. They contain no wildcard for the container. A snapshot rule also pins the broker snapshot-name format. A defect in the dispatcher then cannot reach a container that the policy does not grant. This repeats the policy, so a policy change needs a matching sudo change. If the policy permits more than sudo, sudo refuses the difference. If sudo permits more than the policy, the dispatcher refuses it, but the second limit is weaker.
 
 ### 5. One loopback HTTP instance for many sessions
 
@@ -68,7 +70,7 @@ When the broker is unavailable during creation, the request may already exist. T
 
 ## Risks / Trade-offs
 
-- A direct install of the service without the extra fails after the upgrade. The release notes name the extra, and the change is marked as breaking.
+- A direct install of the service without the extra fails after the upgrade. The error names the extra and the install documentation, the release notes name the extra, and the change is marked as breaking.
 - All sessions on one instance share one broker identity, one requester name and one rate limit. The broker cannot tell them apart. The documentation states this. Separate instances with separate certificates give separate identities.
 - A client that keeps the token in its configuration can expose it to other processes of the same account. The token cannot approve, and the operator still sees each request.
 - The sample files become defaults for some deployers. They are reviewed as code, and a test runs them.
