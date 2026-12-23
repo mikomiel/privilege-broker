@@ -1,0 +1,138 @@
+"""Check the sample node files inside the clean container that run.sh builds.
+
+A real SSH daemon, a certificate with the broker's own options and real sudo
+are used. Only the container tool is a substitute. All keys are synthetic.
+"""
+
+import json
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat, PublicFormat
+
+from privilege_broker.pve.authorization import (
+    CapabilityProfile,
+    CertificateCommandBuilder,
+    CertificatePolicy,
+    LeaseFactory,
+    LeaseSigner,
+    create_request,
+)
+from privilege_broker.pve.common import b64encode, load_policy
+
+ETC = Path("/etc/privilege-broker")
+ACCOUNT = "pve-ai-ops"
+PCT_LOG = Path("/var/log/fake-pct.log")
+WORK = Path(tempfile.mkdtemp())
+SIGNER = LeaseSigner.generate()
+
+
+def check(name: str, passed: bool, detail: object = "") -> None:
+    print(f"{'PASS' if passed else 'FAIL'}: {name}", flush=True)
+    if not passed:
+        sys.exit(f"{name}: {detail}")
+
+
+def run(*argv: str, **options) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(argv, capture_output=True, text=True, timeout=30, **options)
+
+
+def replace_line(text: str, old: str, new: str) -> str:
+    assert text.count(old) == 1, old
+    return text.replace(old, new)
+
+
+def request_document(action: str, ct_id: int) -> str:
+    # The policy of the signer is wider than the policy of the node.
+    policy_path = WORK / "signer-policy.json"
+    policy_path.write_text(json.dumps({"version": 2, "grants": {action: [ct_id]}, "snapshot_retention_days": 7}))
+    public = Ed25519PrivateKey.generate().public_key().public_bytes(Encoding.OpenSSH, PublicFormat.OpenSSH).decode()
+    request = create_request(
+        action, ct_id, "Synthetic check", "example-agent", "127.0.0.1", "example-client", public, "example-node"
+    )
+    factory = LeaseFactory(SIGNER, load_policy(policy_path))
+    lease = factory.create_lease(request, CapabilityProfile.OPERATE, [action], [ct_id])
+    return json.dumps(
+        {"action": action, "ct_id": ct_id, "lease": lease.to_claims(), "signature": b64encode(lease.signature)}
+    )
+
+
+def ssh(document: str, *command: str, certificate: bool = True) -> subprocess.CompletedProcess[str]:
+    options = ["-F", "/dev/null", "-i", str(WORK / "user"), "-p", "2222"]
+    values = ["BatchMode=yes", "IdentitiesOnly=yes", "StrictHostKeyChecking=yes"]
+    values += [f"UserKnownHostsFile={WORK / 'known_hosts'}", "SetEnv=PYTHONPATH=/tmp LD_PRELOAD=/tmp/x.so"]
+    values += [f"CertificateFile={WORK / 'certificate.pub'}"] if certificate else []
+    for value in values:
+        options += ["-o", value]
+    return run("ssh", *options, f"{ACCOUNT}@127.0.0.1", *command, input=document)
+
+
+def pct_calls() -> list[str]:
+    return PCT_LOG.read_text().splitlines() if PCT_LOG.exists() else []
+
+
+def prepare() -> None:
+    ca = WORK / "ca"
+    assert run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(ca)).returncode == 0
+    (ETC / "user_ca.pub").write_text(Path(f"{ca}.pub").read_text())
+    (ETC / "lease.pub").write_text(SIGNER.public_key_openssh() + "\n")
+    key = Ed25519PrivateKey.generate()
+    (WORK / "user").touch(mode=0o600)
+    (WORK / "user").write_bytes(key.private_bytes(Encoding.PEM, PrivateFormat.OpenSSH, NoEncryption()))
+    (WORK / "user.pub").write_bytes(key.public_key().public_bytes(Encoding.OpenSSH, PublicFormat.OpenSSH))
+    builder = CertificateCommandBuilder(CertificatePolicy(source="127.0.0.1/32"))
+    signed = run(*builder.build_argv(str(ca), str(WORK / "user.pub"), "1"))
+    assert signed.returncode == 0, signed.stderr
+    # ssh loads user-cert.pub without being asked, which would hide a missing certificate.
+    (WORK / "user-cert.pub").rename(WORK / "certificate.pub")
+    # The container has only a loopback address.
+    config = (ETC / "sshd_config").read_text()
+    config = replace_line(config, "ListenAddress 192.0.2.10", "ListenAddress 127.0.0.1")
+    config = replace_line(config, f"{ACCOUNT}@198.51.100.88", f"{ACCOUNT}@127.0.0.1")
+    (ETC / "sshd_config").write_text(config)
+    host_key = Path("/etc/ssh/ssh_host_ed25519_key.pub").read_text()
+    (WORK / "known_hosts").write_text(f"[127.0.0.1]:2222 {host_key}")
+
+
+def main() -> None:
+    check(f"the wheel runs on the system Python {sys.version.split()[0]}", sys.version_info >= (3, 11))
+    prepare()
+    result = run("/usr/sbin/visudo", "-c")
+    check("the sudo rules parse", result.returncode == 0, result.stderr)
+    result = run("/usr/sbin/sshd", "-t", "-f", str(ETC / "sshd_config"))
+    check("the SSH configuration parses", result.returncode == 0, result.stderr)
+    log = WORK / "sshd.log"
+    subprocess.Popen(["/usr/sbin/sshd", "-D", "-E", str(log), "-f", str(ETC / "sshd_config")])
+    time.sleep(1)
+
+    document = request_document("ct.start", 7001)
+    first = ssh(document)
+    check("a valid lease runs the operation as root", pct_calls() == ["root start 7001"], (first, log.read_text()))
+    check("the first result is not a replay", first.returncode == 0 and "replayed" not in json.loads(first.stdout))
+    second = ssh(document)
+    check("the same lease returns the stored result", json.loads(second.stdout).get("replayed") is True, second)
+    check("the replay did not run the operation", pct_calls() == ["root start 7001"], pct_calls())
+
+    result = ssh("", "id")
+    check("a requested command is ignored", result.returncode != 0 and "uid=" not in result.stdout, result)
+    result = ssh(request_document("ct.start", 7001), certificate=False)
+    check("a key without a certificate is refused", "Permission denied" in result.stderr, result)
+    result = ssh(request_document("ct.start", 7002))
+    check("a container without a grant is refused", result.returncode != 0, result)
+    check("no refusal reached the container tool", pct_calls() == ["root start 7001"], pct_calls())
+
+    result = ssh(request_document("ct.snapshot", 7001))
+    check("a snapshot has a broker name", pct_calls()[-1].startswith("root snapshot 7001 broker-"), result)
+    calls = pct_calls()
+    for arguments in ("start 7002", "stop 7001", "start 7001 --debug", "delsnapshot 7001 manual", "snapshot 7001 x"):
+        argv = ["sudo", "-n", "/usr/sbin/pct", *arguments.split()]
+        result = run("setpriv", f"--reuid={ACCOUNT}", f"--regid={ACCOUNT}", "--clear-groups", *argv)
+        check(f"sudo refuses: pct {arguments}", result.returncode != 0 and pct_calls() == calls, result)
+
+
+if __name__ == "__main__":
+    main()

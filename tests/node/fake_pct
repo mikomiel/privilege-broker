@@ -1,0 +1,4 @@
+#!/bin/sh
+# Records each call instead of touching a container.
+echo "$(id -un) $*" >> /var/log/fake-pct.log
+echo "synthetic pct: $*"

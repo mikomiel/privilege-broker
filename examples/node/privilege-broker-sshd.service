@@ -1,0 +1,20 @@
+# Install as /etc/systemd/system/privilege-broker-sshd.service.
+[Unit]
+Description=SSH daemon for the privilege-broker dispatcher
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStartPre=/usr/sbin/sshd -t -f /etc/privilege-broker/sshd_config
+ExecStart=/usr/sbin/sshd -D -f /etc/privilege-broker/sshd_config
+Restart=on-failure
+RestartSec=5
+# A restart must not stop an operation that already runs.
+KillMode=process
+RuntimeDirectory=sshd
+RuntimeDirectoryPreserve=yes
+# Do not set NoNewPrivileges or another option that implies it: the dispatcher
+# reaches the container tool through sudo.
+
+[Install]
+WantedBy=multi-user.target
