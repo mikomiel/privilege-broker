@@ -1797,6 +1797,101 @@ class TestCertificateGateResilience:
         assert r2.json()["status"] == "issued"
 
 
+def _approved_request(store, signer, extractor, public_key=_VALID_PUB_KEY) -> str:
+    _, request_id, _ = store.create_broker_request(
+        "ct.reboot", 9001, "key binding", "operator", "agent-demo", extractor.extract(), public_key, policy=_POLICY
+    )
+    store.begin_authentication(request_id)
+    store.approve(
+        request_id,
+        {"id": "credential-1", "proof": "verified"},
+        FakeVerifier(),
+        broker.LeaseFactory(signer, _POLICY),
+    )
+    return request_id
+
+
+class TestCertificateKeyBinding:
+    """The approved, stored and certified keys are the same key."""
+
+    def test_comment_is_accepted_but_not_stored(self, store, extractor) -> None:
+        canonical, request_id, _ = store.create_broker_request(
+            "ct.reboot",
+            9001,
+            "key binding",
+            "operator",
+            "agent-demo",
+            extractor.extract(),
+            f"{_VALID_PUB_KEY} agent@example",
+            policy=_POLICY,
+        )
+        row = store.get_broker_request(request_id)
+        assert row["ssh_public_key"] == _VALID_PUB_KEY
+        assert json.loads(row["canonical"])["ssh_public_key"] == _VALID_PUB_KEY
+        assert row["digest"] == canonical.digest()
+
+    @pytest.mark.parametrize("oversized", [f"{_VALID_PUB_KEY} {'c' * 5000}", f"{_VALID_PUB_KEY}\n{_ALT_PUB_KEY}"])
+    def test_creation_refuses_unbounded_or_multiline_key(self, client, store, oversized) -> None:
+        assert client.post("/v1/broker/requests", json=_body(ssh_public_key=oversized)).status_code == 409
+        assert store.connection.execute("SELECT COUNT(*) FROM broker_requests").fetchone()[0] == 0
+
+    def test_signer_receives_the_stored_key(self, store, signer, extractor) -> None:
+        request_id = _approved_request(store, signer, extractor)
+        signed = []
+
+        class RecordingSigner:
+            def sign(self, key, serial):
+                signed.append(key)
+                return "synthetic certificate"
+
+        store.fetch_certificate_gate(
+            request_id, extractor.extract(), f"{_VALID_PUB_KEY} other-comment", RecordingSigner()
+        )
+        assert signed == [_VALID_PUB_KEY]
+
+    def test_refused_key_text_leaves_the_certificate_available(
+        self, store, signer, extractor, ca_key_path
+    ) -> None:
+        request_id = _approved_request(store, signer, extractor)
+        ca = svc.CaCertificateSigner(ca_key_path, builder=_CERT_BUILDER)
+        submitted = f"{_VALID_PUB_KEY}\n{_ALT_PUB_KEY}"
+        with pytest.raises(ValueError, match="invalid SSH public key"):
+            store.fetch_certificate_gate(request_id, extractor.extract(), submitted, ca)
+        assert not store.get_broker_request(request_id)["certificate_fetched"]
+
+        certificate = store.fetch_certificate_gate(request_id, extractor.extract(), _VALID_PUB_KEY, ca)
+        assert svc._certified_public_key(certificate) == _VALID_PUB_KEY
+
+    def test_row_with_a_comment_from_an_earlier_version_still_works(
+        self, store, signer, extractor, ca_key_path
+    ) -> None:
+        request_id = _approved_request(store, signer, extractor)
+        stored = f"{_VALID_PUB_KEY} agent@example"
+        store.connection.execute(
+            "UPDATE broker_requests SET ssh_public_key = ? WHERE request_id = ?", (stored, request_id)
+        )
+        ca = svc.CaCertificateSigner(ca_key_path, builder=_CERT_BUILDER)
+        certificate = store.fetch_certificate_gate(request_id, extractor.extract(), stored, ca)
+        assert svc._certified_public_key(certificate) == _VALID_PUB_KEY
+
+    def test_certificate_for_another_key_is_not_released(
+        self, store, signer, extractor, ca_key_path, monkeypatch
+    ) -> None:
+        request_id = _approved_request(store, signer, extractor)
+        ca = svc.CaCertificateSigner(ca_key_path, builder=_CERT_BUILDER)
+        real_run = subprocess.run
+
+        def sign_another_key(argv, **kwargs):
+            Path(argv[-1]).write_text(_ALT_PUB_KEY + "\n", encoding="ascii")
+            return real_run(argv, **kwargs)
+
+        monkeypatch.setattr(subprocess, "run", sign_another_key)
+        with pytest.raises(RuntimeError, match="does not hold the approved public key"):
+            store.fetch_certificate_gate(request_id, extractor.extract(), _VALID_PUB_KEY, ca)
+        assert not store.get_broker_request(request_id)["certificate_fetched"]
+        assert "certificate_issued" not in [event["event"] for event in store.audit_events(request_id)]
+
+
 class TestExpiredRequest:
     def test_expired_request_cannot_be_approved(
         self, store: _BrokerStore, signer: _LeaseSigner, extractor: FixedIdentityExtractor, client_factory
@@ -1887,10 +1982,10 @@ def test_certificate_rechecks_expiry_after_validation_before_issuance(
     monkeypatch.setattr(svc.time, "time", lambda: clock[0])
     reached = threading.Event()
     resume = threading.Event()
-    original_fingerprint = svc._public_key_fingerprint
+    original_normalize = svc.normalize_public_key
 
-    def pause_after_fingerprint(key):
-        result = original_fingerprint(key)
+    def pause_after_validation(key):
+        result = original_normalize(key)
         reached.set()
         assert resume.wait(5), "test did not release the fetcher"
         return result
@@ -1903,7 +1998,7 @@ def test_certificate_rechecks_expiry_after_validation_before_issuance(
             return "synthetic certificate"
 
     certificate_signer = RecordingSigner()
-    monkeypatch.setattr(svc, "_public_key_fingerprint", pause_after_fingerprint)
+    monkeypatch.setattr(svc, "normalize_public_key", pause_after_validation)
     with ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(
             store.fetch_certificate_gate, request_id, extractor.extract(), _VALID_PUB_KEY, certificate_signer
