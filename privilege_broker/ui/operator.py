@@ -21,11 +21,11 @@ from ..core.audit import append_event
 from ..core.canonical import b64decode
 from ..core.pickup import pickup_view
 from .labels import PveDisplayLabels, UniFiDisplayLabels
+from .pages import html_page
 from .view_models import (
     build_pve_history_item,
     build_unifi_history_item,
     html_json_attribute,
-    render_template,
 )
 
 if TYPE_CHECKING:
@@ -412,8 +412,7 @@ def install_operator_ui(
                     now=now,
                 ),
             }
-        body = render_template(_INDEX_HTML_TEMPLATE, {"__SESSION__": html_json_attribute(payload)})
-        return HTMLResponse(body, headers=_NO_STORE_HEADERS)
+        return html_page(_INDEX_HTML_TEMPLATE, {"__SESSION__": html_json_attribute(payload)})
 
     @app.post("/v1/operator/session/options")
     @limiter.limit("20/minute")

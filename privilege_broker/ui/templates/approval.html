@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>__TITLE__</title>
-<style>
+<style nonce="__CSP_NONCE__">
 :root {
   color-scheme: dark;
   --bg: #0b1120;
@@ -38,6 +38,9 @@ body {
   line-height: 1.45;
 }
 .container { max-width: 840px; margin: 0 auto; display: flex; flex-direction: column; gap: 1rem; }
+.section-stack { display: flex; flex-direction: column; gap: 1rem; }
+#callouts { gap: .55rem; }
+#ordering-content { margin-top: .65rem; }
 .topbar {
   display: flex; align-items: center; justify-content: space-between;
   gap: .75rem; flex-wrap: wrap; font-size: .875rem;
@@ -208,8 +211,8 @@ pre.json-view {
     <div class="hero-sub" id="hero-sub"></div>
   </section>
 
-  <div id="callouts" class="container" style="padding:0;max-width:none;gap:.55rem;"></div>
-  <div id="primary-sections" class="container" style="padding:0;max-width:none;gap:1rem;"></div>
+  <div id="callouts" class="section-stack"></div>
+  <div id="primary-sections" class="section-stack"></div>
 
   <section class="context-card">
     <div class="card-title">Requester-stated context (not enforced)</div>
@@ -221,7 +224,7 @@ pre.json-view {
     <dl class="kv" id="audit-kv"></dl>
     <details id="ordering-drawer" class="hidden">
       <summary id="ordering-summary">Ordering context</summary>
-      <div id="ordering-content" style="margin-top:.65rem;"></div>
+      <div id="ordering-content"></div>
     </details>
     <details>
       <summary>Raw canonical JSON &amp; bound fields</summary>
@@ -241,7 +244,7 @@ pre.json-view {
   </div>
 </div>
 
-<script>
+<script nonce="__CSP_NONCE__">
 const id = JSON.parse(document.body.dataset.requestId);
 const details = JSON.parse(document.body.dataset.details);
 const view = JSON.parse(document.body.dataset.view);
