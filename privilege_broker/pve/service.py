@@ -68,7 +68,8 @@ from ..ui.operator import (
     install_operator_ui,
     validate_session_ttl,
 )
-from ..ui.view_models import build_pve_approval_view, html_json_attribute, render_template
+from ..ui.pages import html_page
+from ..ui.view_models import build_pve_approval_view, html_json_attribute
 from ..unifi import (
     GRANT_TTL as UNIFI_GRANT_TTL,
 )
@@ -1536,8 +1537,8 @@ def create_broker_app(
         return {"status": "enrolled", "operator": passkey.operator}
 
     @app.get("/v1/broker/enroll/{enrollment_id}", response_class=HTMLResponse)
-    def enrollment_page(enrollment_id: str) -> str:
-        return _ENROLLMENT_HTML_TEMPLATE.format(enrollment_id=html_json_attribute(enrollment_id))
+    def enrollment_page(enrollment_id: str) -> HTMLResponse:
+        return html_page(_ENROLLMENT_HTML_TEMPLATE, {"__ENROLLMENT_ID__": html_json_attribute(enrollment_id)})
 
     # -- Approval ---------------------------------------------------------
 
@@ -1571,6 +1572,8 @@ def create_broker_app(
     @app.post("/v1/broker/requests/{request_id}/denial")
     @limiter.limit("3/minute")
     def broker_deny(request_id: str, request: Request, response: Response) -> dict[str, str]:
+        if request.headers.get("origin") != origin:
+            raise HTTPException(status_code=403, detail="valid origin header is required")
         try:
             store.deny_no_auth(request_id)
         except ValueError as exc:
@@ -1593,7 +1596,7 @@ def create_broker_app(
             now=now,
             grant_ttl_seconds=BROKER_GRANT_TTL_SECONDS,
         )
-        body = render_template(
+        return html_page(
             APPROVAL_HTML_TEMPLATE,
             {
                 "__REQUEST_ID__": html_json_attribute(request_id),
@@ -1605,7 +1608,6 @@ def create_broker_app(
                 "__REQUEST_API_PREFIX__": "/v1/broker/requests",
             },
         )
-        return HTMLResponse(body, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
 
     # -- Browser status poll -----------------------------------------------
 
