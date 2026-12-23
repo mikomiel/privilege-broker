@@ -11,11 +11,11 @@ Each task is one pull request of at most about 400 net lines, not counting moved
 
 ## 3. Schema
 
-- [ ] 3.1 Add the numbered migrations. Test an empty database, a database of each released schema, a failed step, two processes, a second start, a newer number and an open without a migration. Document the backup before the upgrade. [Issue #119](https://github.com/mikomiel/privilege-broker/issues/119)
+- [ ] 3.1 Add the numbered migrations. Test an empty database, a database of each released schema, a failed step, two processes, a second start, a newer number and an open without a migration. Document the backup before the upgrade and the steps for a restore. [Issue #119](https://github.com/mikomiel/privilege-broker/issues/119)
 
 ## 4. Ceremony
 
-- [ ] 4.1 Add the ceremony and use it for PVE approval. Test every refusal and its audit event, a second use after a failure, the limit of open challenges, two operators and a passkey that is removed meanwhile. [Issue #119](https://github.com/mikomiel/privilege-broker/issues/119)
+- [ ] 4.1 Add the ceremony and use it for PVE approval. Test every refusal and its audit event, a second use after a failure, an attempt with another challenge that leaves the challenge of the operator usable, the text that tells the operator to click again, the limit of open challenges, two operators and a passkey that is removed meanwhile. [Issue #119](https://github.com/mikomiel/privilege-broker/issues/119)
 - [ ] 4.2 Use it for UniFi approval and sign-in. Test each purpose against the others. Remove the old challenge code and the private names. [Issue #119](https://github.com/mikomiel/privilege-broker/issues/119)
 
 ## 5. Close

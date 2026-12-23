@@ -11,9 +11,13 @@ The broker MUST use the same ceremony for operator sign-in and for the approval 
 - **WHEN** an assertion uses a challenge that an earlier attempt consumed, also if that attempt failed
 - **THEN** the broker refuses it, and the operator can start a new ceremony
 
+#### Scenario: Attempt with another challenge
+- **WHEN** a failed attempt for the same request uses a challenge that is not the challenge of the operator
+- **THEN** the challenge of the operator stays usable
+
 #### Scenario: Assertion is refused
 - **WHEN** the broker refuses an assertion after it consumed the challenge
-- **THEN** it writes no decision, and the audit log keeps one event with the purpose, the subject and the reason, without assertion data
+- **THEN** it writes no decision, and the audit log keeps one event with the purpose, the subject and the reason, without assertion data, and the page tells the operator to start again
 
 #### Scenario: Two operators open one request
 - **WHEN** a second operator starts an approval of the same pending request

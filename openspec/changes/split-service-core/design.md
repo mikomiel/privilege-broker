@@ -42,7 +42,7 @@ Each move is a pure move in its own pull request. The old module re-exports the 
 A ceremony has an ID, a purpose (`sign-in`, `pve-approval`, `unifi-approval`), a subject, a document digest, a random 32-byte nonce and a deadline. The challenge is SHA-256 over a canonical encoding of the nonce, purpose, subject, digest and deadline. An assertion for one purpose or document cannot serve another.
 
 - **Begin.** In a write transaction, delete expired ceremonies and store the new one. A request has at most 20 open ceremonies. One more replaces the oldest. Sign-in keeps its global limit. Two operators who open the same request do not cancel each other.
-- **Consume.** The first write transaction deletes the ceremony and commits. The broker finds it by the challenge in the client data for approvals, and by `challenge_id` for sign-in, as today. The value from the browser is only a lookup key.
+- **Consume.** The first write transaction deletes the ceremony and commits. The broker finds it by the challenge in the client data for approvals, and by `challenge_id` for sign-in, as today. The value from the browser is only a lookup key. An attempt with another challenge does not consume the challenge of the operator.
 - **Decide.** The second write transaction reads the request and the passkey again, computes the challenge from the current document, verifies the assertion, and writes the counter, the decision and the audit event together.
 - **Refuse.** A refusal after the challenge was consumed rolls back the second transaction, and then writes its own audit event in a separate transaction. The event names the purpose, the subject and a fixed reason, but no assertion data.
 
@@ -50,7 +50,7 @@ One function reads a passkey for every sign-in and approval. The ceremony return
 
 The list of permitted purposes is in the source and not in an SQL `CHECK`, because SQLite can change a `CHECK` only with a new table. A later feature adds its purpose there.
 
-**Behaviour change:** a PVE or UniFi assertion that fails verification now uses up its challenge. Before, the operator could send a second assertion for the same challenge. The page asks for a new challenge on each click, so the operator only clicks again. The audit log also gets the refusals.
+**Behaviour change:** a PVE or UniFi assertion that fails verification now uses up its challenge. Before, the operator could send a second assertion for the same challenge. The page asks for a new challenge on each click, so the operator only clicks again. After a refusal, the page says so. The audit log also gets the refusals.
 
 ### 5. Order
 
@@ -66,12 +66,23 @@ The list of permitted purposes is in the source and not in an SQL `CHECK`, becau
 - **A move hides a change.** Each move pull request contains only moved code, re-exports and imports. The existing tests pass without a change to their assertions.
 - **A step fails on a real database.** Tests upgrade a database of each released schema, with rows in every state.
 - **A downgrade after a later step.** See the rollback section.
+- **Known limit: a caller can push out the challenge of an operator.** The approval options need no sign-in. A caller who has the approval URL can request them 20 times, and the oldest challenge is then gone. Today one call is enough. The operator gets a refusal and clicks again; the caller gets no authority. These controls limit it: the request ID in the URL is random, a request is open for at most 5 minutes, and each address has a rate limit, today 30 calls per minute for PVE and 60 for UniFi. That rate still permits 20 calls in one minute. The same caller can already deny the request, because a denial needs no passkey. The approval URL thus needs the same protection as before.
 
 ## Rollback
 
 Steps 1 to 3 change no stored data, so a deployer can return to the previous release. The migration step adds a number and can add empty tables; releases without schema numbers ignore both. The ceremony adds one table. After a return to an older release, an open approval page needs a reload, and decided requests do not change.
 
 A later release that adds a step cannot be undone by starting a release that checks numbers: that release refuses to start. The deployer restores the backup from before the upgrade.
+
+### Restore of a backup
+
+A restored database also takes back every decision that was made after the backup. A passkey that was removed since is active again, and so is an operator session that was ended. A denied or cancelled request can be pending again. A certificate or a UniFi grant that was already picked up can be available a second time, so an operation could run twice. If the backup is older than the first enrollment, the bootstrap enrollment is open again.
+
+1. Stop the broker. Keep the replaced database file as evidence, because the restored one does not contain the later audit events.
+2. Restore the backup, but do not start the broker until all deadlines in it have passed. No request, lease or grant is valid for more than 5 minutes, so wait until 5 minutes after the time of the backup. The clock of the host must be correct.
+3. Before the service is reachable, compare the passkeys in the database with the passkeys that must be active, and remove the others. End all operator sessions. The host commands of [issue #95](https://github.com/mikomiel/privilege-broker/issues/95) do this; before they exist, the deployer changes the database by hand.
+4. Keep bootstrap enrollment disabled, unless a new first passkey is necessary.
+5. Start the broker. Check the result of recent operations on the target before a new request repeats one.
 
 ## Alternatives
 
