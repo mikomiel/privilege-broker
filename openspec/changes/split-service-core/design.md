@@ -18,7 +18,7 @@ The service is one process with one SQLite connection and one re-entrant lock. E
 | `core/audit` | Append one event in the transaction of the caller | `BrokerStore` |
 | `core/passkeys` | Read of active credentials, counters, bootstrap enrollment | `BrokerStore` |
 | `core/ceremony` | Challenges and the WebAuthn checks | All three flows |
-| `core/pickup`, `core/limits` | Pickup deadlines and request limits | Already separate |
+| `core/pickup`, `core/limits` | Pickup deadlines and request limits | Issues #104 and #114, not part of this change |
 
 The lease claims, the PVE policy, the certificate rules and the PVE request table stay in `pve/`. The UniFi proposal, grant and request table stay in `unifi.py`. Providers call the core with normal function calls, and the application factory connects them. There is no registry.
 
