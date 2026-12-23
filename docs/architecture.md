@@ -66,6 +66,16 @@ certificate issuance are authorization events, never execution evidence, and
 no agent-supplied execution evidence is accepted. An uncertain outcome is
 never reported as success.
 
+A PVE or UniFi request has two separate time limits. The operator must decide
+within 300 seconds of creation. Approval then starts a pickup window: 60 seconds
+for the PVE worker to fetch the certificate and 90 seconds for the UniFi executor
+to claim the request. Pickup after the window is refused. The window does not
+extend the lifetime limits of the lease (300 seconds), the certificate
+(120 seconds) or the UniFi grant (90 seconds). `expires_at` in a status response
+is the deadline of the present phase. `pickup_deadline` is the end of the window,
+or `null` without an approval. `pickup_state` is `waiting`, `picked_up`,
+`expired_unused` or `null`; `picked_up` is not execution evidence.
+
 ## Supported interfaces
 
 The installed distribution is `privilege-broker` (import `privilege_broker`),
@@ -134,7 +144,8 @@ requirements in [configuration](configuration.md#unifi-firewall-approvals).
 
 The wire versions remain `pve-operate-v1`, `pve-approval-v1` and
 `pve-execution-v1`. Existing approval tables and PVE canonical payloads are
-retained. There is no database migration or consumer source-owner cutover.
+retained. New columns are added at startup and are nullable, so the previous
+version can still use the database. There is no consumer source-owner cutover.
 See [configuration](configuration.md) for the exact service requirements.
 
 Standalone adaptations remove the implicit shared temporary database,

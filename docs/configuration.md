@@ -178,8 +178,8 @@ consume a `reorder` or `traffic_list_*` approval during a mixed-version
 rollout; sending an empty, unknown, or repeated capability header fails closed
 with `400`. The
 claim response contains the proposal, its signed Ed25519 grant, and a
-base64url signature. The grant expires after 90 seconds or at the request
-deadline, whichever comes first. The claimed executor reports an outcome at
+base64url signature. An approved request can be claimed for 90 seconds after
+approval, and the grant expires 90 seconds after the claim. The claimed executor reports an outcome at
 `/v1/unifi/requests/{id}/result`; repeating the same outcome is idempotent. A
 claimed request with an expired grant and no result reports uncertainty to its
 original requester. The executor can retrieve such a proposal through the
@@ -273,7 +273,9 @@ Run exactly one poller per state directory, including calls to
 implemented. The worker polls `input/` once per
 `process_pending_once(client, worker_config)` call (or forever via `run`).
 A request past its deadline plus `expiry_grace` is
-expired locally without asking the broker, which bounds all retries. Transient
+expired locally without asking the broker, which bounds all retries. Do not set
+`expiry_grace` below the 60-second pickup window, or the worker can drop a
+request that was approved close to its decision deadline. Transient
 broker failures (network, timeout, HTTP 429/502/503/504) before dispatch keep
 the request for the next poll. Final status-poll refusals, including HTTP
 401/403/404, finish as `error` and remove the pending input and key rather than

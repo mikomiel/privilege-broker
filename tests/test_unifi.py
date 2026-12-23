@@ -243,6 +243,49 @@ def test_rejects_protected_rules_and_cross_request_assertions(tmp_path):
         store.close()
 
 
+def test_pickup_window_starts_at_approval_and_the_grant_at_claim(tmp_path, monkeypatch):
+    clock = [1_000_000]
+    monkeypatch.setattr(unifi_mod.time, "time", lambda: clock[0])
+    store, client = app_at(tmp_path / "broker.sqlite", LeaseSigner.generate())
+    try:
+        urls = []
+        for _ in range(2):
+            request_id = client.post(API_PREFIX, json=proposal(), headers=REQUESTER).json()["request_id"]
+            urls.append(f"{API_PREFIX}/{request_id}")
+        used, unused = urls
+        pending = client.get(used, headers=REQUESTER).json()
+        assert (pending["pickup_state"], pending["pickup_deadline"]) == (None, None)
+
+        clock[0] += unifi_mod.REQUEST_TTL - 1
+        for url in urls:
+            assert client.post(f"{url}/approval", json=approve(client, url), headers=OPERATOR).status_code == 200
+        pickup_deadline = clock[0] + unifi_mod.UNIFI_PICKUP_WINDOW_SECONDS
+        clock[0] = pickup_deadline - 1
+        browser = client.get(f"{used}/status", headers=OPERATOR).json()
+        assert browser == {"status": "approved", "pickup_state": "waiting", "pickup_deadline": pickup_deadline}
+        assert len(client.get("/v1/unifi/work", headers=WORKER).json()["request_ids"]) == 2
+
+        grant = client.post(f"{used}/claim", headers=WORKER).json()["grant"]
+        assert grant["expires_at"] - grant["issued_at"] == GRANT_TTL
+        claimed = client.get(used, headers=REQUESTER).json()
+        assert (claimed["pickup_state"], claimed["execution_state"]) == ("picked_up", "executing")
+
+        clock[0] = pickup_deadline
+        assert client.post(f"{unused}/claim", headers=WORKER).status_code == 409
+        assert client.get("/v1/unifi/work", headers=WORKER).json() == {"request_ids": [], "recover_ids": []}
+        expired = client.get(unused, headers=REQUESTER).json()
+        assert (expired["status"], expired["pickup_state"]) == ("expired", "expired_unused")
+
+        clock[0] = grant["expires_at"] - 1
+        assert client.get(f"{used}/recovery", headers=WORKER).status_code == 409
+        clock[0] = grant["expires_at"]
+        assert client.get(f"{used}/recovery", headers=WORKER).status_code == 200
+        uncertain = client.get(used, headers=REQUESTER).json()
+        assert (uncertain["status"], uncertain["execution_state"]) == ("approved", "uncertain")
+    finally:
+        store.close()
+
+
 def test_expired_claim_only_offers_readback(tmp_path):
     store, client = app_at(tmp_path / "broker.sqlite", LeaseSigner.generate())
     try:

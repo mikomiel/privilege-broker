@@ -19,6 +19,7 @@ from webauthn import generate_authentication_options
 from webauthn.helpers import options_to_json
 from webauthn.helpers.structs import PublicKeyCredentialDescriptor, UserVerificationRequirement
 
+from .core.pickup import UNIFI_PICKUP_WINDOW_SECONDS, pickup_view
 from .notifications import unifi_approval_message
 from .pve.authorization import (
     LeaseSigner,
@@ -715,6 +716,8 @@ def install_unifi_routes(
                 table.execute("ALTER TABLE unifi_broker_requests ADD COLUMN scope_key TEXT")
             if "created_at" not in columns:
                 table.execute("ALTER TABLE unifi_broker_requests ADD COLUMN created_at INTEGER")
+            if "pickup_deadline" not in columns:
+                table.execute("ALTER TABLE unifi_broker_requests ADD COLUMN pickup_deadline INTEGER")
             table.execute(
                 """
                 UPDATE unifi_broker_requests
@@ -932,6 +935,9 @@ def install_unifi_routes(
             return "expired"
         return row["status"]
 
+    def _pickup(row: dict[str, Any], now: int) -> dict[str, Any]:
+        return pickup_view(_state(row, now), row["pickup_deadline"], picked_up=row["claimed_at"] is not None)
+
     def _view(row: dict[str, Any], now: int) -> dict[str, Any]:
         result = json.loads(row["result"]) if row["result"] else None
         execution = "not_executed"
@@ -945,6 +951,7 @@ def install_unifi_routes(
             "status": _state(row, now),
             "execution_state": execution,
             "result": result,
+            **_pickup(row, now),
         }
 
     def _pending_proposal_error(row: dict[str, Any]) -> str | None:
@@ -1038,7 +1045,7 @@ def install_unifi_routes(
         view_model, details, page_title, page_heading = build_unifi_approval_view(
             request_id=str(request_id),
             proposal=proposal,
-            row=row,
+            row=row | _pickup(row, now),
             status=status_value,
             execution_state=view_data["execution_state"],
             result=view_data["result"],
@@ -1062,10 +1069,12 @@ def install_unifi_routes(
         return HTMLResponse(body, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
 
     @app.get(API_PREFIX + "/{request_id}/status")
-    def browser_status(request_id: UUID, request: Request) -> dict[str, str]:
+    def browser_status(request_id: UUID, request: Request) -> dict[str, Any]:
         _operator(request)
         with store._lock:
-            return {"status": _state(_row(request_id), int(time.time()))}
+            row = _row(request_id)
+            now = int(time.time())
+            return {"status": _state(row, now), **_pickup(row, now)}
 
     @app.get(API_PREFIX + "/{request_id}/approval/options")
     def approval_options(request_id: UUID, request: Request) -> dict[str, Any]:
@@ -1116,15 +1125,17 @@ def install_unifi_routes(
             now = int(time.time())
             if operator != key.operator or _state(row, now) != "pending":
                 raise HTTPException(409, "approval binding failed")
+            pickup_deadline = now + UNIFI_PICKUP_WINDOW_SECONDS
             table.execute(
                 "UPDATE broker_passkeys SET sign_count = ? WHERE credential_id = ?", (count, key.credential_id)
             )
             table.execute(
                 """
-                UPDATE unifi_broker_requests SET status = 'approved', approved_by = ?, challenge = NULL
+                UPDATE unifi_broker_requests
+                SET status = 'approved', approved_by = ?, challenge = NULL, expires_at = ?, pickup_deadline = ?
                 WHERE request_id = ?
                 """,
-                (operator, str(request_id)),
+                (operator, pickup_deadline, pickup_deadline, str(request_id)),
             )
             store._audit(
                 str(request_id), "unifi_request_approved", f"operator {operator}, digest {row['digest']}", now
@@ -1213,12 +1224,12 @@ def install_unifi_routes(
                 "proposal_digest": row["digest"],
                 "executor": client.identity,
                 "issued_at": now,
-                "expires_at": min(row["expires_at"], now + GRANT_TTL),
+                "expires_at": now + GRANT_TTL,
             }
             signature = signer.private_key.sign(_canonical(grant).encode())
             table.execute(
-                "UPDATE unifi_broker_requests SET claimed_at = ?, claimed_by = ? WHERE request_id = ?",
-                (now, client.identity, str(request_id)),
+                "UPDATE unifi_broker_requests SET claimed_at = ?, claimed_by = ?, expires_at = ? WHERE request_id = ?",
+                (now, client.identity, grant["expires_at"], str(request_id)),
             )
             store._audit(
                 str(request_id), "unifi_execution_claimed", f"executor {client.identity}, digest {row['digest']}", now

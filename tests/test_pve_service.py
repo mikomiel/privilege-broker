@@ -813,6 +813,8 @@ class TestAgentStatusContract:
             "ssh_fingerprint",
             "digest",
             "certificate_fetched",
+            "pickup_state",
+            "pickup_deadline",
         }
         assert data["status"] in svc.APPROVAL_STATES
         assert data["execution_state"] == "not_executed"
@@ -1853,7 +1855,7 @@ def test_certificate_rechecks_expiry_after_validation_before_issuance(
         class ShortLeaseFactory(broker.LeaseFactory):
             def create_lease(self, **kwargs):
                 lease = super().create_lease(**kwargs)
-                return signer.sign_lease(replace(lease, expires_at=lease.issued_at + 60, signature=""))
+                return signer.sign_lease(replace(lease, expires_at=lease.issued_at + 30, signature=""))
 
         lease_factory = ShortLeaseFactory(signer, _POLICY)
     store.begin_authentication(request_id, now=approval_time)
@@ -1864,7 +1866,17 @@ def test_certificate_rechecks_expiry_after_validation_before_issuance(
         lease_factory,
         now=approval_time,
     )
-    lease_deadline = json.loads(store.get_broker_request(request_id, now=approval_time)["lease_json"])["expires_at"]
+    approved = store.get_broker_request(request_id, now=approval_time)
+    lease_deadline = json.loads(approved["lease_json"])["expires_at"]
+    if deadline_kind == "lease":
+        # The window never outlasts the lease here, but an earlier version kept
+        # the later request deadline in this column.
+        assert approved["expires_at"] == lease_deadline
+        store.connection.execute(
+            "UPDATE broker_requests SET expires_at = ? WHERE request_id = ?", (deadline, request_id)
+        )
+    else:
+        deadline = approved["expires_at"]
     if deadline_kind == "request":
         assert lease_deadline > deadline
     else:
@@ -1961,6 +1973,7 @@ def test_authority_decisions_sample_time_after_waiting_for_the_lock(store, signe
             broker.LeaseFactory(signer, _POLICY),
             now=deadline - 10,
         )
+        deadline = store.get_broker_request(request_id, now=deadline - 10)["expires_at"]
     counter = store.list_passkeys()[0].sign_count
 
     class NoSigningAfterExpiry:
@@ -2079,6 +2092,7 @@ def test_expiry_during_verification_or_signing_cannot_commit_authority(
                 broker.LeaseFactory(signer, _POLICY),
                 now=deadline - 10,
             )
+            deadline = store.get_broker_request(request_id, now=deadline - 10)["expires_at"]
     clock = [deadline - 1]
     monkeypatch.setattr(svc.time, "time", lambda: clock[0])
 
@@ -2204,6 +2218,7 @@ def test_transaction_acquisition_rechecks_deadlines_before_authority_writes(
                 broker.LeaseFactory(signer, _POLICY),
                 now=deadline - 10,
             )
+            deadline = target.get_broker_request(request_id, now=deadline - 10)["expires_at"]
     else:
         target = empty_store
         database = tmp_path / "empty.sqlite3"
@@ -2433,6 +2448,78 @@ class TestRequestExpiry:
         assert store.get_broker_request(request_id, now=late)["status"] == "approved"
         assert "request_expired" not in [e["event"] for e in store.audit_events(request_id)]
 
+    def test_last_second_approval_can_be_picked_up_within_the_window(self, store, signer, extractor) -> None:
+        decided_at = 1_000_000 + svc.BROKER_GRANT_TTL_SECONDS
+        request_id = self._create(store, extractor, 1_000_000)
+        self._approve(store, signer, request_id, decided_at)
+        last_moment = decided_at + svc.PVE_PICKUP_WINDOW_SECONDS
+
+        waiting = store.get_broker_request(request_id, now=last_moment)
+        assert (waiting["status"], waiting["pickup_state"]) == ("approved", "waiting")
+        assert waiting["pickup_deadline"] == last_moment
+        lease = store.fetch_lease(request_id, extractor.extract(), now=last_moment)
+        assert lease["expires_at"] - lease["issued_at"] == broker.OPERATE_MAX_TTL_SECONDS
+
+        class SyntheticSigner:
+            def sign(self, key, serial):
+                return "synthetic certificate"
+
+        store.fetch_certificate_gate(
+            request_id, extractor.extract(), _VALID_PUB_KEY, SyntheticSigner(), now=last_moment
+        )
+        assert store.get_broker_request(request_id, now=last_moment + 1)["pickup_state"] == "picked_up"
+
+    def test_pickup_after_the_window_is_refused(self, store, signer, extractor) -> None:
+        now = 1_000_000
+        request_id = self._create(store, extractor, now)
+        self._approve(store, signer, request_id, now)
+        late = now + svc.PVE_PICKUP_WINDOW_SECONDS + 1
+        assert late < now + svc.BROKER_GRANT_TTL_SECONDS
+
+        with pytest.raises(ValueError, match="request has expired"):
+            store.fetch_certificate_gate(request_id, extractor.extract(), _VALID_PUB_KEY, now=late)
+        with pytest.raises(ValueError, match="request has expired"):
+            store.fetch_lease(request_id, extractor.extract(), now=late)
+        row = store.get_broker_request(request_id, now=late)
+        assert (row["status"], row["pickup_state"]) == ("expired", "expired_unused")
+
+    def test_pending_and_undecided_requests_have_no_pickup_state(self, store, extractor) -> None:
+        request_id = self._create(store, extractor, 1_000_000)
+        for now, status in ((1_000_000, "pending"), (1_000_000 + svc.BROKER_GRANT_TTL_SECONDS + 1, "expired")):
+            row = store.get_broker_request(request_id, now=now)
+            assert (row["status"], row["pickup_state"], row["pickup_deadline"]) == (status, None, None)
+
+    def test_request_approved_before_the_migration_keeps_its_deadline(
+        self, store, signer, extractor, tmp_path, resources
+    ) -> None:
+        now = 1_000_000
+        request_id = self._create(store, extractor, now)
+        self._approve(store, signer, request_id, now)
+        deadline = now + svc.BROKER_GRANT_TTL_SECONDS
+        store.connection.execute("UPDATE broker_requests SET expires_at = ?", (deadline,))
+        store.connection.execute("ALTER TABLE broker_requests DROP COLUMN pickup_deadline")
+
+        upgraded = svc.BrokerStore(tmp_path / "broker.sqlite3", _ENROLLMENT_KEY)
+        resources.callback(upgraded.close)
+        row = upgraded.get_broker_request(request_id, now=deadline)
+        assert (row["status"], row["pickup_state"], row["pickup_deadline"]) == ("approved", None, None)
+        assert upgraded.fetch_lease(request_id, extractor.extract(), now=deadline)["approval_id"] == request_id
+        assert upgraded.get_broker_request(request_id, now=deadline + 1)["status"] == "expired"
+
+    def test_status_endpoints_report_pickup(self, client: TestClient, store, signer) -> None:
+        request_id = client.post("/v1/broker/requests", json=_body()).json()["request_id"]
+        now = int(time.time())
+        self._approve(store, signer, request_id, now)
+        expected = {
+            "status": "approved",
+            "pickup_state": "waiting",
+            "pickup_deadline": now + svc.PVE_PICKUP_WINDOW_SECONDS,
+        }
+        agent = client.get(f"/v1/broker/requests/{request_id}").json()
+        assert {key: agent[key] for key in expected} == expected
+        assert agent["expires_at"] == expected["pickup_deadline"]
+        assert client.get(f"/v1/broker/requests/{request_id}/status").json() == expected
+
     def test_status_endpoints_report_expired(self, client: TestClient, store: _BrokerStore) -> None:
         request_id = client.post("/v1/broker/requests", json=_body()).json()["request_id"]
         store.connection.execute(
@@ -2441,7 +2528,11 @@ class TestRequestExpiry:
         )
 
         assert client.get(f"/v1/broker/requests/{request_id}").json()["status"] == "expired"
-        assert client.get(f"/v1/broker/requests/{request_id}/status").json() == {"status": "expired"}
+        assert client.get(f"/v1/broker/requests/{request_id}/status").json() == {
+            "status": "expired",
+            "pickup_state": None,
+            "pickup_deadline": None,
+        }
 
 
 # ===================================================================
