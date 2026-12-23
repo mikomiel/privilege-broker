@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import copy
+import functools
 import json
+import operator
 from pathlib import Path
 
 import pytest
@@ -211,7 +214,7 @@ def test_unifi_policy_update_diff_activation_negation_and_extra_fields():
 
     target_sum, change_sum = summarize_unifi_notification(proposal, _labels())
     assert target_sum == "Zone A -> Zone B"
-    assert "enabled false -> true" in change_sum
+    assert "enabled is now true (was false)" in change_sum
 
 
 def test_unifi_policy_create_and_delete_callouts():
@@ -453,3 +456,479 @@ def test_unifi_history_search_text_includes_raw_ids():
     )
     for raw_id in (SITE, TLIST):
         assert raw_id.lower() in tlist_item["search_text"]
+
+
+def _view(proposal):
+    view, _, _, _ = build_unifi_approval_view(
+        request_id="req-1",
+        proposal=proposal,
+        row=_row(),
+        status="pending",
+        execution_state="not_executed",
+        result=None,
+        ineligible_reason=None,
+        labels=_labels(),
+        now=1_800_000_000,
+        request_ttl_seconds=REQUEST_TTL,
+    )
+    return view
+
+
+def _dangers(view):
+    return [c["text"] for c in view["callouts"] if c["level"] == "danger"]
+
+
+def _traffic_list(operation, list_type, *, before=None, after=None):
+    body = {"name": "Synthetic list", "type": list_type}
+    return _view(
+        {
+            "operation": f"traffic_list_{operation}",
+            "site_id": SITE,
+            "list_id": None if operation == "create" else TLIST,
+            "before": None if before is None else {**body, "id": TLIST, "items": before},
+            "after": None if after is None else {**body, "items": after},
+            "reason": "Synthetic change",
+        }
+    )
+
+
+def _hosts(count):
+    return [{"type": "IP_ADDRESS", "value": f"198.18.{n // 256}.{n % 256}"} for n in range(count)]
+
+
+def _subnet(value):
+    return {"type": "SUBNET", "value": value}
+
+
+def _ports(start, stop):
+    return {"type": "PORT_NUMBER_RANGE", "start": start, "stop": stop}
+
+
+@pytest.mark.parametrize("operation", ["create", "update", "delete"])
+def test_traffic_list_shows_every_entry_with_the_widest_first(operation):
+    items = [*_hosts(1998), _subnet("198.51.100.0/24"), _subnet("0.0.0.0/0")]
+    kept = [{"type": "IP_ADDRESS", "value": "192.0.2.1"}]
+    view = _traffic_list(
+        operation,
+        "IPV4_ADDRESSES",
+        before={"create": None, "update": kept, "delete": items}[operation],
+        after={"create": items, "update": [*kept, *items], "delete": None}[operation],
+    )
+    shown = view["traffic_list"]["added" if operation == "update" else "items"]
+    assert len(shown) == 2000
+    assert set(shown) == {item["value"] for item in items}
+    assert shown[:2] == ["0.0.0.0/0", "198.51.100.0/24"]
+    assert view["traffic_list"]["unchanged"] == (["192.0.2.1"] if operation == "update" else [])
+    assert any("every IPv4 address" in text for text in _dangers(view))
+
+
+@pytest.mark.parametrize(
+    ("list_type", "items", "expected"),
+    [
+        ("IPV4_ADDRESSES", [_subnet("0.0.0.0/0")], "every IPv4 address"),
+        ("IPV4_ADDRESSES", [_subnet("192.0.2.1/0")], "every IPv4 address"),
+        ("IPV4_ADDRESSES", [_subnet("0.0.0.0/1"), _subnet("128.0.0.0/1")], "every IPv4 address"),
+        (
+            "IPV4_ADDRESSES",
+            [{"type": "IP_ADDRESS_RANGE", "start": "0.0.0.0", "stop": "255.255.255.255"}],
+            "every IPv4 address",
+        ),
+        ("IPV4_ADDRESSES", [_subnet("198.18.0.0/16")], "IPv4 addresses as a /16"),
+        ("IPV4_ADDRESSES", [_subnet("198.18.0.0/17"), _subnet("198.18.128.0/17")], "IPv4 addresses as a /16"),
+        ("IPV4_ADDRESSES", [_subnet("198.18.0.0/17"), _subnet("198.18.0.0/17")], None),
+        ("IPV4_ADDRESSES", [_subnet("198.18.0.0/17")], None),
+        ("IPV6_ADDRESSES", [_subnet("::/0")], "every IPv6 address"),
+        ("IPV6_ADDRESSES", [_subnet("2001:db8::/32")], "IPv6 addresses as a /32"),
+        ("IPV6_ADDRESSES", [_subnet("2001:db8::/33")], None),
+        ("PORTS", [_ports(1, 65535)], "every port"),
+        ("PORTS", [_ports(1, 1023), _ports(1024, 65535)], "every port"),
+        ("PORTS", [_ports(1024, 65535)], "64,512 of 65,535 ports"),
+        ("PORTS", [_ports(8000, 9000)], None),
+    ],
+)
+def test_traffic_list_breadth_callout(list_type, items, expected):
+    dangers = _dangers(_traffic_list("create", list_type, after=items))
+    if expected is None:
+        assert dangers == []
+    else:
+        assert len(dangers) == 1 and expected in dangers[0]
+
+
+@pytest.mark.parametrize(
+    ("list_type", "before", "after", "expected"),
+    [
+        pytest.param(
+            "IPV4_ADDRESSES",
+            [_subnet("198.18.0.0/17")],
+            [_subnet("198.18.0.0/17"), _subnet("198.18.128.0/17")],
+            ["After this change, the list matches at least as many IPv4 addresses as a /16 network."],
+            id="narrow-parts",
+        ),
+        pytest.param(
+            "IPV4_ADDRESSES",
+            [_subnet("0.0.0.0/1")],
+            [_subnet("0.0.0.0/1"), _subnet("128.0.0.0/1")],
+            [
+                "Added entries match at least as many IPv4 addresses as a /1 network.",
+                "After this change, the list matches every IPv4 address.",
+            ],
+            id="broad-parts",
+        ),
+        pytest.param(
+            "PORTS",
+            [_ports(1, 32767)],
+            [_ports(1, 32767), _ports(32768, 65535)],
+            [
+                "Added entries match 32,768 of 65,535 ports.",
+                "After this change, the list matches every port.",
+            ],
+            id="ports",
+        ),
+        pytest.param(
+            "IPV4_ADDRESSES",
+            [_subnet("198.18.0.0/16"), _subnet("198.19.0.0/17")],
+            [_subnet("198.19.0.0/17"), _subnet("198.19.128.0/17")],
+            [
+                "After this change, the list matches at least as many IPv4 addresses as a /16 network.",
+                "Removed entries match at least as many IPv4 addresses as a /16 network.",
+            ],
+            id="replaced",
+        ),
+        pytest.param(
+            "IPV4_ADDRESSES",
+            [_subnet("0.0.0.0/0")],
+            [_subnet("0.0.0.0/0")],
+            ["After this change, the list matches every IPv4 address."],
+            id="entries-unchanged",
+        ),
+        pytest.param(
+            "IPV4_ADDRESSES",
+            [_subnet("192.0.2.0/24")],
+            [_subnet("192.0.2.0/24"), _subnet("0.0.0.0/0")],
+            ["Added entries match every IPv4 address."],
+            id="no-repeated-callout",
+        ),
+    ],
+)
+def test_traffic_list_update_reports_the_breadth_of_the_resulting_list(list_type, before, after, expected):
+    assert _dangers(_traffic_list("update", list_type, before=before, after=after)) == expected
+
+
+@pytest.mark.parametrize(
+    ("traffic", "expected"),
+    [
+        ({"items": [_subnet("192.0.2.0/24"), _subnet("0.0.0.0/0")]}, "every IPv4 address"),
+        ({"items": [_subnet("192.0.2.0/24")], "matchOpposite": True}, "IPv4 addresses as a /1 "),
+        ({"items": [_subnet("0.0.0.0/0")], "matchOpposite": True}, None),
+        ({"items": [_subnet("192.0.2.0/24")]}, None),
+    ],
+)
+def test_policy_breadth_callout_for_inline_addresses(traffic, expected):
+    dangers = _dangers(_policy_with_source({"ipAddressFilter": {"type": "IP_ADDRESSES", **traffic}}))
+    if expected is None:
+        assert dangers == []
+    else:
+        assert len(dangers) == 1 and expected in dangers[0]
+
+
+def test_policy_inline_selectors_list_the_widest_entry_first():
+    view = _policy_with_source(
+        {
+            "ipAddressFilter": {"type": "IP_ADDRESSES", "items": [*_hosts(60), _subnet("0.0.0.0/0")]},
+            "portFilter": {"type": "PORTS", "items": [{"type": "PORT_NUMBER", "value": 443}, _ports(1, 65535)]},
+        }
+    )
+    source = view["rule"]["source"]
+    assert source["target_text"].startswith("IP: 0.0.0.0/0, 198.18.0.0, ")
+    assert source["target_text"].count(",") == 60
+    assert source["port_text"] == "1–65535, 443"
+    assert _dangers(view) == [
+        "Source IP selector matches every IPv4 address.",
+        "Source port selector matches every port.",
+    ]
+
+
+def _policy_with_source(traffic):
+    return _view(
+        {
+            "operation": "create",
+            "target": {"site_id": SITE, "source_zone": SRC, "destination_zone": DST},
+            "policy_id": None,
+            "before": None,
+            "after": {
+                "name": "Synthetic rule",
+                "enabled": False,
+                "action": {"type": "ALLOW", "allowReturnTraffic": True},
+                "source": {"zoneId": SRC, "trafficFilter": {"type": "IP_ADDRESS", **traffic}},
+                "destination": {"zoneId": DST},
+            },
+            "order": {"beforeSystemDefined": [], "afterSystemDefined": []},
+            "reason": "Synthetic change",
+        }
+    )
+
+
+def _ip_filter(**extra):
+    return {"type": "IP_ADDRESSES", "matchOpposite": False, "items": [_subnet("192.0.2.0/24")], **extra}
+
+
+_PORT_FILTER = {
+    "type": "PORTS",
+    "matchOpposite": False,
+    "items": [{"type": "PORT_NUMBER", "value": 443}, _ports(8000, 8100)],
+}
+_LIST_FILTER = {"type": "TRAFFIC_MATCHING_LIST", "matchOpposite": False, "trafficMatchingListId": TLIST}
+_MAC_FILTER = {"macAddresses": ["00:00:5e:00:53:01"]}
+_SELECTORS = {
+    "none": None,
+    "ip": {"type": "IP_ADDRESS", "ipAddressFilter": _ip_filter(), "portFilter": _PORT_FILTER},
+    "ip-list": {"type": "IP_ADDRESS", "ipAddressFilter": _LIST_FILTER, "portFilter": _LIST_FILTER},
+    "network": {"type": "NETWORK", "networkFilter": {"matchOpposite": False, "networkIds": [RULE_1, RULE_2]}},
+    "ip-mac": {"type": "IP_ADDRESS", "ipAddressFilter": _ip_filter(), "macAddressFilter": _MAC_FILTER},
+    "network-mac": {
+        "type": "NETWORK",
+        "networkFilter": {"matchOpposite": False, "networkIds": [RULE_1]},
+        "macAddressFilter": _MAC_FILTER,
+    },
+    "mac": {"type": "MAC_ADDRESS", "macAddressFilter": _MAC_FILTER},
+    "vpn": {"type": "VPN_SERVER", "vpnServerFilter": {"matchOpposite": True, "vpnServerIds": [RULE_3]}},
+    "port": {"type": "PORT", "portFilter": _PORT_FILTER},
+}
+_TIME = {"startTime": "08:00", "stopTime": "17:00"}
+_PROTOCOLS = {
+    "all": {"ipVersion": "IPV4"},
+    "preset": {"ipVersion": "IPV4", "protocolFilter": {"type": "PRESET", "preset": {"name": "TCP_UDP"}}},
+    "named": {
+        "ipVersion": "IPV6",
+        "protocolFilter": {"type": "NAMED_PROTOCOL", "matchOpposite": False, "protocol": {"name": "tcp"}},
+    },
+    "number": {
+        "ipVersion": "IPV4_AND_IPV6",
+        "protocolFilter": {"type": "PROTOCOL_NUMBER", "matchOpposite": True, "protocolNumber": 47},
+    },
+}
+_SCHEDULES = {
+    "daily": {"mode": "EVERY_DAY", "timeFilter": _TIME},
+    "weekly": {"mode": "EVERY_WEEK", "repeatOnDays": ["MONDAY", "FRIDAY"], "timeFilter": _TIME},
+    "once": {"mode": "ONE_TIME_ONLY", "date": "2030-01-02", "timeFilter": _TIME},
+    "custom": {
+        "mode": "CUSTOM",
+        "startDate": "2030-01-02",
+        "stopDate": "2030-02-03",
+        "repeatOnDays": ["SUNDAY"],
+        "timeFilter": _TIME,
+    },
+}
+
+
+def _rule(selector="none", protocol="all", schedule=None, action=None):
+    source = {"zoneId": SRC}
+    if _SELECTORS[selector] is not None:
+        source["trafficFilter"] = _SELECTORS[selector]
+    rule = {
+        "name": "Synthetic rule",
+        "description": "Synthetic description",
+        "enabled": True,
+        "action": action or {"type": "ALLOW", "allowReturnTraffic": True},
+        "ipProtocolScope": _PROTOCOLS[protocol],
+        "source": source,
+        "destination": {"zoneId": DST},
+        "connectionStateFilter": ["NEW", "ESTABLISHED"],
+        "ipsecFilter": "MATCH_IPSEC",
+        "loggingEnabled": True,
+        "reportFlowEnabled": False,
+    }
+    if schedule is not None:
+        rule["schedule"] = _SCHEDULES[schedule]
+    return copy.deepcopy(rule)
+
+
+_BASE_RULES = {
+    **{f"selector-{name}": _rule(selector=name) for name in _SELECTORS},
+    **{f"protocol-{name}": _rule(protocol=name) for name in _PROTOCOLS if name != "all"},
+    **{f"schedule-{name}": _rule(schedule=name) for name in _SCHEDULES},
+    "action-block": _rule(action={"type": "BLOCK"}),
+}
+
+
+def _paths(value, path=()):
+    yield path
+    children = value.items() if isinstance(value, dict) else enumerate(value) if isinstance(value, list) else ()
+    for key, child in children:
+        yield from _paths(child, (*path, key))
+
+
+def _at(value, path):
+    return functools.reduce(operator.getitem, path, value)
+
+
+def _changed_at(rule, path, change, *args):
+    changed = copy.deepcopy(rule)
+    change(_at(changed, path), *args)
+    return changed
+
+
+_REPLACEMENTS = (None, True, False, 0, 443, "", "0", "443", "null", "OTHER", "a, b", [], ["a", "b"], ["a, b"], {})
+_ADDED_KEYS = (("matchOpposite", True), ("matchOpposite", False), ("repeatOnDays", ["SUNDAY"]), ("future", None))
+
+
+def _mutations(rule):
+    """Yield the rule with each key or entry replaced or removed, and with keys added to each object."""
+    for path in _paths(rule):
+        # The broker binds the zone of each side to the approved target, so a proposal cannot change it.
+        if path not in ((), ("source",), ("destination",)) and path[-1] != "zoneId":
+            for value in _REPLACEMENTS:
+                yield _changed_at(rule, path[:-1], operator.setitem, path[-1], value)
+            yield _changed_at(rule, path[:-1], operator.delitem, path[-1])
+        for key, value in _ADDED_KEYS if isinstance(_at(rule, path), dict) else ():
+            yield _changed_at(rule, path, operator.setitem, key, value)
+
+
+def _shown_rule(view):
+    """Return only what the page shows in the rule card, without the raw JSON section."""
+    rule = view["rule"]
+    side_keys = ("target_text", "port_text", "negated")
+    sides = [[rule[side][key] for key in side_keys] for side in ("source", "destination")]
+    keys = (
+        "name",
+        "description",
+        "enabled",
+        "protocol_text",
+        "protocol_negated",
+        "connection_states",
+        "ipsec_filter",
+        "schedule_text",
+        "logging_enabled",
+        "report_flow_enabled",
+        "extra_fields",
+    )
+    return json.dumps([rule["action"]["summary"], sides, [rule[key] for key in keys]], sort_keys=True)
+
+
+def _policy_update(before, after):
+    existing = {"id": RULE_1, "index": 7, "metadata": {"origin": "USER_DEFINED"}}
+    return _view(
+        {
+            "operation": "update",
+            "target": {"site_id": SITE, "source_zone": SRC, "destination_zone": DST},
+            "policy_id": RULE_1,
+            "before": {**before, **existing},
+            "after": after,
+            "order": {"beforeSystemDefined": [RULE_1], "afterSystemDefined": []},
+            "reason": "Synthetic change",
+        }
+    )
+
+
+@pytest.mark.parametrize("name", _BASE_RULES)
+def test_different_rules_never_share_a_summary_or_a_diff_text(name):
+    base = _BASE_RULES[name]
+    shown = {}
+    for rule in (*_BASE_RULES.values(), *_mutations(base)):
+        canonical = json.dumps(rule, sort_keys=True)
+        view = _policy_update(base, rule)
+        assert shown.setdefault(_shown_rule(view), canonical) == canonical
+        changed = view["diff"]["changed"]
+        assert bool(changed) == (canonical != json.dumps(base, sort_keys=True))
+        assert all(row["before_text"] != row["after_text"] for row in changed)
+    assert len(shown) > 100
+
+
+def test_fully_decoded_rules_have_no_undecoded_field_callout():
+    for rule in _BASE_RULES.values():
+        view = _policy_update(rule, rule)
+        assert view["rule"]["extra_fields"] == {}
+        assert not any("does not decode" in callout["text"] for callout in view["callouts"])
+
+
+@pytest.mark.parametrize(
+    ("selector", "path", "value", "shown"),
+    [
+        ("mac", ("trafficFilter", "macAddressFilter", "matchOpposite"), True, "MAC: EXCEPT 00:00:5e:00:53:01"),
+        ("ip", ("trafficFilter", "vpnServerFilter"), {"vpnServerIds": []}, None),
+        ("network", ("trafficFilter", "networkFilter", "future"), {"a": 1}, None),
+    ],
+)
+def test_undecoded_selector_content_is_shown_raw(selector, path, value, shown):
+    rule = _rule(selector=selector)
+    node = rule["source"]
+    for key in path[:-1]:
+        node = node[key]
+    node[path[-1]] = value
+    view = _policy_update(_rule(selector=selector), rule)
+    if shown is not None:
+        assert view["rule"]["source"]["target_text"] == shown
+        assert view["rule"]["source"]["negated"] is True
+        return
+    field = ".".join(("source", *path))
+    raw = json.dumps(value, separators=(",", ":"))
+    assert view["rule"]["extra_fields"] == {field: raw}
+    assert any("does not decode" in c["text"] and field in c["text"] for c in view["callouts"])
+    assert raw in view["diff"]["changed"][0]["after_text"]
+
+
+def test_daily_schedule_shows_days_that_it_does_not_use():
+    rule = _rule(schedule="daily")
+    rule["schedule"]["repeatOnDays"] = ["MONDAY"]
+    view = _policy_update(_rule(schedule="daily"), rule)
+    assert view["rule"]["extra_fields"] == {"schedule.repeatOnDays": '["MONDAY"]'}
+
+
+def test_a_key_with_a_dot_does_not_hide_a_nested_key():
+    rule = _rule()
+    rule["source"]["future"] = 1
+    rule["source.future"] = 2
+    assert _policy_update(_rule(), rule)["rule"]["extra_fields"] == {"source.future": "1", '"source.future"': "2"}
+
+
+def test_proposed_read_only_keys_are_shown():
+    view = _policy_update(_rule(), {**_rule(), "id": RULE_2})
+    assert view["rule"]["extra_fields"] == {"id": f'"{RULE_2}"'}
+    assert [row["field"] for row in view["diff"]["changed"]] == ["id"]
+
+
+def _policy_proposal(before, after):
+    return {
+        "operation": "update",
+        "target": {"site_id": SITE, "source_zone": SRC, "destination_zone": DST},
+        "policy_id": RULE_1,
+        "before": before,
+        "after": after,
+    }
+
+
+@pytest.mark.parametrize("selector", ["ip-mac", "network-mac"])
+def test_each_view_shows_the_removal_of_a_mac_filter(selector):
+    before = _rule(selector=selector)
+    after = copy.deepcopy(before)
+    del after["source"]["trafficFilter"]["macAddressFilter"]
+
+    view = _policy_update(before, after)
+    (change,) = view["diff"]["changed"]
+    assert "MAC: 00:00:5e:00:53:01" in change["before_text"]
+    assert "MAC" not in change["after_text"]
+    assert "Removes from the source: macAddressFilter." in _dangers(view)
+    assert "MAC: 00:00:5e:00:53:01" in _policy_update(after, before)["rule"]["source"]["target_text"]
+
+    row = _row(request_id="r", status="pending", proposal=json.dumps(_policy_proposal(before, after)))
+    item = build_unifi_history_item(
+        row, _labels(), 1_800_000_010, request_ttl_seconds=REQUEST_TTL, grant_ttl_seconds=GRANT_TTL
+    )
+    assert "MAC: 00:00:5e:00:53:01" in item["subtitle"]
+    _, change_summary = summarize_unifi_notification(_policy_proposal(before, after), _labels())
+    assert change_summary.startswith("Removes from the source: macAddressFilter.")
+
+
+def test_removed_filter_callout_says_when_no_filter_remains():
+    any_source = _dangers(_policy_update(_rule(selector="ip"), _rule(selector="none")))
+    assert any("matches any address and port" in text for text in any_source)
+    # Another selector type replaces the filter, which does not always widen the rule.
+    replaced = _policy_update(_rule(selector="mac"), _rule(selector="network"))
+    assert _dangers(replaced) == []
+    assert any("macAddressFilter" in callout["text"] for callout in replaced["callouts"])
+
+
+def test_policy_notification_gives_the_new_value_first():
+    after = {**_rule(), "name": "New name"}
+    _, change_summary = summarize_unifi_notification(_policy_proposal(_rule(), after), _labels())
+    assert change_summary == "New name: name is now New name (was Synthetic rule)"
