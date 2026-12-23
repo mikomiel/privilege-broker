@@ -140,19 +140,102 @@ def _normalize_for_diff(value: Any) -> Any:
     return value
 
 
+_PLAIN_TOKEN = re.compile(r"[A-Za-z0-9_.:/-]+")
+_ITEM_KEYS = {
+    "PORT_NUMBER": {"type", "value"},
+    "PORT_NUMBER_RANGE": {"type", "start", "stop"},
+    "IP_ADDRESS": {"type", "value"},
+    "SUBNET": {"type", "value"},
+    "IP_ADDRESS_RANGE": {"type", "start", "stop"},
+}
+
+
+def _token(value: Any) -> str:
+    """Show a simple string as it is, and any other value as JSON, so that two values never look the same."""
+    if isinstance(value, str) and _PLAIN_TOKEN.fullmatch(value):
+        try:
+            json.loads(value)
+        except ValueError:
+            return value
+    return _compact_json(value)
+
+
+def _tokens(values: list[Any]) -> str:
+    return ", ".join(_token(value) for value in values) or "(empty list)"
+
+
+_NOT_SET = "(not set)"
+_Notes = list[tuple[str, str]]
+
+
+class _Fields:
+    """Read an object and remember every key that the view does not render."""
+
+    def __init__(self, value: dict[str, Any], path: str = "") -> None:
+        self._value = value
+        self._path = path
+        self._left = set(value)
+        self._children: list[_Fields] = []
+
+    def take(self, key: str, kind: type) -> Any:
+        """Return and consume a value of the exact type. Leave any other value for the notes."""
+        value = self._value.get(key)
+        if type(value) is not kind:
+            return None
+        self._left.discard(key)
+        return value
+
+    def child(self, key: str, *, optional: bool = False) -> _Fields | None:
+        value = self.take(key, dict) if optional else self.require(key, dict)
+        if value is None:
+            return None
+        fields = _Fields(value, f"{self._path}{key}.")
+        self._children.append(fields)
+        return fields
+
+    def require(self, key: str, kind: type) -> Any:
+        """Like take, but a missing key gets a note too."""
+        if key not in self._value:
+            self._left.add(key)
+        return self.take(key, kind)
+
+    def negated(self) -> bool:
+        return self.require("matchOpposite", bool) is True
+
+    def has_true(self, key: str) -> bool:
+        return self._value.get(key) is True
+
+    def notes(self) -> _Notes:
+        """Return (path, raw value) for every key that no decoder consumed."""
+        own = [
+            # Quote an unusual key, so that a dot in a key cannot look like a nested path.
+            (
+                f"{self._path}{key if key.isidentifier() else _compact_json(key)}",
+                _compact_json(self._value[key]) if key in self._value else _NOT_SET,
+            )
+            for key in sorted(self._left)
+        ]
+        return own + [note for child in self._children for note in child.notes()]
+
+
+def _with_notes(text: str, notes: _Notes) -> str:
+    return " · ".join([text, *(f"[{path or 'value'} = {raw}]" for path, raw in notes)])
+
+
 def _format_traffic_item(item: Any) -> str:
-    if not isinstance(item, dict):
+    """Show an entry in short form only when that form is complete, otherwise as JSON."""
+    if not isinstance(item, dict) or set(item) != _ITEM_KEYS.get(str(item.get("type"))):
         return _compact_json(item)
-    item_type = item.get("type")
-    if item_type == "PORT_NUMBER":
-        return str(item.get("value", ""))
+    if _traffic_item_span(item) is None:
+        return _compact_json(item)
+    item_type = item["type"]
+    if item_type == "SUBNET" and "/" not in item["value"]:
+        return _compact_json(item)
     if item_type == "PORT_NUMBER_RANGE":
-        return f"{item.get('start')}–{item.get('stop')}"
-    if item_type in ("IP_ADDRESS", "SUBNET"):
-        return str(item.get("value", ""))
+        return f"{item['start']}–{item['stop']}"
     if item_type == "IP_ADDRESS_RANGE":
-        return f"{item.get('start')} – {item.get('stop')}"
-    return _compact_json(item)
+        return f"{item['start']} – {item['stop']}"
+    return str(item["value"])
 
 
 def _normalize_traffic_item(item: Any, list_type: str) -> Any:
@@ -191,15 +274,18 @@ def _traffic_item_span(item: Any) -> tuple[str, int, int] | None:
         if type(first) is not int or type(last) is not int or not 1 <= first <= last <= 65_535:
             return None
         return "port", first, last
+    keys = ("start", "stop") if item_type == "IP_ADDRESS_RANGE" else ("value",)
+    if not all(isinstance(item.get(key), str) for key in keys):
+        return None
     try:
         if item_type == "SUBNET":
-            network = ipaddress.ip_network(str(item.get("value")), strict=False)
+            network = ipaddress.ip_network(item["value"], strict=False)
             return f"ipv{network.version}", int(network[0]), int(network[-1])
         if item_type == "IP_ADDRESS":
-            start = stop = ipaddress.ip_address(str(item.get("value")))
+            start = stop = ipaddress.ip_address(item["value"])
         elif item_type == "IP_ADDRESS_RANGE":
-            start = ipaddress.ip_address(str(item.get("start")))
-            stop = ipaddress.ip_address(str(item.get("stop")))
+            start = ipaddress.ip_address(item["start"])
+            stop = ipaddress.ip_address(item["stop"])
         else:
             return None
     except ValueError:
@@ -252,214 +338,161 @@ def _selector_breadth(subject: str, items: Any, *, negated: bool) -> list[str]:
     return [f"{subject} matches {text}." for text in _breadth_findings(items, negated=negated)]
 
 
-def _format_port_filter(port_filter: Any) -> tuple[str, bool]:
-    if not isinstance(port_filter, dict):
-        return _compact_json(port_filter), False
-    negated = port_filter.get("matchOpposite") is True
+def _decode_item_filter(fields: _Fields | None, items_type: str) -> tuple[str, bool, list[Any]]:
+    """Decode an address or port filter. Return (text, negated, inline entries)."""
+    if fields is None:
+        return "(not decoded)", False, []
+    negated = fields.negated()
     prefix = "EXCEPT " if negated else ""
-    ftype = port_filter.get("type")
-    if ftype == "PORTS":
-        items = port_filter.get("items")
-        if isinstance(items, list):
-            formatted = ", ".join(_format_traffic_item(item) for item in _widest_first(items))
-            return f"{prefix}{formatted}" if formatted else "Any", negated
-    if ftype == "TRAFFIC_MATCHING_LIST":
-        list_id = port_filter.get("trafficMatchingListId")
-        return f"{prefix}List {_short_id(str(list_id) if list_id else None)} ({list_id})", negated
-    return f"{prefix}{_compact_json(port_filter)}", negated
+    filter_type = fields.require("type", str)
+    if filter_type == items_type and (items := fields.require("items", list)) is not None:
+        text = ", ".join(_format_traffic_item(item) for item in _widest_first(items)) or "(empty list)"
+        return f"{prefix}{text}", negated, items
+    if filter_type == "TRAFFIC_MATCHING_LIST" and (list_id := fields.require("trafficMatchingListId", str)):
+        return f"{prefix}List {_short_id(list_id)} ({_token(list_id)})", negated, []
+    return f"{prefix}type {_token(filter_type)}", negated, []
 
 
-def _format_address_filter(addr_filter: Any) -> tuple[str, bool]:
-    if not isinstance(addr_filter, dict):
-        return _compact_json(addr_filter), False
-    negated = addr_filter.get("matchOpposite") is True
-    prefix = "EXCEPT " if negated else ""
-    ftype = addr_filter.get("type")
-    if ftype == "IP_ADDRESSES":
-        items = addr_filter.get("items")
-        if isinstance(items, list):
-            formatted = ", ".join(_format_traffic_item(item) for item in _widest_first(items))
-            return f"{prefix}{formatted}" if formatted else "Any", negated
-    if ftype == "TRAFFIC_MATCHING_LIST":
-        list_id = addr_filter.get("trafficMatchingListId")
-        return f"{prefix}List {_short_id(str(list_id) if list_id else None)} ({list_id})", negated
-    return f"{prefix}{_compact_json(addr_filter)}", negated
+# Selector type: (filter key, label, warning noun, ID list key, whether the filter always has matchOpposite).
+_ID_SELECTORS = {
+    "NETWORK": ("networkFilter", "Networks", "network", "networkIds", True),
+    "MAC_ADDRESS": ("macAddressFilter", "MAC", "MAC", "macAddresses", False),
+    "VPN_SERVER": ("vpnServerFilter", "VPN servers", "VPN server", "vpnServerIds", True),
+}
 
 
 def _decode_traffic_side(side: Any, side_name: str, labels: UniFiDisplayLabels) -> dict[str, Any]:
     """Decode a policy source or destination selector into structured summary fields."""
-    if not isinstance(side, dict):
-        return {
-            "zone": _format_ref(None, None),
-            "target_text": "Any",
-            "port_text": "Any",
-            "negated": False,
-            "warnings": [],
-            "dangers": [],
-            "selector_type": "UNKNOWN",
-        }
-    zone_id = str(side["zoneId"]) if side.get("zoneId") is not None else None
-    zone_ref = _format_ref(zone_id, labels.zone_label(zone_id))
-    traffic = side.get("trafficFilter")
-    if not traffic:
-        return {
-            "zone": zone_ref,
-            "target_text": "Any",
-            "port_text": "Any",
-            "negated": False,
-            "warnings": [],
-            "dangers": [],
-            "selector_type": "ANY",
-        }
-    if not isinstance(traffic, dict):
-        return {
-            "zone": zone_ref,
-            "target_text": _compact_json(traffic),
-            "port_text": "Any",
-            "negated": False,
-            "warnings": [],
-            "dangers": [],
-            "selector_type": "UNKNOWN",
-        }
-
+    fields = _Fields(side if isinstance(side, dict) else {})
+    zone_id = fields.take("zoneId", str)
+    traffic = fields.child("trafficFilter", optional=True)
     warnings: list[str] = []
     dangers: list[str] = []
-    selector_type = str(traffic.get("type", "UNKNOWN"))
     target_text = "Any"
-    target_negated = False
     port_text = "Any"
-    port_negated = False
+    target_negated = port_negated = False
+    selector_type = "ANY"
 
-    if selector_type == "IP_ADDRESS":
-        addr_text, target_negated = _format_address_filter(traffic.get("ipAddressFilter"))
-        target_text = f"IP: {addr_text}"
-        if isinstance(addr_filter := traffic.get("ipAddressFilter"), dict):
-            dangers += _selector_breadth(
-                f"{side_name} IP selector", addr_filter.get("items"), negated=target_negated
-            )
+    if traffic is not None:
+        selector_type = traffic.require("type", str)
+        if selector_type == "IP_ADDRESS":
+            text, target_negated, items = _decode_item_filter(traffic.child("ipAddressFilter"), "IP_ADDRESSES")
+            target_text = f"IP: {text}"
+            dangers += _selector_breadth(f"{side_name} IP selector", items, negated=target_negated)
+            noun = "IP"
+        elif selector_type in _ID_SELECTORS:
+            key, label, noun, ids_key, has_negation = _ID_SELECTORS[selector_type]
+            id_filter = traffic.child(key)
+            target_text = f"{label}: (not decoded)"
+            if id_filter is not None:
+                if has_negation or id_filter.has_true("matchOpposite"):
+                    target_negated = id_filter.negated()
+                ids = id_filter.require(ids_key, list)
+                ids_text = "(not decoded)" if ids is None else _tokens(ids)
+                target_text = f"{label}: {'EXCEPT ' if target_negated else ''}{ids_text}"
+        elif selector_type != "PORT":
+            target_text = f"Selector type {_token(selector_type)}"
         if target_negated:
-            warnings.append(f"{side_name} IP selector uses matchOpposite (EXCEPT / negated match)")
-    elif selector_type == "NETWORK":
-        net_filter = traffic.get("networkFilter")
-        if isinstance(net_filter, dict):
-            target_negated = net_filter.get("matchOpposite") is True
-            prefix = "EXCEPT " if target_negated else ""
-            net_ids = net_filter.get("networkIds")
-            if isinstance(net_ids, list):
-                target_text = f"Networks: {prefix}{', '.join(str(n) for n in net_ids)}"
-            else:
-                target_text = f"Networks: {prefix}{_compact_json(net_filter)}"
-            if target_negated:
-                warnings.append(f"{side_name} network selector uses matchOpposite (EXCEPT / negated match)")
-        else:
-            target_text = f"Networks: {_compact_json(net_filter)}"
-    elif selector_type == "MAC_ADDRESS":
-        mac_filter = traffic.get("macAddressFilter")
-        if isinstance(mac_filter, dict) and isinstance(mac_filter.get("macAddresses"), list):
-            target_text = f"MAC: {', '.join(str(m) for m in mac_filter['macAddresses'])}"
-        else:
-            target_text = f"MAC: {_compact_json(mac_filter)}"
-    elif selector_type == "VPN_SERVER":
-        vpn_filter = traffic.get("vpnServerFilter")
-        if isinstance(vpn_filter, dict):
-            target_negated = vpn_filter.get("matchOpposite") is True
-            prefix = "EXCEPT " if target_negated else ""
-            ids = vpn_filter.get("vpnServerIds")
-            if isinstance(ids, list):
-                target_text = f"VPN servers: {prefix}{', '.join(str(v) for v in ids)}"
-            else:
-                target_text = f"VPN servers: {prefix}{_compact_json(vpn_filter)}"
-            if target_negated:
-                warnings.append(f"{side_name} VPN server selector uses matchOpposite (EXCEPT / negated match)")
-        else:
-            target_text = f"VPN servers: {_compact_json(vpn_filter)}"
-    elif selector_type == "PORT":
-        target_text = "Any"
-    else:
-        target_text = _compact_json(traffic)
+            warnings.append(f"{side_name} {noun} selector uses matchOpposite (EXCEPT / negated match)")
 
-    if traffic.get("portFilter") is not None:
-        port_text, port_negated = _format_port_filter(traffic["portFilter"])
-        if isinstance(traffic["portFilter"], dict):
-            dangers += _selector_breadth(
-                f"{side_name} port selector", traffic["portFilter"].get("items"), negated=port_negated
-            )
-        if port_negated:
-            warnings.append(f"{side_name} port selector uses matchOpposite (EXCEPT / negated match)")
+        port_filter = traffic.child("portFilter", optional=selector_type != "PORT")
+        if port_filter is not None:
+            port_text, port_negated, items = _decode_item_filter(port_filter, "PORTS")
+            dangers += _selector_breadth(f"{side_name} port selector", items, negated=port_negated)
+            if port_negated:
+                warnings.append(f"{side_name} port selector uses matchOpposite (EXCEPT / negated match)")
+        elif selector_type == "PORT":
+            port_text = "(not decoded)"
 
+    notes = fields.notes() if isinstance(side, dict) else [("", _compact_json(side))]
     return {
-        "zone": zone_ref,
+        "zone": _format_ref(zone_id, labels.zone_label(zone_id)),
         "target_text": target_text,
         "port_text": port_text,
         "negated": target_negated or port_negated,
         "warnings": warnings,
         "dangers": dangers,
+        "notes": notes,
         "selector_type": selector_type,
     }
 
 
-def _decode_protocol_scope(scope: Any) -> tuple[str, bool, str | None]:
+_IP_VERSIONS = {"IPV4": "IPv4", "IPV6": "IPv6", "IPV4_AND_IPV6": "IPv4 & IPv6"}
+
+
+def _decode_protocol_scope(scope: Any) -> tuple[str, bool, _Notes]:
+    """Return (text, negated, notes). Every key that the text does not show is in the notes."""
     if not isinstance(scope, dict):
-        return _compact_json(scope) if scope is not None else "Any", False, None
-    ip_version = str(scope.get("ipVersion", ""))
-    version_label = {
-        "IPV4": "IPv4",
-        "IPV6": "IPv6",
-        "IPV4_AND_IPV6": "IPv4 & IPv6",
-    }.get(ip_version, ip_version or "IP")
-    proto_filter = scope.get("protocolFilter")
-    if proto_filter is None:
-        return f"{version_label} · All protocols", False, None
-    if not isinstance(proto_filter, dict):
-        return f"{version_label} · {_compact_json(proto_filter)}", False, None
-    ptype = proto_filter.get("type")
-    negated = proto_filter.get("matchOpposite") is True
-    prefix = "EXCEPT " if negated else ""
-    warning = "Protocol filter uses matchOpposite (EXCEPT / negated match)" if negated else None
-    if ptype == "PRESET":
-        preset = proto_filter.get("preset")
-        name = preset.get("name", "") if isinstance(preset, dict) else str(preset)
-        return f"{version_label} · {name} (preset)", False, None
-    if ptype == "NAMED_PROTOCOL":
-        proto = proto_filter.get("protocol")
-        name = proto.get("name", "") if isinstance(proto, dict) else str(proto)
-        return f"{version_label} · {prefix}{name}", negated, warning
-    if ptype == "PROTOCOL_NUMBER":
-        number = proto_filter.get("protocolNumber")
-        return f"{version_label} · {prefix}Protocol #{number}", negated, warning
-    return f"{version_label} · {prefix}{_compact_json(proto_filter)}", negated, warning
+        return "Any", False, [("", _compact_json(scope))]
+    fields = _Fields(scope)
+    version = "IP version (not decoded)"
+    if scope.get("ipVersion") in list(_IP_VERSIONS):
+        version = _IP_VERSIONS[fields.take("ipVersion", str)]
+    proto = fields.child("protocolFilter", optional=True)
+    if proto is None:
+        text = "(not decoded)" if "protocolFilter" in scope else "All protocols"
+        return f"{version} · {text}", False, fields.notes()
+
+    filter_type = proto.require("type", str)
+    negated = False
+    if filter_type != "PRESET" or proto.has_true("matchOpposite"):
+        negated = proto.negated()
+    text = f"type {_token(filter_type)}"
+    if filter_type in ("PRESET", "NAMED_PROTOCOL"):
+        named = proto.child("preset" if filter_type == "PRESET" else "protocol")
+        name = named.require("name", str) if named is not None else None
+        text = "(not decoded)" if name is None else _token(name)
+        if filter_type == "PRESET":
+            text += " (preset)"
+    elif filter_type == "PROTOCOL_NUMBER":
+        number = proto.require("protocolNumber", int)
+        text = "Protocol (not decoded)" if number is None else f"Protocol #{number}"
+    return f"{version} · {'EXCEPT ' if negated else ''}{text}", negated, fields.notes()
 
 
 def _decode_action(action: Any) -> dict[str, Any]:
     if not isinstance(action, dict):
-        return {"type": str(action or "UNKNOWN"), "allow_return_traffic": None, "summary": _compact_json(action)}
-    atype = str(action.get("type", "UNKNOWN"))
-    allow_return = action.get("allowReturnTraffic")
-    if atype == "ALLOW":
-        return_text = "return traffic allowed" if allow_return is True else "no return traffic"
-        return {"type": atype, "allow_return_traffic": allow_return, "summary": f"ALLOW ({return_text})"}
-    return {"type": atype, "allow_return_traffic": None, "summary": atype}
+        return {"type": "UNKNOWN", "summary": "(not decoded)", "notes": [("", _compact_json(action))]}
+    fields = _Fields(action)
+    action_type = fields.require("type", str)
+    summary = _token(action_type)
+    if action_type == "ALLOW":
+        allow_return = fields.require("allowReturnTraffic", bool)
+        summary += {
+            True: " (return traffic allowed)",
+            False: " (no return traffic)",
+            None: " (return traffic not decoded)",
+        }[allow_return]
+    return {"type": action_type, "summary": summary, "notes": fields.notes()}
 
 
-def _decode_schedule(schedule: Any) -> str:
-    if schedule is None:
-        return "Always"
+_DAYS = ("MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY")
+_SCHEDULE_PARTS = {
+    "EVERY_DAY": ("Every day", False, ()),
+    "EVERY_WEEK": ("Weekly", True, ()),
+    "ONE_TIME_ONLY": ("Once on", False, ("date",)),
+    "CUSTOM": ("Custom", True, ("startDate", "stopDate")),
+}
+
+
+def _decode_schedule(schedule: Any) -> tuple[str, _Notes]:
+    """Return (text, notes). Every key that the text does not show is in the notes."""
     if not isinstance(schedule, dict):
-        return _compact_json(schedule)
-    mode = schedule.get("mode", "")
-    tf = schedule.get("timeFilter")
-    time_part = f" {tf.get('startTime')}–{tf.get('stopTime')}" if isinstance(tf, dict) else ""
+        return "(not decoded)", [("", _compact_json(schedule))]
+    fields = _Fields(schedule)
+    mode = fields.require("mode", str)
+    text, uses_days, date_keys = _SCHEDULE_PARTS.get(mode or "", (f"mode {_token(mode)}", False, ()))
+    dates = [fields.require(key, str) for key in date_keys]
+    if dates:
+        text += " " + " to ".join("?" if date is None else _token(date) for date in dates)
     days = schedule.get("repeatOnDays")
-    day_part = f" ({', '.join(d[:3].title() for d in days if isinstance(d, str))})" if isinstance(days, list) else ""
-    if mode == "EVERY_DAY":
-        return f"Every day{time_part}"
-    if mode == "EVERY_WEEK":
-        return f"Weekly{day_part}{time_part}"
-    if mode == "ONE_TIME_ONLY":
-        return f"Once on {schedule.get('date', '')}{time_part}"
-    if mode == "CUSTOM":
-        return f"{schedule.get('startDate', '')} to {schedule.get('stopDate', '')}{day_part}{time_part}"
-    return _compact_json(schedule)
+    if uses_days and isinstance(days, list) and all(day in _DAYS for day in days):
+        fields.take("repeatOnDays", list)
+        text += f" ({', '.join(day[:3].title() for day in days) or 'no days'})"
+    if mode in _SCHEDULE_PARTS and (time_filter := fields.child("timeFilter", optional=True)) is not None:
+        times = [time_filter.require(key, str) for key in ("startTime", "stopTime")]
+        text += " " + "–".join("?" if time is None else _token(time) for time in times)
+    return text, fields.notes()
 
 
 def _format_policy_field_value(key: str, value: Any, labels: UniFiDisplayLabels) -> str:
@@ -468,20 +501,21 @@ def _format_policy_field_value(key: str, value: Any, labels: UniFiDisplayLabels)
     if isinstance(value, bool):
         return "true" if value else "false"
     if key == "action":
-        return _decode_action(value)["summary"]
+        action = _decode_action(value)
+        return _with_notes(action["summary"], action["notes"])
     if key == "ipProtocolScope":
-        text, _, _ = _decode_protocol_scope(value)
-        return text
+        text, _, notes = _decode_protocol_scope(value)
+        return _with_notes(text, notes)
     if key in ("source", "destination"):
         side = _decode_traffic_side(value, key.title(), labels)
         parts = [side["target_text"]]
         if side["port_text"] != "Any":
             parts.append(f"port {side['port_text']}")
-        return " · ".join(parts)
+        return _with_notes(" · ".join(parts), side["notes"])
     if key == "connectionStateFilter" and isinstance(value, list):
-        return ", ".join(str(item) for item in value)
+        return _tokens(value)
     if key == "schedule":
-        return _decode_schedule(value)
+        return _with_notes(*_decode_schedule(value))
     if isinstance(value, str):
         return value if value else "(empty string)"
     return _compact_json(value)
@@ -524,44 +558,71 @@ def _policy_position(order: Mapping[str, Any] | None, policy_id: str | None) -> 
     return info
 
 
-def _decode_rule_summary(rule: dict[str, Any], labels: UniFiDisplayLabels) -> dict[str, Any]:
+def _decode_rule_summary(rule: dict[str, Any], labels: UniFiDisplayLabels, *, proposed: bool) -> dict[str, Any]:
+    """Decode one rule. ``extra_fields`` holds the raw value of everything that has no other place in the view.
+
+    The page shows the ID, index and origin of an existing rule. In a *proposed*
+    rule these read-only keys are unexpected, so they stay in ``extra_fields``.
+    """
+    fields = _Fields(rule)
+    if not proposed:
+        fields.take("id", str)
+        fields.take("index", int)
+        if (metadata := fields.child("metadata", optional=True)) is not None:
+            metadata.take("origin", str)
+
+    notes: _Notes = []
+
+    def decoded(key: str, result: _Notes) -> None:
+        # The decoder reported what it did not render, so the key itself is consumed.
+        if key in rule:
+            fields.take(key, type(rule[key]))
+            notes.extend((f"{key}.{path}" if path else key, raw) for path, raw in result)
+        else:
+            notes.append((key, _NOT_SET))
+
     action = _decode_action(rule.get("action"))
-    proto_text, proto_negated, proto_warning = _decode_protocol_scope(rule.get("ipProtocolScope"))
+    decoded("action", action["notes"])
+    proto_text, proto_negated, proto_notes = _decode_protocol_scope(rule.get("ipProtocolScope"))
+    decoded("ipProtocolScope", proto_notes)
     source = _decode_traffic_side(rule.get("source"), "Source", labels)
+    decoded("source", source["notes"])
     destination = _decode_traffic_side(rule.get("destination"), "Destination", labels)
-    warnings = list(source["warnings"]) + list(destination["warnings"])
-    if proto_warning:
-        warnings.append(proto_warning)
+    decoded("destination", destination["notes"])
+    schedule_text = "Always"
+    if "schedule" in rule:
+        schedule_text, schedule_notes = _decode_schedule(rule["schedule"])
+        decoded("schedule", schedule_notes)
 
-    conn_states = rule.get("connectionStateFilter")
-    metadata = rule.get("metadata")
-    origin = metadata.get("origin") if isinstance(metadata, dict) else None
-    extra_fields: dict[str, str] = {}
-    known = set(_POLICY_FIELD_ORDER) | _READONLY_POLICY_KEYS
-    for key in sorted(rule):
-        if key not in known:
-            extra_fields[key] = _compact_json(rule[key])
-
-    return {
-        "name": rule.get("name"),
-        "description": rule.get("description"),
-        "enabled": rule.get("enabled"),
+    warnings = source["warnings"] + destination["warnings"]
+    if proto_negated:
+        warnings.append("Protocol filter uses matchOpposite (EXCEPT / negated match)")
+    states = fields.take("connectionStateFilter", list)
+    ipsec = fields.take("ipsecFilter", str)
+    summary = {
+        # An empty text is easy to miss, so it stays in extra_fields.
+        "name": fields.take("name", str) if rule.get("name") else None,
+        "description": fields.take("description", str) if rule.get("description") else None,
+        "enabled": fields.take("enabled", bool),
         "action": action,
         "protocol_text": proto_text,
         "protocol_negated": proto_negated,
         "source": source,
         "destination": destination,
-        "connection_states": conn_states if isinstance(conn_states, list) else None,
-        "ipsec_filter": rule.get("ipsecFilter"),
-        "schedule_text": _decode_schedule(rule.get("schedule")),
-        "logging_enabled": rule.get("loggingEnabled"),
-        "report_flow_enabled": rule.get("reportFlowEnabled"),
-        "index": rule.get("index"),
-        "origin": origin,
+        "connection_states": None if states is None else _tokens(states),
+        "ipsec_filter": None if ipsec is None else _token(ipsec),
+        "schedule_text": schedule_text,
+        "logging_enabled": fields.take("loggingEnabled", bool),
+        "report_flow_enabled": fields.take("reportFlowEnabled", bool),
         "warnings": warnings,
         "dangers": source["dangers"] + destination["dangers"],
-        "extra_fields": extra_fields,
     }
+    extra_fields = dict(sorted(notes + fields.notes()))
+    if extra_fields:
+        warnings.append(
+            f"The rule summary does not decode: {', '.join(extra_fields)}. Read the raw values under Other fields."
+        )
+    return {**summary, "extra_fields": extra_fields}
 
 
 def _compute_policy_diff(
@@ -577,7 +638,12 @@ def _compute_policy_diff(
     extra_keys = sorted(
         key
         for key in (set(before) | set(after))
-        if key not in _POLICY_FIELD_ORDER and key not in _READONLY_POLICY_KEYS
+        if key not in _POLICY_FIELD_ORDER
+        # The proposed rule normally omits the read-only keys. Show one that it sets to another value.
+        and (
+            key not in _READONLY_POLICY_KEYS
+            or (key in after and _compact_json(after[key]) != _compact_json(before.get(key)))
+        )
     )
     all_keys.extend(extra_keys)
 
@@ -590,19 +656,24 @@ def _compute_policy_diff(
         in_after = key in after
         b_val = before.get(key)
         a_val = after.get(key)
-        b_norm = _normalize_for_diff(b_val) if in_before else _MISSING
-        a_norm = _normalize_for_diff(a_val) if in_after else _MISSING
+        # Compare JSON, because Python treats 0 and False as equal.
+        b_norm = _compact_json(_normalize_for_diff(b_val)) if in_before else None
+        a_norm = _compact_json(_normalize_for_diff(a_val)) if in_after else None
         if b_norm == a_norm:
             unchanged_count += 1
             continue
         if key in extra_keys:
             extra_changed_keys.append(key)
+        before_text = _format_policy_field_value(key, b_val, labels) if in_before else "— (absent)"
+        after_text = _format_policy_field_value(key, a_val, labels) if in_after else "— (removed)"
+        if before_text == after_text:
+            before_text, after_text = _compact_json(b_val), _compact_json(a_val)
         changed.append(
             {
                 "field": key,
                 "label": _POLICY_FIELD_LABELS.get(key, key),
-                "before_text": _format_policy_field_value(key, b_val, labels) if in_before else "— (absent)",
-                "after_text": _format_policy_field_value(key, a_val, labels) if in_after else "— (removed)",
+                "before_text": before_text,
+                "after_text": after_text,
                 "is_activation": key == "enabled" and b_val is False and a_val is True,
                 "is_deactivation": key == "enabled" and b_val is True and a_val is False,
                 "is_extra": key in extra_keys,
@@ -615,9 +686,6 @@ def _compute_policy_diff(
         "omitted_readonly": readonly_present,
         "extra_changed_keys": extra_changed_keys,
     }
-
-
-_MISSING = object()
 
 
 def _lis_members(before_list: list[str], after_list: list[str]) -> set[str]:
@@ -988,7 +1056,9 @@ def build_unifi_approval_view(
     before = proposal.get("before")
     after = proposal.get("after")
     effective_rule = after if after is not None else before
-    rule_summary = _decode_rule_summary(effective_rule, labels) if isinstance(effective_rule, dict) else None
+    rule_summary = None
+    if isinstance(effective_rule, dict):
+        rule_summary = _decode_rule_summary(effective_rule, labels, proposed=after is not None)
     diff = _compute_policy_diff(before, after, labels)
     position = _policy_position(proposal.get("order"), str(policy_id) if policy_id else None)
 

@@ -393,7 +393,7 @@ if (view.kind === 'unifi_policy') {
     const act = el('span', 'chips');
     const aType = rule.action.type;
     act.append(el('span', 'pill ' + (aType === 'ALLOW' ? 'ok' : 'danger'), rule.action.summary));
-    act.append(el('span', 'pill ' + (rule.enabled ? 'warn' : 'neutral'), rule.enabled ? 'ENABLED' : 'DISABLED'));
+    act.append(el('span', 'pill ' + (rule.enabled ? 'warn' : 'neutral'), rule.enabled ? 'ENABLED' : (rule.enabled === false ? 'DISABLED' : 'ENABLED STATE UNKNOWN')));
     addKvRow(dl, 'Action', act);
     const protoNode = el('span', 'copy-row');
     protoNode.append(el('span', '', rule.protocol_text));
@@ -421,7 +421,7 @@ if (view.kind === 'unifi_policy') {
     opts.append(el('span', 'chip', 'Logging: ' + (rule.logging_enabled ? 'ON' : (rule.logging_enabled === false ? 'OFF' : '—'))));
     opts.append(el('span', 'chip', 'Flow report: ' + (rule.report_flow_enabled ? 'ON' : (rule.report_flow_enabled === false ? 'OFF' : '—'))));
     opts.append(el('span', 'chip', 'Schedule: ' + rule.schedule_text));
-    if (rule.connection_states && rule.connection_states.length) opts.append(el('span', 'chip', 'States: ' + rule.connection_states.join(', ')));
+    if (rule.connection_states) opts.append(el('span', 'chip', 'States: ' + rule.connection_states));
     if (rule.ipsec_filter) opts.append(el('span', 'chip', 'IPsec: ' + rule.ipsec_filter));
     addKvRow(dl, 'Options', opts);
     if (rule.description) addKvRow(dl, 'Description', rule.description);
@@ -430,7 +430,7 @@ if (view.kind === 'unifi_policy') {
     const extras = rule.extra_fields || {};
     const extraKeys = Object.keys(extras);
     if (extraKeys.length) {
-      const exTitle = el('div', 'card-title', 'Other fields (unrecognized by structured view)');
+      const exTitle = el('div', 'card-title', 'Other fields (raw values that the summary does not decode)');
       exTitle.style.marginTop = '1rem';
       const exDl = el('dl', 'kv');
       extraKeys.forEach(k => addKvRow(exDl, k, el('span', 'mono', extras[k])));
