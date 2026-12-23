@@ -153,8 +153,8 @@ The browser status endpoint reports request authorization, not execution.
 Recipients of an opaque approval URL can deny a pending request without a
 passkey; denial grants no authority. The denial route requires an `Origin`
 header that matches the configured origin, for both providers. Protect these
-URLs against unwanted cancellation and metadata disclosure. There is no authenticated generic
-execution-outcome API yet.
+URLs against unwanted cancellation and metadata disclosure. There is no
+authenticated generic execution-outcome API yet.
 
 ### Browser security headers
 
