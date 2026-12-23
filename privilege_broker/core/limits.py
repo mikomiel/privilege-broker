@@ -10,7 +10,7 @@ from fastapi import Request
 from slowapi import Limiter
 from slowapi.util import get_remote_address
 
-from ..pve.authorization import VerifiedClient
+from .identity import VerifiedClient
 
 #: Undecided requests that one mTLS identity can have at the same time.
 MAX_PENDING_REQUESTS_PER_IDENTITY = 10

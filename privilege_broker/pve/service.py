@@ -52,6 +52,13 @@ from webauthn.helpers.structs import (
     UserVerificationRequirement,
 )
 
+from ..core.canonical import b64decode, b64encode
+from ..core.identity import (
+    MtlsIdentityExtractor,
+    RejectingExtractor,
+    TrustedProxyMtlsExtractor,
+    VerifiedClient,
+)
 from ..core.limits import (
     MAX_PENDING_REQUESTS_PER_IDENTITY,
     PendingLimitError,
@@ -88,14 +95,8 @@ from .authorization import (
     CertificatePolicy,
     LeaseFactory,
     LeaseSigner,
-    MtlsIdentityExtractor,
     Policy,
     PolicyError,
-    RejectingExtractor,
-    TrustedProxyMtlsExtractor,
-    VerifiedClient,
-    b64decode,
-    b64encode,
     load_policy,
     normalize_public_key,
 )
