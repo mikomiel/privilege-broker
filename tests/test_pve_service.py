@@ -2344,7 +2344,7 @@ class TestPageEscaping:
         assert isinstance(json.loads(attributes["data-expires-at"]), int)
         assert details["reason"] == self._SCRIPT_BREAKOUT
         assert details["requester"] == body["requester"]
-        assert details["self_reported_hostname"] == hostname
+        assert details["self_reported_hostname"] == "a&b⟦U+2028⟧c"
 
     def test_enrollment_page_escapes_the_enrollment_id(self, client: TestClient) -> None:
         response = client.get("/v1/broker/enroll/%3Cimg%20src=x%20onerror=alert(1)%3E")

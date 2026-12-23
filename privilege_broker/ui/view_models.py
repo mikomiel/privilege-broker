@@ -12,6 +12,7 @@ import html
 import ipaddress
 import json
 import re
+import unicodedata
 from collections.abc import Mapping
 from typing import Any
 
@@ -99,6 +100,53 @@ def render_template(template: str, replacements: Mapping[str, str]) -> str:
         return template
     pattern = re.compile("|".join(re.escape(key) for key in replacements))
     return pattern.sub(lambda match: replacements[match.group(0)], template)
+
+
+# Characters that render as nothing or as a blank although their category is a letter, mark or symbol.
+_BLANK = re.compile(
+    "[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]"
+)
+_SPECIAL_CHARACTERS_NOTE = (
+    "This request contains special characters that are normally invisible or change how text reads. "
+    "The page shows each one as a code point, for example ⟦U+200B⟧."
+)
+_BLANK_CATEGORIES = frozenset({"Cc", "Cf", "Cn", "Co", "Cs", "Zl", "Zp", "Zs"})
+
+
+def visible_text(text: str) -> str:
+    """Replace each character without a visible glyph with its code point, for example ``⟦U+200B⟧``.
+
+    The marker brackets are replaced too, so that plain text cannot imitate a marker.
+    """
+    if text.isascii() and text.isprintable():
+        return text
+    return "".join(
+        f"⟦U+{ord(char):04X}⟧"
+        if char in "⟦⟧" or _BLANK.match(char) or (char != " " and unicodedata.category(char) in _BLANK_CATEGORIES)
+        else char
+        for char in text
+    )
+
+
+def _visible(value: Any) -> Any:
+    """Apply visible_text to every string in *value*, keys included."""
+    if isinstance(value, str):
+        return visible_text(value)
+    if isinstance(value, dict):
+        return {_visible(key): _visible(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_visible(item) for item in value]
+    return value
+
+
+def _visible_page(
+    view: dict[str, Any], details: dict[str, Any], request: Any
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Make the text of an approval page visible, with a callout when *request* needed it."""
+    if _visible(request) != request:
+        view["callouts"].append({"level": "warning", "text": _SPECIAL_CHARACTERS_NOTE})
+    # The raw sections are ASCII JSON, which already escapes these characters and has its own line breaks.
+    return {**_visible(view), "raw_sections": view["raw_sections"]}, _visible(details)
 
 
 def _pretty_json(value: object) -> str:
@@ -986,7 +1034,7 @@ def build_unifi_approval_view(
                 "reorder": reorder,
             }
         )
-        return base_view, ordered_details, page_title, page_heading
+        return *_visible_page(base_view, ordered_details, proposal), page_title, page_heading
 
     if operation in _TRAFFIC_LIST_OPS:
         page_title = "UniFi traffic list approval"
@@ -1045,7 +1093,7 @@ def build_unifi_approval_view(
                 "traffic_list": tlist,
             }
         )
-        return base_view, ordered_details, page_title, page_heading
+        return *_visible_page(base_view, ordered_details, proposal), page_title, page_heading
 
     # Policy create / update / delete
     page_title = "UniFi firewall policy approval"
@@ -1175,7 +1223,7 @@ def build_unifi_approval_view(
             },
         }
     )
-    return base_view, ordered_details, page_title, page_heading
+    return *_visible_page(base_view, ordered_details, proposal), page_title, page_heading
 
 
 def build_pve_approval_view(
@@ -1229,7 +1277,7 @@ def build_pve_approval_view(
     try:
         canonical_pretty = _pretty_json(json.loads(raw_canonical_str))
     except (TypeError, ValueError):
-        canonical_pretty = str(raw_canonical_str)
+        canonical_pretty = _pretty_json(raw_canonical_str)
 
     view: dict[str, Any] = {
         "kind": "pve_operation",
@@ -1268,7 +1316,8 @@ def build_pve_approval_view(
         "raw_sections": [{"title": "Canonical request", "content": canonical_pretty}],
         "now": now,
     }
-    return view, ordered_details
+    claimed = [view["requester_context"], raw_canonical_str]
+    return _visible_page(view, ordered_details, claimed)
 
 
 def build_pve_history_item(
@@ -1294,7 +1343,7 @@ def build_pve_history_item(
         else max(0, expires_at - grant_ttl_seconds)
     )
     target_text = f"CT {ct_id} ({ct_label})" if ct_label else f"CT {ct_id}"
-    return {
+    item = {
         "request_id": request_id,
         "provider": "pve",
         "operation": action,
@@ -1328,6 +1377,8 @@ def build_pve_history_item(
             if part
         ).lower(),
     }
+    # A search must match the stored text.
+    return {**_visible(item), "search_text": item["search_text"]}
 
 
 def _unifi_change_snippet(proposal: Mapping[str, Any], labels: UniFiDisplayLabels) -> tuple[str, str, str, str]:
@@ -1457,7 +1508,7 @@ def build_unifi_history_item(
     reason = str(proposal.get("reason", ""))
     severity, title, subtitle, search_extra = _unifi_change_snippet(proposal, labels)
 
-    return {
+    item = {
         "request_id": request_id,
         "provider": "unifi",
         "operation": operation,
@@ -1491,6 +1542,8 @@ def build_unifi_history_item(
             if part
         ).lower(),
     }
+    # A search must match the stored text.
+    return {**_visible(item), "search_text": item["search_text"]}
 
 
 def summarize_unifi_notification(proposal: Mapping[str, Any], labels: UniFiDisplayLabels) -> tuple[str, str]:
