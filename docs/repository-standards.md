@@ -21,8 +21,8 @@ No automatic stale-issue closer is installed.
 
 ## Review and merge
 
-Required checks are `checks`, `public-content` and `review`, all bound to
-GitHub Actions. Main requires strict current-base checks and keeps admin
+Required checks are `checks`, `public-content`, `dependency-review` and
+`review`, all bound to GitHub Actions. Main requires strict current-base checks and keeps admin
 enforcement, conversation resolution and force-push/deletion protection.
 The native approval count is zero: the required `review` status enforces
 exact-head independent approval instead of requesting a second native approval.
@@ -32,9 +32,28 @@ branch and re-read immutable refs, complete CI, reviews and changed paths.
 They never execute PR-head code with a write token. Review events are only
 a signal to re-read metadata, not proof of approval.
 
-`scripts/pr_policy.py` is the sole merge-policy implementation. Only root
-README/CHANGELOG, direct `docs/*.md` and the named OpenSpec change documents
-can be ordinary. Broker code, tests, scripts, dependencies, workflows,
+The repository variable `MERGE_GUARD_ACTIVE` selects the merge automation.
+Exactly one of the two runs:
+
+| Value | Workflows | Policy |
+|---|---|---|
+| unset, or not `true` | `review-gate`, `automerge` | `scripts/pr_policy.py` |
+| `true` | `merge-guard review`, `merge-guard merge` | `.github/merge-guard.toml` |
+
+Only the maintainer changes the variable. Both policies have the same ordinary
+paths. With `true`, every approval, also one from a maintainer, must end with the
+line `Reviewed-Head: <full head SHA>` and must not be edited later. A new head
+needs a new approval. When the policy changes, change both files until the
+previous automation is removed.
+
+With `true`, an automated merge writes the squash commit from the title and the
+description of the pull request. Messages of the branch commits do not go into
+it, and `Co-authored-by` lines are left out. Release-please reads that commit, so
+put a footer such as `BREAKING CHANGE:` at the start of a line in the
+description. A merge by a person uses the text from the repository settings.
+
+Only root README/CHANGELOG, direct `docs/*.md` and the named OpenSpec change
+documents can be ordinary. Broker code, tests, scripts, dependencies, workflows,
 licences, agent instructions and every unknown path require human merge.
 A rename does not remove sensitivity from its old path.
 

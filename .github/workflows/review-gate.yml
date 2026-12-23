@@ -27,7 +27,8 @@ concurrency:
 
 jobs:
   publish-review:
-    if: github.event_name != 'pull_request_target' || github.event.pull_request.base.ref == 'main'
+    # The switch between the two gates. The parentheses keep it in force for every event.
+    if: (github.event_name != 'pull_request_target' || github.event.pull_request.base.ref == 'main') && vars.MERGE_GUARD_ACTIVE != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
