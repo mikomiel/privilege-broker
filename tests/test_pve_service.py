@@ -2691,6 +2691,35 @@ class TestRequestExpiry:
         assert row["status"] == "approved"
         assert "request_expired" not in [event["event"] for event in store.audit_events(request_id)]
 
+    def test_second_store_denies_during_an_approval(self, store, signer, extractor, tmp_path) -> None:
+        now = 1_000_000
+        request_id = self._create(store, extractor, now)
+        store.begin_authentication(request_id, now=now)
+        with closing(svc.BrokerStore(tmp_path / "broker.sqlite3", _ENROLLMENT_KEY)) as other:
+
+            class DenyingVerifier(FakeVerifier):
+                def verify(self, *args):
+                    other.deny_no_auth(request_id, now=now)
+                    return super().verify(*args)
+
+            with pytest.raises(ValueError, match="not awaiting approval"):
+                store.approve(
+                    request_id,
+                    {"id": "credential-1", "proof": "verified"},
+                    DenyingVerifier(),
+                    broker.LeaseFactory(signer, _POLICY),
+                    now=now,
+                )
+            row = other.get_broker_request(request_id, now=now)
+        assert (row["status"], row["lease_json"]) == ("denied", None)
+        assert store.list_passkeys()[0].sign_count == 0
+
+    def test_request_without_a_pickup_flag_expires(self, store, extractor) -> None:
+        request_id = self._create(store, extractor, 1_000_000)
+        store.connection.execute("UPDATE broker_requests SET certificate_fetched = NULL")
+        late = 1_000_000 + svc.BROKER_GRANT_TTL_SECONDS + 1
+        assert store.get_broker_request(request_id, now=late)["status"] == "expired"
+
     @staticmethod
     def _run_behind_writer(tmp_path, change, operation):
         """Run *operation* while another process holds an uncommitted *change*."""

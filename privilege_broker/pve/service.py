@@ -813,7 +813,8 @@ class BrokerStore:
                 with nullcontext() if self._connection.in_transaction else self._transaction():
                     expired = self._connection.execute(
                         "UPDATE broker_requests SET status = 'expired' "
-                        "WHERE request_id = ? AND status = ? AND expires_at = ? AND certificate_fetched = 0",
+                        "WHERE request_id = ? AND status = ? AND expires_at = ? "
+                        "AND COALESCE(certificate_fetched, 0) = 0",
                         (request_id, request["status"], request["expires_at"]),
                     )
                     if expired.rowcount == 1:
