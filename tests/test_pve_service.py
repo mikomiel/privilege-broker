@@ -2626,6 +2626,100 @@ class TestRequestExpiry:
             store.connection.execute("COMMIT")
             assert all("pickup_deadline" in opener.result(timeout=10) for opener in openers)
 
+    @pytest.mark.parametrize("operation", ["approve", "deny", "cancel"])
+    def test_first_decision_of_two_processes_stays(self, store, signer, extractor, tmp_path, operation) -> None:
+        now = 1_000_000
+        request_id = self._create(store, extractor, now)
+        store.begin_authentication(request_id, now=now)
+        operations = {
+            "approve": lambda: store.approve(
+                request_id,
+                {"id": "credential-1", "proof": "verified"},
+                FakeVerifier(),
+                broker.LeaseFactory(signer, _POLICY),
+                now=now,
+            ),
+            "deny": lambda: store.deny_no_auth(request_id, now=now),
+            "cancel": lambda: store.cancel(request_id, extractor.extract(), now=now),
+        }
+        first = "denied" if operation == "cancel" else "cancelled"
+        with pytest.raises(ValueError, match="not awaiting approval|cannot be cancelled"):
+            self._run_behind_writer(
+                tmp_path, f"UPDATE broker_requests SET status = '{first}'", operations[operation]
+            )
+        row = store.get_broker_request(request_id, now=now)
+        assert (row["status"], row["lease_json"]) == (first, None)
+
+    @pytest.mark.parametrize(
+        ("change", "reason"),
+        [
+            ("DELETE FROM broker_passkeys", "credential changed"),
+            ("UPDATE broker_passkeys SET sign_count = 99", "credential changed"),
+            ("DELETE FROM broker_challenges", "challenge is expired or missing"),
+            ("UPDATE broker_challenges SET challenge = x'00'", "challenge is expired or missing"),
+        ],
+    )
+    def test_approval_refuses_a_passkey_or_challenge_that_changed(
+        self, store, signer, extractor, tmp_path, change, reason
+    ) -> None:
+        now = 1_000_000
+        request_id = self._create(store, extractor, now)
+        store.begin_authentication(request_id, now=now)
+        with pytest.raises(ValueError, match=reason):
+            self._run_behind_writer(
+                tmp_path,
+                change,
+                lambda: store.approve(
+                    request_id,
+                    {"id": "credential-1", "proof": "verified"},
+                    FakeVerifier(),
+                    broker.LeaseFactory(signer, _POLICY),
+                    now=now,
+                ),
+            )
+        row = store.get_broker_request(request_id, now=now)
+        assert (row["status"], row["lease_json"]) == ("pending", None)
+
+    def test_late_reader_does_not_expire_a_request_that_was_just_approved(self, store, extractor, tmp_path) -> None:
+        request_id = self._create(store, extractor, 1_000_000)
+        late = 1_000_000 + svc.BROKER_GRANT_TTL_SECONDS + 1
+        row = self._run_behind_writer(
+            tmp_path,
+            f"UPDATE broker_requests SET status = 'approved', expires_at = {late + 59}",
+            lambda: store.get_broker_request(request_id, now=late),
+        )
+        assert row["status"] == "approved"
+        assert "request_expired" not in [event["event"] for event in store.audit_events(request_id)]
+
+    @staticmethod
+    def _run_behind_writer(tmp_path, change, operation):
+        """Run *operation* while another process holds an uncommitted *change*."""
+        with closing(sqlite3.connect(tmp_path / "broker.sqlite3", isolation_level=None)) as other:
+            other.execute("BEGIN IMMEDIATE")
+            other.execute(change)
+            with ThreadPoolExecutor(1) as pool:
+                waiting = pool.submit(operation)
+                time.sleep(0.3)
+                other.execute("COMMIT")
+                return waiting.result(timeout=10)
+
+    @pytest.mark.parametrize("operation", ["lease", "certificate"])
+    def test_refused_pickup_stores_the_expiry(self, store, signer, extractor, operation) -> None:
+        now = 1_000_000
+        request_id = self._create(store, extractor, now)
+        self._approve(store, signer, request_id, now)
+        fetch = {
+            "lease": lambda at: store.fetch_lease(request_id, extractor.extract(), now=at),
+            "certificate": lambda at: store.fetch_certificate_gate(
+                request_id, extractor.extract(), _VALID_PUB_KEY, now=at
+            ),
+        }[operation]
+        # The clock moves back after the first refusal.
+        for at in (now + svc.BROKER_GRANT_TTL_SECONDS + 1, now + 1):
+            with pytest.raises(ValueError, match="request has expired"):
+                fetch(at)
+        assert [event["event"] for event in store.audit_events(request_id)].count("request_expired") == 1
+
     def test_status_endpoints_report_pickup(self, client: TestClient, store, signer) -> None:
         request_id = client.post("/v1/broker/requests", json=_body()).json()["request_id"]
         now = int(time.time())

@@ -18,7 +18,7 @@ import sqlite3
 import threading
 import time
 import uuid
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, nullcontext, suppress
 from dataclasses import dataclass
 from importlib.resources import files
 from pathlib import Path
@@ -385,6 +385,23 @@ class BrokerStore:
             if self._connection.in_transaction:
                 self._connection.execute("ROLLBACK")
             raise
+
+    @contextmanager
+    def _decision(self, request_id: str, now: int | None):
+        """Run one request decision in a write transaction.
+
+        A refusal rolls back everything, also an expiry that the decision
+        found. The expiry is then stored on its own, so that a clock that moves
+        back cannot make the request usable again.
+        """
+        with self._lock:
+            try:
+                with self._transaction():
+                    yield
+            except ValueError:
+                with suppress(ValueError):
+                    self.get_broker_request(request_id, now)
+                raise
 
     def _setup_schema(self) -> None:
         self._connection.executescript(
@@ -793,16 +810,22 @@ class BrokerStore:
                 request["status"] == "pending"
                 or (request["status"] == "approved" and not request["certificate_fetched"])
             ):
-                self._connection.execute(
-                    "UPDATE broker_requests SET status = 'expired' WHERE request_id = ?",
-                    (request_id,),
-                )
-                self._audit(
-                    request_id,
-                    "request_expired",
-                    f"{request['status']} request expired at {request['expires_at']}",
-                    now,
-                )
+                with nullcontext() if self._connection.in_transaction else self._transaction():
+                    expired = self._connection.execute(
+                        "UPDATE broker_requests SET status = 'expired' "
+                        "WHERE request_id = ? AND status = ? AND expires_at = ? AND certificate_fetched = 0",
+                        (request_id, request["status"], request["expires_at"]),
+                    )
+                    if expired.rowcount == 1:
+                        self._audit(
+                            request_id,
+                            "request_expired",
+                            f"{request['status']} request expired at {request['expires_at']}",
+                            now,
+                        )
+                if expired.rowcount != 1:
+                    # Another process changed the request after the read.
+                    return self.get_broker_request(request_id, now)
                 request["status"] = "expired"
         return request | pickup_view(
             request["status"], request["pickup_deadline"], picked_up=bool(request["certificate_fetched"])
@@ -839,6 +862,16 @@ class BrokerStore:
             )
         return challenge, passkeys
 
+    def _approval_rows(self, request_id: str, credential_id: str) -> tuple[sqlite3.Row | None, sqlite3.Row | None]:
+        """Return the stored challenge and passkey that an approval depends on."""
+        challenge = self._connection.execute(
+            "SELECT * FROM broker_challenges WHERE request_id = ?", (request_id,)
+        ).fetchone()
+        passkey = self._connection.execute(
+            "SELECT * FROM broker_passkeys WHERE credential_id = ?", (credential_id,)
+        ).fetchone()
+        return challenge, passkey
+
     def approve(
         self,
         request_id: str,
@@ -859,14 +892,7 @@ class BrokerStore:
         with self._lock:
             checked_at = now if now is not None else int(time.time())
             request = self.get_broker_request(request_id, checked_at)
-            challenge_row = self._connection.execute(
-                "SELECT * FROM broker_challenges WHERE request_id = ?",
-                (request_id,),
-            ).fetchone()
-            passkey_row = self._connection.execute(
-                "SELECT * FROM broker_passkeys WHERE credential_id = ?",
-                (credential_id,),
-            ).fetchone()
+            challenge_row, passkey_row = self._approval_rows(request_id, credential_id)
             if request["status"] != "pending" or request["expires_at"] < checked_at:
                 raise ValueError("request is not awaiting approval")
             if challenge_row is None or challenge_row["expires_at"] < checked_at:
@@ -917,16 +943,18 @@ class BrokerStore:
                 }
             )
 
-            self._connection.execute("BEGIN IMMEDIATE")
-            try:
+            with self._decision(request_id, now):
                 # Lease signing, serialization and SQLite writer acquisition
                 # can all outlast the earlier checks. Decide immediately before
                 # authority writes, inside the acquired transaction.
                 now = now if now is not None else int(time.time())
-                if request["expires_at"] < now:
+                if self.get_broker_request(request_id, now)["status"] != "pending":
                     raise ValueError("request is not awaiting approval")
-                if challenge_row["expires_at"] < now:
+                stored_challenge, stored_passkey = self._approval_rows(request_id, credential_id)
+                if stored_challenge != challenge_row or challenge_row["expires_at"] < now:
                     raise ValueError("challenge is expired or missing")
+                if stored_passkey != passkey_row:
+                    raise ValueError("credential changed during the approval")
                 if lease.expires_at < now:
                     raise ValueError("lease has expired")
                 pickup_deadline = pve_pickup_deadline(request["expires_at"], now, lease.expires_at)
@@ -952,17 +980,12 @@ class BrokerStore:
                     f"approved by {operator}, lease {lease.lease_id}, fingerprint {canonical.ssh_fingerprint}",
                     now,
                 )
-                self._connection.execute("COMMIT")
-            except Exception:
-                self._connection.execute("ROLLBACK")
-                raise
 
     def deny_no_auth(self, request_id: str, now: int | None = None) -> None:
         """Deny a pending request without requiring WebAuthn verification."""
-        with self._lock:
+        with self._decision(request_id, now):
             now = now if now is not None else int(time.time())
-            request = self.get_broker_request(request_id, now)
-            if request["status"] != "pending" or request["expires_at"] < now:
+            if self.get_broker_request(request_id, now)["status"] != "pending":
                 raise ValueError("request is not awaiting approval")
             self._connection.execute(
                 "UPDATE broker_requests SET status = 'denied' WHERE request_id = ?",
@@ -977,16 +1000,16 @@ class BrokerStore:
 
     def cancel(self, request_id: str, client: VerifiedClient, now: int | None = None) -> None:
         """Cancel a pending request.  Only the original mTLS requester can cancel."""
-        with self._lock:
+        with self._decision(request_id, now):
             now = now if now is not None else int(time.time())
             request = self.get_broker_request(request_id, now)
             self._require_original_client(request, client)
-            cursor = self._connection.execute(
-                "UPDATE broker_requests SET status = 'cancelled' WHERE request_id = ? AND status = 'pending'",
+            if request["status"] != "pending":
+                raise ValueError("request cannot be cancelled")
+            self._connection.execute(
+                "UPDATE broker_requests SET status = 'cancelled' WHERE request_id = ?",
                 (request_id,),
             )
-            if cursor.rowcount != 1:
-                raise ValueError("request cannot be cancelled")
             self._audit(
                 request_id,
                 "request_cancelled",
@@ -999,7 +1022,7 @@ class BrokerStore:
 
         Only the original mTLS identity that created the request may fetch.
         """
-        with self._lock, self._transaction():
+        with self._decision(request_id, now):
             now = now if now is not None else int(time.time())
             request = self.get_broker_request(request_id, now)
             self._require_original_client(request, client)
@@ -1043,7 +1066,7 @@ class BrokerStore:
         # Parse untrusted key material before taking the issuance lock. Every
         # authority decision and the production clock sample belong inside it.
         submitted_key = normalize_public_key(ssh_public_key)
-        with self._lock, self._transaction():
+        with self._decision(request_id, now):
             checked_at = now if now is not None else int(time.time())
             request = self.get_broker_request(request_id, checked_at)
             self._require_original_client(request, client)
@@ -1080,7 +1103,6 @@ class BrokerStore:
             certificate = cert_signer.sign(approved_key, str(serial))
             now = now if now is not None else int(time.time())
             if request["expires_at"] < now:
-                self.get_broker_request(request_id, now)
                 raise ValueError("request has expired")
             if json.loads(request["lease_json"])["expires_at"] < now:
                 raise ValueError("lease has expired")
