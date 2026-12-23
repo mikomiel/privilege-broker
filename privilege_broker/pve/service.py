@@ -45,6 +45,7 @@ from webauthn import (
     verify_registration_response,
 )
 from webauthn.helpers import options_to_json
+from webauthn.helpers.cose import COSEAlgorithmIdentifier
 from webauthn.helpers.exceptions import WebAuthnException
 from webauthn.helpers.structs import (
     AuthenticatorSelectionCriteria,
@@ -52,6 +53,7 @@ from webauthn.helpers.structs import (
     UserVerificationRequirement,
 )
 
+from ..core.pickup import pickup_view, pve_pickup_deadline
 from ..notifications import DiscordNotifier, approval_message, describe_error
 from ..ui.labels import PveDisplayLabels, load_pve_labels
 from ..ui.operator import (
@@ -99,6 +101,15 @@ from .authorization import create_request as broker_create_request
 
 BROKER_GRANT_TTL_SECONDS = 300  # 5 minutes
 CHALLENGE_TTL_SECONDS = 300
+
+#: Algorithms offered and accepted at enrollment, most preferred first. The list is explicit
+#: because the default of the webauthn package can change between versions, and
+#: an older release could then not verify a new passkey.
+PASSKEY_ALGORITHMS = (
+    COSEAlgorithmIdentifier.EDDSA,
+    COSEAlgorithmIdentifier.ECDSA_SHA_256,
+    COSEAlgorithmIdentifier.RSASSA_PKCS1_v1_5_SHA_256,
+)
 
 #: Approval lifecycle states stored in ``broker_requests.status``. The
 #: agent-facing status view passes these through unchanged so existing
@@ -234,6 +245,7 @@ class WebAuthnRegistrationVerifier:
                 expected_rp_id=self._rp_id,
                 expected_origin=self._origin,
                 require_user_verification=True,
+                supported_pub_key_algs=list(PASSKEY_ALGORITHMS),
             )
         except WebAuthnException:
             raise ValueError("passkey registration verification failed") from None
@@ -440,40 +452,44 @@ class BrokerStore:
             """
         )
         # Added after deployment: every database, new or old, gains the column
-        # here so there is one schema path.
-        columns = {row["name"] for row in self._connection.execute("PRAGMA table_info(broker_requests)")}
-        if "certificate_serial" not in columns:
-            self._connection.execute("ALTER TABLE broker_requests ADD COLUMN certificate_serial INTEGER")
-        if "created_at" not in columns:
-            self._connection.execute("ALTER TABLE broker_requests ADD COLUMN created_at INTEGER")
-        self._connection.execute(
-            """
-            UPDATE broker_requests
-            SET created_at = COALESCE(
-                (
-                    SELECT MIN(e.created_at) FROM broker_audit_events e
-                    WHERE e.request_id = broker_requests.request_id
-                      AND e.event = 'request_created'
-                ),
-                MAX(0, expires_at - ?)
+        # here so there is one schema path. The writer lock covers the check and
+        # the change, because two processes can open the same database together.
+        with self._transaction():
+            columns = {row["name"] for row in self._connection.execute("PRAGMA table_info(broker_requests)")}
+            if "certificate_serial" not in columns:
+                self._connection.execute("ALTER TABLE broker_requests ADD COLUMN certificate_serial INTEGER")
+            if "created_at" not in columns:
+                self._connection.execute("ALTER TABLE broker_requests ADD COLUMN created_at INTEGER")
+            if "pickup_deadline" not in columns:
+                self._connection.execute("ALTER TABLE broker_requests ADD COLUMN pickup_deadline INTEGER")
+            self._connection.execute(
+                """
+                UPDATE broker_requests
+                SET created_at = COALESCE(
+                    (
+                        SELECT MIN(e.created_at) FROM broker_audit_events e
+                        WHERE e.request_id = broker_requests.request_id
+                          AND e.event = 'request_created'
+                    ),
+                    MAX(0, expires_at - ?)
+                )
+                WHERE created_at IS NULL
+                """,
+                (BROKER_GRANT_TTL_SECONDS,),
             )
-            WHERE created_at IS NULL
-            """,
-            (BROKER_GRANT_TTL_SECONDS,),
-        )
-        self._connection.execute(
-            """
-            CREATE INDEX IF NOT EXISTS idx_broker_requests_created
-                ON broker_requests (created_at DESC, request_id)
-            """
-        )
-        self._connection.execute(
-            """
-            CREATE INDEX IF NOT EXISTS idx_broker_requests_pending
-                ON broker_requests (expires_at, request_id)
-                WHERE status = 'pending'
-            """
-        )
+            self._connection.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_broker_requests_created
+                    ON broker_requests (created_at DESC, request_id)
+                """
+            )
+            self._connection.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_broker_requests_pending
+                    ON broker_requests (expires_at, request_id)
+                    WHERE status = 'pending'
+                """
+            )
 
     def _audit(self, request_id: str, event: str, summary: str, now: int) -> None:
         # Serialize the shared connection even for callers without a larger
@@ -757,7 +773,7 @@ class BrokerStore:
         return canonical, request_id, expires_at
 
     def get_broker_request(self, request_id: str, now: int | None = None) -> dict[str, Any]:
-        """Return the full broker request row as a dict.
+        """Return the full broker request row as a dict, with its ``pickup_state``.
 
         A pending request, or an approved one whose certificate was never
         fetched, becomes ``expired`` once read past its deadline. Without this
@@ -790,7 +806,9 @@ class BrokerStore:
                     now,
                 )
                 request["status"] = "expired"
-        return request
+        return request | pickup_view(
+            request["status"], request["pickup_deadline"], picked_up=bool(request["certificate_fetched"])
+        )
 
     @staticmethod
     def _require_original_client(request: dict[str, Any], client: VerifiedClient) -> None:
@@ -834,7 +852,8 @@ class BrokerStore:
         """Approve a request via WebAuthn, creating a signed capability lease.
 
         The browser caller receives only a status — the lease is stored and
-        must be fetched separately through the mTLS lease endpoint.
+        must be fetched separately through the mTLS lease endpoint. The pickup
+        deadline is set here and never outlasts the lease.
         """
         credential_id = credential.get("id")
         if not isinstance(credential_id, str):
@@ -912,12 +931,14 @@ class BrokerStore:
                     raise ValueError("challenge is expired or missing")
                 if lease.expires_at < now:
                     raise ValueError("lease has expired")
+                pickup_deadline = pve_pickup_deadline(request["expires_at"], now, lease.expires_at)
                 self._connection.execute(
                     """UPDATE broker_requests SET
                         status = 'approved', approved_by = ?,
-                        lease_id = ?, lease_json = ?
+                        lease_id = ?, lease_json = ?,
+                        expires_at = ?, pickup_deadline = ?
                     WHERE request_id = ?""",
-                    (operator, lease.lease_id, lease_json, request_id),
+                    (operator, lease.lease_id, lease_json, pickup_deadline, pickup_deadline, request_id),
                 )
                 self._connection.execute(
                     "UPDATE broker_passkeys SET sign_count = ? WHERE credential_id = ?",
@@ -1155,6 +1176,8 @@ def _agent_status_view(row: dict[str, Any]) -> dict[str, Any]:
         "ssh_fingerprint": row["ssh_fingerprint"],
         "digest": row["digest"],
         "certificate_fetched": bool(row["certificate_fetched"]),
+        "pickup_state": row["pickup_state"],
+        "pickup_deadline": row["pickup_deadline"],
     }
 
 
@@ -1458,6 +1481,7 @@ def create_broker_app(
             authenticator_selection=AuthenticatorSelectionCriteria(
                 user_verification=UserVerificationRequirement.REQUIRED,
             ),
+            supported_pub_key_algs=list(PASSKEY_ALGORITHMS),
         )
         return json.loads(options_to_json(options))
 
@@ -1550,12 +1574,12 @@ def create_broker_app(
 
     @app.get("/v1/broker/requests/{request_id}/status")
     @limiter.limit("30/minute")
-    def broker_request_status_browser(request_id: str, request: Request, response: Response) -> dict[str, str]:
+    def broker_request_status_browser(request_id: str, request: Request, response: Response) -> dict[str, Any]:
         try:
             req = store.get_broker_request(request_id)
         except ValueError as exc:
             raise HTTPException(status_code=404, detail="not found") from exc
-        return {"status": req["status"]}
+        return {key: req[key] for key in ("status", "pickup_state", "pickup_deadline")}
 
     if unifi_policy is not None:
         def notify_unifi(request_id: str, message: str) -> None:

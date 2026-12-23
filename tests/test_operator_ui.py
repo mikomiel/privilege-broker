@@ -228,6 +228,8 @@ def test_unified_history_filters_pagination_xss_and_honest_states(tmp_path: Path
         assert by_id[pve_id]["title"] == "CT 9001 (app-example)"
         assert by_id[pve_id]["execution_state"] is None
         assert by_id[pve_id]["certificate_fetched"] is False
+        for item in by_id.values():
+            assert (item["pickup_state"], item["pickup_deadline"]) == (None, None)
         assert by_id[unifi_id]["provider"] == "unifi"
         assert by_id[unifi_id]["execution_state"] == "not_executed"
         assert "Zone A" in by_id[unifi_id]["subtitle"]
