@@ -274,8 +274,8 @@ def _traffic_item_span(item: Any) -> tuple[str, int, int] | None:
         if type(first) is not int or type(last) is not int or not 1 <= first <= last <= 65_535:
             return None
         return "port", first, last
-    keys = ("start", "stop") if item_type == "IP_ADDRESS_RANGE" else ("value",)
-    if not all(isinstance(item.get(key), str) for key in keys):
+    text_keys = ("start", "stop") if item_type == "IP_ADDRESS_RANGE" else ("value",)
+    if not all(isinstance(item.get(key), str) for key in text_keys):
         return None
     try:
         if item_type == "SUBNET":
