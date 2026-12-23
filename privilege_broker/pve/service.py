@@ -31,13 +31,12 @@ from cryptography.hazmat.primitives.serialization import (
     SSHCertificate,
     load_ssh_public_identity,
 )
-from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Request
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIASGIMiddleware
-from slowapi.util import get_remote_address
 from webauthn import (
     generate_authentication_options,
     generate_registration_options,
@@ -53,6 +52,13 @@ from webauthn.helpers.structs import (
     UserVerificationRequirement,
 )
 
+from ..core.limits import (
+    MAX_PENDING_REQUESTS_PER_IDENTITY,
+    PendingLimitError,
+    bind_identity,
+    client_address_key,
+    identity_key,
+)
 from ..core.pickup import pickup_view, pve_pickup_deadline
 from ..notifications import DiscordNotifier, approval_message, describe_error
 from ..ui.labels import PveDisplayLabels, load_pve_labels
@@ -173,21 +179,6 @@ class RegistrationResult:
     credential_id: str
     public_key: bytes
     sign_count: int
-
-
-@dataclass(frozen=True)
-class _MtlsIdentity:
-    """mTLS subject made available to request-scoped infrastructure."""
-
-    subject: str
-
-
-def _mtls_identity_key(request: Request) -> str:
-    """Use mTLS subject if available, fall back to IP."""
-    mtls = getattr(request.state, "mtls_identity", None)
-    if mtls and mtls.subject:
-        return mtls.subject
-    return get_remote_address(request)
 
 
 # ---------------------------------------------------------------------------
@@ -736,7 +727,14 @@ class BrokerStore:
         request_id = str(uuid.uuid4())
         expires_at = now + BROKER_GRANT_TTL_SECONDS
 
-        with self._lock:
+        with self._lock, self._transaction():
+            pending = self._connection.execute(
+                """SELECT COUNT(*) FROM broker_requests
+                WHERE status = 'pending' AND expires_at >= ? AND mtls_identity = ?""",
+                (now, client.identity),
+            ).fetchone()[0]
+            if pending >= MAX_PENDING_REQUESTS_PER_IDENTITY:
+                raise PendingLimitError
             self._connection.execute(
                 """INSERT INTO broker_requests (
                     request_id, action, ct_id, reason, requester,
@@ -1147,7 +1145,8 @@ def _require_mtls(extractor: MtlsIdentityExtractor, http_request: Request) -> Ve
 
 
 def _http_error(exc: ValueError) -> HTTPException:
-    return HTTPException(status_code=409, detail=str(exc))
+    status_code = 429 if isinstance(exc, PendingLimitError) else 409
+    return HTTPException(status_code=status_code, detail=str(exc))
 
 
 def _agent_status_view(row: dict[str, Any]) -> dict[str, Any]:
@@ -1220,6 +1219,7 @@ def create_broker_app(
     unifi_operator_token: str = "",
     pve_labels: PveDisplayLabels | None = None,
     operator_session_ttl_seconds: int = DEFAULT_OPERATOR_SESSION_TTL_SECONDS,
+    trust_client_address: bool = False,
 ) -> FastAPI:
     """Create the broker FastAPI application.
 
@@ -1259,6 +1259,9 @@ def create_broker_app(
     lifespan:
         Optional FastAPI lifespan for caller-owned resource cleanup. The
         environment factory uses it to close its store at shutdown.
+    trust_client_address:
+        Count browser routes per ``X-Broker-Client-Address``. Enable it only
+        when the frontend overwrites that header on every request.
     """
     if store is None or signer is None:
         raise ValueError("an explicit store and lease signer are required")
@@ -1271,11 +1274,12 @@ def create_broker_app(
 
     app = FastAPI(title="PVE approval service", docs_url=None, redoc_url=None, lifespan=lifespan)
     limiter = Limiter(
-        key_func=_mtls_identity_key,
+        key_func=identity_key,
         default_limits=["60/minute"],
         headers_enabled=True,
     )
     app.state.limiter = limiter
+    app.state.trust_client_address = trust_client_address
     # slowapi's handler is typed narrowly for RateLimitExceeded only, which is
     # contravariant with Starlette's generic ExceptionHandler(Exception) — this
     # is the documented slowapi usage pattern, not a bug.
@@ -1290,8 +1294,14 @@ def create_broker_app(
         except PermissionError:
             pass
         else:
-            request.state.mtls_identity = _MtlsIdentity(subject=client.identity)
+            bind_identity(request, client)
         return await call_next(request)
+
+    async def verified_client(request: Request) -> VerifiedClient:
+        """Refuse an unverified caller before the route limit counts the call."""
+        return _require_mtls(extractor, request)
+
+    mtls_client = Depends(verified_client)
 
     # -------------------------------------------------------------------
     # Health
@@ -1313,8 +1323,8 @@ def create_broker_app(
         request: Request,
         response: Response,
         background_tasks: BackgroundTasks,
+        client: VerifiedClient = mtls_client,
     ) -> dict[str, Any]:
-        client = _require_mtls(extractor, request)
         try:
             canonical, request_id, expires_at = store.create_broker_request(
                 action=body.action,
@@ -1352,8 +1362,8 @@ def create_broker_app(
         request_id: str,
         request: Request,
         response: Response,
+        client: VerifiedClient = mtls_client,
     ) -> dict[str, Any]:
-        client = _require_mtls(extractor, request)
         try:
             row = store.get_broker_request(request_id)
         except ValueError as exc:
@@ -1371,8 +1381,8 @@ def create_broker_app(
         request_id: str,
         request: Request,
         response: Response,
+        client: VerifiedClient = mtls_client,
     ) -> dict[str, Any]:
-        client = _require_mtls(extractor, request)
         try:
             lease = store.fetch_lease(request_id, client)
         except ValueError as exc:
@@ -1386,8 +1396,8 @@ def create_broker_app(
         request: Request,
         response: Response,
         body: dict[str, str],
+        client: VerifiedClient = mtls_client,
     ) -> dict[str, Any]:
-        client = _require_mtls(extractor, request)
         ssh_public_key = body.get("ssh_public_key", "")
         if not ssh_public_key:
             raise HTTPException(status_code=400, detail="ssh_public_key is required")
@@ -1421,11 +1431,13 @@ def create_broker_app(
         return {"public_key": signer.public_key_openssh(), "format": "openssh"}
 
     @app.post("/v1/broker/requests/{request_id}/cancel")
+    @limiter.limit("60/minute")
     def cancel_request(
         request_id: str,
-        http_request: Request,
+        request: Request,
+        response: Response,
+        client: VerifiedClient = mtls_client,
     ) -> dict[str, str]:
-        client = _require_mtls(extractor, http_request)
         try:
             store.cancel(request_id, client)
         except ValueError as exc:
@@ -1439,7 +1451,7 @@ def create_broker_app(
     # -- Enrollment -------------------------------------------------------
 
     @app.post("/v1/broker/enrollments", status_code=201)
-    @limiter.limit("3/15minutes", key_func=get_remote_address)
+    @limiter.limit("3/15minutes", key_func=client_address_key)
     def begin_enrollment(
         body: BeginEnrollment,
         request: Request,
@@ -1505,7 +1517,7 @@ def create_broker_app(
     # -- Approval ---------------------------------------------------------
 
     @app.get("/v1/broker/requests/{request_id}/approval/options")
-    @limiter.limit("30/minute", key_func=get_remote_address)
+    @limiter.limit("30/minute", key_func=client_address_key)
     def broker_approval_options(request_id: str, request: Request, response: Response) -> dict[str, Any]:
         try:
             challenge, passkeys = store.begin_authentication(request_id)
@@ -1541,7 +1553,7 @@ def create_broker_app(
         return {"status": "denied"}
 
     @app.get("/v1/broker/requests/{request_id}/approval", response_class=HTMLResponse)
-    @limiter.limit("30/minute", key_func=get_remote_address)
+    @limiter.limit("30/minute", key_func=client_address_key)
     def broker_approval_page(request_id: str, request: Request, response: Response) -> HTMLResponse:
         try:
             req = store.get_broker_request(request_id)
@@ -1587,7 +1599,7 @@ def create_broker_app(
                 _notify(notifier, store, request_id, message)
 
         install_unifi_routes(
-            app, store, signer, verifier, unifi_policy, unifi_operator_token,
+            app, store, signer, verifier, limiter, unifi_policy, unifi_operator_token,
             rp_id, origin, APPROVAL_HTML_TEMPLATE, notify_unifi,
         )
     install_operator_ui(
@@ -1703,6 +1715,7 @@ def create_broker_app_from_env() -> FastAPI:
         except ValueError as exc:
             raise RuntimeError(f"PVE_BROKER_OPERATOR_SESSION_TTL_SECONDS is invalid: {exc}") from exc
 
+    trust_client_address = os.environ.get("PVE_BROKER_TRUST_CLIENT_ADDRESS_HEADER", "false").lower() == "true"
     signer = LeaseSigner.from_pem_file(key_path)
     store = BrokerStore(Path(database_path), enrollment_key)
 
@@ -1730,6 +1743,7 @@ def create_broker_app_from_env() -> FastAPI:
             unifi_operator_token=unifi_operator_token,
             pve_labels=pve_labels,
             operator_session_ttl_seconds=operator_session_ttl,
+            trust_client_address=trust_client_address,
         )
     except Exception:
         store.close()

@@ -50,6 +50,7 @@ SQLite connection at shutdown.
 | `PVE_BROKER_NOTIFY_WEBHOOK_FILE` | Optional private file containing the server-owned Discord webhook URL |
 | `PVE_BROKER_LABELS_FILE` | Optional version-1 JSON file mapping positive container ID strings to deployer-owned display labels (never grants authority; PVE `policy.json` remains unchanged) |
 | `PVE_BROKER_OPERATOR_SESSION_TTL_SECONDS` | Optional integer lifetime for read-only operator console sessions on `/` (default `28800` / 8 hours, bounds `300` to `86400`) |
+| `PVE_BROKER_TRUST_CLIENT_ADDRESS_HEADER` | Defaults to disabled; only the value `true` makes the broker read `X-Broker-Client-Address` (see [request limits](#request-limits)) |
 
 The factory does not create keys, install a TLS frontend, populate a target
 policy or provision credentials. Protect secret files and process access with
@@ -69,6 +70,51 @@ alone does not authenticate a local caller. Disable Uvicorn proxy-header
 rewriting as shown above so the peer remains the actual local frontend, not an
 address from `X-Forwarded-For`. Deployers also own TLS, browser origin, request
 size limits and isolation. The Python app cannot establish these host facts.
+
+### Request limits
+
+Agent routes check the caller's mTLS role first and then count the call against
+its verified identity. One identity can have 10 pending requests per provider;
+the next one gets HTTP 429 until a decision or expiry releases a place.
+
+Browser routes have no mTLS identity. By default they count against the peer
+address. Behind a local frontend that is one address, so all browsers share each
+limit. To give each browser its own limit, the frontend must do all of these:
+
+1. Set `X-Broker-Client-Address` on every request that it forwards to the broker,
+   from the address of the connection that it accepted. Behind another proxy, see
+   the next paragraph.
+2. Overwrite a value that the caller sent. Do not append to it.
+3. Send exactly one IPv4 or IPv6 address, without a port or a list.
+4. Do this on every listener and in every location, also on the mTLS listener,
+   because the approval pages can be reachable there too.
+
+With two or more proxies, the connection comes from the proxy in front, so all
+browsers still share each limit. The local frontend must then take the browser
+address from that proxy, but only when the connection comes from the address of
+that proxy. The proxy in front must overwrite its own address header. Example for
+nginx with the [real IP module](https://nginx.org/en/docs/http/ngx_http_realip_module.html),
+where `192.0.2.10` is the proxy in front:
+
+```nginx
+# In the server block that receives the browser connections.
+set_real_ip_from 192.0.2.10;
+real_ip_header X-Real-IP;
+
+# In each location that forwards to the broker.
+proxy_set_header X-Broker-Client-Address $remote_addr;
+```
+
+- nginx inherits `proxy_set_header` only into a block that has no
+  `proxy_set_header` of its own. Repeat the line in each block that has one.
+- `set_real_ip_from` changes `$remote_addr`. If `X-Pve-Broker-Mtls-Source-Ip`
+  also uses `$remote_addr`, do not set `set_real_ip_from` on the mTLS listener.
+
+Then set `PVE_BROKER_TRUST_CLIENT_ADDRESS_HEADER=true`. Do not set it before the
+frontend meets these conditions, because a caller could then choose its own
+limit. The broker reads the header only from a loopback peer. A missing,
+repeated or invalid value counts against the peer address. IPv6 addresses count
+per `/64` network. The header affects only request limits, never authorization.
 
 ### Enrollment and approval
 

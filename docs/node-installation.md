@@ -14,6 +14,17 @@ Four controls restrict the access, and each one works without the others:
 | Dispatcher | [`policy.json`](../examples/node/policy.json) | Only a signed, unexpired and unused lease for a granted action and container |
 | sudo | [`sudoers`](../examples/node/sudoers) | Only the exact container commands for the granted containers |
 
+## One node for each container
+
+A lease runs at most once on one node, because each node keeps its own claim
+database. A second node does not know that the lease was used.
+
+- For each container, let only one node execute its leases until they expire.
+- Do not move a container to another node while a lease for it is still valid.
+  This guide does not support that case.
+
+[Configuration](configuration.md#target-dispatcher) describes the limit.
+
 ## Requirements
 
 - The Debian packages `python3-venv`, `sudo`, `openssh-server` and `procps` are
@@ -181,7 +192,8 @@ is a substitute. The check itself has no network.
 tests/node/run.sh
 ```
 
-It needs uv and Podman. Set `CONTAINER_ENGINE=docker` to use Docker. It shows
+It needs uv, Podman and a Linux host with glibc, because pip downloads wheels for
+the system on which it runs. Set `CONTAINER_ENGINE=docker` to use Docker. It shows
 that:
 
 - one lease runs once, and a replay returns the stored result
