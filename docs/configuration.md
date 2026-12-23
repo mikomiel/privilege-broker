@@ -361,8 +361,9 @@ ends that request as `unknown` at the next start; the worker never repeats it.
 
 ### MCP server
 
-`privilege-broker-mcp` offers the bridge to an MCP client. Install the package
-with the `mcp` extra. It has two tools:
+`privilege-broker-mcp` offers the bridge to an MCP client. It needs the `mcp`
+extra: `pip install "$(echo dist/*.whl)[mcp]"` after `uv build --wheel`. Always give
+pip the wheel file, not only the package name. The server has two tools:
 
 - `pve_mutation_request(action, ct_id, reason)` creates a request and returns
   `request_id`, `status`, `expires_at` and `approval_url`.
