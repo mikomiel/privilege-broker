@@ -80,6 +80,15 @@ def test_an_invalid_value_is_named(name: str, value: str) -> None:
     assert str(failure.value).startswith(f"{name} must be ")
 
 
+def test_the_expiry_grace_covers_the_minimum_pickup_time() -> None:
+    name = "PVE_WORKER_EXPIRY_GRACE"
+    with pytest.raises(ConfigurationError) as failure:
+        load_configuration({**_example_environment(), name: "59"})
+    assert str(failure.value) == f"{name} must be a number of seconds, at least 60"
+    _, worker = load_configuration({**_example_environment(), name: "60"})
+    assert worker.expiry_grace == 60
+
+
 def test_a_second_worker_does_not_poll_the_same_state(tmp_path: Path, monkeypatch, capsys) -> None:
     environment = {**_example_environment(), "PVE_BROKER_STATE_DIR": str(tmp_path / "state")}
     for name, value in environment.items():

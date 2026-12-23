@@ -16,6 +16,7 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 
+from ..core.pickup import PVE_PICKUP_WINDOW_SECONDS
 from .client import BrokerClient, BrokerClientConfig
 from .environment import (
     ConfigurationError,
@@ -38,6 +39,14 @@ def _targets(value: str) -> tuple[str, ...]:
     return targets
 
 
+def _expiry_grace(value: str) -> float:
+    seconds = positive_seconds(value)
+    # A shorter grace can drop a request that was approved close to its deadline.
+    if seconds < PVE_PICKUP_WINDOW_SECONDS:
+        raise ValueError
+    return seconds
+
+
 def load_configuration(environ: Mapping[str, str]) -> tuple[BrokerClientConfig, WorkerConfig]:
     """Read both configurations, or raise one error that names every problem."""
     env = Environment(environ)
@@ -48,10 +57,11 @@ def load_configuration(environ: Mapping[str, str]) -> tuple[BrokerClientConfig, 
         "ssh_port": env.read("PVE_WORKER_SSH_PORT", port_number, "an integer in 1-65535"),
         "known_hosts_path": env.read("PVE_WORKER_KNOWN_HOSTS", absolute_path, "an absolute path"),
     }
-    for field in ("poll_interval", "ssh_timeout", "expiry_grace"):
+    seconds = (positive_seconds, "a positive number of seconds")
+    grace = (_expiry_grace, f"a number of seconds, at least {PVE_PICKUP_WINDOW_SECONDS}")
+    for field, rule in (("poll_interval", seconds), ("ssh_timeout", seconds), ("expiry_grace", grace)):
         default = getattr(WorkerConfig, field)
-        name = f"PVE_WORKER_{field.upper()}"
-        worker[field] = env.read(name, positive_seconds, "a positive number of seconds", default=default)
+        worker[field] = env.read(f"PVE_WORKER_{field.upper()}", *rule, default=default)
     env.check()
     return build_client(), WorkerConfig(**worker)
 

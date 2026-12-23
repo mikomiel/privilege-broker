@@ -350,7 +350,8 @@ coordination; the worker command locks its state directory. The worker polls `in
 A request past its deadline plus `expiry_grace` is
 expired locally without asking the broker, which bounds all retries. Do not set
 `expiry_grace` below the 60-second minimum pickup time, or the worker can drop a
-request that was approved close to its decision deadline. An input
+request that was approved close to its decision deadline. The library accepts a
+smaller value; the worker command refuses it. An input
 file that is not a JSON object ends as `error` when it is older than
 `expiry_grace`, counted from its modification time. Such a file names no key, so
 an ephemeral key that belonged to it stays in `keys/`. A file that cannot be
@@ -423,7 +424,8 @@ invalid variable when the configuration is incomplete.
 | `PVE_WORKER_SSH_TARGETS` | Required comma-separated `user@host` list, tried in order |
 | `PVE_WORKER_SSH_PORT` | Required SSH port of the targets |
 | `PVE_WORKER_KNOWN_HOSTS` | Required absolute path of the pinned host keys |
-| `PVE_WORKER_POLL_INTERVAL`, `PVE_WORKER_SSH_TIMEOUT`, `PVE_WORKER_EXPIRY_GRACE` | Optional positive seconds; defaults `5`, `240` and `60` |
+| `PVE_WORKER_POLL_INTERVAL`, `PVE_WORKER_SSH_TIMEOUT` | Optional positive seconds; defaults `5` and `240` |
+| `PVE_WORKER_EXPIRY_GRACE` | Optional seconds, at least `60`, the minimum pickup time; default `60` |
 
 The command holds a lock on `worker.lock` in the state directory. A second
 worker command for the same directory exits with status 2. The lock does not
