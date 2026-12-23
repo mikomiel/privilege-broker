@@ -61,3 +61,14 @@ def test_wrapper_passes_only_fixed_options(capsys) -> None:
     # The dispatcher accepts the options and refuses the empty request.
     assert main(options, stdin=io.StringIO("{}")) != 0
     assert '"error"' in capsys.readouterr().out
+
+
+def test_guide_waits_longer_than_the_login_grace_time() -> None:
+    root = NODE.parents[1]
+    grace = re.findall(r"^LoginGraceTime (\d+)$", (NODE / "sshd_config").read_text(), re.MULTILINE)
+    waits = re.findall(r"^sleep (\d+)$", (root / "docs/node-installation.md").read_text(), re.MULTILINE)
+    checked = re.findall(r"^WAIT_SECONDS = (\d+)$", (root / "tests/node/check.py").read_text(), re.MULTILINE)
+    assert len(grace) == len(waits) == 1
+    assert int(waits[0]) > int(grace[0]) > 0
+    # The container check must prove the wait that the guide gives.
+    assert checked == waits
