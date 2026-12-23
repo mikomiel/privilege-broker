@@ -92,6 +92,7 @@ def ca_key_path(tmp_path: Path) -> str:
 # ---------------------------------------------------------------------------
 
 _ENROLLMENT_KEY = "enrollment-key"
+_ORIGIN = {"origin": "https://broker.example.test"}
 _POLICY = broker.Policy(
     grants={
         action: frozenset({9001})
@@ -333,7 +334,7 @@ class TestBrowserCannotFetchLease:
         resp = client.post("/v1/broker/requests", json=_body())
         request_id = resp.json()["request_id"]
 
-        deny_resp = client.post(f"/v1/broker/requests/{request_id}/denial")
+        deny_resp = client.post(f"/v1/broker/requests/{request_id}/denial", headers=_ORIGIN)
         assert deny_resp.status_code == 200
         assert deny_resp.json() == {"status": "denied"}
 
@@ -460,7 +461,7 @@ class TestDenial:
         resp = client.post("/v1/broker/requests", json=_body())
         request_id = resp.json()["request_id"]
 
-        deny_resp = client.post(f"/v1/broker/requests/{request_id}/denial")
+        deny_resp = client.post(f"/v1/broker/requests/{request_id}/denial", headers=_ORIGIN)
         assert deny_resp.status_code == 200
 
         row = store.get_broker_request(request_id)
@@ -476,7 +477,7 @@ class TestDenial:
         resp = client.post("/v1/broker/requests", json=_body())
         request_id = resp.json()["request_id"]
 
-        client.post(f"/v1/broker/requests/{request_id}/denial")
+        client.post(f"/v1/broker/requests/{request_id}/denial", headers=_ORIGIN)
 
         cert_resp = client.post(
             f"/v1/broker/requests/{request_id}/certificate",
@@ -548,7 +549,7 @@ class TestApproval:
         assert cert_resp.status_code == 200
         data = cert_resp.json()
         assert data["status"] == "not_ready"
-        assert "not yet implemented" in data["message"]
+        assert data["message"] == "certificate signing is not configured"
 
     def test_get_request_status_after_approval(self, client: TestClient) -> None:
         request_id = self._create_and_approve(client)
@@ -855,7 +856,7 @@ class TestAgentStatusContract:
         approved_id = self._create_and_approve(client)
 
         denied_id = self._create(client)
-        client.post(f"/v1/broker/requests/{denied_id}/denial")
+        client.post(f"/v1/broker/requests/{denied_id}/denial", headers=_ORIGIN)
 
         cancelled_id = self._create(client)
         assert client.post(f"/v1/broker/requests/{cancelled_id}/cancel").status_code == 200
@@ -959,10 +960,10 @@ class TestRateLimiting:
         request_id = client.post("/v1/broker/requests", json=_body()).json()["request_id"]
         denial_path = f"/v1/broker/requests/{request_id}/denial"
 
-        assert client.post(denial_path).status_code == 200
-        assert client.post(denial_path).status_code == 409
-        assert client.post(denial_path).status_code == 409
-        limited_response = client.post(denial_path)
+        assert client.post(denial_path, headers=_ORIGIN).status_code == 200
+        assert client.post(denial_path, headers=_ORIGIN).status_code == 409
+        assert client.post(denial_path, headers=_ORIGIN).status_code == 409
+        limited_response = client.post(denial_path, headers=_ORIGIN)
 
         assert limited_response.status_code == 429
         assert "Retry-After" in limited_response.headers
@@ -1262,7 +1263,7 @@ class TestAudit:
         resp = client.post("/v1/broker/requests", json=_body())
         request_id = resp.json()["request_id"]
 
-        client.post(f"/v1/broker/requests/{request_id}/denial")
+        client.post(f"/v1/broker/requests/{request_id}/denial", headers=_ORIGIN)
 
         events = store.audit_events(request_id)
         event_types = [e["event"] for e in events]
@@ -2645,7 +2646,7 @@ class TestRequestExpiry:
         first = "denied" if operation == "cancel" else "cancelled"
         with pytest.raises(ValueError, match="not awaiting approval|cannot be cancelled"):
             self._run_behind_writer(
-                tmp_path, f"UPDATE broker_requests SET status = '{first}'", operations[operation]
+                store, tmp_path, f"UPDATE broker_requests SET status = '{first}'", operations[operation]
             )
         row = store.get_broker_request(request_id, now=now)
         assert (row["status"], row["lease_json"]) == (first, None)
@@ -2667,6 +2668,7 @@ class TestRequestExpiry:
         store.begin_authentication(request_id, now=now)
         with pytest.raises(ValueError, match=reason):
             self._run_behind_writer(
+                store,
                 tmp_path,
                 change,
                 lambda: store.approve(
@@ -2684,6 +2686,7 @@ class TestRequestExpiry:
         request_id = self._create(store, extractor, 1_000_000)
         late = 1_000_000 + svc.BROKER_GRANT_TTL_SECONDS + 1
         row = self._run_behind_writer(
+            store,
             tmp_path,
             f"UPDATE broker_requests SET status = 'approved', expires_at = {late + 59}",
             lambda: store.get_broker_request(request_id, now=late),
@@ -2721,15 +2724,27 @@ class TestRequestExpiry:
         assert store.get_broker_request(request_id, now=late)["status"] == "expired"
 
     @staticmethod
-    def _run_behind_writer(tmp_path, change, operation):
-        """Run *operation* while another process holds an uncommitted *change*."""
+    def _run_behind_writer(store, tmp_path, change, operation):
+        """Run *operation* while another process holds an uncommitted *change*.
+
+        The change is committed when the operation has read the old state and
+        starts its write transaction.
+        """
+        reached = threading.Event()
+
+        def trace(statement: str) -> None:
+            if statement == "BEGIN IMMEDIATE":
+                reached.set()
+
         with closing(sqlite3.connect(tmp_path / "broker.sqlite3", isolation_level=None)) as other:
             other.execute("BEGIN IMMEDIATE")
             other.execute(change)
+            store.connection.set_trace_callback(trace)
             with ThreadPoolExecutor(1) as pool:
                 waiting = pool.submit(operation)
-                time.sleep(0.3)
+                began = reached.wait(timeout=10)
                 other.execute("COMMIT")
+                assert began, "the operation did not start a write transaction"
                 return waiting.result(timeout=10)
 
     @pytest.mark.parametrize("operation", ["lease", "certificate"])
