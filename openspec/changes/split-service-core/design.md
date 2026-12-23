@@ -35,6 +35,7 @@ Each move is a pure move in its own pull request. The old module re-exports the 
 - At start, the broker takes the write transaction, reads the number, runs the missing steps, and writes the new number before the same commit. A failed step leaves the database as it was. A second process waits and then finds nothing to do.
 - Step 1 is the present schema. It accepts an empty database and a database of every released version, because released versions did not write a number. It also creates the UniFi and console tables when these features are off, so that the schema does not depend on the configuration.
 - A number that is higher than the last known step stops the start with a clear message. The broker changes nothing.
+- The application factory starts the migration. Opening a store does not: it neither changes the schema nor writes a number. A host command can therefore work on a database from an earlier release.
 
 ### 4. One ceremony
 
@@ -43,10 +44,13 @@ A ceremony has an ID, a purpose (`sign-in`, `pve-approval`, `unifi-approval`), a
 - **Begin.** In a write transaction, delete expired ceremonies and store the new one. A request has at most 20 open ceremonies. One more replaces the oldest. Sign-in keeps its global limit. Two operators who open the same request do not cancel each other.
 - **Consume.** The first write transaction deletes the ceremony and commits. The broker finds it by the challenge in the client data for approvals, and by `challenge_id` for sign-in, as today. The value from the browser is only a lookup key.
 - **Decide.** The second write transaction reads the request and the passkey again, computes the challenge from the current document, verifies the assertion, and writes the counter, the decision and the audit event together.
+- **Refuse.** A refusal after the challenge was consumed rolls back the second transaction, and then writes its own audit event in a separate transaction. The event names the purpose, the subject and a fixed reason, but no assertion data.
 
-One function reads a passkey for every sign-in and approval. The ceremony returns the credential ID and the operator.
+One function reads a passkey for every sign-in and approval. The ceremony returns the credential ID, the operator, the nonce, the deadline, the user handle, and the raw authenticator data, client data and signature. A caller can store these as evidence. The core does not write them to the audit log or to other logs.
 
-**Behaviour change:** a PVE or UniFi assertion that fails verification now uses up its challenge. Before, the operator could send a second assertion for the same challenge. The page asks for a new challenge on each click, so the operator only clicks again.
+The list of permitted purposes is in the source and not in an SQL `CHECK`, because SQLite can change a `CHECK` only with a new table. A later feature adds its purpose there.
+
+**Behaviour change:** a PVE or UniFi assertion that fails verification now uses up its challenge. Before, the operator could send a second assertion for the same challenge. The page asks for a new challenge on each click, so the operator only clicks again. The audit log also gets the refusals.
 
 ### 5. Order
 

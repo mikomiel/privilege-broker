@@ -11,6 +11,10 @@ The broker MUST use the same ceremony for operator sign-in and for the approval 
 - **WHEN** an assertion uses a challenge that an earlier attempt consumed, also if that attempt failed
 - **THEN** the broker refuses it, and the operator can start a new ceremony
 
+#### Scenario: Assertion is refused
+- **WHEN** the broker refuses an assertion after it consumed the challenge
+- **THEN** it writes no decision, and the audit log keeps one event with the purpose, the subject and the reason, without assertion data
+
 #### Scenario: Two operators open one request
 - **WHEN** a second operator starts an approval of the same pending request
 - **THEN** the challenge of the first operator stays usable until its deadline or until the limit of open challenges replaces it
@@ -29,6 +33,10 @@ The broker MUST apply each schema step and its number in one transaction. It MUS
 #### Scenario: Two processes start together
 - **WHEN** two processes open the same older database at the same time
 - **THEN** each step runs once and both processes see the complete schema
+
+#### Scenario: Host command opens an older database
+- **WHEN** a command on the broker host opens a database from an earlier release
+- **THEN** the schema and the number do not change
 
 #### Scenario: Database from a newer release
 - **WHEN** a release opens a database with a higher number than its last step

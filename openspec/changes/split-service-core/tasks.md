@@ -11,11 +11,11 @@ Each task is one pull request of at most about 400 net lines, not counting moved
 
 ## 3. Schema
 
-- [ ] 3.1 Add the numbered migrations. Test an empty database, a database of each released schema, a failed step, two processes, a second start and a newer number. Document the backup before the upgrade.
+- [ ] 3.1 Add the numbered migrations. Test an empty database, a database of each released schema, a failed step, two processes, a second start, a newer number and an open without a migration. Document the backup before the upgrade.
 
 ## 4. Ceremony
 
-- [ ] 4.1 Add the ceremony and use it for PVE approval. Test every refusal, a second use after a failure, the limit of open challenges, two operators and a passkey that is removed meanwhile.
+- [ ] 4.1 Add the ceremony and use it for PVE approval. Test every refusal and its audit event, a second use after a failure, the limit of open challenges, two operators and a passkey that is removed meanwhile.
 - [ ] 4.2 Use it for UniFi approval and sign-in. Test each purpose against the others. Remove the old challenge code and the private names.
 
 ## 5. Close
