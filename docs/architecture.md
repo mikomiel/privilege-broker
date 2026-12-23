@@ -6,6 +6,9 @@ Notification delivery is separate and never an authorization decision.
 
 ## Implemented source boundary
 
+This list is the module map. The UniFi provider and the operator console import
+shared identity, store and passkey types from `privilege_broker.pve`.
+
 - `privilege_broker.pve.common`: versioned target policy and canonical wire helpers.
 - `privilege_broker.pve.authorization`: immutable requests, proxy identity extraction, signed leases and restricted certificate argv.
 - `privilege_broker.pve.service`: SQLite approval state, real WebAuthn registration/authentication, and one-time certificate fetch.
@@ -15,6 +18,8 @@ Notification delivery is separate and never an authorization decision.
 - `privilege_broker.pve.bridge`: agent-side request creation with an ephemeral Ed25519 key, strict response validation and pending-input publication.
 - `privilege_broker.pve.worker`: poll-and-dispatch worker that fetches the lease and the one-time certificate, tries the configured nodes in order and writes terminal result files.
 - `privilege_broker.pve.dispatcher`: target-side typed dispatcher that re-verifies the lease and target policy, atomically claims it in a durable SQLite store and runs one fixed argv or the policy-bounded snapshot prune.
+- `privilege_broker.pve._ssh_capture` and `privilege_broker.pve._state`: internal helpers for bounded SSH output capture and private atomic JSON publication.
+- `privilege_broker.unifi`: optional UniFi firewall provider with its models, policy, SQLite state, HTTP routes and execution grants. It has no executor.
 
 The approval service requires explicitly supplied store, signer and target
 policy. Its environment factory requires private deployment configuration;
@@ -123,7 +128,7 @@ is explicit constructor input.
 ### Known limits
 
 - Follow-up: the generic execution-outcome API (task 5.1's follow-on) is not
-  designed yet, and no consumer has been cut over.
+  designed yet.
 - At-most-once dispatch is bound to one host and one claim database; a
   migration-capable target needs broker-side executor binding first.
 - The default dispatcher capture adapter requires POSIX pipes, and `pct`,
@@ -209,10 +214,10 @@ the stored result with `replayed`; a claim left `CLAIMED` by a dead process
 becomes `UNKNOWN` and is never re-executed. `ct.snapshot_prune` deletes only broker-owned snapshots older than the policy
 retention and reports what it deleted, kept, failed or deferred.
 
-The archived [OpenSpec change](../openspec/changes/archive/2026-11-15-extract-pve-foundation/proposal.md)
-owns the outcome interfaces and
-end-to-end acceptance. Consumer pinning, deployment and live
-PVE acceptance are separate gates. No current consumer has switched.
+The specifications under `openspec/specs/` state the current requirements. The
+archived [PVE extraction change](../openspec/changes/archive/2026-11-15-extract-pve-foundation/proposal.md)
+records how they were reached. Consumer pinning, deployment and live PVE
+acceptance belong to the deployer, and this repository is not evidence of them.
 
 PVE is the default provider. The UniFi firewall provider is enabled by
 configuration and uses a separate executor. Each provider keeps notification,
