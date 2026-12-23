@@ -19,7 +19,7 @@ from webauthn import generate_authentication_options
 from webauthn.helpers import options_to_json
 from webauthn.helpers.structs import PublicKeyCredentialDescriptor, UserVerificationRequirement
 
-from .core.limits import MAX_PENDING_REQUESTS_PER_IDENTITY, PendingLimitError, bind_identity
+from .core.limits import MAX_PENDING_REQUESTS_PER_IDENTITY, PendingLimitError, agent_limit, bind_identity
 from .core.pickup import UNIFI_PICKUP_WINDOW_SECONDS, pickup_view
 from .notifications import unifi_approval_message
 from .pve.authorization import (
@@ -980,7 +980,7 @@ def install_unifi_routes(
         return None
 
     @app.post(API_PREFIX, status_code=201)
-    @limiter.limit("60/minute")
+    @agent_limit(limiter, "60/minute")
     def create(
         body: UniFiProposal,
         request: Request,
@@ -1053,7 +1053,7 @@ def install_unifi_routes(
         return {"request_id": request_id, "status": "pending", "approval_url": url}
 
     @app.get(API_PREFIX + "/{request_id}")
-    @limiter.limit("60/minute")
+    @agent_limit(limiter, "300/minute")
     def status(
         request_id: UUID,
         request: Request,
@@ -1191,7 +1191,7 @@ def install_unifi_routes(
         return {"status": "denied"}
 
     @app.get("/v1/unifi/work")
-    @limiter.limit("120/minute")
+    @agent_limit(limiter, "120/minute")
     def work(
         request: Request, response: Response, worker: VerifiedClient = worker_client
     ) -> dict[str, list[str]]:
@@ -1216,7 +1216,7 @@ def install_unifi_routes(
         }
 
     @app.get(API_PREFIX + "/{request_id}/recovery")
-    @limiter.limit("60/minute")
+    @agent_limit(limiter, "120/minute")
     def recovery(
         request_id: UUID,
         request: Request,
@@ -1242,7 +1242,7 @@ def install_unifi_routes(
             return {"proposal": proposal_dict}
 
     @app.post(API_PREFIX + "/{request_id}/claim")
-    @limiter.limit("60/minute")
+    @agent_limit(limiter, "120/minute")
     def claim(
         request_id: UUID,
         request: Request,
@@ -1287,7 +1287,7 @@ def install_unifi_routes(
         return {"grant": grant, "signature": b64encode(signature), "proposal": proposal.model_dump(mode="json")}
 
     @app.post(API_PREFIX + "/{request_id}/result")
-    @limiter.limit("60/minute")
+    @agent_limit(limiter, "120/minute")
     def result(
         request_id: UUID,
         body: UniFiResult,
