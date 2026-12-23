@@ -512,15 +512,16 @@ def test_release_starts_only_from_a_version_tag_or_a_manual_run() -> None:
     assert triggers(workflow("release.yml")) == {"push": {"tags": ["v*.*.*"]}, "workflow_dispatch": None}
 
 
-def test_release_uses_the_three_shared_actions_at_one_commit() -> None:
-    assert list(workflow("release.yml")["jobs"]) == ["verify", "image", "finalize"]
-    used = [release_step(job)["uses"] for job in ("verify", "image", "finalize")]
+def test_release_uses_only_the_shared_actions_at_one_commit() -> None:
+    names = ("verify", "image", "python", "finalize")
+    assert tuple(workflow("release.yml")["jobs"]) == names
+    used = [release_step(job)["uses"] for job in names]
     assert all(PINNED_ACTION.match(uses) for uses in used)
-    assert [uses.split("@")[0] for uses in used] == [RELEASE_ACTION + name for name in ("verify", "image", "finalize")]
+    assert [uses.split("@")[0] for uses in used] == [RELEASE_ACTION + name for name in names]
     assert len({uses.split("@")[1] for uses in used}) == 1
 
 
-def test_release_publishes_the_image_before_the_github_release() -> None:
+def test_release_publishes_the_github_release_last_and_uses_no_package_index() -> None:
     """A job condition such as ``always()`` would publish after a failed job."""
     jobs = workflow("release.yml")["jobs"]
     assert all("if" not in job for job in jobs.values())
@@ -529,8 +530,10 @@ def test_release_publishes_the_image_before_the_github_release() -> None:
         "image": "ghcr.io/mikomiel/privilege-broker",
         "file": "Containerfile",
     }
-    assert jobs["finalize"]["needs"] == ["verify", "image"]
-    assert release_step("finalize")["with"] == {"files": "false"}
+    assert jobs["python"]["needs"] == "verify"
+    assert release_step("python")["with"] == {"command": "privilege-broker-worker --help"}
+    assert jobs["finalize"]["needs"] == ["verify", "image", "python"]
+    assert release_step("finalize")["with"] == {"files": "true"}
 
 
 def test_release_jobs_hold_only_their_grant_and_run_no_own_code() -> None:
@@ -539,7 +542,8 @@ def test_release_jobs_hold_only_their_grant_and_run_no_own_code() -> None:
     assert {name: job["permissions"] for name, job in document["jobs"].items()} == {
         "verify": {"contents": "read"},
         "image": {"contents": "read", "packages": "write", "id-token": "write", "attestations": "write"},
-        "finalize": {"contents": "write"},
+        "python": {"contents": "read"},
+        "finalize": {"contents": "write", "id-token": "write", "attestations": "write"},
     }
     for job in document["jobs"].values():
         assert "secrets" not in job
