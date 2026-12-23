@@ -11,6 +11,7 @@ import argparse
 import fcntl
 import logging
 import os
+import ssl
 import sys
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
@@ -29,6 +30,30 @@ from .environment import (
 from .worker import WorkerConfig, run
 
 _LOCK_NAME = "worker.lock"
+
+
+class StartupError(RuntimeError):
+    """A configured file or directory cannot be used now; a later start can work."""
+
+
+@contextmanager
+def _usable(name: str) -> Iterator[None]:
+    """Name the variable whose path failed. An ``SSLError`` is an ``OSError`` too."""
+    try:
+        yield
+    except OSError as exc:
+        raise StartupError(f"{name} cannot be used: {exc.strerror or type(exc).__name__}") from exc
+
+
+def _open_client(config: BrokerClientConfig) -> BrokerClient:
+    with _usable("PVE_BROKER_TLS_CA_PATH"):
+        ssl.create_default_context(cafile=config.ca_path)
+    # The ssl module does not say which file of the pair is missing.
+    for name, path in (("CERT", config.cert_path), ("KEY", config.key_path)):
+        with _usable(f"PVE_BROKER_MTLS_{name}_PATH"):
+            open(path, "rb").close()
+    with _usable("PVE_BROKER_MTLS_CERT_PATH or PVE_BROKER_MTLS_KEY_PATH"):
+        return BrokerClient(config)
 
 
 def _targets(value: str) -> tuple[str, ...]:
@@ -69,8 +94,9 @@ def load_configuration(environ: Mapping[str, str]) -> tuple[BrokerClientConfig, 
 @contextmanager
 def exclusive_state(state_dir: Path) -> Iterator[None]:
     """Hold the state directory; a second worker command must not poll it."""
-    state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    descriptor = os.open(state_dir / _LOCK_NAME, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+    with _usable("PVE_BROKER_STATE_DIR"):
+        state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        descriptor = os.open(state_dir / _LOCK_NAME, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
     try:
         try:
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -82,7 +108,7 @@ def exclusive_state(state_dir: Path) -> Iterator[None]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run until the process is stopped; return 2 when it cannot start."""
+    """Run until the process is stopped; return 2 for a wrong configuration, 1 for an unusable path."""
     argparse.ArgumentParser(
         prog="privilege-broker-worker",
         description="Dispatch approved requests. Configuration comes from the environment only.",
@@ -91,10 +117,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         client, worker = load_configuration(os.environ)
         with exclusive_state(worker.state_dir):
-            run(BrokerClient(client), worker)
-    except ConfigurationError as exc:
+            run(_open_client(client), worker)
+    except (ConfigurationError, StartupError) as exc:
         print(f"privilege-broker-worker: {exc}", file=sys.stderr)
-        return 2
+        return 2 if isinstance(exc, ConfigurationError) else 1
     except KeyboardInterrupt:
         return 130
     return 0

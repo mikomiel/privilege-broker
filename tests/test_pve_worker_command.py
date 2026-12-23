@@ -94,7 +94,7 @@ def test_a_second_worker_does_not_poll_the_same_state(tmp_path: Path, monkeypatc
     for name, value in environment.items():
         monkeypatch.setenv(name, value)
     started: list[Path] = []
-    monkeypatch.setattr(worker_command, "BrokerClient", lambda config: config)
+    monkeypatch.setattr(worker_command, "_open_client", lambda config: config)
     monkeypatch.setattr(worker_command, "run", lambda client, config: started.append(config.state_dir))
 
     with exclusive_state(tmp_path / "state"):
@@ -104,6 +104,32 @@ def test_a_second_worker_does_not_poll_the_same_state(tmp_path: Path, monkeypatc
 
     assert main([]) == 0
     assert started == [tmp_path / "state"]
+
+
+@pytest.mark.parametrize(
+    ("changed", "named"),
+    [
+        ({"PVE_BROKER_TLS_CA_PATH": "invalid"}, "PVE_BROKER_TLS_CA_PATH"),
+        ({"PVE_BROKER_MTLS_CERT_PATH": "missing"}, "PVE_BROKER_MTLS_CERT_PATH"),
+        ({"PVE_BROKER_MTLS_KEY_PATH": "missing"}, "PVE_BROKER_MTLS_KEY_PATH"),
+        ({}, "PVE_BROKER_MTLS_CERT_PATH or PVE_BROKER_MTLS_KEY_PATH"),
+        ({"PVE_BROKER_STATE_DIR": "invalid/state"}, "PVE_BROKER_STATE_DIR"),
+    ],
+)
+def test_an_unusable_path_is_named_and_can_be_retried(changed, named, tmp_path: Path, monkeypatch, capsys) -> None:
+    (tmp_path / "invalid").write_text("synthetic-content")
+    paths = {"PVE_BROKER_MTLS_CERT_PATH": "invalid", "PVE_BROKER_MTLS_KEY_PATH": "invalid"}
+    paths = {**paths, "PVE_BROKER_STATE_DIR": "state", **changed}
+    environment = {**_example_environment(), "PVE_BROKER_TLS_CA_PATH": ""}
+    for name, value in {**environment, **{name: str(tmp_path / path) for name, path in paths.items()}}.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(worker_command, "run", lambda client, config: pytest.fail("the worker started"))
+    # The sample unit does not restart after status 2.
+    assert main([]) == 1
+    error = capsys.readouterr().err
+    assert error.startswith(f"privilege-broker-worker: {named} cannot be used: ")
+    assert error.count("\n") == 1
+    assert "synthetic-content" not in error
 
 
 def test_the_command_reports_configuration_errors_and_exits_2(tmp_path: Path) -> None:

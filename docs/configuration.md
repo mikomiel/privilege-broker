@@ -413,7 +413,9 @@ pruning is included with the dispatcher; the generic outcome API remains OpenSpe
 
 `privilege-broker-worker` runs the worker from environment variables. It takes
 no option other than `--help`. It exits with status 2 and names every missing or
-invalid variable when the configuration is incomplete.
+invalid variable when the configuration is incomplete. It exits with status 1 and
+names the variable when it cannot use a certificate, key or CA file or the state
+directory. The sample unit then starts it again.
 
 | Environment variable | Requirement |
 | --- | --- |
