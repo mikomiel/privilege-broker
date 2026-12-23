@@ -251,6 +251,9 @@ class _Fields:
     def negated(self) -> bool:
         return self.require("matchOpposite", bool) is True
 
+    def __contains__(self, key: str) -> bool:
+        return key in self._value
+
     def has_true(self, key: str) -> bool:
         return self._value.get(key) is True
 
@@ -410,6 +413,18 @@ _ID_SELECTORS = {
 }
 
 
+def _decode_id_filter(traffic: _Fields, selector_type: str) -> tuple[str, bool]:
+    """Decode the ID filter of a selector type. Return (text, negated)."""
+    key, label, _, ids_key, has_negation = _ID_SELECTORS[selector_type]
+    id_filter = traffic.child(key)
+    if id_filter is None:
+        return f"{label}: (not decoded)", False
+    negated = id_filter.negated() if has_negation or id_filter.has_true("matchOpposite") else False
+    ids = id_filter.require(ids_key, list)
+    ids_text = "(not decoded)" if ids is None else _tokens(ids)
+    return f"{label}: {'EXCEPT ' if negated else ''}{ids_text}", negated
+
+
 def _decode_traffic_side(side: Any, side_name: str, labels: UniFiDisplayLabels) -> dict[str, Any]:
     """Decode a policy source or destination selector into structured summary fields."""
     fields = _Fields(side if isinstance(side, dict) else {})
@@ -430,19 +445,18 @@ def _decode_traffic_side(side: Any, side_name: str, labels: UniFiDisplayLabels) 
             dangers += _selector_breadth(f"{side_name} IP selector", items, negated=target_negated)
             noun = "IP"
         elif selector_type in _ID_SELECTORS:
-            key, label, noun, ids_key, has_negation = _ID_SELECTORS[selector_type]
-            id_filter = traffic.child(key)
-            target_text = f"{label}: (not decoded)"
-            if id_filter is not None:
-                if has_negation or id_filter.has_true("matchOpposite"):
-                    target_negated = id_filter.negated()
-                ids = id_filter.require(ids_key, list)
-                ids_text = "(not decoded)" if ids is None else _tokens(ids)
-                target_text = f"{label}: {'EXCEPT ' if target_negated else ''}{ids_text}"
+            noun = _ID_SELECTORS[selector_type][2]
+            target_text, target_negated = _decode_id_filter(traffic, selector_type)
         elif selector_type != "PORT":
             target_text = f"Selector type {_token(selector_type)}"
         if target_negated:
             warnings.append(f"{side_name} {noun} selector uses matchOpposite (EXCEPT / negated match)")
+        # These two selectors can also be limited to a set of MAC addresses.
+        if selector_type in ("IP_ADDRESS", "NETWORK") and "macAddressFilter" in traffic:
+            mac_text, mac_negated = _decode_id_filter(traffic, "MAC_ADDRESS")
+            target_text += f" · {mac_text}"
+            if mac_negated:
+                warnings.append(f"{side_name} MAC selector uses matchOpposite (EXCEPT / negated match)")
 
         port_filter = traffic.child("portFilter", optional=selector_type != "PORT")
         if port_filter is not None:
@@ -735,6 +749,25 @@ def _compute_policy_diff(
         "omitted_readonly": readonly_present,
         "extra_changed_keys": extra_changed_keys,
     }
+
+
+def _side_filters(rule: Mapping[str, Any], side: str) -> set[str]:
+    traffic = rule[side].get("trafficFilter") if isinstance(rule.get(side), dict) else None
+    return {key for key, value in traffic.items() if key != "type" and value} if isinstance(traffic, dict) else set()
+
+
+def _removed_filters(before: Any, after: Any) -> list[dict[str, str]]:
+    """Describe each side that loses a filter. A side with fewer filters can match more traffic."""
+    found: list[dict[str, str]] = []
+    if not isinstance(before, dict) or not isinstance(after, dict):
+        return found
+    for side in ("source", "destination"):
+        old, new = _side_filters(before, side), _side_filters(after, side)
+        if removed := ", ".join(sorted(old - new)):
+            scope = "" if new else f" The {side} then has no filter and matches any address and port in its zone."
+            level = "warning" if new - old else "danger"
+            found.append({"level": level, "text": f"Removes from the {side}: {removed}.{scope}"})
+    return found
 
 
 def _lis_members(before_list: list[str], after_list: list[str]) -> set[str]:
@@ -1132,6 +1165,7 @@ def build_unifi_approval_view(
         )
         severity = "danger"
     elif operation == "update":
+        callouts.extend(_removed_filters(before, after))
         if isinstance(before, dict) and isinstance(after, dict):
             if before.get("enabled") is False and after.get("enabled") is True:
                 callouts.append(
@@ -1584,12 +1618,14 @@ def summarize_unifi_notification(proposal: Mapping[str, Any], labels: UniFiDispl
         return target_summary, f"Create disabled rule {rule_name}"
     if operation == "delete":
         return target_summary, f"Delete rule {rule_name}"
-    diff = _compute_policy_diff(before, after, labels)
-    changed = diff["changed"]
+    changed = _compute_policy_diff(before, after, labels)["changed"]
+    # The notification has a length limit, so the most important text comes first.
+    warning = "".join(f"{finding['text']} " for finding in _removed_filters(before, after))
     if len(changed) == 1:
         item = changed[0]
-        return target_summary, f"{rule_name}: {item['field']} {item['before_text']} -> {item['after_text']}"
+        change = f"{item['field']} is now {item['after_text']} (was {item['before_text']})"
+        return target_summary, f"{warning}{rule_name}: {change}"
     if changed:
         fields = ", ".join(item["field"] for item in changed[:4])
-        return target_summary, f"{rule_name}: {len(changed)} fields changed ({fields})"
+        return target_summary, f"{warning}{rule_name}: {len(changed)} fields changed ({fields})"
     return target_summary, rule_name
