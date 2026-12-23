@@ -548,7 +548,7 @@ class TestApproval:
         assert cert_resp.status_code == 200
         data = cert_resp.json()
         assert data["status"] == "not_ready"
-        assert "not yet implemented" in data["message"]
+        assert data["message"] == "certificate signing is not configured"
 
     def test_get_request_status_after_approval(self, client: TestClient) -> None:
         request_id = self._create_and_approve(client)

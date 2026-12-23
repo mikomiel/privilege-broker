@@ -129,8 +129,9 @@ APPROVAL_STATES: frozenset[str] = frozenset({"pending", "approved", "denied", "e
 #: certificate issuance never change it.
 EXECUTION_STATES: frozenset[str] = frozenset({"not_executed", "executing", "succeeded", "failed", "uncertain"})
 
-#: The execution state this broker reports today: no executor exists in this
-#: source yet, so an approval is never presented as an executed operation.
+#: The execution state this broker reports for PVE: the worker and the dispatcher
+#: do not report outcomes to it, so an approval is never presented as an
+#: executed operation.
 BROKER_EXECUTION_STATE = "not_executed"
 
 # ---------------------------------------------------------------------------
@@ -1178,7 +1179,7 @@ def _agent_status_view(row: dict[str, Any]) -> dict[str, Any]:
     The view keeps the approval lifecycle (``status``) and the execution
     outcome (``execution_state``) distinct. The broker holds no execution
     evidence of its own, so ``execution_state`` is always ``not_executed``
-    until a trusted executor boundary is added; an unknown stored status fails
+    until a trusted executor reports outcomes; an unknown stored status fails
     closed instead of leaking an unexpected value to the agent.
     """
     status = row["status"]
@@ -1438,7 +1439,7 @@ def create_broker_app(
         if certificate == "not_ready":
             return {
                 "status": "not_ready",
-                "message": "certificate signing not yet implemented",
+                "message": "certificate signing is not configured",
             }
 
         lease_data = json.loads(store.get_broker_request(request_id)["lease_json"])
