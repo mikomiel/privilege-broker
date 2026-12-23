@@ -68,7 +68,8 @@ from ..ui.operator import (
     install_operator_ui,
     validate_session_ttl,
 )
-from ..ui.view_models import build_pve_approval_view, html_json_attribute, render_template
+from ..ui.pages import html_page
+from ..ui.view_models import build_pve_approval_view, html_json_attribute
 from ..unifi import (
     GRANT_TTL as UNIFI_GRANT_TTL,
 )
@@ -129,8 +130,9 @@ APPROVAL_STATES: frozenset[str] = frozenset({"pending", "approved", "denied", "e
 #: certificate issuance never change it.
 EXECUTION_STATES: frozenset[str] = frozenset({"not_executed", "executing", "succeeded", "failed", "uncertain"})
 
-#: The execution state this broker reports today: no executor exists in this
-#: source yet, so an approval is never presented as an executed operation.
+#: The execution state this broker reports for PVE: the worker and the dispatcher
+#: do not report outcomes to it, so an approval is never presented as an
+#: executed operation.
 BROKER_EXECUTION_STATE = "not_executed"
 
 # ---------------------------------------------------------------------------
@@ -1178,7 +1180,7 @@ def _agent_status_view(row: dict[str, Any]) -> dict[str, Any]:
     The view keeps the approval lifecycle (``status``) and the execution
     outcome (``execution_state``) distinct. The broker holds no execution
     evidence of its own, so ``execution_state`` is always ``not_executed``
-    until a trusted executor boundary is added; an unknown stored status fails
+    until a trusted executor reports outcomes; an unknown stored status fails
     closed instead of leaking an unexpected value to the agent.
     """
     status = row["status"]
@@ -1438,7 +1440,7 @@ def create_broker_app(
         if certificate == "not_ready":
             return {
                 "status": "not_ready",
-                "message": "certificate signing not yet implemented",
+                "message": "certificate signing is not configured",
             }
 
         lease_data = json.loads(store.get_broker_request(request_id)["lease_json"])
@@ -1535,8 +1537,8 @@ def create_broker_app(
         return {"status": "enrolled", "operator": passkey.operator}
 
     @app.get("/v1/broker/enroll/{enrollment_id}", response_class=HTMLResponse)
-    def enrollment_page(enrollment_id: str) -> str:
-        return _ENROLLMENT_HTML_TEMPLATE.format(enrollment_id=html_json_attribute(enrollment_id))
+    def enrollment_page(enrollment_id: str) -> HTMLResponse:
+        return html_page(_ENROLLMENT_HTML_TEMPLATE, {"__ENROLLMENT_ID__": html_json_attribute(enrollment_id)})
 
     # -- Approval ---------------------------------------------------------
 
@@ -1570,6 +1572,8 @@ def create_broker_app(
     @app.post("/v1/broker/requests/{request_id}/denial")
     @limiter.limit("3/minute")
     def broker_deny(request_id: str, request: Request, response: Response) -> dict[str, str]:
+        if request.headers.get("origin") != origin:
+            raise HTTPException(status_code=403, detail="valid origin header is required")
         try:
             store.deny_no_auth(request_id)
         except ValueError as exc:
@@ -1592,7 +1596,7 @@ def create_broker_app(
             now=now,
             grant_ttl_seconds=BROKER_GRANT_TTL_SECONDS,
         )
-        body = render_template(
+        return html_page(
             APPROVAL_HTML_TEMPLATE,
             {
                 "__REQUEST_ID__": html_json_attribute(request_id),
@@ -1604,7 +1608,6 @@ def create_broker_app(
                 "__REQUEST_API_PREFIX__": "/v1/broker/requests",
             },
         )
-        return HTMLResponse(body, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
 
     # -- Browser status poll -----------------------------------------------
 

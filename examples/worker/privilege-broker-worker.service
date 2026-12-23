@@ -1,0 +1,43 @@
+# Sample unit for the execution worker. Review every value before you use it.
+# The bridge must run as the same account: it writes the request inputs and
+# their private keys with owner-only access.
+[Unit]
+Description=privilege-broker execution worker
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=privilege-broker-agent
+Group=privilege-broker-agent
+EnvironmentFile=/etc/privilege-broker/worker.env
+ExecStart=/usr/local/lib/privilege-broker/bin/privilege-broker-worker
+Restart=on-failure
+RestartSec=5
+# Exit 2 is a configuration error; a restart cannot fix it.
+RestartPreventExitStatus=2
+# PVE_BROKER_STATE_DIR. Pending requests survive a restart.
+StateDirectory=privilege-broker-agent
+StateDirectoryMode=0700
+UMask=0077
+CapabilityBoundingSet=
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHome=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectSystem=strict
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target
