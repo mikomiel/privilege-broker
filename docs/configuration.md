@@ -151,9 +151,21 @@ the operator's WebAuthn key algorithm.
 
 The browser status endpoint reports request authorization, not execution.
 Recipients of an opaque approval URL can deny a pending request without a
-passkey; denial grants no authority. Protect these URLs against unwanted
-cancellation and metadata disclosure. There is no authenticated generic
-execution-outcome API yet.
+passkey; denial grants no authority. The denial route requires an `Origin`
+header that matches the configured origin, for both providers. Protect these
+URLs against unwanted cancellation and metadata disclosure. There is no
+authenticated generic execution-outcome API yet.
+
+### Browser security headers
+
+Every HTML page has a `Content-Security-Policy` with a new nonce for each
+response. The browser runs only the script and style of the page itself, and no
+site can put the page in a frame. The pages also send `X-Frame-Options: DENY`,
+`X-Content-Type-Options: nosniff`, `Cross-Origin-Opener-Policy: same-origin`,
+`Referrer-Policy: no-referrer`, `Cache-Control: no-store` and a
+`Permissions-Policy` that limits passkey creation and use to the origin of the
+broker. Do not replace these headers in the TLS frontend, and do not let it add
+scripts to the pages.
 
 ### Operator history console (`/`)
 

@@ -1161,6 +1161,8 @@ def test_schema_bootstrap_bounds_the_migration_lock_wait_by_the_budget(tmp_path,
     # and the table exists, so the migration lock is the only blocking step.
     assert 0.3 <= elapsed < 3.0, elapsed
     # The refused attempt leaves no lock behind: the next open migrates the column.
+    # It gets the ordinary budget, or a loaded machine spends the short one first.
+    monkeypatch.undo()
     with ClaimStore(db) as store:
         assert store.synchronous_level == 2
     with sqlite3.connect(db) as check:
@@ -1267,6 +1269,8 @@ def test_schema_bootstrap_fails_closed_when_the_lock_outlives_the_deadline(tmp_p
         probe.execute("BEGIN IMMEDIATE")
         probe.execute("ROLLBACK")
     # It also left no half-applied schema: the next open finishes the migration.
+    # It gets the ordinary budget, or a loaded machine spends the short one first.
+    monkeypatch.undo()
     with ClaimStore(db) as store:
         assert store.synchronous_level == 2
     with sqlite3.connect(db) as check:
