@@ -99,6 +99,7 @@ h1 { font-size: 1.25rem; color: #f8fafc; font-weight: 700; }
 .diff-note { margin-top: .6rem; font-size: .78rem; color: var(--dim); }
 .kv { display: grid; grid-template-columns: 140px 1fr; gap: .5rem .9rem; font-size: .875rem; }
 .kv dt { color: var(--muted); font-size: .78rem; text-transform: uppercase; letter-spacing: .04em; padding-top: .1rem; }
+.kv dd, .hero-title, .hero-sub, .diff-before, .diff-after { white-space: pre-wrap; }
 .raw-keys dt { font-family: var(--mono); text-transform: none; letter-spacing: 0; overflow-wrap: anywhere; }
 .kv dd { color: var(--text); word-break: break-word; min-width: 0; }
 .mono { font-family: var(--mono); font-size: .82rem; }
@@ -215,7 +216,7 @@ pre.json-view {
   <div id="primary-sections" class="section-stack"></div>
 
   <section class="context-card">
-    <div class="card-title">Requester-stated context (not enforced)</div>
+    <div class="card-title">Claimed by the requester (not verified)</div>
     <dl class="kv" id="context-kv"></dl>
   </section>
 
@@ -251,7 +252,7 @@ const view = JSON.parse(document.body.dataset.view);
 const expiresAt = JSON.parse(document.body.dataset.expiresAt);
 const bytes = value => Uint8Array.from(atob(value.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
 const b64 = value => btoa(String.fromCharCode(...new Uint8Array(value))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-const labels = {action: 'Action', ct_id: 'CT', reason: 'Reason', requester: 'Requester (self-declared)', self_reported_hostname: 'Self-reported hostname', mtls_identity: 'mTLS identity (verified)', observed_source_ip: 'Source IP', ssh_fingerprint: 'SSH public key fingerprint', digest: 'Request digest', expires_at: 'Expires', effect: 'Effect', target: 'Site and zones', policy_id: 'Policy ID', site_id: 'Site ID', list_id: 'Traffic list ID', before: 'Before', after: 'After', ordering: 'Current ordering', after_ordering: 'Proposed ordering'};
+const labels = {action: 'Action', ct_id: 'CT', reason: 'Reason (claimed)', requester: 'Requester (claimed)', self_reported_hostname: 'Hostname (claimed)', mtls_identity: 'mTLS identity (verified)', observed_source_ip: 'Source IP', ssh_fingerprint: 'SSH public key fingerprint', digest: 'Request digest', expires_at: 'Expires', effect: 'Effect', target: 'Site and zones', policy_id: 'Policy ID', site_id: 'Site ID', list_id: 'Traffic list ID', before: 'Before', after: 'After', ordering: 'Current ordering', after_ordering: 'Proposed ordering'};
 
 const el = (tag, cls, text) => {
   const node = document.createElement(tag);
@@ -520,9 +521,9 @@ if (view.kind === 'unifi_policy') {
 const ctxDl = document.getElementById('context-kv');
 const ctx = view.requester_context || {};
 const reasonNode = el('div', 'context-text', ctx.reason || '—');
-addKvRow(ctxDl, 'Reason', reasonNode);
-if (ctx.requester) addKvRow(ctxDl, 'Requester (self)', ctx.requester);
-if (ctx.self_reported_hostname) addKvRow(ctxDl, 'Hostname (self)', ctx.self_reported_hostname);
+addKvRow(ctxDl, 'Reason (claimed)', reasonNode);
+if (ctx.requester) addKvRow(ctxDl, 'Requester (claimed)', ctx.requester);
+if (ctx.self_reported_hostname) addKvRow(ctxDl, 'Hostname (claimed)', ctx.self_reported_hostname);
 
 const auditDl = document.getElementById('audit-kv');
 const ver = view.verification || {};

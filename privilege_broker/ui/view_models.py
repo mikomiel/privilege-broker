@@ -12,6 +12,7 @@ import html
 import ipaddress
 import json
 import re
+import unicodedata
 from collections.abc import Mapping
 from typing import Any
 
@@ -101,6 +102,68 @@ def render_template(template: str, replacements: Mapping[str, str]) -> str:
     return pattern.sub(lambda match: replacements[match.group(0)], template)
 
 
+# Characters that render as nothing or as a blank although their category is a letter, mark or symbol.
+_BLANK = re.compile(
+    "[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]"
+)
+_SPECIAL_CHARACTERS_NOTE = (
+    "This request contains special characters that are normally invisible or change how text reads. "
+    "The page shows each one as a code point, for example ⟦U+200B⟧."
+)
+_BLANK_CATEGORIES = frozenset({"Cc", "Cf", "Cn", "Co", "Cs", "Zl", "Zp", "Zs"})
+
+
+def visible_text(text: str) -> str:
+    """Replace each character without a visible glyph with its code point, for example ``⟦U+200B⟧``.
+
+    The marker brackets are replaced too, so that plain text cannot imitate a marker.
+    """
+    if text.isascii() and text.isprintable():
+        return text
+    return "".join(
+        f"⟦U+{ord(char):04X}⟧"
+        if char in "⟦⟧" or _BLANK.match(char) or (char != " " and unicodedata.category(char) in _BLANK_CATEGORIES)
+        else char
+        for char in text
+    )
+
+
+def _visible(value: Any) -> Any:
+    """Apply visible_text to every string in *value*, keys included."""
+    if isinstance(value, str):
+        return visible_text(value)
+    if isinstance(value, dict):
+        return {_visible(key): _visible(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_visible(item) for item in value]
+    return value
+
+
+def _without_ordinary_layout(reason: str) -> str:
+    """Drop the special characters that an ordinary reason contains: line breaks, no-break spaces and emoji parts."""
+    return "".join(
+        char
+        for before, char in zip(" " + reason, reason)
+        if char not in "\n\u00a0\u202f" and not (char in "\ufe0f\u200d" and unicodedata.category(before) == "So")
+    )
+
+
+def _visible_page(
+    view: dict[str, Any], details: dict[str, Any], request: Mapping[str, Any]
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Make the text of an approval page visible, with a callout when *request* needs one."""
+    # The raw sections are ASCII JSON, which already escapes these characters and has its own line breaks.
+    page = {**_visible(view), "raw_sections": view["raw_sections"]}
+    details = _visible(details)
+    # A line break in the reason is ordinary layout, so show it as one.
+    reason = str(request["reason"])
+    page["requester_context"]["reason"] = details["reason"] = "\n".join(map(visible_text, reason.split("\n")))
+    checked = {**request, "reason": _without_ordinary_layout(reason)}
+    if _visible(checked) != checked:
+        page["callouts"].append({"level": "warning", "text": _SPECIAL_CHARACTERS_NOTE})
+    return page, details
+
+
 def _pretty_json(value: object) -> str:
     return json.dumps(value, indent=2, sort_keys=True, ensure_ascii=True)
 
@@ -178,7 +241,7 @@ def _clip_pair(new: str, old: str) -> tuple[str, str]:
 
 def _quoted(text: str) -> str:
     """Quote a text of the requester for a notification, so that it cannot look like other text."""
-    return json.dumps(_clip(text), ensure_ascii=False)
+    return json.dumps(_clip(visible_text(text)), ensure_ascii=False)
 
 
 def _tokens(values: list[Any]) -> str:
@@ -343,14 +406,15 @@ def _widest_first(items: list[Any]) -> list[Any]:
 
 
 def _breadth_findings(items: list[Any], *, negated: bool = False) -> list[str]:
-    """Describe each selector space where the combined entries match a very broad range."""
+    """Describe entries of unknown size, and each selector space where the entries together are very broad."""
     spans: dict[str, list[tuple[int, int]]] = {}
     for item in items:
         span = _traffic_item_span(item)
         if span is not None:
             spans.setdefault(span[0], []).append(span[1:])
 
-    findings: list[str] = []
+    unknown = sum(_traffic_item_span(item) is None for item in items)
+    findings = [f"a range of unknown size ({unknown} {'entry' if unknown == 1 else 'entries'})"] if unknown else []
     for space, ranges in sorted(spans.items()):
         noun, total, broad = _SELECTOR_SPACES[space]
         covered = 0
@@ -1143,7 +1207,7 @@ def build_unifi_approval_view(
                 "reorder": reorder,
             }
         )
-        return base_view, ordered_details, page_title, page_heading
+        return *_visible_page(base_view, ordered_details, proposal), page_title, page_heading
 
     if operation in _TRAFFIC_LIST_OPS:
         page_title = "UniFi traffic list approval"
@@ -1202,7 +1266,7 @@ def build_unifi_approval_view(
                 "traffic_list": tlist,
             }
         )
-        return base_view, ordered_details, page_title, page_heading
+        return *_visible_page(base_view, ordered_details, proposal), page_title, page_heading
 
     # Policy create / update / delete
     page_title = "UniFi firewall policy approval"
@@ -1335,7 +1399,7 @@ def build_unifi_approval_view(
             },
         }
     )
-    return base_view, ordered_details, page_title, page_heading
+    return *_visible_page(base_view, ordered_details, proposal), page_title, page_heading
 
 
 def build_pve_approval_view(
@@ -1389,7 +1453,7 @@ def build_pve_approval_view(
     try:
         canonical_pretty = _pretty_json(json.loads(raw_canonical_str))
     except (TypeError, ValueError):
-        canonical_pretty = str(raw_canonical_str)
+        canonical_pretty = _pretty_json(raw_canonical_str)
 
     view: dict[str, Any] = {
         "kind": "pve_operation",
@@ -1428,7 +1492,7 @@ def build_pve_approval_view(
         "raw_sections": [{"title": "Canonical request", "content": canonical_pretty}],
         "now": now,
     }
-    return view, ordered_details
+    return _visible_page(view, ordered_details, view["requester_context"])
 
 
 def build_pve_history_item(
@@ -1454,7 +1518,7 @@ def build_pve_history_item(
         else max(0, expires_at - grant_ttl_seconds)
     )
     target_text = f"CT {ct_id} ({ct_label})" if ct_label else f"CT {ct_id}"
-    return {
+    item = {
         "request_id": request_id,
         "provider": "pve",
         "operation": action,
@@ -1488,6 +1552,8 @@ def build_pve_history_item(
             if part
         ).lower(),
     }
+    # A search must match the stored text.
+    return {**_visible(item), "search_text": item["search_text"]}
 
 
 def _unifi_change_snippet(proposal: Mapping[str, Any], labels: UniFiDisplayLabels) -> tuple[str, str, str, str]:
@@ -1617,7 +1683,7 @@ def build_unifi_history_item(
     reason = str(proposal.get("reason", ""))
     severity, title, subtitle, search_extra = _unifi_change_snippet(proposal, labels)
 
-    return {
+    item = {
         "request_id": request_id,
         "provider": "unifi",
         "operation": operation,
@@ -1651,6 +1717,8 @@ def build_unifi_history_item(
             if part
         ).lower(),
     }
+    # A search must match the stored text.
+    return {**_visible(item), "search_text": item["search_text"]}
 
 
 def summarize_unifi_notification(proposal: Mapping[str, Any], labels: UniFiDisplayLabels) -> tuple[str, str]:
@@ -1669,6 +1737,7 @@ def summarize_unifi_notification(proposal: Mapping[str, Any], labels: UniFiDispl
         site_ref = _format_ref(site_id, labels.site_label(site_id))
         tlist = _compute_traffic_list_view(operation, proposal.get("before"), proposal.get("after"))
         name = tlist["after_name"] or tlist["before_name"] or _short_id(proposal.get("list_id"))
+        name = visible_text(str(name))
         target_summary = f"Site {site_ref['label'] or site_ref['short_id']} (site-wide)"
         if operation == "traffic_list_create":
             return target_summary, f"Create {tlist['list_type']} list {name} ({tlist['after_count']} items)"
@@ -1698,8 +1767,11 @@ def summarize_unifi_notification(proposal: Mapping[str, Any], labels: UniFiDispl
         key = item["field"]
         values = ((after or {}).get(key), (before or {}).get(key))
         texts = (item["after_text"], item["before_text"])
-        clipped = _clip_pair(*(value if isinstance(value, str) else text for value, text in zip(values, texts)))
-        new, old = (_quoted(text) if isinstance(value, str) else text for value, text in zip(values, clipped))
+        shown = (visible_text(value if isinstance(value, str) else text) for value, text in zip(values, texts))
+        new, old = (
+            json.dumps(text, ensure_ascii=False) if isinstance(value, str) else text
+            for value, text in zip(values, _clip_pair(*shown))
+        )
         return f"{_token(key)} is now {new} (was {old})"
 
     changed = {item["field"]: item for item in _compute_policy_diff(before, after, labels)["changed"]}
