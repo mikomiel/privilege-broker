@@ -45,6 +45,7 @@ from webauthn import (
     verify_registration_response,
 )
 from webauthn.helpers import options_to_json
+from webauthn.helpers.cose import COSEAlgorithmIdentifier
 from webauthn.helpers.exceptions import WebAuthnException
 from webauthn.helpers.structs import (
     AuthenticatorSelectionCriteria,
@@ -99,6 +100,15 @@ from .authorization import create_request as broker_create_request
 
 BROKER_GRANT_TTL_SECONDS = 300  # 5 minutes
 CHALLENGE_TTL_SECONDS = 300
+
+#: Algorithms offered at enrollment, most preferred first. The list is explicit
+#: because the default of the webauthn package can change between versions, and
+#: an older release could then not verify a new passkey.
+PASSKEY_ALGORITHMS = (
+    COSEAlgorithmIdentifier.EDDSA,
+    COSEAlgorithmIdentifier.ECDSA_SHA_256,
+    COSEAlgorithmIdentifier.RSASSA_PKCS1_v1_5_SHA_256,
+)
 
 #: Approval lifecycle states stored in ``broker_requests.status``. The
 #: agent-facing status view passes these through unchanged so existing
@@ -1458,6 +1468,7 @@ def create_broker_app(
             authenticator_selection=AuthenticatorSelectionCriteria(
                 user_verification=UserVerificationRequirement.REQUIRED,
             ),
+            supported_pub_key_algs=list(PASSKEY_ALGORITHMS),
         )
         return json.loads(options_to_json(options))
 
