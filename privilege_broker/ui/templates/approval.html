@@ -96,6 +96,7 @@ h1 { font-size: 1.25rem; color: #f8fafc; font-weight: 700; }
 .diff-note { margin-top: .6rem; font-size: .78rem; color: var(--dim); }
 .kv { display: grid; grid-template-columns: 140px 1fr; gap: .5rem .9rem; font-size: .875rem; }
 .kv dt { color: var(--muted); font-size: .78rem; text-transform: uppercase; letter-spacing: .04em; padding-top: .1rem; }
+.raw-keys dt { font-family: var(--mono); text-transform: none; letter-spacing: 0; overflow-wrap: anywhere; }
 .kv dd { color: var(--text); word-break: break-word; min-width: 0; }
 .mono { font-family: var(--mono); font-size: .82rem; }
 .context-card {
@@ -432,7 +433,7 @@ if (view.kind === 'unifi_policy') {
     if (extraKeys.length) {
       const exTitle = el('div', 'card-title', 'Other fields (raw values that the summary does not decode)');
       exTitle.style.marginTop = '1rem';
-      const exDl = el('dl', 'kv');
+      const exDl = el('dl', 'kv raw-keys');
       extraKeys.forEach(k => addKvRow(exDl, k, el('span', 'mono', extras[k])));
       ruleCard.append(exTitle, exDl);
     }
