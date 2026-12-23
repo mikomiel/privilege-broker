@@ -55,6 +55,10 @@ CERTIFICATE_MAX_TTL_SECONDS = 120  # 2 minutes
 POLICY_PRINCIPAL = "pve-ai-ops"
 POLICY_DISPATCHER = "/usr/local/libexec/pve-typed-dispatcher"
 
+#: Longest accepted public-key line. An Ed25519 key needs 80 characters; the
+#: rest is room for a comment, which is accepted but never stored.
+MAX_PUBLIC_KEY_CHARS = 512
+
 # Defence in depth: never grantable, whatever the policy file says.
 EXCLUDED_ACTIONS: frozenset[str] = frozenset(
     {
@@ -81,6 +85,43 @@ def _public_key_fingerprint(public_key: str) -> str:
         raise ValueError(f"invalid base64 in SSH public key: {exc}") from exc
     fingerprint = base64.b64encode(hashlib.sha256(key_blob).digest()).decode("ascii")
     return "SHA256:" + fingerprint.rstrip("=")
+
+
+def _parse_public_key(public_key: str) -> tuple[Ed25519PublicKey, str]:
+    """Parse one Ed25519 public-key line; return the key and its stored form.
+
+    The first two fields must equal the encoding of the parsed key, so every
+    reader of the stored text sees the same key.
+    """
+    if len(public_key) > MAX_PUBLIC_KEY_CHARS:
+        raise ValueError(f"invalid SSH public key: longer than {MAX_PUBLIC_KEY_CHARS} characters")
+    if public_key != public_key.strip():
+        raise ValueError("invalid SSH public key: surrounding whitespace")
+    if not (public_key.isascii() and public_key.isprintable()):
+        raise ValueError("invalid SSH public key: must be one line of printable ASCII")
+    fields = public_key.split()
+    if len(fields) < 2:
+        raise ValueError("invalid SSH public key: must have at least two space-separated parts")
+    encoded = " ".join(fields[:2])
+    try:
+        key = load_ssh_public_key(encoded.encode("ascii"))
+    except Exception as exc:
+        raise ValueError(f"invalid SSH public key: {exc}") from exc
+    if not isinstance(key, Ed25519PublicKey):
+        # Invalid request material has always been a ValueError for callers.
+        raise ValueError("only Ed25519 public keys are supported")  # noqa: TRY004
+    normalized = key.public_bytes(Encoding.OpenSSH, PublicFormat.OpenSSH).decode("ascii")
+    if normalized != encoded:
+        raise ValueError("invalid SSH public key: encoding is not canonical")
+    return key, normalized
+
+
+def normalize_public_key(public_key: str) -> str:
+    """Return *public_key* as ``ssh-ed25519 <canonical base64>`` without a comment.
+
+    Raises ``ValueError`` for anything other than one well-formed Ed25519 line.
+    """
+    return _parse_public_key(public_key)[1]
 
 
 # ---------------------------------------------------------------------------
@@ -234,7 +275,11 @@ def create_request(
     ssh_public_key: str,
     self_reported_hostname: str = "",
 ) -> CanonicalRequest:
-    """Build a canonical request with validated fields and derived fingerprint."""
+    """Build a canonical request with validated fields and derived fingerprint.
+
+    The request binds the normalized key, so a comment is not part of it.
+    """
+    ssh_public_key = normalize_public_key(ssh_public_key)
     fingerprint = _public_key_fingerprint(ssh_public_key)
     return CanonicalRequest(
         action=action,
@@ -559,19 +604,9 @@ class CertificateCommandBuilder:
         """Validate an SSH public key string, returning the parsed key.
 
         Raises ``ValueError`` if the key is invalid, not Ed25519, or malformed.
-        The key must be in OpenSSH ``ssh-ed25519 AAAA...`` format.
+        The key must be one OpenSSH ``ssh-ed25519 AAAA...`` line.
         """
-        if public_key_pem != public_key_pem.strip():
-            raise ValueError("invalid SSH public key: surrounding whitespace")
-        try:
-            key = load_ssh_public_key(public_key_pem.encode("ascii"))
-        except Exception as exc:
-            raise ValueError(f"invalid SSH public key: {exc}") from exc
-
-        if not isinstance(key, Ed25519PublicKey):
-            # Invalid request material has always been a ValueError for callers.
-            raise ValueError("only Ed25519 public keys are supported")  # noqa: TRY004
-        return key
+        return _parse_public_key(public_key_pem)[0]
 
     def build_argv(
         self,

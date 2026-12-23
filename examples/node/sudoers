@@ -1,0 +1,12 @@
+# Install as /etc/sudoers.d/privilege-broker, owner root, mode 0440.
+# One line for each granted action and container; keep it equal to policy.json.
+# The regular expressions need sudo 1.9.10 or newer.
+Defaults:pve-ai-ops !requiretty
+
+pve-ai-ops ALL=(root) NOPASSWD: /usr/sbin/pct reboot 7001
+pve-ai-ops ALL=(root) NOPASSWD: /usr/sbin/pct start 7001
+pve-ai-ops ALL=(root) NOPASSWD: /usr/sbin/pct ^snapshot 7001 broker-[0-9a-f]{12}$
+
+# ct.snapshot_prune lists the snapshots and deletes only expired broker ones.
+pve-ai-ops ALL=(root) NOPASSWD: /usr/sbin/pct listsnapshot 7001
+pve-ai-ops ALL=(root) NOPASSWD: /usr/sbin/pct ^delsnapshot 7001 broker-[0-9a-f]{12}$

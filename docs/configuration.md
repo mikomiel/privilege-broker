@@ -50,6 +50,7 @@ SQLite connection at shutdown.
 | `PVE_BROKER_NOTIFY_WEBHOOK_FILE` | Optional private file containing the server-owned Discord webhook URL |
 | `PVE_BROKER_LABELS_FILE` | Optional version-1 JSON file mapping positive container ID strings to deployer-owned display labels (never grants authority; PVE `policy.json` remains unchanged) |
 | `PVE_BROKER_OPERATOR_SESSION_TTL_SECONDS` | Optional integer lifetime for read-only operator console sessions on `/` (default `28800` / 8 hours, bounds `300` to `86400`) |
+| `PVE_BROKER_TRUST_CLIENT_ADDRESS_HEADER` | Defaults to disabled; only the value `true` makes the broker read `X-Broker-Client-Address` (see [request limits](#request-limits)) |
 
 The factory does not create keys, install a TLS frontend, populate a target
 policy or provision credentials. Protect secret files and process access with
@@ -69,6 +70,67 @@ alone does not authenticate a local caller. Disable Uvicorn proxy-header
 rewriting as shown above so the peer remains the actual local frontend, not an
 address from `X-Forwarded-For`. Deployers also own TLS, browser origin, request
 size limits and isolation. The Python app cannot establish these host facts.
+
+### Request limits
+
+Agent routes check the caller's mTLS role first and then count the call against
+its verified identity. One identity can have 10 pending requests per provider;
+the next one gets HTTP 429 until a decision or expiry releases a place.
+
+Each identity has one count per agent route, for all request IDs together. The
+limits per minute leave room for 10 pending requests and the packaged PVE
+worker, which asks for the status of each request every 5 seconds:
+
+| Route | PVE | UniFi |
+| --- | --- | --- |
+| Create a request | 10 | 60 |
+| Read the status of a request | 300 | 300 |
+| Lease | 120 | - |
+| Certificate, cancel and lease public key, each | 60 | - |
+| Work, claim, result and recovery, each | - | 120 |
+
+Browser routes never count against an mTLS identity, also when the frontend
+sends one. Routes with a request ID count each ID on its own, because browsers
+can share one address: one caller must not stop the approval of all requests.
+
+By default browser routes count against the peer address. Behind a local
+frontend that is one address, so all browsers share each limit. To give each
+browser its own limit, the frontend must do all of these:
+
+1. Set `X-Broker-Client-Address` on every request that it forwards to the broker,
+   from the address of the connection that it accepted. Behind another proxy, see
+   the next paragraph.
+2. Overwrite a value that the caller sent. Do not append to it.
+3. Send exactly one IPv4 or IPv6 address, without a port or a list.
+4. Do this on every listener and in every location, also on the mTLS listener,
+   because the approval pages can be reachable there too.
+
+With two or more proxies, the connection comes from the proxy in front, so all
+browsers still share each limit. The local frontend must then take the browser
+address from that proxy, but only when the connection comes from the address of
+that proxy. The proxy in front must overwrite its own address header. Example for
+nginx with the [real IP module](https://nginx.org/en/docs/http/ngx_http_realip_module.html),
+where `192.0.2.10` is the proxy in front:
+
+```nginx
+# In the server block that receives the browser connections.
+set_real_ip_from 192.0.2.10;
+real_ip_header X-Real-IP;
+
+# In each location that forwards to the broker.
+proxy_set_header X-Broker-Client-Address $remote_addr;
+```
+
+- nginx inherits `proxy_set_header` only into a block that has no
+  `proxy_set_header` of its own. Repeat the line in each block that has one.
+- `set_real_ip_from` changes `$remote_addr`. If `X-Pve-Broker-Mtls-Source-Ip`
+  also uses `$remote_addr`, do not set `set_real_ip_from` on the mTLS listener.
+
+Then set `PVE_BROKER_TRUST_CLIENT_ADDRESS_HEADER=true`. Do not set it before the
+frontend meets these conditions, because a caller could then choose its own
+limit. The broker reads the header only from a loopback peer. A missing,
+repeated or invalid value counts against the peer address. IPv6 addresses count
+per `/64` network. The header affects only request limits, never authorization.
 
 ### Enrollment and approval
 
@@ -178,8 +240,8 @@ consume a `reorder` or `traffic_list_*` approval during a mixed-version
 rollout; sending an empty, unknown, or repeated capability header fails closed
 with `400`. The
 claim response contains the proposal, its signed Ed25519 grant, and a
-base64url signature. The grant expires after 90 seconds or at the request
-deadline, whichever comes first. The claimed executor reports an outcome at
+base64url signature. An approved request can be claimed for 90 seconds after
+approval, and the grant expires 90 seconds after the claim. The claimed executor reports an outcome at
 `/v1/unifi/requests/{id}/result`; repeating the same outcome is idempotent. A
 claimed request with an expired grant and no result reports uncertainty to its
 original requester. The executor can retrieve such a proposal through the
@@ -273,7 +335,9 @@ Run exactly one poller per state directory, including calls to
 implemented. The worker polls `input/` once per
 `process_pending_once(client, worker_config)` call (or forever via `run`).
 A request past its deadline plus `expiry_grace` is
-expired locally without asking the broker, which bounds all retries. Transient
+expired locally without asking the broker, which bounds all retries. Do not set
+`expiry_grace` below the 60-second minimum pickup time, or the worker can drop a
+request that was approved close to its decision deadline. Transient
 broker failures (network, timeout, HTTP 429/502/503/504) before dispatch keep
 the request for the next poll. Final status-poll refusals, including HTTP
 401/403/404, finish as `error` and remove the pending input and key rather than
@@ -348,7 +412,11 @@ request = parse_request(stdin_document)
 exit_code, output = dispatch(request, config, public_key=key, now=int(time.time()))
 ```
 
-As a command, `python -m privilege_broker.pve.dispatcher` requires `--policy`,
+[Install the dispatcher on a PVE node](node-installation.md) has sample SSH, sudo
+and forced-command files.
+
+The command `privilege-broker-dispatcher` (also
+`python -m privilege_broker.pve.dispatcher`) requires `--policy`,
 `--lease-public-key`, `--claim-db` and `--lxc-conf-dir`; `--sudo-path` and
 `--pct-path` override the fixed helper paths and `--command-timeout` overrides
 the operation budget. It reads one request
