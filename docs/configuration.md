@@ -396,7 +396,11 @@ request = parse_request(stdin_document)
 exit_code, output = dispatch(request, config, public_key=key, now=int(time.time()))
 ```
 
-As a command, `python -m privilege_broker.pve.dispatcher` requires `--policy`,
+[Install the dispatcher on a PVE node](node-installation.md) has sample SSH, sudo
+and forced-command files.
+
+The command `privilege-broker-dispatcher` (also
+`python -m privilege_broker.pve.dispatcher`) requires `--policy`,
 `--lease-public-key`, `--claim-db` and `--lxc-conf-dir`; `--sudo-path` and
 `--pct-path` override the fixed helper paths and `--command-timeout` overrides
 the operation budget. It reads one request
