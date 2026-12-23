@@ -13,18 +13,18 @@ from typing import TYPE_CHECKING, Annotated, Any
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, StringConstraints
-from slowapi.util import get_remote_address
 from webauthn import generate_authentication_options
 from webauthn.helpers import options_to_json
 from webauthn.helpers.structs import PublicKeyCredentialDescriptor, UserVerificationRequirement
 
+from ..core.pickup import pickup_view
 from ..pve.authorization import b64decode
 from .labels import PveDisplayLabels, UniFiDisplayLabels
+from .pages import html_page
 from .view_models import (
     build_pve_history_item,
     build_unifi_history_item,
     html_json_attribute,
-    render_template,
 )
 
 if TYPE_CHECKING:
@@ -53,10 +53,10 @@ _UNIFI_EFF_STATUS = (
 )
 _PVE_HISTORY_COLS = (
     "request_id, action, ct_id, reason, requester, mtls_identity, "
-    "status, expires_at, approved_by, certificate_fetched, created_at"
+    "status, expires_at, approved_by, certificate_fetched, created_at, pickup_deadline"
 )
 _UNIFI_HISTORY_COLS = (
-    "request_id, proposal, requester, status, expires_at, approved_by, claimed_at, result, created_at"
+    "request_id, proposal, requester, status, expires_at, approved_by, claimed_at, result, created_at, pickup_deadline"
 )
 _PVE_SEARCH_EXPR = (
     "instr(lower(request_id || ' ' || action || ' ct ' || ct_id || ' ' || "
@@ -160,16 +160,18 @@ def install_operator_ui(
         return dict(row) if row is not None else None
 
     def _pve_item(row: Any, now: int) -> dict[str, Any]:
-        return build_pve_history_item(row, pve_labels, now, grant_ttl_seconds=pve_grant_ttl_seconds)
+        item = build_pve_history_item(row, pve_labels, now, grant_ttl_seconds=pve_grant_ttl_seconds)
+        return item | pickup_view(item["status"], row["pickup_deadline"], picked_up=bool(row["certificate_fetched"]))
 
     def _unifi_item(row: Any, now: int) -> dict[str, Any]:
-        return build_unifi_history_item(
+        item = build_unifi_history_item(
             row,
             unifi_labels,
             now,
             request_ttl_seconds=unifi_request_ttl_seconds,
             grant_ttl_seconds=unifi_grant_ttl_seconds,
         )
+        return item | pickup_view(item["status"], row["pickup_deadline"], picked_up=row["claimed_at"] is not None)
 
     def _where_clause(clauses: list[str]) -> str:
         return f"WHERE {' AND '.join(clauses)}" if clauses else ""
@@ -384,7 +386,7 @@ def install_operator_ui(
         }
 
     @app.get("/", response_class=HTMLResponse)
-    @limiter.limit("60/minute", key_func=get_remote_address)
+    @limiter.limit("60/minute")
     def operator_index(request: Request) -> HTMLResponse:
         now = int(time.time())
         session = _current_session(request, now)
@@ -409,11 +411,10 @@ def install_operator_ui(
                     now=now,
                 ),
             }
-        body = render_template(_INDEX_HTML_TEMPLATE, {"__SESSION__": html_json_attribute(payload)})
-        return HTMLResponse(body, headers=_NO_STORE_HEADERS)
+        return html_page(_INDEX_HTML_TEMPLATE, {"__SESSION__": html_json_attribute(payload)})
 
     @app.post("/v1/operator/session/options")
-    @limiter.limit("20/minute", key_func=get_remote_address)
+    @limiter.limit("20/minute")
     def operator_session_options(request: Request) -> JSONResponse:
         _require_origin(request)
         now = int(time.time())
@@ -453,7 +454,7 @@ def install_operator_ui(
         )
 
     @app.post("/v1/operator/session")
-    @limiter.limit("10/minute", key_func=get_remote_address)
+    @limiter.limit("10/minute")
     def operator_session_create(body: OperatorAssertion, request: Request) -> JSONResponse:
         _require_origin(request)
         now = int(time.time())
@@ -527,7 +528,7 @@ def install_operator_ui(
         return response
 
     @app.post("/v1/operator/logout")
-    @limiter.limit("20/minute", key_func=get_remote_address)
+    @limiter.limit("20/minute")
     def operator_logout(request: Request) -> JSONResponse:
         _require_origin(request)
         raw_token = request.cookies.get(cookie_name)
@@ -548,7 +549,7 @@ def install_operator_ui(
         return response
 
     @app.get("/v1/operator/requests")
-    @limiter.limit("60/minute", key_func=get_remote_address)
+    @limiter.limit("60/minute")
     def operator_requests(
         request: Request,
         provider: str = "all",
