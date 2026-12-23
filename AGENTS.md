@@ -61,7 +61,10 @@ git diff --check
   does not enable `--auto`, does not use `--admin` and does not weaken branch
   protection. When no permitted merge path exists, report the pull request
   and the tested head to the maintainer.
-- `scripts/pr_policy.py` owns the merge policy. Only the root README and
+- `scripts/pr_policy.py` owns the merge policy. When the repository variable
+  `MERGE_GUARD_ACTIVE` is `true`, `.github/merge-guard.toml` owns it instead, and
+  an approval must end with the line `Reviewed-Head: <full head SHA>`; see
+  `docs/repository-standards.md` "Review and merge". Only the root README and
   CHANGELOG, direct `docs/*.md` files and the named OpenSpec change documents
   can be ordinary paths. Every other path needs a human merge: broker code,
   identity, policy, cryptography, execution, workflows, scripts, tests,
