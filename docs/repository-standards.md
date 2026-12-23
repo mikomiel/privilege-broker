@@ -32,9 +32,22 @@ branch and re-read immutable refs, complete CI, reviews and changed paths.
 They never execute PR-head code with a write token. Review events are only
 a signal to re-read metadata, not proof of approval.
 
-`scripts/pr_policy.py` is the sole merge-policy implementation. Only root
-README/CHANGELOG, direct `docs/*.md` and the named OpenSpec change documents
-can be ordinary. Broker code, tests, scripts, dependencies, workflows,
+The repository variable `MERGE_GUARD_ACTIVE` selects the merge automation.
+Exactly one of the two runs:
+
+| Value | Workflows | Policy |
+|---|---|---|
+| unset, or not `true` | `review-gate`, `automerge` | `scripts/pr_policy.py` |
+| `true` | `merge-guard review`, `merge-guard merge` | `.github/merge-guard.toml` |
+
+Only the maintainer changes the variable. Both policies have the same ordinary
+paths. With `true`, every approval, also one from a maintainer, must end with the
+line `Reviewed-Head: <full head SHA>` and must not be edited later. A new head
+needs a new approval. When the policy changes, change both files until the
+previous automation is removed.
+
+Only root README/CHANGELOG, direct `docs/*.md` and the named OpenSpec change
+documents can be ordinary. Broker code, tests, scripts, dependencies, workflows,
 licences, agent instructions and every unknown path require human merge.
 A rename does not remove sensitivity from its old path.
 

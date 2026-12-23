@@ -11,6 +11,7 @@ import importlib.util
 import json
 import re
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -21,6 +22,7 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 DEFAULT_BRANCH = "${{ github.event.repository.default_branch }}"
 DEFAULT_RUNNER = "ubuntu-24.04"
 PINNED_ACTION = re.compile(r"^[^@]+@[0-9a-f]{40}$")
+MERGE_GUARD_WORKFLOWS = ("merge-guard-review.yml", "merge-guard-merge.yml")
 
 
 def workflow(name: str) -> dict:
@@ -131,6 +133,141 @@ def test_review_gate_observes_lifecycle_without_executing_the_head() -> None:
     steps = document["jobs"]["publish-review"]["steps"]
     assert steps[1]["env"]["EVENT_HEAD"] == "${{ github.event.pull_request.head.sha }}"
     assert declared["schedule"][0]["cron"] == "*/5 * * * *"
+
+
+def test_the_switch_lets_exactly_one_gate_and_one_merger_run() -> None:
+    """Both halves name one variable, and unset means the current automation."""
+    event = "github.event_name != 'pull_request_target' || github.event.pull_request.base.ref == 'main'"
+    assert workflow("review-gate.yml")["jobs"]["publish-review"]["if"] == (
+        f"({event}) && vars.MERGE_GUARD_ACTIVE != 'true'"
+    )
+    assert workflow("automerge.yml")["jobs"]["merge"]["if"] == "vars.MERGE_GUARD_ACTIVE != 'true'"
+    assert workflow("merge-guard-review.yml")["jobs"]["gate"]["if"] == "vars.MERGE_GUARD_ACTIVE == 'true'"
+    assert workflow("merge-guard-merge.yml")["jobs"]["merge"]["if"] == "vars.MERGE_GUARD_ACTIVE == 'true'"
+
+
+@pytest.mark.parametrize(
+    ("name", "job_id", "mode", "sources", "cron", "permission"),
+    [
+        (
+            "merge-guard-review.yml",
+            "gate",
+            "review",
+            ["CI", "dependency-review", "Container image", "review relay"],
+            "*/5 * * * *",
+            {"contents": "read", "pull-requests": "read", "checks": "read", "statuses": "write"},
+        ),
+        (
+            "merge-guard-merge.yml",
+            "merge",
+            "merge",
+            ["merge-guard review"],
+            "17,47 * * * *",
+            {
+                "contents": "write",
+                "pull-requests": "write",
+                "issues": "write",
+                "checks": "read",
+                "actions": "read",
+                "statuses": "read",
+            },
+        ),
+    ],
+)
+def test_merge_guard_runs_only_from_the_default_branch_and_a_full_pin(
+    name: str, job_id: str, mode: str, sources: list, cron: str, permission: dict
+) -> None:
+    document = workflow(name)
+    declared = triggers(document)
+    assert sorted(declared) == ["schedule", "workflow_run"]
+    assert declared["workflow_run"] == {"workflows": sources, "types": ["completed"]}
+    assert declared["schedule"] == [{"cron": cron}]
+    assert document["permissions"] == permission
+    assert document["concurrency"]["cancel-in-progress"] is False
+    assert sorted(document["jobs"]) == sorted({job_id} | ({"release"} if mode == "merge" else set()))
+    job = document["jobs"][job_id]
+    assert set(document) - {True, "on"} == {"name", "permissions", "concurrency", "jobs"}
+    assert set(job) == {"if", "runs-on", "timeout-minutes", "steps"} | ({"outputs"} if mode == "merge" else set())
+    assert job["runs-on"] == DEFAULT_RUNNER
+    assert job["timeout-minutes"] <= 10
+    checkout, execute = job["steps"]
+    assert PINNED_ACTION.match(checkout["uses"])
+    assert checkout["with"] == {"ref": DEFAULT_BRANCH, "persist-credentials": False}
+    assert re.fullmatch(r"mikomiel/merge-guard@[0-9a-f]{40}", execute["uses"])
+    assert execute["with"] == {"mode": mode, "token": "${{ github.token }}"}
+
+
+def test_both_merge_guard_workflows_run_one_commit() -> None:
+    text = "".join((WORKFLOWS / name).read_text(encoding="utf-8") for name in MERGE_GUARD_WORKFLOWS)
+    pins = re.findall(r"mikomiel/merge-guard@(\S+)", text)
+    assert len(pins) == 2
+    assert len(set(pins)) == 1
+
+
+def test_every_workflow_that_wakes_merge_guard_exists() -> None:
+    names = {workflow(path.name)["name"] for path in WORKFLOWS.glob("*.yml")}
+    for name in MERGE_GUARD_WORKFLOWS:
+        assert set(triggers(workflow(name))["workflow_run"]["workflows"]) <= names
+
+
+def test_the_merge_guard_policy_is_exactly_the_intended_one() -> None:
+    """The whole file, so that no value, path or new field changes without this test."""
+    with (ROOT / ".github" / "merge-guard.toml").open("rb") as source:
+        assert tomllib.load(source) == {
+            "repository": {"name": "mikomiel/privilege-broker", "base_branch": "main", "forge": "github"},
+            "review": {
+                "reviewer_id": 351676210,
+                "reviewer_login": "ecomwizards-gandalf[bot]",
+                "reviewer_type": "Bot",
+                "require_app_approval": False,
+                "required_checks": ["checks", "public-content", "dependency-review"],
+                "gate_context": "review",
+                "review_workflow": "merge-guard-review.yml",
+                "merge_workflow": "merge-guard-merge.yml",
+                "carry_unchanged_diff": False,
+                "require_reviewed_head": True,
+            },
+            "paths": {
+                "ordinary": [
+                    "README.md",
+                    "CHANGELOG.md",
+                    "docs/*.md",
+                    "openspec/changes/*/proposal.md",
+                    "openspec/changes/*/design.md",
+                    "openspec/changes/*/tasks.md",
+                    "openspec/changes/*/.openspec.yaml",
+                    "openspec/changes/*/specs/*/spec.md",
+                ],
+                "dependency_update_exemption": False,
+            },
+        }
+
+
+def test_the_merge_guard_release_call_needs_a_landed_merge() -> None:
+    release = workflow("merge-guard-merge.yml")["jobs"]["release"]
+    assert release == {
+        "needs": "merge",
+        "if": "needs.merge.outputs.merged == 'true'",
+        "uses": "./.github/workflows/release-please.yml",
+        "secrets": "inherit",
+        "permissions": {"contents": "write", "pull-requests": "write"},
+    }
+
+
+def test_the_review_relay_holds_no_permission_and_reads_nothing() -> None:
+    document = workflow("review-relay.yml")
+    assert document["name"] == "review relay"
+    assert triggers(document) == {
+        "pull_request": {
+            "branches": ["main"],
+            "types": ["opened", "reopened", "synchronize", "ready_for_review", "converted_to_draft", "closed"],
+        },
+        "pull_request_review": {"types": ["submitted", "edited", "dismissed"]},
+    }
+    assert document["permissions"] == {}
+    (job,) = document["jobs"].values()
+    assert "permissions" not in job
+    assert job["steps"] == [{"run": 'echo "Pull request or review event received"'}]
 
 
 def test_automerge_wakes_only_from_trusted_completion_or_its_sweep() -> None:
