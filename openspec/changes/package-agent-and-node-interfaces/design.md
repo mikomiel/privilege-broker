@@ -24,7 +24,7 @@ The bridge is a library. A harness normally starts one stdio MCP server for each
 
 An extra can only add dependencies. The base must therefore be the smallest set, and that is what the dispatcher needs: `cryptography`. The approval service moves to `server`. A separate `dispatcher` extra would be empty, so it is not added.
 
-The project does not publish to a package index, and the name is not registered there. An install by name could therefore fetch a package from somebody else. The documentation always gives pip the wheel file, with the extra after the file name.
+The project does not publish to a package index, so an install by name can fetch a package from somebody else. The documentation always gives pip the wheel file, with the extra after the file name.
 
 Alternative: a second distribution for the node. It would need its own version, release and compatibility matrix for the same wire contract.
 
