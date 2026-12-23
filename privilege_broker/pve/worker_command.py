@@ -1,0 +1,94 @@
+"""Command that runs the execution worker from environment configuration.
+
+It adds three things to the library: the environment mapping, logging to
+stderr and one lock per state directory. ``docs/configuration.md`` lists the
+variables.
+"""
+
+from __future__ import annotations
+
+import argparse
+import fcntl
+import logging
+import os
+import sys
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from pathlib import Path
+
+from .client import BrokerClient, BrokerClientConfig
+from .environment import (
+    ConfigurationError,
+    Environment,
+    absolute_path,
+    client_config,
+    port_number,
+    positive_seconds,
+)
+from .worker import WorkerConfig, run
+
+_LOCK_NAME = "worker.lock"
+
+
+def _targets(value: str) -> tuple[str, ...]:
+    targets = tuple(part.strip() for part in value.split(","))
+    # ssh reads a leading dash as an option, never as a destination.
+    if any(not target or target.startswith("-") or len(target.split()) != 1 for target in targets):
+        raise ValueError
+    return targets
+
+
+def load_configuration(environ: Mapping[str, str]) -> tuple[BrokerClientConfig, WorkerConfig]:
+    """Read both configurations, or raise one error that names every problem."""
+    env = Environment(environ)
+    build_client = client_config(env)
+    worker = {
+        "state_dir": env.read("PVE_BROKER_STATE_DIR", absolute_path, "an absolute path"),
+        "targets": env.read("PVE_WORKER_SSH_TARGETS", _targets, "a comma-separated list of user@host targets"),
+        "ssh_port": env.read("PVE_WORKER_SSH_PORT", port_number, "an integer in 1-65535"),
+        "known_hosts_path": env.read("PVE_WORKER_KNOWN_HOSTS", absolute_path, "an absolute path"),
+    }
+    for field in ("poll_interval", "ssh_timeout", "expiry_grace"):
+        default = getattr(WorkerConfig, field)
+        name = f"PVE_WORKER_{field.upper()}"
+        worker[field] = env.read(name, positive_seconds, "a positive number of seconds", default=default)
+    env.check()
+    return build_client(), WorkerConfig(**worker)
+
+
+@contextmanager
+def exclusive_state(state_dir: Path) -> Iterator[None]:
+    """Hold the state directory; a second worker command must not poll it."""
+    state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    descriptor = os.open(state_dir / _LOCK_NAME, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+    try:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ConfigurationError("another worker already holds PVE_BROKER_STATE_DIR") from None
+        yield
+    finally:
+        os.close(descriptor)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run until the process is stopped; return 2 when it cannot start."""
+    argparse.ArgumentParser(
+        prog="privilege-broker-worker",
+        description="Dispatch approved requests. Configuration comes from the environment only.",
+    ).parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    try:
+        client, worker = load_configuration(os.environ)
+        with exclusive_state(worker.state_dir):
+            run(BrokerClient(client), worker)
+    except ConfigurationError as exc:
+        print(f"privilege-broker-worker: {exc}", file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        return 130
+    return 0
+
+
+if __name__ == "__main__":  # pragma: no cover - exercised through main()
+    sys.exit(main())
