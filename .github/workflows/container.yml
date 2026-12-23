@@ -61,3 +61,41 @@ jobs:
           assert "ssh-ed25519-cert-v01@openssh.com" in certificate
           print("signing ok")
           PY
+      - name: The entrypoint serves a health request with synthetic configuration
+        # The steps above replace the entrypoint, so only this one exercises the
+        # uvicorn arguments, the factory and the lifespan of the shipped image.
+        run: |
+          set -euo pipefail
+          docker volume create smoke
+          docker run -i --rm --user 0 -v smoke:/smoke --entrypoint python privilege-broker:smoke - <<'PY'
+          import json
+          import os
+
+          from privilege_broker.pve.authorization import LeaseSigner
+
+          with open("/smoke/lease.pem", "wb") as key:
+              key.write(LeaseSigner.generate().to_pem())
+          os.chmod("/smoke/lease.pem", 0o600)
+          with open("/smoke/policy.json", "w") as policy:
+              json.dump({"version": 2, "grants": {"ct.reboot": [9001]}, "snapshot_retention_days": 7}, policy)
+          for path in ("/smoke", "/smoke/lease.pem", "/smoke/policy.json"):
+              os.chown(path, 10001, 10001)
+          PY
+          docker run -d --name broker --read-only --tmpfs /tmp -v smoke:/smoke \
+            -e PVE_BROKER_DATABASE=/smoke/state.sqlite3 \
+            -e PVE_BROKER_LEASE_KEY_PATH=/smoke/lease.pem \
+            -e PVE_BROKER_POLICY_FILE=/smoke/policy.json \
+            -e PVE_BROKER_RP_ID=broker.example.test \
+            -e PVE_BROKER_ORIGIN=https://broker.example.test \
+            -e PVE_BROKER_ENROLLMENT_KEY=synthetic-enrollment-key-for-smoke \
+            privilege-broker:smoke
+          for _ in $(seq 30); do
+            if docker exec broker python -c \
+              "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8940/health', timeout=2).read())"
+            then
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs broker
+          exit 1
