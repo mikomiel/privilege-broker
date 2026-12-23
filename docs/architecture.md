@@ -67,14 +67,23 @@ no agent-supplied execution evidence is accepted. An uncertain outcome is
 never reported as success.
 
 A PVE or UniFi request has two separate time limits. The operator must decide
-within 300 seconds of creation. Approval then starts a pickup window: 60 seconds
-for the PVE worker to fetch the certificate and 90 seconds for the UniFi executor
-to claim the request. Pickup after the window is refused. The window does not
-extend the lifetime limits of the lease (300 seconds), the certificate
-(120 seconds) or the UniFi grant (90 seconds). `expires_at` in a status response
-is the deadline of the present phase. `pickup_deadline` is the end of the window,
-or `null` without an approval. `pickup_state` is `waiting`, `picked_up`,
-`expired_unused` or `null`; `picked_up` is not execution evidence.
+within 300 seconds of creation. After approval, the executor must pick up the
+request before a second deadline, or the approval ends unused:
+
+- PVE: the worker must fetch the certificate before the decision deadline, or
+  within 60 seconds of the approval if that is later. The worker runs one
+  operation at a time, so an early approval can wait for another operation. The
+  lease (at most 300 seconds) and the certificate (120 seconds) keep their own
+  limits.
+- UniFi: the executor must claim the request within 90 seconds of the approval.
+  The grant then starts at the claim and lasts 90 seconds. An approval can thus
+  give authority for up to 180 seconds, also after the decision deadline.
+
+`pickup_deadline` in a status response is this second deadline. It is `null`
+without an approval, and also for a request that an earlier version approved.
+`pickup_state` is `waiting`, `picked_up`, `expired_unused` or `null`; `picked_up`
+is not execution evidence. Only the PVE status for the agent also returns
+`expires_at`: the decision deadline, and after approval the pickup deadline.
 
 ## Supported interfaces
 

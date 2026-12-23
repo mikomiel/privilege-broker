@@ -274,7 +274,7 @@ implemented. The worker polls `input/` once per
 `process_pending_once(client, worker_config)` call (or forever via `run`).
 A request past its deadline plus `expiry_grace` is
 expired locally without asking the broker, which bounds all retries. Do not set
-`expiry_grace` below the 60-second pickup window, or the worker can drop a
+`expiry_grace` below the 60-second minimum pickup time, or the worker can drop a
 request that was approved close to its decision deadline. Transient
 broker failures (network, timeout, HTTP 429/502/503/504) before dispatch keep
 the request for the next poll. Final status-poll refusals, including HTTP

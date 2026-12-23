@@ -45,7 +45,7 @@ from webauthn.helpers.structs import (
     UserVerificationRequirement,
 )
 
-from ..core.pickup import PVE_PICKUP_WINDOW_SECONDS, pickup_view
+from ..core.pickup import pickup_view, pve_pickup_deadline
 from ..notifications import DiscordNotifier, approval_message, describe_error
 from ..ui.labels import PveDisplayLabels, load_pve_labels
 from ..ui.operator import (
@@ -419,42 +419,44 @@ class BrokerStore:
             """
         )
         # Added after deployment: every database, new or old, gains the column
-        # here so there is one schema path.
-        columns = {row["name"] for row in self._connection.execute("PRAGMA table_info(broker_requests)")}
-        if "certificate_serial" not in columns:
-            self._connection.execute("ALTER TABLE broker_requests ADD COLUMN certificate_serial INTEGER")
-        if "created_at" not in columns:
-            self._connection.execute("ALTER TABLE broker_requests ADD COLUMN created_at INTEGER")
-        if "pickup_deadline" not in columns:
-            self._connection.execute("ALTER TABLE broker_requests ADD COLUMN pickup_deadline INTEGER")
-        self._connection.execute(
-            """
-            UPDATE broker_requests
-            SET created_at = COALESCE(
-                (
-                    SELECT MIN(e.created_at) FROM broker_audit_events e
-                    WHERE e.request_id = broker_requests.request_id
-                      AND e.event = 'request_created'
-                ),
-                MAX(0, expires_at - ?)
+        # here so there is one schema path. The writer lock covers the check and
+        # the change, because two processes can open the same database together.
+        with self._transaction():
+            columns = {row["name"] for row in self._connection.execute("PRAGMA table_info(broker_requests)")}
+            if "certificate_serial" not in columns:
+                self._connection.execute("ALTER TABLE broker_requests ADD COLUMN certificate_serial INTEGER")
+            if "created_at" not in columns:
+                self._connection.execute("ALTER TABLE broker_requests ADD COLUMN created_at INTEGER")
+            if "pickup_deadline" not in columns:
+                self._connection.execute("ALTER TABLE broker_requests ADD COLUMN pickup_deadline INTEGER")
+            self._connection.execute(
+                """
+                UPDATE broker_requests
+                SET created_at = COALESCE(
+                    (
+                        SELECT MIN(e.created_at) FROM broker_audit_events e
+                        WHERE e.request_id = broker_requests.request_id
+                          AND e.event = 'request_created'
+                    ),
+                    MAX(0, expires_at - ?)
+                )
+                WHERE created_at IS NULL
+                """,
+                (BROKER_GRANT_TTL_SECONDS,),
             )
-            WHERE created_at IS NULL
-            """,
-            (BROKER_GRANT_TTL_SECONDS,),
-        )
-        self._connection.execute(
-            """
-            CREATE INDEX IF NOT EXISTS idx_broker_requests_created
-                ON broker_requests (created_at DESC, request_id)
-            """
-        )
-        self._connection.execute(
-            """
-            CREATE INDEX IF NOT EXISTS idx_broker_requests_pending
-                ON broker_requests (expires_at, request_id)
-                WHERE status = 'pending'
-            """
-        )
+            self._connection.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_broker_requests_created
+                    ON broker_requests (created_at DESC, request_id)
+                """
+            )
+            self._connection.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_broker_requests_pending
+                    ON broker_requests (expires_at, request_id)
+                    WHERE status = 'pending'
+                """
+            )
 
     def _audit(self, request_id: str, event: str, summary: str, now: int) -> None:
         # Serialize the shared connection even for callers without a larger
@@ -819,7 +821,7 @@ class BrokerStore:
 
         The browser caller receives only a status — the lease is stored and
         must be fetched separately through the mTLS lease endpoint. The pickup
-        window starts here and never outlasts the lease.
+        deadline is set here and never outlasts the lease.
         """
         credential_id = credential.get("id")
         if not isinstance(credential_id, str):
@@ -897,7 +899,7 @@ class BrokerStore:
                     raise ValueError("challenge is expired or missing")
                 if lease.expires_at < now:
                     raise ValueError("lease has expired")
-                pickup_deadline = min(now + PVE_PICKUP_WINDOW_SECONDS, lease.expires_at)
+                pickup_deadline = pve_pickup_deadline(request["expires_at"], now, lease.expires_at)
                 self._connection.execute(
                     """UPDATE broker_requests SET
                         status = 'approved', approved_by = ?,

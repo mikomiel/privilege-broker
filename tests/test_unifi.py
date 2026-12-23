@@ -243,6 +243,26 @@ def test_rejects_protected_rules_and_cross_request_assertions(tmp_path):
         store.close()
 
 
+@pytest.mark.parametrize(("remaining", "lifetime"), [(30, 30), (GRANT_TTL + 30, GRANT_TTL)])
+def test_grant_of_an_approval_from_an_earlier_version_keeps_its_end(tmp_path, monkeypatch, remaining, lifetime):
+    clock = [1_000_000]
+    monkeypatch.setattr(unifi_mod.time, "time", lambda: clock[0])
+    store, client = app_at(tmp_path / "broker.sqlite", LeaseSigner.generate())
+    try:
+        url = f"{API_PREFIX}/{client.post(API_PREFIX, json=proposal(), headers=REQUESTER).json()['request_id']}"
+        assert client.post(f"{url}/approval", json=approve(client, url), headers=OPERATOR).status_code == 200
+        deadline = clock[0] + unifi_mod.REQUEST_TTL
+        store.connection.execute(
+            "UPDATE unifi_broker_requests SET expires_at = ?, pickup_deadline = NULL", (deadline,)
+        )
+
+        clock[0] = deadline - remaining
+        grant = client.post(f"{url}/claim", headers=WORKER).json()["grant"]
+        assert grant["expires_at"] - grant["issued_at"] == lifetime
+    finally:
+        store.close()
+
+
 def test_pickup_window_starts_at_approval_and_the_grant_at_claim(tmp_path, monkeypatch):
     clock = [1_000_000]
     monkeypatch.setattr(unifi_mod.time, "time", lambda: clock[0])

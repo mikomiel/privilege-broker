@@ -15,7 +15,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from dataclasses import replace
 from html.parser import HTMLParser
 from pathlib import Path
@@ -32,6 +32,7 @@ from cryptography.hazmat.primitives.serialization import (
 )
 from fastapi.testclient import TestClient
 
+from privilege_broker.core.pickup import PVE_PICKUP_WINDOW_SECONDS
 from privilege_broker.pve import authorization as broker
 from privilege_broker.pve import service as svc
 
@@ -2452,7 +2453,7 @@ class TestRequestExpiry:
         decided_at = 1_000_000 + svc.BROKER_GRANT_TTL_SECONDS
         request_id = self._create(store, extractor, 1_000_000)
         self._approve(store, signer, request_id, decided_at)
-        last_moment = decided_at + svc.PVE_PICKUP_WINDOW_SECONDS
+        last_moment = decided_at + PVE_PICKUP_WINDOW_SECONDS
 
         waiting = store.get_broker_request(request_id, now=last_moment)
         assert (waiting["status"], waiting["pickup_state"]) == ("approved", "waiting")
@@ -2470,11 +2471,10 @@ class TestRequestExpiry:
         assert store.get_broker_request(request_id, now=last_moment + 1)["pickup_state"] == "picked_up"
 
     def test_pickup_after_the_window_is_refused(self, store, signer, extractor) -> None:
-        now = 1_000_000
-        request_id = self._create(store, extractor, now)
-        self._approve(store, signer, request_id, now)
-        late = now + svc.PVE_PICKUP_WINDOW_SECONDS + 1
-        assert late < now + svc.BROKER_GRANT_TTL_SECONDS
+        decided_at = 1_000_000 + svc.BROKER_GRANT_TTL_SECONDS - 10
+        request_id = self._create(store, extractor, 1_000_000)
+        self._approve(store, signer, request_id, decided_at)
+        late = decided_at + PVE_PICKUP_WINDOW_SECONDS + 1
 
         with pytest.raises(ValueError, match="request has expired"):
             store.fetch_certificate_gate(request_id, extractor.extract(), _VALID_PUB_KEY, now=late)
@@ -2482,6 +2482,14 @@ class TestRequestExpiry:
             store.fetch_lease(request_id, extractor.extract(), now=late)
         row = store.get_broker_request(request_id, now=late)
         assert (row["status"], row["pickup_state"]) == ("expired", "expired_unused")
+
+    def test_early_approval_stays_usable_until_the_decision_deadline(self, store, signer, extractor) -> None:
+        request_id = self._create(store, extractor, 1_000_000)
+        self._approve(store, signer, request_id, 1_000_010)
+        deadline = 1_000_000 + svc.BROKER_GRANT_TTL_SECONDS
+        row = store.get_broker_request(request_id, now=deadline)
+        assert (row["pickup_state"], row["pickup_deadline"]) == ("waiting", deadline)
+        assert store.get_broker_request(request_id, now=deadline + 1)["pickup_state"] == "expired_unused"
 
     def test_pending_and_undecided_requests_have_no_pickup_state(self, store, extractor) -> None:
         request_id = self._create(store, extractor, 1_000_000)
@@ -2506,6 +2514,21 @@ class TestRequestExpiry:
         assert upgraded.fetch_lease(request_id, extractor.extract(), now=deadline)["approval_id"] == request_id
         assert upgraded.get_broker_request(request_id, now=deadline + 1)["status"] == "expired"
 
+    def test_two_processes_can_migrate_the_same_database_together(self, store, tmp_path) -> None:
+        store.connection.execute("ALTER TABLE broker_requests DROP COLUMN pickup_deadline")
+
+        def open_store() -> set[str]:
+            with closing(svc.BrokerStore(tmp_path / "broker.sqlite3", _ENROLLMENT_KEY)) as opened:
+                return {row["name"] for row in opened.connection.execute("PRAGMA table_info(broker_requests)")}
+
+        with ThreadPoolExecutor(2) as pool:
+            # Hold the writer lock until both openers wait for it.
+            store.connection.execute("BEGIN IMMEDIATE")
+            openers = [pool.submit(open_store) for _ in range(2)]
+            time.sleep(0.5)
+            store.connection.execute("COMMIT")
+            assert all("pickup_deadline" in opener.result(timeout=10) for opener in openers)
+
     def test_status_endpoints_report_pickup(self, client: TestClient, store, signer) -> None:
         request_id = client.post("/v1/broker/requests", json=_body()).json()["request_id"]
         now = int(time.time())
@@ -2513,7 +2536,7 @@ class TestRequestExpiry:
         expected = {
             "status": "approved",
             "pickup_state": "waiting",
-            "pickup_deadline": now + svc.PVE_PICKUP_WINDOW_SECONDS,
+            "pickup_deadline": store.get_broker_request(request_id, now)["created_at"] + svc.BROKER_GRANT_TTL_SECONDS,
         }
         agent = client.get(f"/v1/broker/requests/{request_id}").json()
         assert {key: agent[key] for key in expected} == expected

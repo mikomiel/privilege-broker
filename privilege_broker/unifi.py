@@ -1218,18 +1218,22 @@ def install_unifi_routes(
                 raise HTTPException(409, "approval digest does not match")
             if _proposal_capability(proposal) not in caps:
                 raise HTTPException(409, "executor does not advertise required capability")
+            grant_expires_at = now + GRANT_TTL
+            if row["pickup_deadline"] is None:
+                # Approved by an earlier version: its deadline also ends the grant.
+                grant_expires_at = min(row["expires_at"], grant_expires_at)
             grant = {
                 "schema": GRANT_SCHEMA,
                 "request_id": str(request_id),
                 "proposal_digest": row["digest"],
                 "executor": client.identity,
                 "issued_at": now,
-                "expires_at": now + GRANT_TTL,
+                "expires_at": grant_expires_at,
             }
             signature = signer.private_key.sign(_canonical(grant).encode())
             table.execute(
                 "UPDATE unifi_broker_requests SET claimed_at = ?, claimed_by = ?, expires_at = ? WHERE request_id = ?",
-                (now, client.identity, grant["expires_at"], str(request_id)),
+                (now, client.identity, grant_expires_at, str(request_id)),
             )
             store._audit(
                 str(request_id), "unifi_execution_claimed", f"executor {client.identity}, digest {row['digest']}", now
