@@ -65,9 +65,14 @@ In these cases read the container's state, and tell the operator what you know a
 what you do not know. Ask the operator to check the pending requests. Send a new
 request only after the operator agrees.
 
-If the broker refuses a request, the action or the container is not permitted, or
-there are too many open requests. Report the reason. Do not try another action,
-another container or another tool to get the same effect.
+If the broker refuses a request, the action or the container is usually not
+permitted. Report the reason. Do not try another action, another container or
+another tool to get the same effect.
+
+If a request limit is reached (HTTP 429), no request was created. The limit is
+shared with other agents, so the pending requests may not be yours. Do not retry
+in a loop. Tell the operator, and wait until pending requests are approved, denied
+or expired.
 
 ## 5. Verify
 
