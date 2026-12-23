@@ -3,6 +3,7 @@ Each task is one pull request of at most about 400 net lines, not counting moved
 ## 1. Fix before the moves
 
 - [ ] 1.1 Decide every PVE transition in its write transaction and store an observed expiry on its own. Test two stores on one database. [Issue #118](https://github.com/mikomiel/privilege-broker/issues/118)
+- [ ] 1.2 Add the browser hardening of design decision 9 in `admin-passkey-management`: response headers with a nonce on every HTML page, and the `Origin` check on denial. [Issue #117](https://github.com/mikomiel/privilege-broker/issues/117)
 
 ## 2. Moves without a behaviour change
 
@@ -11,12 +12,12 @@ Each task is one pull request of at most about 400 net lines, not counting moved
 
 ## 3. Schema
 
-- [ ] 3.1 Add the numbered migrations. Test an empty database, a database of each released schema, a failed step, two processes, a second start, a newer number and an open without a migration. Document the backup before the upgrade and the steps for a restore. [Issue #119](https://github.com/mikomiel/privilege-broker/issues/119)
+- [ ] 3.1 Add the numbered migrations. Test an empty database, a database of each released schema, a failed step, two processes that start together on an empty and on an older database, a lock that is held too long, a second start, a newer number and an open without a migration. Document the backup before the upgrade and the steps for a restore. [Issue #119](https://github.com/mikomiel/privilege-broker/issues/119)
 
 ## 4. Ceremony
 
-- [ ] 4.1 Add the ceremony and use it for PVE approval. Test every refusal and its audit event, a second use after a failure, an attempt with another challenge that leaves the challenge of the operator usable, the text that tells the operator to click again, the limit of open challenges, two operators and a passkey that is removed meanwhile. [Issue #119](https://github.com/mikomiel/privilege-broker/issues/119)
-- [ ] 4.2 Use it for UniFi approval and sign-in. Test each purpose against the others. Remove the old challenge code and the private names. [Issue #119](https://github.com/mikomiel/privilege-broker/issues/119)
+- [ ] 4.1 Add the ceremony and use it for PVE approval. Require the configured `Origin` header on PVE approval and on the completion of a passkey enrollment, before the broker consumes a challenge. Test both routes with a missing, a `null` and a foreign origin. Test every refusal and its audit event, an expired challenge, a challenge of another request with the same digest, a second use after a failure, an attempt with another challenge that leaves the challenge of the operator usable, the text that tells the operator to click again, the limit of open challenges, two operators and a passkey that is removed meanwhile. [Issue #119](https://github.com/mikomiel/privilege-broker/issues/119)
+- [ ] 4.2 Use it for UniFi approval and sign-in. Test each purpose against the others, and an expired challenge for each. Remove the old challenge code and the private names. [Issue #119](https://github.com/mikomiel/privilege-broker/issues/119)
 
 ## 5. Close
 
