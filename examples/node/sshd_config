@@ -1,0 +1,33 @@
+# Install as /etc/privilege-broker/sshd_config, owner root, mode 0644.
+# A separate SSH daemon for the dispatcher account. It never reads the
+# configuration of the administrator's SSH service.
+
+# Set the address of the management interface and the worker's address.
+ListenAddress 192.0.2.10
+Port 2222
+AllowUsers pve-ai-ops@198.51.100.88
+
+HostKey /etc/ssh/ssh_host_ed25519_key
+PidFile none
+LogLevel VERBOSE
+
+# Only a certificate from the broker's user CA. The account name must equal the
+# certificate principal, which is always pve-ai-ops.
+TrustedUserCAKeys /etc/privilege-broker/user_ca.pub
+AuthorizedKeysFile none
+AuthenticationMethods publickey
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin no
+UsePAM no
+# The steps to stop all access in docs/node-installation.md wait for this time.
+LoginGraceTime 20
+MaxAuthTries 3
+
+# The certificate has the same restrictions. Both must hold.
+ForceCommand /usr/local/libexec/pve-typed-dispatcher
+DisableForwarding yes
+PermitTunnel no
+PermitTTY no
+PermitUserEnvironment no
+PermitUserRC no
