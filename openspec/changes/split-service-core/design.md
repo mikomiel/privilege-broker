@@ -75,7 +75,7 @@ The list of permitted purposes is in the source and not in an SQL `CHECK`, becau
 Steps 1 to 4 of the order change no stored data, so a deployer can return to the previous release. The later steps depend on the older release:
 
 - **A release without schema numbers** ignores the number, the empty tables and the ceremony table. It starts on the upgraded database. An open approval page needs a reload, and decided requests do not change.
-- **A release that checks numbers** refuses to start on a database with a later step. The ceremony table is such a step. A return from the ceremony release to the release with only the migrations thus needs the backup from before the upgrade, and loses the decisions that were made after it.
+- **A release that checks numbers** refuses to start on a database with a later step. The ceremony table is such a step. A return from the ceremony release to the release with only the migrations thus needs the backup from before the upgrade, and loses the decisions that were made after it. To prevent this case, the migrations and the ceremony (tasks 3.1, 4.1 and 4.2) ship in one release.
 
 ### Restore of a backup
 
