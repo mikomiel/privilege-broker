@@ -11,6 +11,7 @@ import http.client
 import io
 import json
 import logging
+import os
 import ssl
 import subprocess
 import sys
@@ -406,16 +407,49 @@ def test_within_grace_period_still_asks_the_broker(config: WorkerConfig) -> None
 # ---------------------------------------------------------------------------
 
 
-def test_malformed_input_file_is_preserved_and_skipped(config: WorkerConfig) -> None:
-    input_dir = config.state_dir / "input"
-    input_dir.mkdir(parents=True)
-    bad = input_dir / "bad.json"
-    bad.write_text("{not json", encoding="utf-8")
+def _write_bad_input(config: WorkerConfig, content: bytes, *, age: int) -> Path:
+    bad = config.state_dir / "input" / "bad.json"
+    bad.parent.mkdir(parents=True)
+    bad.write_bytes(content)
+    os.utime(bad, (NOW - age, NOW - age))
+    return bad
+
+
+UNREADABLE = pytest.mark.parametrize(
+    "content",
+    [b"", b"{not json", b"[]", b"\xff", b"[" * 200_000],
+    ids=["empty", "syntax", "not-an-object", "not-utf-8", "nested"],
+)
+
+
+@UNREADABLE
+def test_a_recent_unreadable_input_is_kept(config: WorkerConfig, content: bytes) -> None:
+    bad = _write_bad_input(config, content, age=60)
     broker = FakeBroker("approved")
     process_pending_once(broker, config, now=NOW, ssh_runner=ScriptedSsh([]))
     assert bad.exists()
     assert broker.calls == 0
     assert not (config.state_dir / "results" / "bad.json").exists()
+
+
+@UNREADABLE
+def test_an_old_unreadable_input_ends_as_an_error(config: WorkerConfig, content: bytes) -> None:
+    bad = _write_bad_input(config, content, age=61)
+    broker = FakeBroker("approved")
+    process_pending_once(broker, config, now=NOW, ssh_runner=ScriptedSsh([]))
+    assert not bad.exists()
+    assert broker.calls == 0
+    assert _result(config, "bad") == {"status": "error", "error": "request input is unreadable"}
+
+
+def test_an_old_unreadable_input_never_replaces_a_result(config: WorkerConfig) -> None:
+    bad = _write_bad_input(config, b"{not json", age=61)
+    results = config.state_dir / "results"
+    results.mkdir()
+    (results / "bad.json").write_text('{"status": "succeeded"}', encoding="utf-8")
+    process_pending_once(FakeBroker("approved"), config, now=NOW, ssh_runner=ScriptedSsh([]))
+    assert not bad.exists()
+    assert _result(config, "bad") == {"status": "succeeded"}
 
 
 def test_existing_result_is_kept_and_its_cleanup_finished(config: WorkerConfig) -> None:
@@ -698,8 +732,9 @@ def test_local_worker_exception_details_are_not_echoed(config, caplog) -> None:
     assert _result(config) == {"status": "error", "error": "dispatch failed"}
 
 
-def test_unreadable_input_diagnostics_are_safe(config, monkeypatch, caplog) -> None:
+def test_an_old_input_with_a_read_failure_is_kept_and_diagnosed_safely(config, monkeypatch, caplog) -> None:
     input_file = _write_input(config)
+    os.utime(input_file, (NOW - 3600, NOW - 3600))
     real_read = Path.read_text
 
     def fail_input_read(path, *args, **kwargs):
