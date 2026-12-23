@@ -201,9 +201,10 @@ rows are preserved, and each non-empty prune pass appends one
 ## Agent bridge and worker
 
 The bridge and worker are libraries with explicit configuration only. They read
-no environment variable and carry no built-in address, path or identity;
-deployment adapters map their own environment onto these required arguments,
-and a missing value fails closed.
+no environment variable and carry no built-in address, path or identity, and a
+missing value fails closed. The [worker command](#worker-command) maps the
+environment onto the worker; other deployment adapters can supply their own
+mapping.
 
 ```python
 from pathlib import Path
@@ -269,11 +270,15 @@ is implemented. Deployers own state-directory protection and recovery.
 options disable global known-host files as well as SSH configuration files.
 
 Run exactly one poller per state directory, including calls to
-`process_pending_once`. No singleton lock or multi-poller coordination is
-implemented. The worker polls `input/` once per
+`process_pending_once`. The library has no singleton lock or multi-poller
+coordination; the worker command locks its state directory. The worker polls `input/` once per
 `process_pending_once(client, worker_config)` call (or forever via `run`).
 A request past its deadline plus `expiry_grace` is
-expired locally without asking the broker, which bounds all retries. Transient
+expired locally without asking the broker, which bounds all retries. An input
+file that is not a JSON object ends as `error` when it is older than
+`expiry_grace`, counted from its modification time. Such a file names no key, so
+an ephemeral key that belonged to it stays in `keys/`. A file that cannot be
+read because of an I/O error stays for the next poll. Transient
 broker failures (network, timeout, HTTP 429/502/503/504) before dispatch keep
 the request for the next poll. Final status-poll refusals, including HTTP
 401/403/404, finish as `error` and remove the pending input and key rather than
@@ -326,6 +331,33 @@ not a partially written result. A failed result write leaves input and keys
 intact and removes its temporary file; it does not publish partial JSON.
 The target dispatcher and its claim store are included. Policy-bounded snapshot
 pruning is included with the dispatcher; the generic outcome API remains OpenSpec task 5.1.
+
+### Worker command
+
+`privilege-broker-worker` runs the worker from environment variables. It takes
+no option other than `--help`. It exits with status 2 and names every missing or
+invalid variable when the configuration is incomplete.
+
+| Environment variable | Requirement |
+| --- | --- |
+| `PVE_BROKER_URL` | Required `https://` URL of the TLS frontend |
+| `PVE_BROKER_MTLS_CERT_PATH`, `PVE_BROKER_MTLS_KEY_PATH` | Required absolute paths of the mTLS client certificate and key |
+| `PVE_BROKER_TLS_CA_PATH` | Optional absolute path of the CA bundle that signed the broker certificate; unset uses the system trust store |
+| `PVE_BROKER_STATE_DIR` | Required absolute path, shared with the bridge |
+| `PVE_WORKER_SSH_TARGETS` | Required comma-separated `user@host` list, tried in order |
+| `PVE_WORKER_SSH_PORT` | Required SSH port of the targets |
+| `PVE_WORKER_KNOWN_HOSTS` | Required absolute path of the pinned host keys |
+| `PVE_WORKER_POLL_INTERVAL`, `PVE_WORKER_SSH_TIMEOUT`, `PVE_WORKER_EXPIRY_GRACE` | Optional positive seconds; defaults `5`, `240` and `60` |
+
+The command holds a lock on `worker.lock` in the state directory. A second
+worker command for the same directory exits with status 2. The lock does not
+cover library callers or a network filesystem.
+
+The [sample unit](../examples/worker/privilege-broker-worker.service) and
+[environment file](../examples/worker/worker.env) run the worker as a
+dedicated account. The bridge must use the same account, because request inputs
+and ephemeral keys are readable only by their owner. A stop during a dispatch
+ends that request as `unknown` at the next start; the worker never repeats it.
 
 ## Target dispatcher
 

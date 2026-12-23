@@ -19,6 +19,9 @@ dependencies = [
     "webauthn==3.0.1",
 ]
 
+[project.scripts]
+privilege-broker-worker = "privilege_broker.pve.worker_command:main"
+
 [project.urls]
 Homepage = "https://github.com/mikomiel/privilege-broker"
 Issues = "https://github.com/mikomiel/privilege-broker/issues"
