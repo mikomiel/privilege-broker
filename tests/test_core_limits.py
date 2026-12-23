@@ -194,9 +194,11 @@ def test_every_agent_route_has_one_count_per_identity(console):
     agent_routes = {
         f"{route.endpoint.__module__}.{route.endpoint.__name__}"
         for route in client.app.routes
-        if isinstance(route, APIRoute) and route.dependant.dependencies
+        if isinstance(route, APIRoute)
+        # The public key route has no mTLS dependency, but agents read it.
+        and (route.dependant.dependencies or route.path == "/v1/broker/lease-public-key")
     }
-    assert len(agent_routes) == 11
+    assert len(agent_routes) == 12
     for name in agent_routes:
         scopes = {(limit.key_func, limit.scope) for limit in limiter._route_limits[name]}
         assert scopes == {(limits.identity_key, name)}
