@@ -66,6 +66,25 @@ certificate issuance are authorization events, never execution evidence, and
 no agent-supplied execution evidence is accepted. An uncertain outcome is
 never reported as success.
 
+A PVE or UniFi request has two separate time limits. The operator must decide
+within 300 seconds of creation. After approval, the executor must pick up the
+request before a second deadline, or the approval ends unused:
+
+- PVE: the worker must fetch the certificate before the decision deadline, or
+  within 60 seconds of the approval if that is later. The worker runs one
+  operation at a time, so an early approval can wait for another operation. The
+  lease (at most 300 seconds) and the certificate (120 seconds) keep their own
+  limits.
+- UniFi: the executor must claim the request within 90 seconds of the approval.
+  The grant then starts at the claim and lasts 90 seconds. An approval can thus
+  give authority for up to 180 seconds, also after the decision deadline.
+
+`pickup_deadline` in a status response is this second deadline. It is `null`
+without an approval, and also for a request that an earlier version approved.
+`pickup_state` is `waiting`, `picked_up`, `expired_unused` or `null`; `picked_up`
+is not execution evidence. Only the PVE status for the agent also returns
+`expires_at`: the decision deadline, and after approval the pickup deadline.
+
 ## Supported interfaces
 
 The installed distribution is `privilege-broker` (import `privilege_broker`),
@@ -134,7 +153,8 @@ requirements in [configuration](configuration.md#unifi-firewall-approvals).
 
 The wire versions remain `pve-operate-v1`, `pve-approval-v1` and
 `pve-execution-v1`. Existing approval tables and PVE canonical payloads are
-retained. There is no database migration or consumer source-owner cutover.
+retained. New columns are added at startup and are nullable, so the previous
+version can still use the database. There is no consumer source-owner cutover.
 See [configuration](configuration.md) for the exact service requirements.
 
 Standalone adaptations remove the implicit shared temporary database,
