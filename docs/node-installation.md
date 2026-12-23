@@ -24,8 +24,10 @@ Four controls restrict the access, and each one works without the others:
 
 ## Install
 
-First collect the wheels on a build machine with the node's processor
-architecture, in a clone of this repository. Use the node's Python version in
+First collect the wheels on a build machine, in a clone of this repository. Pip
+selects wheels for the system on which it runs, so the build machine must be a
+Linux system with glibc and the node's processor architecture. Its glibc must not
+be newer than the node's. If the node's Python is not 3.11, change the version in
 the third command. Pip checks each dependency against the hash in `uv.lock`.
 
 ```sh
@@ -81,8 +83,13 @@ The node needs no access to a package index.
    systemctl enable --now privilege-broker-sshd.service
    ```
 
-Then add the node's host key to the worker's known-hosts file. Read the key on
-the node itself, not through the network.
+Then configure the [execution worker](configuration.md#agent-bridge-and-worker):
+
+- Set the target to `pve-ai-ops@<node address>`. sshd refuses each other account.
+- Set the SSH port to the `Port` value in `sshd_config`, 2222 in the sample.
+- Add the node's host key to the worker's known-hosts file, with that port:
+  `[<node address>]:2222 ssh-ed25519 <key>`. Read the key on the node itself, not
+  through the network.
 
 ## Change the policy
 

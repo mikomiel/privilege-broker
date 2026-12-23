@@ -71,6 +71,12 @@ def ssh(document: str, *command: str, certificate: bool = True) -> subprocess.Co
     return run("ssh", *options, f"{ACCOUNT}@127.0.0.1", *command, input=document)
 
 
+def sudo_pct(arguments: str) -> subprocess.CompletedProcess[str]:
+    """Call the container tool as the account, without the dispatcher."""
+    argv = ["sudo", "-n", "/usr/sbin/pct", *arguments.split()]
+    return run("setpriv", f"--reuid={ACCOUNT}", f"--regid={ACCOUNT}", "--clear-groups", *argv)
+
+
 def pct_calls() -> list[str]:
     return PCT_LOG.read_text().splitlines() if PCT_LOG.exists() else []
 
@@ -122,16 +128,20 @@ def main() -> None:
     result = ssh(request_document("ct.start", 7001), certificate=False)
     check("a key without a certificate is refused", "Permission denied" in result.stderr, result)
     result = ssh(request_document("ct.start", 7002))
-    check("a container without a grant is refused", result.returncode != 0, result)
+    check("a container without a grant is refused", "not permitted by the dispatcher policy" in result.stdout, result)
     check("no refusal reached the container tool", pct_calls() == ["root start 7001"], pct_calls())
 
     result = ssh(request_document("ct.snapshot", 7001))
     check("a snapshot has a broker name", pct_calls()[-1].startswith("root snapshot 7001 broker-"), result)
+    # The same call works for a granted command, so a refusal below comes from the rules.
+    result = sudo_pct("start 7001")
+    check("sudo permits: pct start 7001", result.returncode == 0 and pct_calls()[-1] == "root start 7001", result)
     calls = pct_calls()
     for arguments in ("start 7002", "stop 7001", "start 7001 --debug", "delsnapshot 7001 manual", "snapshot 7001 x"):
-        argv = ["sudo", "-n", "/usr/sbin/pct", *arguments.split()]
-        result = run("setpriv", f"--reuid={ACCOUNT}", f"--regid={ACCOUNT}", "--clear-groups", *argv)
-        check(f"sudo refuses: pct {arguments}", result.returncode != 0 and pct_calls() == calls, result)
+        result = sudo_pct(arguments)
+        # No passwordless rule matches, and the account has no password.
+        refused = result.returncode == 1 and result.stderr == "sudo: a password is required\n"
+        check(f"sudo refuses: pct {arguments}", refused and pct_calls() == calls, result)
 
 
 if __name__ == "__main__":
