@@ -98,10 +98,12 @@ execution-outcome API yet.
 
 Every HTML page has a `Content-Security-Policy` with a new nonce for each
 response. The browser runs only the script and style of the page itself, and no
-site can put the page in a frame. The pages also send
-`X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` and
-`Cache-Control: no-store`. Do not replace these headers in the TLS frontend,
-and do not let it add scripts to the pages.
+site can put the page in a frame. The pages also send `X-Frame-Options: DENY`,
+`X-Content-Type-Options: nosniff`, `Cross-Origin-Opener-Policy: same-origin`,
+`Referrer-Policy: no-referrer`, `Cache-Control: no-store` and a
+`Permissions-Policy` that limits passkey creation and use to the origin of the
+broker. Do not replace these headers in the TLS frontend, and do not let it add
+scripts to the pages.
 
 ### Operator history console (`/`)
 

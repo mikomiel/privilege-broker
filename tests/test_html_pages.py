@@ -71,6 +71,11 @@ def test_html_page_sends_browser_security_headers(pages, name):
         nonces.append(nonce)
     assert nonces[0] != nonces[1]
     assert first.headers["x-content-type-options"] == "nosniff"
+    assert first.headers["x-frame-options"] == "DENY"
+    assert first.headers["cross-origin-opener-policy"] == "same-origin"
+    assert first.headers["permissions-policy"] == (
+        "publickey-credentials-create=(self), publickey-credentials-get=(self)"
+    )
     assert first.headers["cache-control"] == "no-store"
     assert first.headers["referrer-policy"] == "no-referrer"
 

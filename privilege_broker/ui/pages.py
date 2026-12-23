@@ -29,7 +29,10 @@ def html_page(template: str, replacements: Mapping[str, str]) -> HTMLResponse:
         headers={
             "Cache-Control": "no-store",
             "Content-Security-Policy": "; ".join(policy),
+            "Cross-Origin-Opener-Policy": "same-origin",
+            "Permissions-Policy": "publickey-credentials-create=(self), publickey-credentials-get=(self)",
             "Referrer-Policy": "no-referrer",
             "X-Content-Type-Options": "nosniff",
+            "X-Frame-Options": "DENY",
         },
     )
