@@ -13,11 +13,11 @@ from typing import TYPE_CHECKING, Annotated, Any
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, StringConstraints
-from slowapi.util import get_remote_address
 from webauthn import generate_authentication_options
 from webauthn.helpers import options_to_json
 from webauthn.helpers.structs import PublicKeyCredentialDescriptor, UserVerificationRequirement
 
+from ..core.limits import client_address_key
 from ..pve.authorization import b64decode
 from .labels import PveDisplayLabels, UniFiDisplayLabels
 from .view_models import (
@@ -384,7 +384,7 @@ def install_operator_ui(
         }
 
     @app.get("/", response_class=HTMLResponse)
-    @limiter.limit("60/minute", key_func=get_remote_address)
+    @limiter.limit("60/minute", key_func=client_address_key)
     def operator_index(request: Request) -> HTMLResponse:
         now = int(time.time())
         session = _current_session(request, now)
@@ -413,7 +413,7 @@ def install_operator_ui(
         return HTMLResponse(body, headers=_NO_STORE_HEADERS)
 
     @app.post("/v1/operator/session/options")
-    @limiter.limit("20/minute", key_func=get_remote_address)
+    @limiter.limit("20/minute", key_func=client_address_key)
     def operator_session_options(request: Request) -> JSONResponse:
         _require_origin(request)
         now = int(time.time())
@@ -453,7 +453,7 @@ def install_operator_ui(
         )
 
     @app.post("/v1/operator/session")
-    @limiter.limit("10/minute", key_func=get_remote_address)
+    @limiter.limit("10/minute", key_func=client_address_key)
     def operator_session_create(body: OperatorAssertion, request: Request) -> JSONResponse:
         _require_origin(request)
         now = int(time.time())
@@ -527,7 +527,7 @@ def install_operator_ui(
         return response
 
     @app.post("/v1/operator/logout")
-    @limiter.limit("20/minute", key_func=get_remote_address)
+    @limiter.limit("20/minute", key_func=client_address_key)
     def operator_logout(request: Request) -> JSONResponse:
         _require_origin(request)
         raw_token = request.cookies.get(cookie_name)
@@ -548,7 +548,7 @@ def install_operator_ui(
         return response
 
     @app.get("/v1/operator/requests")
-    @limiter.limit("60/minute", key_func=get_remote_address)
+    @limiter.limit("60/minute", key_func=client_address_key)
     def operator_requests(
         request: Request,
         provider: str = "all",

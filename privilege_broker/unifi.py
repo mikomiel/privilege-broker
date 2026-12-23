@@ -12,13 +12,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 from uuid import UUID, uuid4
 
-from fastapi import BackgroundTasks, HTTPException, Request
+from fastapi import BackgroundTasks, Depends, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, TypeAdapter, model_validator
 from webauthn import generate_authentication_options
 from webauthn.helpers import options_to_json
 from webauthn.helpers.structs import PublicKeyCredentialDescriptor, UserVerificationRequirement
 
+from .core.limits import MAX_PENDING_REQUESTS_PER_IDENTITY, PendingLimitError, bind_identity
 from .notifications import unifi_approval_message
 from .pve.authorization import (
     LeaseSigner,
@@ -39,6 +40,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from fastapi import FastAPI
+    from slowapi import Limiter
 
     from .pve.service import AssertionVerifier, BrokerStore
 
@@ -667,6 +669,7 @@ def install_unifi_routes(
     store: BrokerStore,
     signer: LeaseSigner,
     verifier: AssertionVerifier,
+    limiter: Limiter,
     policy: UniFiPolicy,
     operator_token: str,
     rp_id: str,
@@ -903,12 +906,23 @@ def install_unifi_routes(
                 _prune_terminal_requests(store, now, policy.request_retention_seconds)
             last_prune_at = now
 
-    def _client(request: Request, *, execution: bool = False) -> VerifiedClient:
-        extractor = executor if execution else requesters
+    def _client(request: Request, extractor: TrustedProxyMtlsExtractor) -> VerifiedClient:
+        """Check the role before the route limit counts the call for its identity."""
         try:
-            return extractor.extract(request)
+            client = extractor.extract(request)
         except PermissionError:
             raise HTTPException(403, "UniFi broker client is not authorized") from None
+        bind_identity(request, client)
+        return client
+
+    async def requester_client(request: Request) -> VerifiedClient:
+        return _client(request, requesters)
+
+    async def executor_client(request: Request) -> VerifiedClient:
+        return _client(request, executor)
+
+    requester = Depends(requester_client)
+    worker_client = Depends(executor_client)
 
     def _operator(request: Request, *, changing: bool = False) -> None:
         if (
@@ -959,9 +973,15 @@ def install_unifi_routes(
         return None
 
     @app.post(API_PREFIX, status_code=201)
-    def create(body: UniFiProposal, request: Request, background_tasks: BackgroundTasks) -> dict[str, Any]:
+    @limiter.limit("60/minute")
+    def create(
+        body: UniFiProposal,
+        request: Request,
+        response: Response,
+        background_tasks: BackgroundTasks,
+        client: VerifiedClient = requester,
+    ) -> dict[str, Any]:
         nonlocal last_prune_at
-        client = _client(request)
         _authorize_proposal(body, policy)
         try:
             proposal = _canonical(body.model_dump(mode="json"))
@@ -978,6 +998,15 @@ def install_unifi_routes(
                 did_prune = _prune_due(now)
                 if did_prune:
                     _prune_terminal_requests(store, now, policy.request_retention_seconds)
+                pending = table.execute(
+                    """
+                    SELECT COUNT(*) FROM unifi_broker_requests
+                    WHERE status = 'pending' AND expires_at > ? AND requester = ?
+                    """,
+                    (now, client.identity),
+                ).fetchone()[0]
+                if pending >= MAX_PENDING_REQUESTS_PER_IDENTITY:
+                    raise HTTPException(429, str(PendingLimitError()))
                 table.execute(
                     """
                     INSERT INTO unifi_broker_requests
@@ -1017,8 +1046,13 @@ def install_unifi_routes(
         return {"request_id": request_id, "status": "pending", "approval_url": url}
 
     @app.get(API_PREFIX + "/{request_id}")
-    def status(request_id: UUID, request: Request) -> dict[str, Any]:
-        client = _client(request)
+    @limiter.limit("60/minute")
+    def status(
+        request_id: UUID,
+        request: Request,
+        response: Response,
+        client: VerifiedClient = requester,
+    ) -> dict[str, Any]:
         with store._lock:
             row = _row(request_id)
             if (row["requester"], row["source"]) != (client.identity, client.source_ip):
@@ -1146,8 +1180,10 @@ def install_unifi_routes(
         return {"status": "denied"}
 
     @app.get("/v1/unifi/work")
-    def work(request: Request) -> dict[str, list[str]]:
-        worker = _client(request, execution=True)
+    @limiter.limit("120/minute")
+    def work(
+        request: Request, response: Response, worker: VerifiedClient = worker_client
+    ) -> dict[str, list[str]]:
         scopes = _scopes_for_capabilities(policy, _executor_capabilities(request))
         if not scopes:
             return {"request_ids": [], "recover_ids": []}
@@ -1169,8 +1205,13 @@ def install_unifi_routes(
         }
 
     @app.get(API_PREFIX + "/{request_id}/recovery")
-    def recovery(request_id: UUID, request: Request) -> dict[str, Any]:
-        worker = _client(request, execution=True)
+    @limiter.limit("60/minute")
+    def recovery(
+        request_id: UUID,
+        request: Request,
+        response: Response,
+        worker: VerifiedClient = worker_client,
+    ) -> dict[str, Any]:
         caps = _executor_capabilities(request)
         with store._lock:
             row = _row(request_id)
@@ -1190,8 +1231,13 @@ def install_unifi_routes(
             return {"proposal": proposal_dict}
 
     @app.post(API_PREFIX + "/{request_id}/claim")
-    def claim(request_id: UUID, request: Request) -> dict[str, Any]:
-        client = _client(request, execution=True)
+    @limiter.limit("60/minute")
+    def claim(
+        request_id: UUID,
+        request: Request,
+        response: Response,
+        client: VerifiedClient = worker_client,
+    ) -> dict[str, Any]:
         caps = _executor_capabilities(request)
         with store._lock, store._transaction():
             row = _row(request_id)
@@ -1226,8 +1272,14 @@ def install_unifi_routes(
         return {"grant": grant, "signature": b64encode(signature), "proposal": proposal.model_dump(mode="json")}
 
     @app.post(API_PREFIX + "/{request_id}/result")
-    def result(request_id: UUID, body: UniFiResult, request: Request) -> dict[str, Any]:
-        client = _client(request, execution=True)
+    @limiter.limit("60/minute")
+    def result(
+        request_id: UUID,
+        body: UniFiResult,
+        request: Request,
+        response: Response,
+        client: VerifiedClient = worker_client,
+    ) -> dict[str, Any]:
         encoded = _canonical(body.encoded_dict())
         with store._lock, store._transaction():
             row = _row(request_id)

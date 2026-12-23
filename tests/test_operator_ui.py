@@ -363,6 +363,13 @@ def test_env_factory_reads_labels_file_and_session_ttl(monkeypatch: pytest.Monke
     monkeypatch.delenv("UNIFI_BROKER_POLICY_FILE", raising=False)
 
     app = create_broker_app_from_env()
+    assert app.state.trust_client_address is False
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert client.get("/").status_code == 200
+
+    monkeypatch.setenv("PVE_BROKER_TRUST_CLIENT_ADDRESS_HEADER", "true")
+    app = create_broker_app_from_env()
+    assert app.state.trust_client_address is True
     with TestClient(app, base_url=ORIGIN) as client:
         assert client.get("/").status_code == 200
 
