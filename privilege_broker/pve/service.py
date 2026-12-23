@@ -101,7 +101,7 @@ from .authorization import create_request as broker_create_request
 BROKER_GRANT_TTL_SECONDS = 300  # 5 minutes
 CHALLENGE_TTL_SECONDS = 300
 
-#: Algorithms offered at enrollment, most preferred first. The list is explicit
+#: Algorithms offered and accepted at enrollment, most preferred first. The list is explicit
 #: because the default of the webauthn package can change between versions, and
 #: an older release could then not verify a new passkey.
 PASSKEY_ALGORITHMS = (
@@ -244,6 +244,7 @@ class WebAuthnRegistrationVerifier:
                 expected_rp_id=self._rp_id,
                 expected_origin=self._origin,
                 require_user_verification=True,
+                supported_pub_key_algs=list(PASSKEY_ALGORITHMS),
             )
         except WebAuthnException:
             raise ValueError("passkey registration verification failed") from None
