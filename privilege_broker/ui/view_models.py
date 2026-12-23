@@ -139,15 +139,29 @@ def _visible(value: Any) -> Any:
     return value
 
 
+def _without_ordinary_layout(reason: str) -> str:
+    """Drop the special characters that an ordinary reason contains: line breaks, no-break spaces and emoji parts."""
+    return "".join(
+        char
+        for before, char in zip(" " + reason, reason)
+        if char not in "\n\u00a0\u202f" and not (char in "\ufe0f\u200d" and unicodedata.category(before) == "So")
+    )
+
+
 def _visible_page(
-    view: dict[str, Any], details: dict[str, Any], request: Any
+    view: dict[str, Any], details: dict[str, Any], request: Mapping[str, Any]
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Make the text of an approval page visible, with a callout when *request* needed it."""
+    """Make the text of an approval page visible, with a callout when *request* needs one."""
     # The raw sections are ASCII JSON, which already escapes these characters and has its own line breaks.
     page = {**_visible(view), "raw_sections": view["raw_sections"]}
-    if _visible(request) != request:
+    details = _visible(details)
+    # A line break in the reason is ordinary layout, so show it as one.
+    reason = str(request["reason"])
+    page["requester_context"]["reason"] = details["reason"] = "\n".join(map(visible_text, reason.split("\n")))
+    checked = {**request, "reason": _without_ordinary_layout(reason)}
+    if _visible(checked) != checked:
         page["callouts"].append({"level": "warning", "text": _SPECIAL_CHARACTERS_NOTE})
-    return page, _visible(details)
+    return page, details
 
 
 def _pretty_json(value: object) -> str:
@@ -1478,8 +1492,7 @@ def build_pve_approval_view(
         "raw_sections": [{"title": "Canonical request", "content": canonical_pretty}],
         "now": now,
     }
-    claimed = [view["requester_context"], raw_canonical_str]
-    return _visible_page(view, ordered_details, claimed)
+    return _visible_page(view, ordered_details, view["requester_context"])
 
 
 def build_pve_history_item(
