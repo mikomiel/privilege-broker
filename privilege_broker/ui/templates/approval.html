@@ -83,6 +83,7 @@ h1 { font-size: 1.25rem; color: #f8fafc; font-weight: 700; }
   padding: .75rem .95rem; border-radius: 9px; font-size: .87rem;
   border: 1px solid var(--border); display: flex; gap: .55rem; align-items: flex-start;
 }
+.callout span { overflow-wrap: anywhere; }
 .callout.info { background: rgba(23,37,84,.65); border-color: var(--info-bd); color: var(--info-fg); }
 .callout.warning { background: rgba(69,26,3,.75); border-color: var(--warn-bd); color: var(--warn-fg); }
 .callout.danger { background: rgba(69,10,10,.78); border-color: var(--err-bd); color: var(--err-fg); }
@@ -93,7 +94,7 @@ h1 { font-size: 1.25rem; color: #f8fafc; font-weight: 700; }
 }
 .diff-table td { padding: .5rem; border-bottom: 1px solid rgba(42,58,92,.45); vertical-align: top; word-break: break-word; }
 .diff-table tr:last-child td { border-bottom: none; }
-.diff-field { font-weight: 600; color: var(--text); }
+.diff-field { font-weight: 600; color: var(--text); overflow-wrap: anywhere; min-width: 5.5rem; }
 .diff-before { color: #fca5a5; font-family: var(--mono); font-size: .82rem; background: rgba(127,29,29,.22); border-radius: 4px; padding: .12rem .35rem; display: inline-block; }
 .diff-after { color: #86efac; font-family: var(--mono); font-size: .82rem; background: rgba(20,83,45,.28); border-radius: 4px; padding: .12rem .35rem; display: inline-block; }
 .diff-after.warn { color: #fcd34d; background: rgba(180,83,9,.28); }
