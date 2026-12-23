@@ -12,13 +12,15 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 from uuid import UUID, uuid4
 
-from fastapi import BackgroundTasks, HTTPException, Request
+from fastapi import BackgroundTasks, Depends, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, TypeAdapter, model_validator
 from webauthn import generate_authentication_options
 from webauthn.helpers import options_to_json
 from webauthn.helpers.structs import PublicKeyCredentialDescriptor, UserVerificationRequirement
 
+from .core.limits import MAX_PENDING_REQUESTS_PER_IDENTITY, PendingLimitError, agent_limit, bind_identity
+from .core.pickup import UNIFI_PICKUP_WINDOW_SECONDS, pickup_view
 from .notifications import unifi_approval_message
 from .pve.authorization import (
     LeaseSigner,
@@ -39,6 +41,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from fastapi import FastAPI
+    from slowapi import Limiter
 
     from .pve.service import AssertionVerifier, BrokerStore
 
@@ -667,6 +670,7 @@ def install_unifi_routes(
     store: BrokerStore,
     signer: LeaseSigner,
     verifier: AssertionVerifier,
+    limiter: Limiter,
     policy: UniFiPolicy,
     operator_token: str,
     rp_id: str,
@@ -715,6 +719,8 @@ def install_unifi_routes(
                 table.execute("ALTER TABLE unifi_broker_requests ADD COLUMN scope_key TEXT")
             if "created_at" not in columns:
                 table.execute("ALTER TABLE unifi_broker_requests ADD COLUMN created_at INTEGER")
+            if "pickup_deadline" not in columns:
+                table.execute("ALTER TABLE unifi_broker_requests ADD COLUMN pickup_deadline INTEGER")
             table.execute(
                 """
                 UPDATE unifi_broker_requests
@@ -903,12 +909,23 @@ def install_unifi_routes(
                 _prune_terminal_requests(store, now, policy.request_retention_seconds)
             last_prune_at = now
 
-    def _client(request: Request, *, execution: bool = False) -> VerifiedClient:
-        extractor = executor if execution else requesters
+    def _client(request: Request, extractor: TrustedProxyMtlsExtractor) -> VerifiedClient:
+        """Check the role before the route limit counts the call for its identity."""
         try:
-            return extractor.extract(request)
+            client = extractor.extract(request)
         except PermissionError:
             raise HTTPException(403, "UniFi broker client is not authorized") from None
+        bind_identity(request, client)
+        return client
+
+    async def requester_client(request: Request) -> VerifiedClient:
+        return _client(request, requesters)
+
+    async def executor_client(request: Request) -> VerifiedClient:
+        return _client(request, executor)
+
+    requester = Depends(requester_client)
+    worker_client = Depends(executor_client)
 
     def _operator(request: Request, *, changing: bool = False) -> None:
         if (
@@ -932,6 +949,9 @@ def install_unifi_routes(
             return "expired"
         return row["status"]
 
+    def _pickup(row: dict[str, Any], now: int) -> dict[str, Any]:
+        return pickup_view(_state(row, now), row["pickup_deadline"], picked_up=row["claimed_at"] is not None)
+
     def _view(row: dict[str, Any], now: int) -> dict[str, Any]:
         result = json.loads(row["result"]) if row["result"] else None
         execution = "not_executed"
@@ -945,6 +965,7 @@ def install_unifi_routes(
             "status": _state(row, now),
             "execution_state": execution,
             "result": result,
+            **_pickup(row, now),
         }
 
     def _pending_proposal_error(row: dict[str, Any]) -> str | None:
@@ -959,9 +980,15 @@ def install_unifi_routes(
         return None
 
     @app.post(API_PREFIX, status_code=201)
-    def create(body: UniFiProposal, request: Request, background_tasks: BackgroundTasks) -> dict[str, Any]:
+    @agent_limit(limiter, "60/minute")
+    def create(
+        body: UniFiProposal,
+        request: Request,
+        response: Response,
+        background_tasks: BackgroundTasks,
+        client: VerifiedClient = requester,
+    ) -> dict[str, Any]:
         nonlocal last_prune_at
-        client = _client(request)
         _authorize_proposal(body, policy)
         try:
             proposal = _canonical(body.model_dump(mode="json"))
@@ -978,6 +1005,15 @@ def install_unifi_routes(
                 did_prune = _prune_due(now)
                 if did_prune:
                     _prune_terminal_requests(store, now, policy.request_retention_seconds)
+                pending = table.execute(
+                    """
+                    SELECT COUNT(*) FROM unifi_broker_requests
+                    WHERE status = 'pending' AND expires_at > ? AND requester = ?
+                    """,
+                    (now, client.identity),
+                ).fetchone()[0]
+                if pending >= MAX_PENDING_REQUESTS_PER_IDENTITY:
+                    raise HTTPException(429, str(PendingLimitError()))
                 table.execute(
                     """
                     INSERT INTO unifi_broker_requests
@@ -1017,8 +1053,13 @@ def install_unifi_routes(
         return {"request_id": request_id, "status": "pending", "approval_url": url}
 
     @app.get(API_PREFIX + "/{request_id}")
-    def status(request_id: UUID, request: Request) -> dict[str, Any]:
-        client = _client(request)
+    @agent_limit(limiter, "300/minute")
+    def status(
+        request_id: UUID,
+        request: Request,
+        response: Response,
+        client: VerifiedClient = requester,
+    ) -> dict[str, Any]:
         with store._lock:
             row = _row(request_id)
             if (row["requester"], row["source"]) != (client.identity, client.source_ip):
@@ -1038,7 +1079,7 @@ def install_unifi_routes(
         view_model, details, page_title, page_heading = build_unifi_approval_view(
             request_id=str(request_id),
             proposal=proposal,
-            row=row,
+            row=row | _pickup(row, now),
             status=status_value,
             execution_state=view_data["execution_state"],
             result=view_data["result"],
@@ -1062,10 +1103,12 @@ def install_unifi_routes(
         return HTMLResponse(body, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
 
     @app.get(API_PREFIX + "/{request_id}/status")
-    def browser_status(request_id: UUID, request: Request) -> dict[str, str]:
+    def browser_status(request_id: UUID, request: Request) -> dict[str, Any]:
         _operator(request)
         with store._lock:
-            return {"status": _state(_row(request_id), int(time.time()))}
+            row = _row(request_id)
+            now = int(time.time())
+            return {"status": _state(row, now), **_pickup(row, now)}
 
     @app.get(API_PREFIX + "/{request_id}/approval/options")
     def approval_options(request_id: UUID, request: Request) -> dict[str, Any]:
@@ -1116,15 +1159,17 @@ def install_unifi_routes(
             now = int(time.time())
             if operator != key.operator or _state(row, now) != "pending":
                 raise HTTPException(409, "approval binding failed")
+            pickup_deadline = now + UNIFI_PICKUP_WINDOW_SECONDS
             table.execute(
                 "UPDATE broker_passkeys SET sign_count = ? WHERE credential_id = ?", (count, key.credential_id)
             )
             table.execute(
                 """
-                UPDATE unifi_broker_requests SET status = 'approved', approved_by = ?, challenge = NULL
+                UPDATE unifi_broker_requests
+                SET status = 'approved', approved_by = ?, challenge = NULL, expires_at = ?, pickup_deadline = ?
                 WHERE request_id = ?
                 """,
-                (operator, str(request_id)),
+                (operator, pickup_deadline, pickup_deadline, str(request_id)),
             )
             store._audit(
                 str(request_id), "unifi_request_approved", f"operator {operator}, digest {row['digest']}", now
@@ -1146,8 +1191,10 @@ def install_unifi_routes(
         return {"status": "denied"}
 
     @app.get("/v1/unifi/work")
-    def work(request: Request) -> dict[str, list[str]]:
-        worker = _client(request, execution=True)
+    @agent_limit(limiter, "120/minute")
+    def work(
+        request: Request, response: Response, worker: VerifiedClient = worker_client
+    ) -> dict[str, list[str]]:
         scopes = _scopes_for_capabilities(policy, _executor_capabilities(request))
         if not scopes:
             return {"request_ids": [], "recover_ids": []}
@@ -1169,8 +1216,13 @@ def install_unifi_routes(
         }
 
     @app.get(API_PREFIX + "/{request_id}/recovery")
-    def recovery(request_id: UUID, request: Request) -> dict[str, Any]:
-        worker = _client(request, execution=True)
+    @agent_limit(limiter, "120/minute")
+    def recovery(
+        request_id: UUID,
+        request: Request,
+        response: Response,
+        worker: VerifiedClient = worker_client,
+    ) -> dict[str, Any]:
         caps = _executor_capabilities(request)
         with store._lock:
             row = _row(request_id)
@@ -1190,8 +1242,13 @@ def install_unifi_routes(
             return {"proposal": proposal_dict}
 
     @app.post(API_PREFIX + "/{request_id}/claim")
-    def claim(request_id: UUID, request: Request) -> dict[str, Any]:
-        client = _client(request, execution=True)
+    @agent_limit(limiter, "120/minute")
+    def claim(
+        request_id: UUID,
+        request: Request,
+        response: Response,
+        client: VerifiedClient = worker_client,
+    ) -> dict[str, Any]:
         caps = _executor_capabilities(request)
         with store._lock, store._transaction():
             row = _row(request_id)
@@ -1207,18 +1264,22 @@ def install_unifi_routes(
                 raise HTTPException(409, "approval digest does not match")
             if _proposal_capability(proposal) not in caps:
                 raise HTTPException(409, "executor does not advertise required capability")
+            grant_expires_at = now + GRANT_TTL
+            if row["pickup_deadline"] is None:
+                # Approved by an earlier version: its deadline also ends the grant.
+                grant_expires_at = min(row["expires_at"], grant_expires_at)
             grant = {
                 "schema": GRANT_SCHEMA,
                 "request_id": str(request_id),
                 "proposal_digest": row["digest"],
                 "executor": client.identity,
                 "issued_at": now,
-                "expires_at": min(row["expires_at"], now + GRANT_TTL),
+                "expires_at": grant_expires_at,
             }
             signature = signer.private_key.sign(_canonical(grant).encode())
             table.execute(
-                "UPDATE unifi_broker_requests SET claimed_at = ?, claimed_by = ? WHERE request_id = ?",
-                (now, client.identity, str(request_id)),
+                "UPDATE unifi_broker_requests SET claimed_at = ?, claimed_by = ?, expires_at = ? WHERE request_id = ?",
+                (now, client.identity, grant_expires_at, str(request_id)),
             )
             store._audit(
                 str(request_id), "unifi_execution_claimed", f"executor {client.identity}, digest {row['digest']}", now
@@ -1226,8 +1287,14 @@ def install_unifi_routes(
         return {"grant": grant, "signature": b64encode(signature), "proposal": proposal.model_dump(mode="json")}
 
     @app.post(API_PREFIX + "/{request_id}/result")
-    def result(request_id: UUID, body: UniFiResult, request: Request) -> dict[str, Any]:
-        client = _client(request, execution=True)
+    @agent_limit(limiter, "120/minute")
+    def result(
+        request_id: UUID,
+        body: UniFiResult,
+        request: Request,
+        response: Response,
+        client: VerifiedClient = worker_client,
+    ) -> dict[str, Any]:
         encoded = _canonical(body.encoded_dict())
         with store._lock, store._transaction():
             row = _row(request_id)

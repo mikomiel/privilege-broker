@@ -1,0 +1,77 @@
+"""Request limits that one caller cannot use up for another."""
+
+from __future__ import annotations
+
+import ipaddress
+from collections.abc import Callable
+from typing import Any
+
+from fastapi import Request
+from slowapi import Limiter
+from slowapi.util import get_remote_address
+
+from ..pve.authorization import VerifiedClient
+
+#: Undecided requests that one mTLS identity can have at the same time.
+MAX_PENDING_REQUESTS_PER_IDENTITY = 10
+
+#: Set by the trusted frontend to the address of the browser it serves.
+CLIENT_ADDRESS_HEADER = "X-Broker-Client-Address"
+
+
+class PendingLimitError(ValueError):
+    """The caller already has the maximum number of undecided requests."""
+
+    def __init__(self) -> None:
+        super().__init__("too many pending requests for this identity; wait for a decision or for expiry")
+
+
+def bind_identity(request: Request, client: VerifiedClient) -> None:
+    """Count the rest of this request against its verified mTLS identity."""
+    request.state.rate_limit_identity = client.identity
+
+
+def identity_key(request: Request) -> str:
+    """Return the verified identity, or the browser address without one."""
+    return getattr(request.state, "rate_limit_identity", None) or client_address_key(request)
+
+
+def agent_limit(limiter: Limiter, limit: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """Give each identity one count for the complete route, for all request IDs.
+
+    slowapi counts each URL path on its own, so a new request ID would start a
+    new count. Browser routes keep that behaviour on purpose: browsers can share
+    one address, and one count for the route would let a caller who opens unknown
+    request IDs stop the approval of every request.
+    """
+
+    def decorate(route: Callable[..., Any]) -> Callable[..., Any]:
+        scope = f"{route.__module__}.{route.__name__}"
+        return limiter.shared_limit(limit, scope=scope, key_func=identity_key)(route)
+
+    return decorate
+
+
+def client_address_key(request: Request) -> str:
+    """Return the address that a browser route counts against.
+
+    The header is read only when the deployment enabled it and only from a
+    loopback peer. A missing, repeated or invalid value falls back to the peer
+    address, so an incorrect frontend gives one shared limit and not a free one.
+    """
+    peer = get_remote_address(request)
+    if not getattr(request.app.state, "trust_client_address", False) or peer not in {"127.0.0.1", "::1"}:
+        return peer
+    values = request.headers.getlist(CLIENT_ADDRESS_HEADER)
+    if len(values) != 1:
+        return peer
+    try:
+        address = ipaddress.ip_address(values[0].strip())
+    except ValueError:
+        return peer
+    if isinstance(address, ipaddress.IPv6Address):
+        if address.ipv4_mapped is not None:
+            return str(address.ipv4_mapped)
+        # One client usually controls a complete /64.
+        return str(ipaddress.IPv6Network((int(address) >> 64 << 64, 64)))
+    return str(address)
