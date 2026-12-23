@@ -205,8 +205,14 @@ class _Fields:
     def __contains__(self, key: str) -> bool:
         return key in self._value
 
-    def has_true(self, key: str) -> bool:
-        return self._value.get(key) is True
+    def optional_negation(self) -> tuple[bool, str]:
+        """Return (negated, suffix) for a filter that can omit matchOpposite."""
+        value = self.take("matchOpposite", bool)
+        return value is True, " (not negated)" if value is False else ""
+
+    def leave(self, key: str) -> None:
+        """Put a key in the notes, because the view cannot decode its value."""
+        self._left.add(key)
 
     def notes(self) -> _Notes:
         """Return (path, raw value) for every key that no decoder consumed."""
@@ -351,8 +357,10 @@ def _decode_item_filter(fields: _Fields | None, items_type: str) -> tuple[str, b
     if filter_type == items_type and (items := fields.require("items", list)) is not None:
         text = ", ".join(_format_traffic_item(item) for item in _widest_first(items)) or "(empty list)"
         return f"{prefix}{text}", negated, items
-    if filter_type == "TRAFFIC_MATCHING_LIST" and (list_id := fields.require("trafficMatchingListId", str)):
-        return f"{prefix}List {_short_id(list_id)} ({_token(list_id)})", negated, []
+    if filter_type == "TRAFFIC_MATCHING_LIST":
+        if list_id := fields.require("trafficMatchingListId", str):
+            return f"{prefix}List {_short_id(list_id)} ({_token(list_id)})", negated, []
+        fields.leave("trafficMatchingListId")
     return f"{prefix}type {_token(filter_type)}", negated, []
 
 
@@ -370,10 +378,10 @@ def _decode_id_filter(traffic: _Fields, selector_type: str) -> tuple[str, bool]:
     id_filter = traffic.child(key)
     if id_filter is None:
         return f"{label}: (not decoded)", False
-    negated = id_filter.negated() if has_negation or id_filter.has_true("matchOpposite") else False
+    negated, suffix = (id_filter.negated(), "") if has_negation else id_filter.optional_negation()
     ids = id_filter.require(ids_key, list)
     ids_text = "(not decoded)" if ids is None else _tokens(ids)
-    return f"{label}: {'EXCEPT ' if negated else ''}{ids_text}", negated
+    return f"{label}: {'EXCEPT ' if negated else ''}{ids_text}{suffix}", negated
 
 
 def _decode_traffic_side(side: Any, side_name: str, labels: UniFiDisplayLabels) -> dict[str, Any]:
@@ -439,18 +447,17 @@ def _decode_protocol_scope(scope: Any) -> tuple[str, bool, _Notes]:
     if not isinstance(scope, dict):
         return "Any", False, [("", _compact_json(scope))]
     fields = _Fields(scope)
-    version = "IP version (not decoded)"
-    if scope.get("ipVersion") in list(_IP_VERSIONS):
-        version = _IP_VERSIONS[fields.take("ipVersion", str)]
+    version = _IP_VERSIONS.get(fields.require("ipVersion", str))
+    if version is None:
+        version = "IP version (not decoded)"
+        fields.leave("ipVersion")
     proto = fields.child("protocolFilter", optional=True)
     if proto is None:
         text = "(not decoded)" if "protocolFilter" in scope else "All protocols"
         return f"{version} · {text}", False, fields.notes()
 
     filter_type = proto.require("type", str)
-    negated = False
-    if filter_type != "PRESET" or proto.has_true("matchOpposite"):
-        negated = proto.negated()
+    negated, suffix = proto.optional_negation() if filter_type == "PRESET" else (proto.negated(), "")
     text = f"type {_token(filter_type)}"
     if filter_type in ("PRESET", "NAMED_PROTOCOL"):
         named = proto.child("preset" if filter_type == "PRESET" else "protocol")
@@ -461,7 +468,7 @@ def _decode_protocol_scope(scope: Any) -> tuple[str, bool, _Notes]:
     elif filter_type == "PROTOCOL_NUMBER":
         number = proto.require("protocolNumber", int)
         text = "Protocol (not decoded)" if number is None else f"Protocol #{number}"
-    return f"{version} · {'EXCEPT ' if negated else ''}{text}", negated, fields.notes()
+    return f"{version} · {'EXCEPT ' if negated else ''}{text}{suffix}", negated, fields.notes()
 
 
 def _decode_action(action: Any) -> dict[str, Any]:
@@ -671,8 +678,8 @@ def _compute_policy_diff(
         b_val = before.get(key)
         a_val = after.get(key)
         # Compare JSON, because Python treats 0 and False as equal.
-        b_norm = _compact_json(_normalize_for_diff(b_val)) if in_before else None
-        a_norm = _compact_json(_normalize_for_diff(a_val)) if in_after else None
+        b_norm = _compact_json(_normalize_for_diff({key: b_val})) if in_before else None
+        a_norm = _compact_json(_normalize_for_diff({key: a_val})) if in_after else None
         if b_norm == a_norm:
             unchanged_count += 1
             continue
@@ -681,7 +688,8 @@ def _compute_policy_diff(
         before_text = _format_policy_field_value(key, b_val, labels) if in_before else "— (absent)"
         after_text = _format_policy_field_value(key, a_val, labels) if in_after else "— (removed)"
         if before_text == after_text:
-            before_text, after_text = _compact_json(b_val), _compact_json(a_val)
+            before_text = _compact_json(b_val) if in_before else before_text
+            after_text = _compact_json(a_val) if in_after else after_text
         changed.append(
             {
                 "field": key,
@@ -697,7 +705,7 @@ def _compute_policy_diff(
     return {
         "changed": changed,
         "unchanged_count": unchanged_count,
-        "omitted_readonly": readonly_present,
+        "omitted_readonly": [key for key in readonly_present if key not in extra_keys],
         "extra_changed_keys": extra_changed_keys,
     }
 

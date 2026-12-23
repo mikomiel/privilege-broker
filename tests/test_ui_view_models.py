@@ -885,6 +885,55 @@ def test_proposed_read_only_keys_are_shown():
     view = _policy_update(_rule(), {**_rule(), "id": RULE_2})
     assert view["rule"]["extra_fields"] == {"id": f'"{RULE_2}"'}
     assert [row["field"] for row in view["diff"]["changed"]] == ["id"]
+    assert view["diff"]["omitted_readonly"] == ["index", "metadata"]
+
+
+_EMPTY_LIST_ID = {"type": "PORT", "portFilter": {**_LIST_FILTER, "trafficMatchingListId": ""}}
+
+
+@pytest.mark.parametrize(
+    ("change", "field", "raw"),
+    [
+        ({"ipProtocolScope": {}}, "ipProtocolScope.ipVersion", "(not set)"),
+        (
+            {"source": {"zoneId": SRC, "trafficFilter": _EMPTY_LIST_ID}},
+            "source.trafficFilter.portFilter.trafficMatchingListId",
+            '""',
+        ),
+    ],
+)
+def test_an_incomplete_filter_value_has_a_callout(change, field, raw):
+    view = _policy_update(_rule(), {**_rule(), **change})
+    assert view["rule"]["extra_fields"] == {field: raw}
+    assert any("does not decode" in c["text"] and field in c["text"] for c in view["callouts"])
+
+
+@pytest.mark.parametrize(
+    ("args", "path"),
+    [
+        ({"selector": "mac"}, ("source", "trafficFilter", "macAddressFilter")),
+        ({"protocol": "preset"}, ("ipProtocolScope", "protocolFilter")),
+    ],
+)
+def test_an_explicit_false_negation_is_decoded(args, path):
+    rule = _rule(**args)
+    _at(rule, path)["matchOpposite"] = False
+    view = _policy_update(_rule(**args), rule)
+    assert view["rule"]["extra_fields"] == {}
+    assert "(not negated)" in view["diff"]["changed"][0]["after_text"]
+
+
+def test_a_removed_field_is_shown_as_removed_when_its_old_value_has_the_same_text():
+    before = {**_rule(), "description": "— (removed)"}
+    after = _rule()
+    del after["description"]
+    (row,) = _policy_update(before, after)["diff"]["changed"]
+    assert (row["before_text"], row["after_text"]) == (json.dumps("— (removed)"), "— (removed)")
+
+
+def test_the_order_of_connection_states_is_not_a_change():
+    after = {**_rule(), "connectionStateFilter": ["ESTABLISHED", "NEW"]}
+    assert _policy_update(_rule(), after)["diff"]["changed"] == []
 
 
 def _policy_proposal(before, after):
