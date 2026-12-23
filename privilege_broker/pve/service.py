@@ -55,9 +55,9 @@ from webauthn.helpers.structs import (
 from ..core.limits import (
     MAX_PENDING_REQUESTS_PER_IDENTITY,
     PendingLimitError,
+    agent_limit,
     bind_identity,
     client_address_key,
-    identity_key,
 )
 from ..core.pickup import pickup_view, pve_pickup_deadline
 from ..notifications import DiscordNotifier, approval_message, describe_error
@@ -1274,7 +1274,7 @@ def create_broker_app(
 
     app = FastAPI(title="PVE approval service", docs_url=None, redoc_url=None, lifespan=lifespan)
     limiter = Limiter(
-        key_func=identity_key,
+        key_func=client_address_key,
         default_limits=["60/minute"],
         headers_enabled=True,
     )
@@ -1317,7 +1317,7 @@ def create_broker_app(
     # ===================================================================
 
     @app.post("/v1/broker/requests", status_code=201)
-    @limiter.limit("10/minute")
+    @agent_limit(limiter, "10/minute")
     def create_broker_request(
         body: CreateBrokerRequest,
         request: Request,
@@ -1357,7 +1357,7 @@ def create_broker_app(
         }
 
     @app.get("/v1/broker/requests/{request_id}")
-    @limiter.limit("30/minute")
+    @agent_limit(limiter, "300/minute")
     def get_broker_request_status(
         request_id: str,
         request: Request,
@@ -1376,7 +1376,7 @@ def create_broker_app(
             raise _http_error(exc) from exc
 
     @app.get("/v1/broker/requests/{request_id}/lease")
-    @limiter.limit("30/minute")
+    @agent_limit(limiter, "120/minute")
     def fetch_lease(
         request_id: str,
         request: Request,
@@ -1390,7 +1390,7 @@ def create_broker_app(
         return lease
 
     @app.post("/v1/broker/requests/{request_id}/certificate")
-    @limiter.limit("5/minute")
+    @agent_limit(limiter, "60/minute")
     def fetch_certificate(
         request_id: str,
         request: Request,
@@ -1427,11 +1427,12 @@ def create_broker_app(
         }
 
     @app.get("/v1/broker/lease-public-key")
-    def lease_public_key() -> dict[str, str]:
+    @agent_limit(limiter, "60/minute")
+    def lease_public_key(request: Request, response: Response) -> dict[str, str]:
         return {"public_key": signer.public_key_openssh(), "format": "openssh"}
 
     @app.post("/v1/broker/requests/{request_id}/cancel")
-    @limiter.limit("60/minute")
+    @agent_limit(limiter, "60/minute")
     def cancel_request(
         request_id: str,
         request: Request,
@@ -1451,7 +1452,7 @@ def create_broker_app(
     # -- Enrollment -------------------------------------------------------
 
     @app.post("/v1/broker/enrollments", status_code=201)
-    @limiter.limit("3/15minutes", key_func=client_address_key)
+    @limiter.limit("3/15minutes")
     def begin_enrollment(
         body: BeginEnrollment,
         request: Request,
@@ -1517,7 +1518,7 @@ def create_broker_app(
     # -- Approval ---------------------------------------------------------
 
     @app.get("/v1/broker/requests/{request_id}/approval/options")
-    @limiter.limit("30/minute", key_func=client_address_key)
+    @limiter.limit("30/minute")
     def broker_approval_options(request_id: str, request: Request, response: Response) -> dict[str, Any]:
         try:
             challenge, passkeys = store.begin_authentication(request_id)
@@ -1553,7 +1554,7 @@ def create_broker_app(
         return {"status": "denied"}
 
     @app.get("/v1/broker/requests/{request_id}/approval", response_class=HTMLResponse)
-    @limiter.limit("30/minute", key_func=client_address_key)
+    @limiter.limit("30/minute")
     def broker_approval_page(request_id: str, request: Request, response: Response) -> HTMLResponse:
         try:
             req = store.get_broker_request(request_id)

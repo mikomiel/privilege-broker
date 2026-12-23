@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import ipaddress
+from collections.abc import Callable
+from typing import Any
 
 from fastapi import Request
+from slowapi import Limiter
 from slowapi.util import get_remote_address
 
 from ..pve.authorization import VerifiedClient
@@ -31,6 +34,22 @@ def bind_identity(request: Request, client: VerifiedClient) -> None:
 def identity_key(request: Request) -> str:
     """Return the verified identity, or the browser address without one."""
     return getattr(request.state, "rate_limit_identity", None) or client_address_key(request)
+
+
+def agent_limit(limiter: Limiter, limit: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """Give each identity one count for the complete route, for all request IDs.
+
+    slowapi counts each URL path on its own, so a new request ID would start a
+    new count. Browser routes keep that behaviour on purpose: browsers can share
+    one address, and one count for the route would let a caller who opens unknown
+    request IDs stop the approval of every request.
+    """
+
+    def decorate(route: Callable[..., Any]) -> Callable[..., Any]:
+        scope = f"{route.__module__}.{route.__name__}"
+        return limiter.shared_limit(limit, scope=scope, key_func=identity_key)(route)
+
+    return decorate
 
 
 def client_address_key(request: Request) -> str:

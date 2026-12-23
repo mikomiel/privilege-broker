@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from uuid import uuid4
+
 import pytest
+from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from test_operator_ui import ORIGIN, PVE_REQ, _make_app, _ssh_pubkey
 from test_unifi import API_PREFIX, OPERATOR, OTHER, REQUESTER, WORKER, app_at, approve, proposal
@@ -135,3 +138,79 @@ def test_client_address_header_needs_a_loopback_peer(console):
     remote = TestClient(local.app, base_url=ORIGIN, client=("192.0.2.200", 40000))
     statuses = [_login_status(remote, f"198.51.100.{index}") for index in range(1, 12)]
     assert statuses[10] == 429
+
+
+def _counts(client: TestClient) -> list[int]:
+    return sorted(client.app.state.limiter._storage.storage.values())
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("GET", "/v1/broker/requests/{}"),
+        ("GET", "/v1/broker/requests/{}/lease"),
+        ("POST", "/v1/broker/requests/{}/certificate"),
+        ("POST", "/v1/broker/requests/{}/cancel"),
+    ],
+)
+def test_pve_agent_routes_count_all_request_ids_together(console, method, path):
+    _, client = console
+    body = {"ssh_public_key": "ssh-ed25519 demo"} if path.endswith("certificate") else None
+    for _ in range(3):
+        assert client.request(method, path.format(uuid4()), headers=PVE_REQ, json=body).status_code == 409
+    assert _counts(client) == [3]
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "caller"),
+    [
+        ("GET", "/{}", REQUESTER),
+        ("GET", "/{}/recovery", WORKER),
+        ("POST", "/{}/claim", WORKER),
+        ("POST", "/{}/result", WORKER),
+    ],
+)
+def test_unifi_agent_routes_count_all_request_ids_together(unifi, method, path, caller):
+    _, client = unifi
+    body = {"state": "failed", "code": "DEMO"} if path.endswith("result") else None
+    for _ in range(3):
+        url = API_PREFIX + path.format(uuid4())
+        assert client.request(method, url, headers=caller, json=body).status_code == 404
+    assert _counts(client) == [3]
+    if caller is REQUESTER:
+        assert client.get(url, headers=OTHER).status_code == 404
+        assert _counts(client) == [1, 3]
+
+
+def test_new_request_ids_do_not_extend_an_agent_limit(console):
+    _, client = console
+    statuses = [client.post(f"/v1/broker/requests/{uuid4()}/cancel", headers=PVE_REQ).status_code for _ in range(61)]
+    assert statuses == [409] * 60 + [429]
+
+
+def test_every_agent_route_has_one_count_per_identity(console):
+    _, client = console
+    limiter = client.app.state.limiter
+    agent_routes = {
+        f"{route.endpoint.__module__}.{route.endpoint.__name__}"
+        for route in client.app.routes
+        if isinstance(route, APIRoute) and route.dependant.dependencies
+    }
+    assert len(agent_routes) == 11
+    for name in agent_routes:
+        scopes = {(limit.key_func, limit.scope) for limit in limiter._route_limits[name]}
+        assert scopes == {(limits.identity_key, name)}
+
+
+def test_browser_limits_ignore_an_mtls_identity_and_count_each_request(console):
+    _, client = console
+    client.app.state.trust_client_address = True
+
+    def deny(request_id: str, address: str) -> int:
+        headers = {**PVE_REQ, "origin": ORIGIN, HEADER: address}
+        return client.post(f"/v1/broker/requests/{request_id}/denial", headers=headers).status_code
+
+    assert [deny("first", "198.51.100.1") for _ in range(4)] == [409, 409, 409, 429]
+    # Another browser, and the same browser with another request, still get through.
+    assert deny("first", "198.51.100.2") == 409
+    assert deny("second", "198.51.100.1") == 409
