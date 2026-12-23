@@ -40,7 +40,21 @@ It uses the shared release actions of
   to the highest release of `main`.
 - The image gets its tag only after it is attested and both platforms can be
   pulled without an account.
-- The GitHub Release is published last.
+- The GitHub Release is published last. It holds the wheel, the sdist and
+  `SHA256SUMS`, all with a provenance attestation. The project does not publish
+  to a package index.
+
+To verify a downloaded wheel, run:
+
+```sh
+gh release download vX.Y.Z --repo mikomiel/privilege-broker --pattern '*.whl'
+gh attestation verify privilege_broker-X.Y.Z-py3-none-any.whl \
+    --repo mikomiel/privilege-broker \
+    --signer-workflow mikomiel/privilege-broker/.github/workflows/release.yml \
+    --source-ref refs/tags/vX.Y.Z
+```
+
+Releases that were published before this step have no wheel.
 
 Pin deployments to the verified digest. Deployment remains a separate
 maintainer decision.
@@ -59,9 +73,10 @@ When that run is gone, start a new one on the same tag:
 gh workflow run release.yml --ref vX.Y.Z
 ```
 
-A second run does not build an image version that the registry already has, and
-it only checks a release that is already published. When the code is wrong,
-release the next version.
+A second run does not build an image version that the registry already has. It
+builds the Python files again and replaces the files of a draft. The build is
+reproducible, so for a published release the run only checks that the files are
+equal. When the code is wrong, release the next version.
 
 ## Registry retention and deprecation
 
