@@ -44,6 +44,13 @@ _UNKNOWN_OUTCOME = (
     "Do not repeat the call. Ask the operator to check the pending requests first."
 )
 
+_LIMIT_REACHED = (
+    "the broker refused the request because a request limit is reached. No request was created. "
+    "All agents that use this server share the limit, so other agents can have used it. "
+    "Do not retry now. Wait until pending requests are approved, denied or expired, and tell the operator. "
+    "Broker reply: "
+)
+
 Action = Literal["ct.reboot", "ct.shutdown", "ct.snapshot", "ct.snapshot_prune", "ct.start", "ct.stop"]
 ContainerId = Annotated[int, Field(strict=True, ge=1, description="Container ID.")]
 Reason = Annotated[
@@ -65,6 +72,8 @@ def build_server(bridge: ApprovalBridge, client: BrokerClient) -> MCPServer:
         try:
             return bridge.request_mutation(action, ct_id, reason, client)
         except (BrokerHTTPError, BrokerUnavailable) as exc:
+            if exc.status == 429:
+                raise ToolError(f"{_LIMIT_REACHED}{exc}") from exc
             if exc.status is not None and exc.status < 500:
                 raise ToolError(f"the broker refused the request: {exc}") from exc
             logger.warning("request outcome is unknown: %s", exc)

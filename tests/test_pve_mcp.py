@@ -84,7 +84,13 @@ def test_an_inexact_container_id_never_reaches_the_broker(tmp_path: Path, ct_id:
     ],
 )
 def test_a_refusal_keeps_its_reason_and_leaves_no_state(tmp_path: Path, outcome: Exception) -> None:
-    message = _refusal(tmp_path, Client(outcome))
+    client = Client(outcome)
+    message = _refusal(tmp_path, client)
+    assert len(client.payloads) == 1
+    # Only a reached limit is shared with other agents and ends by waiting.
+    limit = getattr(outcome, "status", None) == 429
+    assert ("share the limit" in message) is limit
+    assert ("Do not retry now" in message) is limit
     assert str(outcome) in message
     assert "unknown" not in message
     assert [path for path in tmp_path.rglob("*") if path.is_file()] == []

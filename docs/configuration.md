@@ -392,9 +392,16 @@ the same value in its `Authorization: Bearer` header. Keep the client's copy
 private too. The server refuses an unknown `Host` and every `Origin` header, so a
 web page cannot use it. The token permits requests; it cannot approve one.
 
-All sessions of one instance share one broker identity, one requester name and
-one request limit. Use separate instances with separate certificates for agents
-that the broker must tell apart.
+The token does not identify a session. All sessions of one instance are one
+identity for the broker: the identity of the instance's mTLS certificate. They
+also share the requester name and the limit of 10 pending requests, so one agent
+can use all 10 places. The tool then tells the agent that the limit is shared and
+that it must wait, not retry.
+
+For agents that the broker must tell apart, run separate instances. Each one needs
+its own certificate, token, port and state directory, and its own worker with the
+same certificate and state directory. The broker gives a lease only to the
+identity that created the request.
 
 A broker refusal is returned with its reason. After any other failure of
 `pve_mutation_request`, the request may exist. The tool then says so and does not
