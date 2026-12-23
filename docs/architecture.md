@@ -69,7 +69,9 @@ never reported as success.
 ## Supported interfaces
 
 The installed distribution is `privilege-broker` (import `privilege_broker`),
-Python 3.11 or newer. These are the supported surfaces at this stage:
+Python 3.11 or newer. The approval service and the operator UI need the `server`
+extra; every other part needs only the base package. These are the supported
+surfaces at this stage:
 
 | Interface | Entry point | Purpose |
 | --- | --- | --- |

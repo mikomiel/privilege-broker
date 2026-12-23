@@ -20,11 +20,27 @@ dispatcher enforces retention against broker-owned snapshots.
 
 ## Approval service
 
-Install with Python 3.11+ and uv. After providing the explicit configuration
-below, the factory entrypoint is:
+The service needs the `server` extra. The base package does not include FastAPI,
+WebAuthn or `uvicorn`, because the worker, the bridge and the dispatcher do not
+use them. The container image includes the extra. Without the image, install the
+wheel file with the extra:
 
 ```sh
-uv sync --frozen
+uv build --wheel
+pip install "$(echo dist/*.whl)[server]"
+```
+
+The project does not publish to a package index. Always give pip the wheel file,
+not only the package name.
+
+If the `uvicorn` command is missing, the installation does not have the `server`
+extra.
+
+From a clone of this repository, with Python 3.11+ and uv, the factory entrypoint
+is the following. Provide the explicit configuration below first.
+
+```sh
+uv sync --frozen --extra server
 uv run uvicorn privilege_broker.pve.service:create_broker_app_from_env \
   --factory --host 127.0.0.1 --port 8000 --no-proxy-headers
 ```

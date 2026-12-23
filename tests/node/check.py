@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable
+from importlib.util import find_spec
 from pathlib import Path
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -119,6 +120,8 @@ def prepare() -> None:
 
 def main() -> None:
     check(f"the wheel runs on the system Python {sys.version.split()[0]}", sys.version_info >= (3, 11))
+    present = [name for name in ("fastapi", "pydantic", "slowapi", "uvicorn", "webauthn") if find_spec(name)]
+    check("the server packages are absent", not present, present)
     prepare()
     result = run("/usr/sbin/visudo", "-c")
     check("the sudo rules parse", result.returncode == 0, result.stderr)
