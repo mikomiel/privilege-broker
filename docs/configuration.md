@@ -550,8 +550,10 @@ The [release workflow](releases.md) publishes
 Publication happens only from a `v*` release tag, the one release-please creates
 from a human-merged release PR; a feature merge never publishes. The image tag
 is the version without `v`, and `latest` moves only to the highest release of
-`main`. Pull requests build one platform, load it and smoke-import the service
-module as a non-root user.
+`main`. Pull requests build one platform and load it. They import the service
+module as a non-root user, sign a certificate on a read-only root filesystem,
+and start the image with its own entrypoint and synthetic configuration until
+`/health` answers.
 
 Pin the digest, never a tag: `latest` moves, and a digest identifies the exact
 bytes an estate runs. A published version tag is never rebuilt. `sha-*` tags
