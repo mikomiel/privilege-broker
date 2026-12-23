@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.7.0](https://github.com/mikomiel/privilege-broker/compare/v0.6.2...v0.7.0) (2026-12-23)
+
+
+### Features
+
+* **pve:** add a dispatcher command and node install files ([#116](https://github.com/mikomiel/privilege-broker/issues/116)) ([58f1d26](https://github.com/mikomiel/privilege-broker/commit/58f1d26779d182758f0417930f3694ae71a5187a)), refs [#101](https://github.com/mikomiel/privilege-broker/issues/101)
+
+
+### Bug Fixes
+
+* count request limits per caller and cap pending requests at 10 for each identity and provider ([d662324](https://github.com/mikomiel/privilege-broker/commit/d6623247da077d96e8769d8b3d1350d8ecf8dc44)), refs [#114](https://github.com/mikomiel/privilege-broker/issues/114)
+* **deps:** update the passkey, cryptography and web server libraries ([fa16e20](https://github.com/mikomiel/privilege-broker/commit/fa16e20856ee0fc9e5f71ae8d23a3e78f56aa732))
+* give the executor its own deadline after approval; a UniFi approval must now be claimed within 90 seconds ([a86efc5](https://github.com/mikomiel/privilege-broker/commit/a86efc5fde436d601348d5b330d61ef842bb3f97))
+* **pve:** decide every request transition in its write transaction ([#137](https://github.com/mikomiel/privilege-broker/issues/137)) ([d26a3fe](https://github.com/mikomiel/privilege-broker/commit/d26a3fe5a45b815c0ffffc1ff7acd97c343b4b76)), refs [#118](https://github.com/mikomiel/privilege-broker/issues/118)
+* use one request count for each agent route ([#136](https://github.com/mikomiel/privilege-broker/issues/136)) ([f3d6013](https://github.com/mikomiel/privilege-broker/commit/f3d6013a5b88d8b630b7e3518882b14221f5b886)), refs [#135](https://github.com/mikomiel/privilege-broker/issues/135)
+
 ## [0.6.2](https://github.com/mikomiel/privilege-broker/compare/v0.6.1...v0.6.2) (2026-12-23)
 
 
