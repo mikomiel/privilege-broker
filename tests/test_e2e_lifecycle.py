@@ -334,7 +334,10 @@ def test_allowed_request_is_approved_dispatched_and_reported(environment) -> Non
 
 def test_denied_request_never_dispatches(environment) -> None:
     request_id = _create(environment)
-    assert environment["client"].post(f"/v1/broker/requests/{request_id}/denial").status_code == 200
+    denied = environment["client"].post(
+        f"/v1/broker/requests/{request_id}/denial", headers={"origin": "https://broker.example.test"}
+    )
+    assert denied.status_code == 200
 
     ssh = DispatcherSsh(environment["dispatch"], env={"FAKE_PCT_LOG": str(environment["log"])})
     process_pending_once(

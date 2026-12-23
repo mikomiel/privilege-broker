@@ -28,10 +28,10 @@ from .pve.authorization import (
     b64encode,
 )
 from .ui.labels import UniFiDisplayLabels
+from .ui.pages import html_page
 from .ui.view_models import (
     build_unifi_approval_view,
     html_json_attribute,
-    render_template,
     summarize_unifi_notification,
 )
 
@@ -1047,7 +1047,7 @@ def install_unifi_routes(
             now=now,
             request_ttl_seconds=REQUEST_TTL,
         )
-        body = render_template(
+        return html_page(
             template,
             {
                 "__REQUEST_ID__": html_json_attribute(str(request_id)),
@@ -1059,7 +1059,6 @@ def install_unifi_routes(
                 "__REQUEST_API_PREFIX__": API_PREFIX,
             },
         )
-        return HTMLResponse(body, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
 
     @app.get(API_PREFIX + "/{request_id}/status")
     def browser_status(request_id: UUID, request: Request) -> dict[str, str]:

@@ -91,6 +91,7 @@ def ca_key_path(tmp_path: Path) -> str:
 # ---------------------------------------------------------------------------
 
 _ENROLLMENT_KEY = "enrollment-key"
+_ORIGIN = {"origin": "https://broker.example.test"}
 _POLICY = broker.Policy(
     grants={
         action: frozenset({9001})
@@ -332,7 +333,7 @@ class TestBrowserCannotFetchLease:
         resp = client.post("/v1/broker/requests", json=_body())
         request_id = resp.json()["request_id"]
 
-        deny_resp = client.post(f"/v1/broker/requests/{request_id}/denial")
+        deny_resp = client.post(f"/v1/broker/requests/{request_id}/denial", headers=_ORIGIN)
         assert deny_resp.status_code == 200
         assert deny_resp.json() == {"status": "denied"}
 
@@ -459,7 +460,7 @@ class TestDenial:
         resp = client.post("/v1/broker/requests", json=_body())
         request_id = resp.json()["request_id"]
 
-        deny_resp = client.post(f"/v1/broker/requests/{request_id}/denial")
+        deny_resp = client.post(f"/v1/broker/requests/{request_id}/denial", headers=_ORIGIN)
         assert deny_resp.status_code == 200
 
         row = store.get_broker_request(request_id)
@@ -475,7 +476,7 @@ class TestDenial:
         resp = client.post("/v1/broker/requests", json=_body())
         request_id = resp.json()["request_id"]
 
-        client.post(f"/v1/broker/requests/{request_id}/denial")
+        client.post(f"/v1/broker/requests/{request_id}/denial", headers=_ORIGIN)
 
         cert_resp = client.post(
             f"/v1/broker/requests/{request_id}/certificate",
@@ -852,7 +853,7 @@ class TestAgentStatusContract:
         approved_id = self._create_and_approve(client)
 
         denied_id = self._create(client)
-        client.post(f"/v1/broker/requests/{denied_id}/denial")
+        client.post(f"/v1/broker/requests/{denied_id}/denial", headers=_ORIGIN)
 
         cancelled_id = self._create(client)
         assert client.post(f"/v1/broker/requests/{cancelled_id}/cancel").status_code == 200
@@ -956,10 +957,10 @@ class TestRateLimiting:
         request_id = client.post("/v1/broker/requests", json=_body()).json()["request_id"]
         denial_path = f"/v1/broker/requests/{request_id}/denial"
 
-        assert client.post(denial_path).status_code == 200
-        assert client.post(denial_path).status_code == 409
-        assert client.post(denial_path).status_code == 409
-        limited_response = client.post(denial_path)
+        assert client.post(denial_path, headers=_ORIGIN).status_code == 200
+        assert client.post(denial_path, headers=_ORIGIN).status_code == 409
+        assert client.post(denial_path, headers=_ORIGIN).status_code == 409
+        limited_response = client.post(denial_path, headers=_ORIGIN)
 
         assert limited_response.status_code == 429
         assert "Retry-After" in limited_response.headers
@@ -1257,7 +1258,7 @@ class TestAudit:
         resp = client.post("/v1/broker/requests", json=_body())
         request_id = resp.json()["request_id"]
 
-        client.post(f"/v1/broker/requests/{request_id}/denial")
+        client.post(f"/v1/broker/requests/{request_id}/denial", headers=_ORIGIN)
 
         events = store.audit_events(request_id)
         event_types = [e["event"] for e in events]
