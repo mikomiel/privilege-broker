@@ -90,7 +90,9 @@ def test_the_expiry_grace_covers_the_minimum_pickup_time() -> None:
 
 
 def test_a_second_worker_does_not_poll_the_same_state(tmp_path: Path, monkeypatch, capsys) -> None:
+    (tmp_path / "known_hosts").touch()
     environment = {**_example_environment(), "PVE_BROKER_STATE_DIR": str(tmp_path / "state")}
+    environment["PVE_WORKER_KNOWN_HOSTS"] = str(tmp_path / "known_hosts")
     for name, value in environment.items():
         monkeypatch.setenv(name, value)
     started: list[Path] = []
@@ -114,12 +116,13 @@ def test_a_second_worker_does_not_poll_the_same_state(tmp_path: Path, monkeypatc
         ({"PVE_BROKER_MTLS_KEY_PATH": "missing"}, "PVE_BROKER_MTLS_KEY_PATH"),
         ({}, "PVE_BROKER_MTLS_CERT_PATH or PVE_BROKER_MTLS_KEY_PATH"),
         ({"PVE_BROKER_STATE_DIR": "invalid/state"}, "PVE_BROKER_STATE_DIR"),
+        ({"PVE_WORKER_KNOWN_HOSTS": "missing"}, "PVE_WORKER_KNOWN_HOSTS"),
     ],
 )
 def test_an_unusable_path_is_named_and_can_be_retried(changed, named, tmp_path: Path, monkeypatch, capsys) -> None:
     (tmp_path / "invalid").write_text("synthetic-content")
     paths = {"PVE_BROKER_MTLS_CERT_PATH": "invalid", "PVE_BROKER_MTLS_KEY_PATH": "invalid"}
-    paths = {**paths, "PVE_BROKER_STATE_DIR": "state", **changed}
+    paths = {**paths, "PVE_BROKER_STATE_DIR": "state", "PVE_WORKER_KNOWN_HOSTS": "invalid", **changed}
     environment = {**_example_environment(), "PVE_BROKER_TLS_CA_PATH": ""}
     for name, value in {**environment, **{name: str(tmp_path / path) for name, path in paths.items()}}.items():
         monkeypatch.setenv(name, value)

@@ -117,6 +117,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         client, worker = load_configuration(os.environ)
         with exclusive_state(worker.state_dir):
+            # ssh reads this file only after the one-time certificate is used.
+            with _usable("PVE_WORKER_KNOWN_HOSTS"):
+                open(worker.known_hosts_path, "rb").close()
             run(_open_client(client), worker)
     except (ConfigurationError, StartupError) as exc:
         print(f"privilege-broker-worker: {exc}", file=sys.stderr)

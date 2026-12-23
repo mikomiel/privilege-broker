@@ -414,8 +414,8 @@ pruning is included with the dispatcher; the generic outcome API remains OpenSpe
 `privilege-broker-worker` runs the worker from environment variables. It takes
 no option other than `--help`. It exits with status 2 and names every missing or
 invalid variable when the configuration is incomplete. It exits with status 1 and
-names the variable when it cannot use a certificate, key or CA file or the state
-directory. The sample unit then starts it again.
+names the variable when it cannot use a certificate, key, CA or known-hosts file
+or the state directory. The sample unit then starts it again.
 
 | Environment variable | Requirement |
 | --- | --- |
@@ -436,8 +436,13 @@ cover library callers or a network filesystem.
 The [sample unit](../examples/worker/privilege-broker-worker.service) and
 [environment file](../examples/worker/worker.env) run the worker as a
 dedicated account. The bridge must use the same account, because request inputs
-and ephemeral keys are readable only by their owner. A stop during a dispatch
-ends that request as `unknown` at the next start; the worker never repeats it.
+and ephemeral keys are readable only by their owner.
+
+The worker writes the certificate file just before the first SSH connection. After
+a stop with that file present, the next start ends the request as `unknown` and
+never repeats the operation. After an earlier stop, no operation ran. The next
+start continues with the request, or ends it as `error` if the broker already
+issued the certificate.
 
 ## Target dispatcher
 
