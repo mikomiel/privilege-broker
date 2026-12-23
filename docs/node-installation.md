@@ -14,6 +14,17 @@ Four controls restrict the access, and each one works without the others:
 | Dispatcher | [`policy.json`](../examples/node/policy.json) | Only a signed, unexpired and unused lease for a granted action and container |
 | sudo | [`sudoers`](../examples/node/sudoers) | Only the exact container commands for the granted containers |
 
+## One node for each container
+
+A lease runs at most once on one node, because each node keeps its own claim
+database. A second node does not know that the lease was used.
+
+- For each container, let only one node execute its leases until they expire.
+- Do not move a container to another node while a lease for it is still valid.
+  This guide does not support that case.
+
+[Configuration](configuration.md#target-dispatcher) describes the limit.
+
 ## Requirements
 
 - The Debian packages `python3-venv`, `sudo`, `openssh-server` and `procps` are
@@ -142,21 +153,31 @@ open connections too:
 ```sh
 systemctl stop privilege-broker-sshd.service
 pkill -u pve-ai-ops sshd
+sleep 30
+pkill -u pve-ai-ops sshd
 ```
+
+The first `pkill` closes the connections that are ready for use. A connection
+that is still in authentication does not belong to the account yet, so `pkill`
+does not find it. After `LoginGraceTime` in `sshd_config`, 20 seconds in the
+sample, it is closed or belongs to the account. The second `pkill` then closes
+it. If you increase `LoginGraceTime`, wait longer. `pkill` returns 1 when it
+finds no connection; that is not an error. All access is stopped only after the
+last command.
 
 An operation that already runs continues to its end. To interrupt it, use
 `systemctl kill --kill-whom=all privilege-broker-sshd.service`. This can leave a
 container operation half done, so use it only in an emergency and check the
 container after it.
 
-Do both steps above also in these cases:
+Do all four steps above also in these cases:
 
 - **The claim database is lost.** With an empty database, a lease that has not
   expired can run again. Stop all access, then wait longer than the longest lease
   lifetime, 300 seconds, before you start the service with a new database.
-- **The broker's user CA key changes.** Stop all access, replace `user_ca.pub`,
-  then start the service. A connection that the old key opened would otherwise
-  stay usable.
+- **The broker's user CA key changes.** Stop all access, only then replace
+  `user_ca.pub`, and start the service. A connection that the old key opened
+  would otherwise stay usable.
 
 See [target dispatcher](configuration.md#target-dispatcher) for the checks and
 the result format.
@@ -171,15 +192,16 @@ is a substitute. The check itself has no network.
 tests/node/run.sh
 ```
 
-It needs uv and Podman. Set `CONTAINER_ENGINE=docker` to use Docker. It shows
+It needs uv, Podman and a Linux host with glibc, because pip downloads wheels for
+the system on which it runs. Set `CONTAINER_ENGINE=docker` to use Docker. It shows
 that:
 
 - one lease runs once, and a replay returns the stored result
 - sshd refuses a key without a certificate
 - the dispatcher refuses a container without a grant
 - sudo refuses commands outside the sample rules
-- the steps in [stop all access](#stop-all-access) close an open connection and
-  let a running operation end
+- the steps in [stop all access](#stop-all-access) close open connections, also
+  those in authentication, and let a running operation end
 
 It does not test each directive in `sshd_config`, a real PVE node or the systemd
 unit.

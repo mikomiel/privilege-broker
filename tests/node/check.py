@@ -31,6 +31,8 @@ ACCOUNT = "pve-ai-ops"
 PCT_LOG = Path("/var/log/fake-pct.log")
 WORK = Path(tempfile.mkdtemp())
 SIGNER = LeaseSigner.generate()
+#: The wait in the guide; longer than LoginGraceTime in sshd_config.
+WAIT_SECONDS = 30
 
 
 def check(name: str, passed: bool, detail: object = "") -> None:
@@ -63,18 +65,18 @@ def request_document(action: str, ct_id: int) -> str:
     )
 
 
-def ssh_argv(*command: str, certificate: bool = True, shared: bool = False) -> list[str]:
+def ssh_argv(*command: str, certificate: bool = True, shared: str = "") -> list[str]:
     options = ["-F", "/dev/null", "-i", str(WORK / "user"), "-p", "2222"]
     values = ["BatchMode=yes", "IdentitiesOnly=yes", "StrictHostKeyChecking=yes"]
     values += [f"UserKnownHostsFile={WORK / 'known_hosts'}", "SetEnv=PYTHONPATH=/tmp LD_PRELOAD=/tmp/x.so"]
     values += [f"CertificateFile={WORK / 'certificate.pub'}"] if certificate else []
     for value in values:
         options += ["-o", value]
-    options += ["-S", str(WORK / "connection")] if shared else []
+    options += ["-S", str(WORK / shared)] if shared else []
     return ["ssh", *options, f"{ACCOUNT}@127.0.0.1", *command]
 
 
-def ssh(document: str, *command: str, **options: bool) -> subprocess.CompletedProcess[str]:
+def ssh(document: str, *command: str, **options: bool | str) -> subprocess.CompletedProcess[str]:
     return run(*ssh_argv(*command, **options), input=document)
 
 
@@ -158,33 +160,79 @@ def main() -> None:
         # No passwordless rule matches, and the account has no password.
         refused = result.returncode == 1 and result.stderr == "sudo: a password is required\n"
         check(f"sudo refuses: pct {arguments}", refused and pct_calls() == calls, result)
-    check_stop(daemon)
+    check_stop(daemon, log)
 
 
-def check_stop(daemon: subprocess.Popen) -> None:
-    """Follow the guide's steps to stop all access while a connection is open."""
-    connection = ssh_argv(shared=True)
-    subprocess.Popen([connection[0], "-M", "-N", *connection[1:]], stdin=subprocess.DEVNULL)
-    check("a connection is open", wait_for((WORK / "connection").exists))
+def open_connection(name: str, *options: str) -> None:
+    ssh, *rest = ssh_argv(shared=name)
+    subprocess.Popen([ssh, "-M", "-N", *options, *rest], stdin=subprocess.DEVNULL)
+
+
+def hold_in_authentication(name: str) -> None:
+    """Connect now, but exchange the first byte only when the file <name>.go exists."""
+    script = WORK / f"{name}.sh"
+    script.write_text(
+        f"""exec 3<>/dev/tcp/127.0.0.1/2222
+while [ ! -e {WORK / name}.go ]; do sleep 0.1; done
+cat <&0 >&3 &
+exec cat <&3
+"""
+    )
+    open_connection(name, "-o", f"ProxyCommand=bash {script}")
+
+
+def check_stop(daemon: subprocess.Popen, log: Path) -> None:
+    """Follow the guide's steps to stop all access while connections are open."""
+
+    def close_connections() -> int:
+        return run("pkill", "-u", ACCOUNT, "sshd").returncode
+
+    def refused(name: str) -> bool:
+        calls = pct_calls()
+        result = ssh(request_document("ct.start", 7001), shared=name)
+        return result.returncode == 255 and "Connection refused" in result.stderr and pct_calls() == calls
+
+    open_connection("open")
+    check("a connection is open", wait_for((WORK / "open").exists))
+    accepted = log.read_text().count("Connection from")
+    hold_in_authentication("early")
+    hold_in_authentication("late")
+    check("two connections authenticate", wait_for(lambda: log.read_text().count("Connection from") == accepted + 2))
+
     # The unit has KillMode=process, so a stop signals only the main process.
     daemon.terminate()
     daemon.wait(timeout=10)
+    stopped = time.monotonic()
     count = len(pct_calls())
-    result = ssh(request_document("ct.reboot", 7001), shared=True)
+    result = ssh(request_document("ct.reboot", 7001), shared="open")
     check("the open connection still works after the stop", pct_calls()[count:] == ["root reboot 7001"], result)
 
-    Path("/run/slow-pct").touch()
-    with subprocess.Popen(ssh_argv(shared=True), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as running:
+    slow = Path("/run/slow-pct")
+    slow.touch()
+    with subprocess.Popen(
+        ssh_argv(shared="open"), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+    ) as running:
         running.stdin.write(request_document("ct.start", 7001))
         running.stdin.close()
         check("an operation runs", wait_for(lambda: pct_calls()[count + 1 :] == ["root start 7001"]))
-        result = run("pkill", "-u", ACCOUNT, "sshd")
-        check("pkill finds the connection", result.returncode == 0, result)
+        check("the first pkill finds the connection", close_connections() == 0)
     calls = pct_calls()
     check("the operation was still running", calls[-1] == "root start 7001", calls)
-    result = ssh(request_document("ct.start", 7001), shared=True)
-    check("the next lease is refused", result.returncode == 255 and "Connection refused" in result.stderr, result)
+    check("the open connection is closed", refused("open"))
     check("the running operation ends", wait_for(lambda: pct_calls() == [*calls, "finished start 7001"]), pct_calls())
+    slow.unlink()
+
+    # This is why the guide waits and repeats pkill.
+    (WORK / "early.go").touch()
+    check("a held connection can still authenticate", wait_for((WORK / "early").exists), log.read_text())
+    result = ssh(request_document("ct.reboot", 7001), shared="early")
+    check("it accepts a lease after the first pkill", pct_calls()[-1] == "root reboot 7001", result)
+    time.sleep(max(0, stopped + WAIT_SECONDS - time.monotonic()))
+    check("the second pkill finds it", close_connections() == 0)
+    check("it is closed", refused("early"))
+    (WORK / "late.go").touch()
+    check("no connection can authenticate after the wait", not wait_for((WORK / "late").exists))
+    check("the next lease is refused", refused("late"))
 
 
 if __name__ == "__main__":

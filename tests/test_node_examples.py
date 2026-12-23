@@ -52,6 +52,23 @@ def test_wrapper_passes_only_fixed_options(capsys) -> None:
     argv = shlex.split(script.replace("\\\n", ""), comments=True)
     assert argv[:3] == ["exec", "/usr/bin/env", "-i"]
     options = argv[argv.index("/usr/local/lib/privilege-broker/bin/privilege-broker-dispatcher") + 1 :]
-    # The dispatcher accepts the options and stops at the missing key file.
+    assert options == [
+        *("--policy", "/etc/privilege-broker/policy.json"),
+        *("--lease-public-key", "/etc/privilege-broker/lease.pub"),
+        *("--claim-db", "/var/lib/privilege-broker-dispatcher/claims.sqlite3"),
+        *("--lxc-conf-dir", "/etc/pve/lxc"),
+    ]
+    # The dispatcher accepts the options and refuses the empty request.
     assert main(options, stdin=io.StringIO("{}")) != 0
     assert '"error"' in capsys.readouterr().out
+
+
+def test_guide_waits_longer_than_the_login_grace_time() -> None:
+    root = NODE.parents[1]
+    grace = re.findall(r"^LoginGraceTime (\d+)$", (NODE / "sshd_config").read_text(), re.MULTILINE)
+    waits = re.findall(r"^sleep (\d+)$", (root / "docs/node-installation.md").read_text(), re.MULTILINE)
+    checked = re.findall(r"^WAIT_SECONDS = (\d+)$", (root / "tests/node/check.py").read_text(), re.MULTILINE)
+    assert len(grace) == len(waits) == 1
+    assert int(waits[0]) > int(grace[0]) > 0
+    # The container check must prove the wait that the guide gives.
+    assert checked == waits
