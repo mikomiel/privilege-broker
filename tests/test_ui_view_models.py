@@ -214,7 +214,7 @@ def test_unifi_policy_update_diff_activation_negation_and_extra_fields():
 
     target_sum, change_sum = summarize_unifi_notification(proposal, _labels())
     assert target_sum == "Zone A -> Zone B"
-    assert "enabled false -> true" in change_sum
+    assert "enabled is now true (was false)" in change_sum
 
 
 def test_unifi_policy_create_and_delete_callouts():
@@ -678,12 +678,19 @@ _PORT_FILTER = {
     "items": [{"type": "PORT_NUMBER", "value": 443}, _ports(8000, 8100)],
 }
 _LIST_FILTER = {"type": "TRAFFIC_MATCHING_LIST", "matchOpposite": False, "trafficMatchingListId": TLIST}
+_MAC_FILTER = {"macAddresses": ["00:00:5e:00:53:01"]}
 _SELECTORS = {
     "none": None,
     "ip": {"type": "IP_ADDRESS", "ipAddressFilter": _ip_filter(), "portFilter": _PORT_FILTER},
     "ip-list": {"type": "IP_ADDRESS", "ipAddressFilter": _LIST_FILTER, "portFilter": _LIST_FILTER},
     "network": {"type": "NETWORK", "networkFilter": {"matchOpposite": False, "networkIds": [RULE_1, RULE_2]}},
-    "mac": {"type": "MAC_ADDRESS", "macAddressFilter": {"macAddresses": ["00:00:5e:00:53:01"]}},
+    "ip-mac": {"type": "IP_ADDRESS", "ipAddressFilter": _ip_filter(), "macAddressFilter": _MAC_FILTER},
+    "network-mac": {
+        "type": "NETWORK",
+        "networkFilter": {"matchOpposite": False, "networkIds": [RULE_1]},
+        "macAddressFilter": _MAC_FILTER,
+    },
+    "mac": {"type": "MAC_ADDRESS", "macAddressFilter": _MAC_FILTER},
     "vpn": {"type": "VPN_SERVER", "vpnServerFilter": {"matchOpposite": True, "vpnServerIds": [RULE_3]}},
     "port": {"type": "PORT", "portFilter": _PORT_FILTER},
 }
@@ -838,7 +845,7 @@ def test_fully_decoded_rules_have_no_undecoded_field_callout():
     ("selector", "path", "value", "shown"),
     [
         ("mac", ("trafficFilter", "macAddressFilter", "matchOpposite"), True, "MAC: EXCEPT 00:00:5e:00:53:01"),
-        ("ip", ("trafficFilter", "macAddressFilter"), {"macAddresses": []}, None),
+        ("ip", ("trafficFilter", "vpnServerFilter"), {"vpnServerIds": []}, None),
         ("network", ("trafficFilter", "networkFilter", "future"), {"a": 1}, None),
     ],
 )
@@ -878,3 +885,50 @@ def test_proposed_read_only_keys_are_shown():
     view = _policy_update(_rule(), {**_rule(), "id": RULE_2})
     assert view["rule"]["extra_fields"] == {"id": f'"{RULE_2}"'}
     assert [row["field"] for row in view["diff"]["changed"]] == ["id"]
+
+
+def _policy_proposal(before, after):
+    return {
+        "operation": "update",
+        "target": {"site_id": SITE, "source_zone": SRC, "destination_zone": DST},
+        "policy_id": RULE_1,
+        "before": before,
+        "after": after,
+    }
+
+
+@pytest.mark.parametrize("selector", ["ip-mac", "network-mac"])
+def test_each_view_shows_the_removal_of_a_mac_filter(selector):
+    before = _rule(selector=selector)
+    after = copy.deepcopy(before)
+    del after["source"]["trafficFilter"]["macAddressFilter"]
+
+    view = _policy_update(before, after)
+    (change,) = view["diff"]["changed"]
+    assert "MAC: 00:00:5e:00:53:01" in change["before_text"]
+    assert "MAC" not in change["after_text"]
+    assert "Removes from the source: macAddressFilter." in _dangers(view)
+    assert "MAC: 00:00:5e:00:53:01" in _policy_update(after, before)["rule"]["source"]["target_text"]
+
+    row = _row(request_id="r", status="pending", proposal=json.dumps(_policy_proposal(before, after)))
+    item = build_unifi_history_item(
+        row, _labels(), 1_800_000_010, request_ttl_seconds=REQUEST_TTL, grant_ttl_seconds=GRANT_TTL
+    )
+    assert "MAC: 00:00:5e:00:53:01" in item["subtitle"]
+    _, change_summary = summarize_unifi_notification(_policy_proposal(before, after), _labels())
+    assert change_summary.startswith("Removes from the source: macAddressFilter.")
+
+
+def test_removed_filter_callout_says_when_no_filter_remains():
+    any_source = _dangers(_policy_update(_rule(selector="ip"), _rule(selector="none")))
+    assert any("matches any address and port" in text for text in any_source)
+    # Another selector type replaces the filter, which does not always widen the rule.
+    replaced = _policy_update(_rule(selector="mac"), _rule(selector="network"))
+    assert _dangers(replaced) == []
+    assert any("macAddressFilter" in callout["text"] for callout in replaced["callouts"])
+
+
+def test_policy_notification_gives_the_new_value_first():
+    after = {**_rule(), "name": "New name"}
+    _, change_summary = summarize_unifi_notification(_policy_proposal(_rule(), after), _labels())
+    assert change_summary == "New name: name is now New name (was Synthetic rule)"
