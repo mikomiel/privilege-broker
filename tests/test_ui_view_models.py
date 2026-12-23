@@ -1250,4 +1250,60 @@ def test_traffic_list_notification_shows_special_characters_in_the_name():
         "after": None,
     }
     _, text = summarize_unifi_notification(proposal, _labels())
-    assert text.endswith("Ports⟦U+2066⟧")
+    assert text == 'Delete PORTS list (1 items): "Ports⟦U+2066⟧"'
+
+
+_WEB = {"type": "PORT_NUMBER", "value": 443}
+_DNS = {"type": "PORT_NUMBER", "value": 53}
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "added", "removed", "unchanged"),
+    [
+        ([_WEB], [_WEB, _WEB], ["443"], [], ["443"]),
+        ([_WEB, _WEB], [_WEB], [], ["443"], ["443"]),
+        ([_WEB, _WEB, _DNS], [_DNS, _WEB, _WEB], [], [], ["53", "443", "443"]),
+        ([_WEB, _WEB], [_DNS, _DNS], ["53", "53"], ["443", "443"], []),
+    ],
+)
+def test_repeated_traffic_list_entries_are_counted(before, after, added, removed, unchanged):
+    traffic_list = _traffic_list("update", "PORTS", before=before, after=after)["traffic_list"]
+    assert (traffic_list["before_count"], traffic_list["after_count"]) == (len(before), len(after))
+    assert (traffic_list["added"], traffic_list["removed"]) == (added, removed)
+    assert sorted(traffic_list["unchanged"]) == sorted(unchanged)
+
+
+def test_traffic_list_notification_gives_the_counts_before_the_name():
+    proposal = {
+        "operation": "traffic_list_update",
+        "site_id": SITE,
+        "list_id": TLIST,
+        "before": {"name": "x" * 100, "type": "PORTS", "items": [_WEB]},
+        "after": {"name": "x" * 100 + " (+0 / -0)", "type": "PORTS", "items": [_WEB, _DNS]},
+    }
+    _, text = summarize_unifi_notification(proposal, _labels())
+    assert text.startswith('Update PORTS list (+1 / -0); name is now "… (+0 / -0)" (was "…"); list "xxx')
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        {"type": "IP_ADDRESS", "value": "fe80::1%x, 2001:db8::1"},
+        {"type": "IP_ADDRESS_RANGE", "start": "fe80::1%a", "stop": "fe80::2%a"},
+    ],
+)
+def test_an_address_with_a_zone_index_is_shown_as_json(item):
+    rule = _rule(selector="ip")
+    rule["source"]["trafficFilter"]["ipAddressFilter"]["items"] = [item]
+    text = _policy_update(rule, rule)["rule"]["source"]["target_text"]
+    assert text == "IP: " + json.dumps(item, sort_keys=True, separators=(",", ":"))
+
+
+def test_an_unusual_key_is_shown_in_quotes():
+    # The first letter is Cyrillic.
+    assert _policy_update(_rule(), {**_rule(), "\u0430ction": 1})["rule"]["extra_fields"] == {'"\\u0430ction"': "1"}
+    before = _rule(selector="ip")
+    before["source"]["trafficFilter"]["x; enabled"] = 1
+    text = _policy_change(before, _rule(selector="ip"))
+    assert text.startswith('removes source "x; enabled"; ')
+    assert any('Removes from the source: "x; enabled".' in d for d in _dangers(_policy_update(before, _rule("ip"))))
