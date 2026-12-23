@@ -46,6 +46,12 @@ line `Reviewed-Head: <full head SHA>` and must not be edited later. A new head
 needs a new approval. When the policy changes, change both files until the
 previous automation is removed.
 
+With `true`, an automated merge writes the squash commit from the title and the
+description of the pull request. Messages of the branch commits do not go into
+it, and `Co-authored-by` lines are left out. Release-please reads that commit, so
+put a footer such as `BREAKING CHANGE:` at the start of a line in the
+description. A merge by a person uses the text from the repository settings.
+
 Only root README/CHANGELOG, direct `docs/*.md` and the named OpenSpec change
 documents can be ordinary. Broker code, tests, scripts, dependencies, workflows,
 licences, agent instructions and every unknown path require human merge.
