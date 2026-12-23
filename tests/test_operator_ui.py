@@ -228,6 +228,8 @@ def test_unified_history_filters_pagination_xss_and_honest_states(tmp_path: Path
         assert by_id[pve_id]["title"] == "CT 9001 (app-example)"
         assert by_id[pve_id]["execution_state"] is None
         assert by_id[pve_id]["certificate_fetched"] is False
+        for item in by_id.values():
+            assert (item["pickup_state"], item["pickup_deadline"]) == (None, None)
         assert by_id[unifi_id]["provider"] == "unifi"
         assert by_id[unifi_id]["execution_state"] == "not_executed"
         assert "Zone A" in by_id[unifi_id]["subtitle"]
@@ -363,6 +365,13 @@ def test_env_factory_reads_labels_file_and_session_ttl(monkeypatch: pytest.Monke
     monkeypatch.delenv("UNIFI_BROKER_POLICY_FILE", raising=False)
 
     app = create_broker_app_from_env()
+    assert app.state.trust_client_address is False
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert client.get("/").status_code == 200
+
+    monkeypatch.setenv("PVE_BROKER_TRUST_CLIENT_ADDRESS_HEADER", "true")
+    app = create_broker_app_from_env()
+    assert app.state.trust_client_address is True
     with TestClient(app, base_url=ORIGIN) as client:
         assert client.get("/").status_code == 200
 

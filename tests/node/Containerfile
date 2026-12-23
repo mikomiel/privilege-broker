@@ -1,0 +1,20 @@
+# A clean Debian system with its own Python, set up as docs/node-installation.md
+# describes. The build needs the network only for the Debian packages.
+FROM docker.io/library/debian:12-slim
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends openssh-client openssh-server procps python3 python3-venv sudo \
+    && rm -rf /var/lib/apt/lists/*
+RUN useradd --system --shell /bin/sh --home-dir / --no-create-home --password '*' pve-ai-ops \
+    && install -d -m 0755 /etc/privilege-broker /etc/pve/lxc /usr/local/libexec /run/sshd \
+    && install -d -m 0700 -o pve-ai-ops -g pve-ai-ops /var/lib/privilege-broker-dispatcher \
+    && touch /etc/pve/lxc/7001.conf /etc/pve/lxc/7002.conf
+COPY wheels /tmp/wheels
+RUN python3 -m venv /usr/local/lib/privilege-broker \
+    && /usr/local/lib/privilege-broker/bin/pip install --no-cache-dir --no-index --find-links /tmp/wheels privilege-broker
+COPY examples/node/policy.json /etc/privilege-broker/policy.json
+COPY examples/node/sshd_config /etc/privilege-broker/sshd_config
+COPY --chmod=0755 examples/node/pve-typed-dispatcher /usr/local/libexec/pve-typed-dispatcher
+COPY --chmod=0440 examples/node/sudoers /etc/sudoers.d/privilege-broker
+COPY --chmod=0755 tests/node/fake_pct /usr/sbin/pct
+COPY tests/node/check.py /check.py
+CMD ["/usr/local/lib/privilege-broker/bin/python", "-I", "/check.py"]
