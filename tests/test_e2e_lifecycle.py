@@ -291,11 +291,11 @@ def _enroll(client: TestClient) -> SoftwareAuthenticator:
     return authenticator
 
 
-def _approve(env: dict, request_id: str) -> None:
+def _approve(env: dict, request_id: str, *, count: int = 1) -> None:
     client = env["client"]
     options = client.get(f"/v1/broker/requests/{request_id}/approval/options")
     assert options.status_code == 200
-    credential = env["authenticator"].credential(options.json()["challenge"])
+    credential = env["authenticator"].credential(options.json()["challenge"], count=count)
     response = client.post(f"/v1/broker/requests/{request_id}/approval", json={"credential": credential})
     assert response.status_code == 200, response.text
 
@@ -330,6 +330,30 @@ def test_allowed_request_is_approved_dispatched_and_reported(environment) -> Non
     status = environment["client"].get(f"/v1/broker/requests/{request_id}")
     assert status.json()["status"] == "approved"
     assert status.json()["execution_state"] == "not_executed"
+
+
+@pytest.mark.parametrize(("approved_after", "busy_seconds"), [(10, 65), (10, 180), (290, 45)])
+def test_approval_survives_while_the_worker_runs_another_operation(
+    environment, monkeypatch, approved_after, busy_seconds
+) -> None:
+    started = int(time.time())
+    clock = [started]
+    monkeypatch.setattr(time, "time", lambda: clock[0])
+    transport = AsgiBrokerClient(environment["client"])
+    for _ in range(2):
+        environment["bridge"].request_mutation("ct.start", CT_ID, "synthetic end-to-end", transport)
+    request_ids = [path.stem for path in (environment["state"] / "input").glob("*.json")]
+    clock[0] = started + approved_after
+    for count, request_id in enumerate(request_ids, start=1):
+        _approve(environment, request_id, count=count)
+
+    def slow_ssh(argv, **kwargs):
+        clock[0] += busy_seconds
+        return subprocess.CompletedProcess(argv, 0, "{}", "")
+
+    process_pending_once(transport, environment["worker"], ssh_runner=slow_ssh)
+
+    assert [_result(environment, request_id)["status"] for request_id in request_ids] == ["succeeded", "succeeded"]
 
 
 def test_denied_request_never_dispatches(environment) -> None:

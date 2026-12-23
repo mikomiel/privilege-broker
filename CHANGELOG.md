@@ -1,5 +1,32 @@
 # Changelog
 
+## [0.7.0](https://github.com/mikomiel/privilege-broker/compare/v0.6.2...v0.7.0) (2026-12-23)
+
+
+### Features
+
+* **pve:** add a dispatcher command and node install files ([#116](https://github.com/mikomiel/privilege-broker/issues/116)) ([58f1d26](https://github.com/mikomiel/privilege-broker/commit/58f1d26779d182758f0417930f3694ae71a5187a)), refs [#101](https://github.com/mikomiel/privilege-broker/issues/101)
+
+
+### Bug Fixes
+
+* count request limits per caller and cap pending requests at 10 for each identity and provider ([d662324](https://github.com/mikomiel/privilege-broker/commit/d6623247da077d96e8769d8b3d1350d8ecf8dc44)), refs [#114](https://github.com/mikomiel/privilege-broker/issues/114)
+* **deps:** update the passkey, cryptography and web server libraries ([fa16e20](https://github.com/mikomiel/privilege-broker/commit/fa16e20856ee0fc9e5f71ae8d23a3e78f56aa732))
+* give the executor its own deadline after approval; a UniFi approval must now be claimed within 90 seconds ([a86efc5](https://github.com/mikomiel/privilege-broker/commit/a86efc5fde436d601348d5b330d61ef842bb3f97))
+* **pve:** decide every request transition in its write transaction ([#137](https://github.com/mikomiel/privilege-broker/issues/137)) ([d26a3fe](https://github.com/mikomiel/privilege-broker/commit/d26a3fe5a45b815c0ffffc1ff7acd97c343b4b76)), refs [#118](https://github.com/mikomiel/privilege-broker/issues/118)
+* use one request count for each agent route ([#136](https://github.com/mikomiel/privilege-broker/issues/136)) ([f3d6013](https://github.com/mikomiel/privilege-broker/commit/f3d6013a5b88d8b630b7e3518882b14221f5b886)), refs [#135](https://github.com/mikomiel/privilege-broker/issues/135)
+
+## [0.6.2](https://github.com/mikomiel/privilege-broker/compare/v0.6.1...v0.6.2) (2026-12-23)
+
+
+### Bug Fixes
+
+* **pve:** pin the passkey algorithms used at enrollment ([#112](https://github.com/mikomiel/privilege-broker/issues/112)) ([f8c562b](https://github.com/mikomiel/privilege-broker/commit/f8c562bd51e0a1af45a4c3535735a58c451079c0))
+* **pve:** store and sign one normalized SSH public key ([#93](https://github.com/mikomiel/privilege-broker/issues/93)) ([4691f27](https://github.com/mikomiel/privilege-broker/commit/4691f27308174050d575e2abc105bf6317fe2989)), closes [#92](https://github.com/mikomiel/privilege-broker/issues/92)
+* **ui:** decode documented rule values and order the policy notification ([#125](https://github.com/mikomiel/privilege-broker/issues/125)) ([1da5aec](https://github.com/mikomiel/privilege-broker/commit/1da5aec622464c07b4bce19310b6554c8f433456))
+* **ui:** show complete traffic lists with the widest entries first ([#97](https://github.com/mikomiel/privilege-broker/issues/97)) ([f2864a6](https://github.com/mikomiel/privilege-broker/commit/f2864a69f6b8b31b4ab07daad5e700a0c8d5f03a)), closes [#90](https://github.com/mikomiel/privilege-broker/issues/90)
+* **ui:** show every field of a firewall rule ([#123](https://github.com/mikomiel/privilege-broker/issues/123)) ([4e5c8df](https://github.com/mikomiel/privilege-broker/commit/4e5c8df7d064be73cab4d1ad4e6367786c6c3021)), closes [#98](https://github.com/mikomiel/privilege-broker/issues/98)
+
 ## [0.6.1](https://github.com/mikomiel/privilege-broker/compare/v0.6.0...v0.6.1) (2026-12-22)
 
 
