@@ -63,7 +63,7 @@ def test_html_page_sends_browser_security_headers(pages, name):
             "form-action 'none'",
             "frame-ancestors 'none'",
         ]
-        tags = re.findall(r"<(?:script|style)\b[^>]*>", page.text)
+        tags = re.findall(r"<(?:script|style)\b[^>]*>", page.text, re.IGNORECASE)
         assert tags and all(tag.endswith(f' nonce="{nonce}">') for tag in tags)
         # Caller text that looks like the token never becomes the nonce.
         assert page.text.count(nonce) == len(tags)
