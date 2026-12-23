@@ -103,6 +103,7 @@ Python 3.11 or newer. These are the supported surfaces at this stage:
 | Agent bridge | `privilege_broker.pve.bridge.ApprovalBridge` with `BridgeConfig` | Create a typed request, publish pending input atomically, read the worker status |
 | Broker client | `privilege_broker.pve.client.BrokerClient` with `BrokerClientConfig` | mTLS HTTPS calls with explicit trust material; redirects refused |
 | Execution worker | `privilege_broker.pve.worker.WorkerConfig`, `process_pending_once`, `run` | Poll approvals, fetch the lease and certificate, dispatch, publish the result |
+| Worker command | `privilege-broker-worker` | Run the worker from environment variables with one lock per state directory |
 | Target dispatcher | `privilege-broker-dispatcher` or `python -m privilege_broker.pve.dispatcher` | Verify the lease, claim it durably, run one fixed argv or the policy-bounded prune |
 | Policy and lease helpers | `privilege_broker.pve.common`, `privilege_broker.pve.authorization` | Version 2 policy, canonical payloads, lease signing and verification, certificate argv |
 | Notifications | `privilege_broker.notifications` | Server-owned Discord delivery with credential-safe errors |
@@ -122,8 +123,9 @@ source tree cannot shadow the installed wheel.
 
 The dispatcher CLI takes `--policy`, `--lease-public-key`, `--claim-db` and
 `--lxc-conf-dir`, with optional `--sudo-path`, `--pct-path` and
-`--command-timeout`. Every other interface is a library call whose configuration
-is explicit constructor input.
+`--command-timeout`. The worker command reads the environment variables in
+[Configuration](configuration.md#worker-command). Every other interface is a
+library call whose configuration is explicit constructor input.
 
 ### Known limits
 
