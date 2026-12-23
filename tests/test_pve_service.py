@@ -1073,6 +1073,8 @@ class TestPasskeyEnrollment:
         # Options
         opts_resp = client.get(f"/v1/broker/enrollments/{enrollment_id}/options")
         assert opts_resp.status_code == 200
+        # EdDSA, ES256, RS256: a new webauthn default must not extend this list.
+        assert [item["alg"] for item in opts_resp.json()["pubKeyCredParams"]] == [-8, -7, -257]
 
         # Complete
         complete_resp = client.post(

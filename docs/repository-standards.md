@@ -43,8 +43,8 @@ Exactly one of the two runs:
 Only the maintainer changes the variable. Both policies have the same ordinary
 paths. With `true`, every approval, also one from a maintainer, must end with the
 line `Reviewed-Head: <full head SHA>` and must not be edited later. A new head
-needs a new approval. When the policy changes, change both files until the
-previous automation is removed.
+needs a new approval, and so does a change of the base branch. When the policy
+changes, change both files until the previous automation is removed.
 
 With `true`, an automated merge writes the squash commit from the title and the
 description of the pull request. Messages of the branch commits do not go into

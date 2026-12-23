@@ -254,19 +254,30 @@ def test_the_merge_guard_release_call_needs_a_landed_merge() -> None:
     }
 
 
-def test_the_review_relay_holds_no_permission_and_reads_nothing() -> None:
+def test_the_review_relay_holds_no_permission_and_wakes_on_a_new_base() -> None:
     document = workflow("review-relay.yml")
     assert document["name"] == "review relay"
     assert triggers(document) == {
         "pull_request": {
             "branches": ["main"],
-            "types": ["opened", "reopened", "synchronize", "ready_for_review", "converted_to_draft", "closed"],
+            "types": [
+                "opened",
+                "reopened",
+                "synchronize",
+                "ready_for_review",
+                "converted_to_draft",
+                "closed",
+                "edited",
+            ],
         },
         "pull_request_review": {"types": ["submitted", "edited", "dismissed"]},
     }
     assert document["permissions"] == {}
     (job,) = document["jobs"].values()
     assert "permissions" not in job
+    assert job["if"] == (
+        "github.event_name != 'pull_request' || github.event.action != 'edited' || github.event.changes.base"
+    )
     assert job["steps"] == [{"run": 'echo "Pull request or review event received"'}]
 
 

@@ -681,17 +681,19 @@ _PORT_FILTER = {
     "items": [{"type": "PORT_NUMBER", "value": 443}, _ports(8000, 8100)],
 }
 _LIST_FILTER = {"type": "TRAFFIC_MATCHING_LIST", "matchOpposite": False, "trafficMatchingListId": TLIST}
-_MAC_FILTER = {"macAddresses": ["00:00:5e:00:53:01"]}
+_MAC = "00:00:5e:00:53:01"
+_MAC_FILTER = {"macAddresses": [_MAC]}
 _SELECTORS = {
     "none": None,
     "ip": {"type": "IP_ADDRESS", "ipAddressFilter": _ip_filter(), "portFilter": _PORT_FILTER},
     "ip-list": {"type": "IP_ADDRESS", "ipAddressFilter": _LIST_FILTER, "portFilter": _LIST_FILTER},
     "network": {"type": "NETWORK", "networkFilter": {"matchOpposite": False, "networkIds": [RULE_1, RULE_2]}},
-    "ip-mac": {"type": "IP_ADDRESS", "ipAddressFilter": _ip_filter(), "macAddressFilter": _MAC_FILTER},
+    "ip-mac": {"type": "IP_ADDRESS", "ipAddressFilter": _ip_filter(), "macAddressFilter": _MAC},
+    "ip-mac-object": {"type": "IP_ADDRESS", "ipAddressFilter": _ip_filter(), "macAddressFilter": _MAC_FILTER},
     "network-mac": {
         "type": "NETWORK",
         "networkFilter": {"matchOpposite": False, "networkIds": [RULE_1]},
-        "macAddressFilter": _MAC_FILTER,
+        "macAddressFilter": _MAC,
     },
     "mac": {"type": "MAC_ADDRESS", "macAddressFilter": _MAC_FILTER},
     "vpn": {"type": "VPN_SERVER", "vpnServerFilter": {"matchOpposite": True, "vpnServerIds": [RULE_3]}},
@@ -888,6 +890,55 @@ def test_proposed_read_only_keys_are_shown():
     view = _policy_update(_rule(), {**_rule(), "id": RULE_2})
     assert view["rule"]["extra_fields"] == {"id": f'"{RULE_2}"'}
     assert [row["field"] for row in view["diff"]["changed"]] == ["id"]
+    assert view["diff"]["omitted_readonly"] == ["index", "metadata"]
+
+
+_EMPTY_LIST_ID = {"type": "PORT", "portFilter": {**_LIST_FILTER, "trafficMatchingListId": ""}}
+
+
+@pytest.mark.parametrize(
+    ("change", "field", "raw"),
+    [
+        ({"ipProtocolScope": {}}, "ipProtocolScope.ipVersion", "(not set)"),
+        (
+            {"source": {"zoneId": SRC, "trafficFilter": _EMPTY_LIST_ID}},
+            "source.trafficFilter.portFilter.trafficMatchingListId",
+            '""',
+        ),
+    ],
+)
+def test_an_incomplete_filter_value_has_a_callout(change, field, raw):
+    view = _policy_update(_rule(), {**_rule(), **change})
+    assert view["rule"]["extra_fields"] == {field: raw}
+    assert any("does not decode" in c["text"] and field in c["text"] for c in view["callouts"])
+
+
+@pytest.mark.parametrize(
+    ("args", "path"),
+    [
+        ({"selector": "mac"}, ("source", "trafficFilter", "macAddressFilter")),
+        ({"protocol": "preset"}, ("ipProtocolScope", "protocolFilter")),
+    ],
+)
+def test_an_explicit_false_negation_is_decoded(args, path):
+    rule = _rule(**args)
+    _at(rule, path)["matchOpposite"] = False
+    view = _policy_update(_rule(**args), rule)
+    assert view["rule"]["extra_fields"] == {}
+    assert "(not negated)" in view["diff"]["changed"][0]["after_text"]
+
+
+def test_a_removed_field_is_shown_as_removed_when_its_old_value_has_the_same_text():
+    before = {**_rule(), "description": "— (removed)"}
+    after = _rule()
+    del after["description"]
+    (row,) = _policy_update(before, after)["diff"]["changed"]
+    assert (row["before_text"], row["after_text"]) == (json.dumps("— (removed)"), "— (removed)")
+
+
+def test_the_order_of_connection_states_is_not_a_change():
+    after = {**_rule(), "connectionStateFilter": ["ESTABLISHED", "NEW"]}
+    assert _policy_update(_rule(), after)["diff"]["changed"] == []
 
 
 @pytest.mark.parametrize(
@@ -1005,7 +1056,7 @@ def test_each_view_shows_the_removal_of_a_mac_filter(selector):
     )
     assert "MAC: 00:00:5e:00:53:01" in item["subtitle"]
     _, change_summary = summarize_unifi_notification(_policy_proposal(before, after), _labels())
-    assert change_summary.startswith("Removes from the source: macAddressFilter.")
+    assert change_summary.startswith("removes source macAddressFilter; ")
 
 
 def test_removed_filter_callout_says_when_no_filter_remains():
@@ -1017,7 +1068,149 @@ def test_removed_filter_callout_says_when_no_filter_remains():
     assert any("macAddressFilter" in callout["text"] for callout in replaced["callouts"])
 
 
+def test_an_unknown_or_empty_filter_does_not_lower_the_callout_level():
+    before = _rule(selector="ip")
+    for traffic in (
+        {"type": "PORT", "future": {"items": [1]}},
+        {"type": "PORT", "portFilter": {**_PORT_FILTER, "items": []}},
+        {"type": "PORT", "networkFilter": {"matchOpposite": False, "networkIds": [RULE_1]}},
+        {},
+    ):
+        after = _rule()
+        after["source"]["trafficFilter"] = traffic
+        (text,) = [text for text in _dangers(_policy_update(before, after)) if text.startswith("Removes from")]
+        assert "ipAddressFilter" in text
+        # This text is only for a side without a traffic filter.
+        assert "matches any address" not in text
+
+
+def _policy_change(before, after):
+    return summarize_unifi_notification(_policy_proposal(before, after), _labels())[1]
+
+
 def test_policy_notification_gives_the_new_value_first():
     after = {**_rule(), "name": "New name"}
-    _, change_summary = summarize_unifi_notification(_policy_proposal(_rule(), after), _labels())
-    assert change_summary == "New name: name is now New name (was Synthetic rule)"
+    assert _policy_change(_rule(), after) == 'name is now "New name" (was "Synthetic rule"); rule "Synthetic rule"'
+
+
+def test_policy_notification_gives_the_important_changes_before_the_text_of_the_requester():
+    before = {**_rule(selector="ip", action={"type": "BLOCK"}), "enabled": False}
+    after = {**_rule(), "name": "x" * 300, "description": "y" * 300}
+    text = _policy_change(before, after)
+    assert text.startswith(
+        "enabled is now true (was false); action is now ALLOW (return traffic allowed) (was BLOCK); "
+        "removes source ipAddressFilter, portFilter (no filter remains); "
+    )
+    assert text.endswith('; rule "Synthetic rule"')
+
+
+def _long_ip_rule(port, **port_filter):
+    rule = _rule(selector="ip")
+    traffic = rule["source"]["trafficFilter"]
+    traffic["ipAddressFilter"]["items"] = [{"type": "IP_ADDRESS", "value": f"192.0.2.{i}"} for i in range(1, 17)]
+    traffic["portFilter"] = {**_PORT_FILTER, "items": [{"type": "PORT_NUMBER", "value": port}], **port_filter}
+    return rule
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "change"),
+    [
+        (_long_ip_rule(443), _long_ip_rule(443, matchOpposite=True), "source is now …EXCEPT 443 (was …443)"),
+        # The whole number is visible, not only its last digits.
+        (_long_ip_rule(8443), _long_ip_rule(8543), "source is now …8543 (was …8443)"),
+        (
+            {**_rule(), "description": "x" * 100 + "a"},
+            {**_rule(), "description": "x" * 100 + "b"},
+            'description is now "…b" (was "…a")',
+        ),
+        (
+            {**_rule(), "description": "x" * 100},
+            {**_rule(), "description": "x" * 100 + " more"},
+            'description is now "… more" (was "…")',
+        ),
+    ],
+)
+def test_policy_notification_shows_a_difference_after_the_length_limit(before, after, change):
+    assert _policy_change(before, after) == f'{change}; rule "Synthetic rule"'
+
+
+def test_policy_notification_quotes_and_limits_the_rule_name():
+    name = 'a"; enabled is now false ' + "x" * 100
+    text = _policy_change({**_rule(), "name": name}, {**_rule(), "name": name, "enabled": False})
+    assert text == "enabled is now false (was true); rule " + json.dumps(name[:59] + "…", ensure_ascii=False)
+
+
+@pytest.mark.parametrize(
+    ("args", "path", "warning"),
+    [
+        ({"selector": "ip"}, ("source", "trafficFilter", "ipAddressFilter"), "Source IP selector"),
+        ({"selector": "ip"}, ("source", "trafficFilter", "portFilter"), "Source port selector"),
+        ({"selector": "port"}, ("source", "trafficFilter", "portFilter"), "Source port selector"),
+        ({"selector": "network"}, ("source", "trafficFilter", "networkFilter"), "Source network selector"),
+        ({"selector": "mac"}, ("source", "trafficFilter", "macAddressFilter"), "Source MAC selector"),
+        ({"selector": "ip-mac-object"}, ("source", "trafficFilter", "macAddressFilter"), "Source MAC selector"),
+        ({"selector": "vpn"}, ("source", "trafficFilter", "vpnServerFilter"), "Source VPN server selector"),
+        ({"protocol": "preset"}, ("ipProtocolScope", "protocolFilter"), "Protocol filter"),
+        ({"protocol": "named"}, ("ipProtocolScope", "protocolFilter"), "Protocol filter"),
+        ({"protocol": "number"}, ("ipProtocolScope", "protocolFilter"), "Protocol filter"),
+    ],
+)
+def test_each_negated_filter_has_its_own_warning(args, path, warning):
+    rule = _rule(**args)
+    for value in (True, False):
+        _at(rule, path)["matchOpposite"] = value
+        texts = [callout["text"] for callout in _policy_update(rule, rule)["callouts"]]
+        assert (f"{warning} uses matchOpposite (EXCEPT / negated match)" in texts) is value
+
+
+@pytest.mark.parametrize(
+    ("args", "path", "shown"),
+    [
+        ({}, ("schedule",), "Always (null)"),
+        ({}, ("connectionStateFilter",), "all states (null)"),
+        ({}, ("ipsecFilter",), "all traffic (null)"),
+        ({}, ("ipProtocolScope", "protocolFilter"), "All protocols (null)"),
+        ({"selector": "ip"}, ("source", "trafficFilter", "portFilter"), "Any (null)"),
+        ({"selector": "network"}, ("source", "trafficFilter", "macAddressFilter"), "MAC: any (null)"),
+    ],
+)
+def test_a_null_with_a_documented_meaning_is_decoded(args, path, shown):
+    rule = _rule(**args)
+    _at(rule, path[:-1])[path[-1]] = None
+    view = _policy_update(_rule(**args), rule)
+    assert view["rule"]["extra_fields"] == {}
+    assert shown in _shown_rule(view)
+    assert shown in view["diff"]["changed"][0]["after_text"]
+    assert not any("does not decode" in callout["text"] for callout in view["callouts"])
+
+
+def test_read_only_keys_that_repeat_the_current_rule_have_no_warning():
+    current = {"id": RULE_1, "index": 7, "metadata": {"origin": "USER_DEFINED"}}
+    view = _policy_update(_rule(), {**_rule(), **current})
+    assert sorted(view["rule"]["extra_fields"]) == ["id", "index", "metadata"]
+    assert not any("does not decode" in callout["text"] for callout in view["callouts"])
+    view = _policy_update(_rule(), {**_rule(), **current, "index": 8})
+    (text,) = [callout["text"] for callout in view["callouts"] if "does not decode" in callout["text"]]
+    assert "does not decode: index." in text
+
+
+def test_policy_notification_shows_special_characters_in_names():
+    before = {**_rule(), "name": "Old\u202ename"}
+    after = {**_rule(), "name": "Old\u200bname"}
+    assert _policy_change(before, after) == (
+        'name is now "Old⟦U+200B⟧name" (was "Old⟦U+202E⟧name"); rule "Old⟦U+202E⟧name"'
+    )
+    long_name = {**_rule(), "name": "\u200b" * 300}
+    assert len(_policy_change(long_name, {**long_name, "enabled": False})) < 200
+
+
+def test_traffic_list_notification_shows_special_characters_in_the_name():
+    proposal = {
+        "operation": "traffic_list_delete",
+        "site_id": SITE,
+        "list_id": TLIST,
+        "before": {"name": "Ports\u2066", "type": "PORTS", "items": [_ports(1, 2)]},
+        "after": None,
+    }
+    _, text = summarize_unifi_notification(proposal, _labels())
+    assert text.endswith("Ports⟦U+2066⟧")
