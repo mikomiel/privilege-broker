@@ -110,6 +110,9 @@ h1 { font-size: 1.25rem; color: #f8fafc; font-weight: 700; }
   background: var(--surface-2); border: 1px solid var(--border); color: var(--text);
   padding: .15rem .5rem; border-radius: 6px; font-size: .78rem;
 }
+.entry-list { max-height: 60vh; overflow-y: auto; }
+.entry-list .chip { max-width: 100%; overflow-wrap: anywhere; }
+.entry-note { font-size: .78rem; color: var(--muted); margin-bottom: .35rem; }
 .chip.add { background: rgba(20,83,45,.38); border-color: var(--ok-bd); color: var(--ok-fg); font-family: var(--mono); }
 .chip.rem { background: rgba(127,29,29,.38); border-color: var(--err-bd); color: var(--err-fg); font-family: var(--mono); }
 .copy-row { display: flex; align-items: center; gap: .45rem; flex-wrap: wrap; min-width: 0; }
@@ -477,25 +480,22 @@ if (view.kind === 'unifi_policy') {
   else addKvRow(dl, 'Name', t.after_name || t.before_name);
   addKvRow(dl, 'Type', el('span', 'pill info', t.list_type));
   addKvRow(dl, 'Item count', `${t.before_count} → ${t.after_count}`);
+  const entryList = (items, cls, prefix) => {
+    if (!items.length) return el('span', 'diff-note', 'None');
+    const wrap = el('div');
+    wrap.append(el('div', 'entry-note', items.length === 1 ? '1 entry' : `${items.length} entries, widest first`));
+    const box = el('div', 'chips entry-list');
+    box.tabIndex = 0;
+    items.forEach(item => box.append(el('span', cls, prefix + item)));
+    wrap.append(box);
+    return wrap;
+  };
   if (view.operation === 'traffic_list_update') {
-    const addBox = el('div', 'chips');
-    t.added.forEach(item => addBox.append(el('span', 'chip add', '+ ' + item)));
-    if (t.added_truncated) addBox.append(el('span', 'chip', `… +${t.added_truncated} more`));
-    if (!t.added.length) addBox.append(el('span', 'diff-note', 'None'));
-    addKvRow(dl, 'Added', addBox);
-
-    const remBox = el('div', 'chips');
-    t.removed.forEach(item => remBox.append(el('span', 'chip rem', '- ' + item)));
-    if (t.removed_truncated) remBox.append(el('span', 'chip', `… +${t.removed_truncated} more`));
-    if (!t.removed.length) remBox.append(el('span', 'diff-note', 'None'));
-    addKvRow(dl, 'Removed', remBox);
-    addKvRow(dl, 'Unchanged', `${t.unchanged_count} ${t.unchanged_count === 1 ? 'item' : 'items'}`);
+    addKvRow(dl, 'Added', entryList(t.added, 'chip add', '+ '));
+    addKvRow(dl, 'Removed', entryList(t.removed, 'chip rem', '- '));
+    addKvRow(dl, 'Unchanged', entryList(t.unchanged, 'chip mono', ''));
   } else {
-    const box = el('div', 'chips');
-    const cls = view.operation === 'traffic_list_delete' ? 'chip rem' : 'chip add';
-    t.items.forEach(item => box.append(el('span', cls, item)));
-    if (t.items_truncated) box.append(el('span', 'chip', `… +${t.items_truncated} more`));
-    addKvRow(dl, 'Items', box);
+    addKvRow(dl, 'Items', entryList(t.items, view.operation === 'traffic_list_delete' ? 'chip rem' : 'chip add', ''));
   }
   card.append(dl);
   primary.append(card);
