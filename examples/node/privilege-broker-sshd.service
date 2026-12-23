@@ -9,7 +9,8 @@ ExecStartPre=/usr/sbin/sshd -t -f /etc/privilege-broker/sshd_config
 ExecStart=/usr/sbin/sshd -D -f /etc/privilege-broker/sshd_config
 Restart=on-failure
 RestartSec=5
-# A restart must not stop an operation that already runs.
+# A restart must not stop an operation that already runs. Open connections stay
+# too: docs/node-installation.md has the steps to stop all access.
 KillMode=process
 RuntimeDirectory=sshd
 RuntimeDirectoryPreserve=yes

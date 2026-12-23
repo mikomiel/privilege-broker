@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -61,14 +62,26 @@ def request_document(action: str, ct_id: int) -> str:
     )
 
 
-def ssh(document: str, *command: str, certificate: bool = True) -> subprocess.CompletedProcess[str]:
+def ssh_argv(*command: str, certificate: bool = True, shared: bool = False) -> list[str]:
     options = ["-F", "/dev/null", "-i", str(WORK / "user"), "-p", "2222"]
     values = ["BatchMode=yes", "IdentitiesOnly=yes", "StrictHostKeyChecking=yes"]
     values += [f"UserKnownHostsFile={WORK / 'known_hosts'}", "SetEnv=PYTHONPATH=/tmp LD_PRELOAD=/tmp/x.so"]
     values += [f"CertificateFile={WORK / 'certificate.pub'}"] if certificate else []
     for value in values:
         options += ["-o", value]
-    return run("ssh", *options, f"{ACCOUNT}@127.0.0.1", *command, input=document)
+    options += ["-S", str(WORK / "connection")] if shared else []
+    return ["ssh", *options, f"{ACCOUNT}@127.0.0.1", *command]
+
+
+def ssh(document: str, *command: str, **options: bool) -> subprocess.CompletedProcess[str]:
+    return run(*ssh_argv(*command, **options), input=document)
+
+
+def wait_for(condition: Callable[[], bool]) -> bool:
+    deadline = time.monotonic() + 10
+    while not condition() and time.monotonic() < deadline:
+        time.sleep(0.1)
+    return condition()
 
 
 def sudo_pct(arguments: str) -> subprocess.CompletedProcess[str]:
@@ -112,7 +125,7 @@ def main() -> None:
     result = run("/usr/sbin/sshd", "-t", "-f", str(ETC / "sshd_config"))
     check("the SSH configuration parses", result.returncode == 0, result.stderr)
     log = WORK / "sshd.log"
-    subprocess.Popen(["/usr/sbin/sshd", "-D", "-E", str(log), "-f", str(ETC / "sshd_config")])
+    daemon = subprocess.Popen(["/usr/sbin/sshd", "-D", "-E", str(log), "-f", str(ETC / "sshd_config")])
     time.sleep(1)
 
     document = request_document("ct.start", 7001)
@@ -142,6 +155,33 @@ def main() -> None:
         # No passwordless rule matches, and the account has no password.
         refused = result.returncode == 1 and result.stderr == "sudo: a password is required\n"
         check(f"sudo refuses: pct {arguments}", refused and pct_calls() == calls, result)
+    check_stop(daemon)
+
+
+def check_stop(daemon: subprocess.Popen) -> None:
+    """Follow the guide's steps to stop all access while a connection is open."""
+    connection = ssh_argv(shared=True)
+    subprocess.Popen([connection[0], "-M", "-N", *connection[1:]], stdin=subprocess.DEVNULL)
+    check("a connection is open", wait_for((WORK / "connection").exists))
+    # The unit has KillMode=process, so a stop signals only the main process.
+    daemon.terminate()
+    daemon.wait(timeout=10)
+    count = len(pct_calls())
+    result = ssh(request_document("ct.reboot", 7001), shared=True)
+    check("the open connection still works after the stop", pct_calls()[count:] == ["root reboot 7001"], result)
+
+    Path("/run/slow-pct").touch()
+    with subprocess.Popen(ssh_argv(shared=True), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as running:
+        running.stdin.write(request_document("ct.start", 7001))
+        running.stdin.close()
+        check("an operation runs", wait_for(lambda: pct_calls()[count + 1 :] == ["root start 7001"]))
+        result = run("pkill", "-u", ACCOUNT, "sshd")
+        check("pkill finds the connection", result.returncode == 0, result)
+    calls = pct_calls()
+    check("the operation was still running", calls[-1] == "root start 7001", calls)
+    result = ssh(request_document("ct.start", 7001), shared=True)
+    check("the next lease is refused", result.returncode == 255 and "Connection refused" in result.stderr, result)
+    check("the running operation ends", wait_for(lambda: pct_calls() == [*calls, "finished start 7001"]), pct_calls())
 
 
 if __name__ == "__main__":

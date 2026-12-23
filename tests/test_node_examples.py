@@ -27,11 +27,15 @@ def test_sudo_rules_equal_the_policy_grants() -> None:
         command for action, ct_ids in policy.grants.items() for ct_id in ct_ids for command in _commands(action, ct_id)
     }
     prefix = f"{POLICY_PRINCIPAL} ALL=(root) NOPASSWD: /usr/sbin/pct "
-    rules = [
+    # Only "#" with a space is certainly a comment: "#0 ALL=..." is a rule for a
+    # user ID, and "#include" reads another file.
+    lines = [
         line
         for line in (NODE / "sudoers").read_text().splitlines()
-        if line and not line.startswith(("#", "Defaults:"))
+        if line and line != "#" and not line.startswith("# ")
     ]
+    assert lines[0] == f"Defaults:{POLICY_PRINCIPAL} !requiretty"
+    rules = lines[1:]
     assert all(rule.startswith(prefix) for rule in rules)
     assert sorted(rule.removeprefix(prefix) for rule in rules) == sorted(expected)
 

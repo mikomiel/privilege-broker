@@ -16,7 +16,9 @@ Four controls restrict the access, and each one works without the others:
 
 ## Requirements
 
-- The system Python is 3.11 or newer, with its `venv` module.
+- The Debian packages `python3-venv`, `sudo`, `openssh-server` and `procps` are
+  installed.
+- The system Python is 3.11 or newer.
 - sudo is 1.9.10 or newer. Older versions do not support the regular expressions
   in the sample.
 - You have the public key of the broker's user CA and the public key that
@@ -24,21 +26,34 @@ Four controls restrict the access, and each one works without the others:
 
 ## Install
 
-First collect the wheels on a build machine, in a clone of this repository. Pip
+First collect the wheels on a build machine, in a clone of this repository.
+Start with an empty `wheels` directory, because pip can select an old wheel. Pip
 selects wheels for the system on which it runs, so the build machine must be a
 Linux system with glibc and the node's processor architecture. Its glibc must not
 be newer than the node's. If the node's Python is not 3.11, change the version in
-the third command. Pip checks each dependency against the hash in `uv.lock`.
+the `pip download` command. Pip checks each dependency against the hash in `uv.lock`.
 
 ```sh
+rm -rf wheels
 uv build --wheel --out-dir wheels
 uv export --frozen --no-dev --no-emit-project --output-file requirements.txt
 uv run --no-project --python 3.11 --with pip python -m pip download --only-binary=:all: \
     --require-hashes --requirement requirements.txt --dest wheels
 ```
 
-Copy the `wheels` directory to the node and run the next commands there as root.
-The node needs no access to a package index.
+Put the sample files and the two public keys into one directory. Edit the
+addresses in `sshd_config`, and the grants in `policy.json` and `sudoers`.
+`policy.json` must be the same policy that the broker uses.
+
+```sh
+cp -r examples/node node-files
+cp <broker user CA public key> node-files/user_ca.pub
+cp <lease public key> node-files/lease.pub
+```
+
+Copy the directories `wheels` and `node-files` to an empty directory on the node.
+Run the next commands in that directory as root. The node needs no access to a
+package index.
 
 1. Install the package in its own environment. The operating system's Python
    packages do not change.
@@ -65,11 +80,10 @@ The node needs no access to a package index.
    install -d -m 0700 -o pve-ai-ops -g pve-ai-ops /var/lib/privilege-broker-dispatcher
    ```
 
-4. Edit the sample files, then install them. `policy.json` must be the same
-   policy that the broker uses. `lease.pub` and `user_ca.pub` are the two public
-   keys.
+4. Install the files.
 
    ```sh
+   cd node-files
    install -m 0644 policy.json lease.pub user_ca.pub sshd_config /etc/privilege-broker/
    install -m 0755 pve-typed-dispatcher /usr/local/libexec/pve-typed-dispatcher
    install -m 0644 privilege-broker-sshd.service /etc/systemd/system/
@@ -82,6 +96,9 @@ The node needs no access to a package index.
    systemctl daemon-reload
    systemctl enable --now privilege-broker-sshd.service
    ```
+
+   Both SSH services use `/run/sshd`. A stop of the node's own `ssh.service`
+   removes this directory. Restart `privilege-broker-sshd.service` after that.
 
 Then configure the [execution worker](configuration.md#agent-bridge-and-worker):
 
@@ -98,17 +115,48 @@ sudo permits, the operation fails. If you remove a grant only from the policy,
 the dispatcher refuses the operation, but the old sudo rule stays as an unused
 permission. Remove it too.
 
-## Upgrade and recovery
+## Upgrade or go back to an earlier version
 
-- Install new wheels with the same `pip` command and `--upgrade`. A dispatch that runs keeps
-  the old code until it ends, so upgrade when no request is pending.
-- Keep the claim database when you upgrade, move or reinstall the dispatcher. It
-  is the record of used leases. With an empty database, a lease that has not
-  expired can run again. If the database is lost, stop the SSH daemon for longer
-  than the longest lease lifetime (`MAX_LEASE_TTL_SECONDS`) before you use a new
-  one.
-- To stop all access from the broker, stop `privilege-broker-sshd.service`. This
-  does not stop an operation that already runs.
+Upgrade when no request is pending. Collect the wheels of the version that you
+want in an empty directory, as for the installation. Then name that version and
+make pip replace the installed files:
+
+```sh
+/usr/local/lib/privilege-broker/bin/pip install --no-index --find-links wheels \
+    --force-reinstall privilege-broker==<version>
+/usr/local/lib/privilege-broker/bin/pip show privilege-broker
+```
+
+The last command must show the version that you want. Without the exact version
+and `--force-reinstall`, pip can keep the old code and still report success.
+
+Keep the claim database when you change the version, move or reinstall the
+dispatcher. It is the record of used leases.
+
+## Stop all access
+
+A stop of the service refuses new connections, but keeps the open ones. An open
+connection accepts more leases, also after its certificate expires. Close the
+open connections too:
+
+```sh
+systemctl stop privilege-broker-sshd.service
+pkill -u pve-ai-ops sshd
+```
+
+An operation that already runs continues to its end. To interrupt it, use
+`systemctl kill --kill-whom=all privilege-broker-sshd.service`. This can leave a
+container operation half done, so use it only in an emergency and check the
+container after it.
+
+Do both steps above also in these cases:
+
+- **The claim database is lost.** With an empty database, a lease that has not
+  expired can run again. Stop all access, then wait longer than the longest lease
+  lifetime, 300 seconds, before you start the service with a new database.
+- **The broker's user CA key changes.** Stop all access, replace `user_ca.pub`,
+  then start the service. A connection that the old key opened would otherwise
+  stay usable.
 
 See [target dispatcher](configuration.md#target-dispatcher) for the checks and
 the result format.
@@ -124,6 +172,14 @@ tests/node/run.sh
 ```
 
 It needs uv and Podman. Set `CONTAINER_ENGINE=docker` to use Docker. It shows
-that one lease runs once, that a replay returns the stored result, and that each
-control refuses what it must refuse. It does not test a real PVE node or the
-systemd unit.
+that:
+
+- one lease runs once, and a replay returns the stored result
+- sshd refuses a key without a certificate
+- the dispatcher refuses a container without a grant
+- sudo refuses commands outside the sample rules
+- the steps in [stop all access](#stop-all-access) close an open connection and
+  let a running operation end
+
+It does not test each directive in `sshd_config`, a real PVE node or the systemd
+unit.

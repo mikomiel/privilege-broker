@@ -2,7 +2,7 @@
 # describes. The build needs the network only for the Debian packages.
 FROM docker.io/library/debian:12-slim
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends openssh-client openssh-server python3 python3-venv sudo \
+    && apt-get install -y --no-install-recommends openssh-client openssh-server procps python3 python3-venv sudo \
     && rm -rf /var/lib/apt/lists/*
 RUN useradd --system --shell /bin/sh --home-dir / --no-create-home --password '*' pve-ai-ops \
     && install -d -m 0755 /etc/privilege-broker /etc/pve/lxc /usr/local/libexec /run/sshd \
