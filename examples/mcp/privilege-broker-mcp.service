@@ -1,0 +1,43 @@
+# Sample unit for the shared MCP instance. Review every value before you use it.
+# It runs as the worker's account, so agents need no access to the mTLS key or
+# to the ephemeral keys. An agent needs only the bearer token.
+[Unit]
+Description=privilege-broker MCP server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=privilege-broker-agent
+Group=privilege-broker-agent
+EnvironmentFile=/etc/privilege-broker/mcp.env
+ExecStart=/usr/local/lib/privilege-broker/bin/privilege-broker-mcp http
+Restart=on-failure
+RestartSec=5
+# Exit 2 is a configuration error; a restart cannot fix it.
+RestartPreventExitStatus=2
+# PVE_BROKER_STATE_DIR, shared with the worker.
+StateDirectory=privilege-broker-agent
+StateDirectoryMode=0700
+UMask=0077
+CapabilityBoundingSet=
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHome=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectSystem=strict
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target

@@ -80,6 +80,7 @@ Python 3.11 or newer. These are the supported surfaces at this stage:
 | Broker client | `privilege_broker.pve.client.BrokerClient` with `BrokerClientConfig` | mTLS HTTPS calls with explicit trust material; redirects refused |
 | Execution worker | `privilege_broker.pve.worker.WorkerConfig`, `process_pending_once`, `run` | Poll approvals, fetch the lease and certificate, dispatch, publish the result |
 | Worker command | `privilege-broker-worker` | Run the worker from environment variables with one lock per state directory |
+| MCP server | `privilege-broker-mcp` with the `mcp` extra | Offer the bridge to agents as two tools, over loopback HTTP or stdio |
 | Target dispatcher | `python -m privilege_broker.pve.dispatcher` | Verify the lease, claim it durably, run one fixed argv or the policy-bounded prune |
 | Policy and lease helpers | `privilege_broker.pve.common`, `privilege_broker.pve.authorization` | Version 2 policy, canonical payloads, lease signing and verification, certificate argv |
 | Notifications | `privilege_broker.notifications` | Server-owned Discord delivery with credential-safe errors |

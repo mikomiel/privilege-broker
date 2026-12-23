@@ -27,6 +27,10 @@ from .common import TYPED_ACTIONS
 _UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
 
+class BrokerReplyError(ValueError):
+    """The broker accepted the call, but its reply is unusable; a request may exist."""
+
+
 @dataclass(frozen=True)
 class BridgeConfig:
     """Explicit bridge configuration; no deployment defaults exist."""
@@ -72,15 +76,15 @@ class ApprovalBridge:
     def _validated_create_response(self, response: object) -> tuple[str, int]:
         """Validate the broker create response before any filesystem publication."""
         if not isinstance(response, dict):
-            raise ValueError("broker create response must be an object")
+            raise BrokerReplyError("broker create response must be an object")
         request_id = response.get("request_id")
         if not isinstance(request_id, str) or not _UUID_RE.fullmatch(request_id):
-            raise ValueError("broker create response request_id must be a canonical UUID")
+            raise BrokerReplyError("broker create response request_id must be a canonical UUID")
         if response.get("status") != "pending":
-            raise ValueError("broker create response status must be pending")
+            raise BrokerReplyError("broker create response status must be pending")
         expires_at = response.get("expires_at")
         if type(expires_at) is not int:
-            raise ValueError("broker create response expires_at must be an integer")
+            raise BrokerReplyError("broker create response expires_at must be an integer")
         return request_id, expires_at
 
     def request_mutation(self, action: str, ct_id: int, reason: str, client: BrokerClient) -> dict[str, Any]:

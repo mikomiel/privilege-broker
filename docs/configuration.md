@@ -359,6 +359,60 @@ dedicated account. The bridge must use the same account, because request inputs
 and ephemeral keys are readable only by their owner. A stop during a dispatch
 ends that request as `unknown` at the next start; the worker never repeats it.
 
+### MCP server
+
+`privilege-broker-mcp` offers the bridge to an MCP client. Install the package
+with the `mcp` extra. It has two tools:
+
+- `pve_mutation_request(action, ct_id, reason)` creates a request and returns
+  `request_id`, `status`, `expires_at` and `approval_url`.
+- `pve_mutation_status(request_id)` returns `pending`, the worker's final result
+  or `unknown`.
+
+A client that accepts a tool call has not approved the operation. Only a passkey
+at the approval URL approves it. The server never asks the client for approval.
+
+`privilege-broker-mcp http` serves all agent sessions of one host at
+`http://127.0.0.1:<port>/mcp`. `privilege-broker-mcp stdio` serves the one client
+that starts it. Both use the broker variables and the state directory from the
+[worker command](#worker-command), and these variables:
+
+| Environment variable | Requirement |
+| --- | --- |
+| `PVE_BROKER_PUBLIC_URL` | Required `https://` base URL of the approval pages |
+| `PVE_MCP_REQUESTER` | Required requester name, 1-100 characters |
+| `PVE_MCP_PORT` | `http` only: required port |
+| `PVE_MCP_TOKEN_FILE` | `http` only: required absolute path of the bearer token file |
+| `PVE_MCP_ADDRESS` | `http` only: optional loopback IP address; default `127.0.0.1` |
+
+Any local account can reach a loopback port, so HTTP needs a token of 32-512
+characters. The file must belong to the server's account, with no access for the
+group or for others. Create it with `openssl rand -hex 32`, and give the client
+the same value in its `Authorization: Bearer` header. Keep the client's copy
+private too. The server refuses an unknown `Host` and every `Origin` header, so a
+web page cannot use it. The token permits requests; it cannot approve one.
+
+All sessions of one instance share one broker identity, one requester name and
+one request limit. Use separate instances with separate certificates for agents
+that the broker must tell apart.
+
+A broker refusal is returned with its reason. After any other failure of
+`pve_mutation_request`, the request may exist. The tool then says so and does not
+send the request again. The agent must not repeat the call.
+
+The [sample unit](../examples/mcp/privilege-broker-mcp.service) and
+[environment file](../examples/mcp/mcp.env) run the shared instance with the
+worker's account.
+
+One instance needs much less memory than one server for each session. Measured
+on Linux with Python 3.15 and MCP SDK 2.4.1, after `tools/list` and one status
+call. PSS divides shared pages between processes and includes swap here:
+
+| Mode | RSS | PSS |
+| --- | --- | --- |
+| `stdio`, each of 5 sessions | 83 MiB | 60 MiB |
+| `http`, one instance with 60 client connections | 83 MiB | 62 MiB |
+
 ## Target dispatcher
 
 The target-side dispatcher runs on the PVE node and is reached only through the

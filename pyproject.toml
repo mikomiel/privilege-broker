@@ -19,7 +19,13 @@ dependencies = [
     "webauthn==3.0.1",
 ]
 
+[project.optional-dependencies]
+mcp = [
+    "mcp==2.4.1",
+]
+
 [project.scripts]
+privilege-broker-mcp = "privilege_broker.pve.mcp_command:main"
 privilege-broker-worker = "privilege_broker.pve.worker_command:main"
 
 [project.urls]
@@ -28,6 +34,7 @@ Issues = "https://github.com/mikomiel/privilege-broker/issues"
 
 [dependency-groups]
 dev = [
+    "privilege-broker[mcp]",
     "pytest==9.2.0",
     "ruff==0.17.4",
     "PyYAML==6.0.3",
