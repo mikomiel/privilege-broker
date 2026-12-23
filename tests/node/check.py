@@ -169,7 +169,11 @@ def hold_in_authentication(name: str) -> None:
     """Connect now, but exchange the first byte only when the file <name>.go exists."""
     script = WORK / f"{name}.sh"
     script.write_text(
-        f"exec 3<>/dev/tcp/127.0.0.1/2222\nwhile [ ! -e {WORK / name}.go ]; do sleep 0.1; done\ncat <&0 >&3 &\nexec cat <&3\n"
+        f"""exec 3<>/dev/tcp/127.0.0.1/2222
+while [ ! -e {WORK / name}.go ]; do sleep 0.1; done
+cat <&0 >&3 &
+exec cat <&3
+"""
     )
     open_connection(name, "-o", f"ProxyCommand=bash {script}")
 
