@@ -322,8 +322,8 @@ def _traffic_item_span(item: Any) -> tuple[str, int, int] | None:
         if type(first) is not int or type(last) is not int or not 1 <= first <= last <= 65_535:
             return None
         return "port", first, last
-    keys = ("start", "stop") if item_type == "IP_ADDRESS_RANGE" else ("value",)
-    if not all(isinstance(item.get(key), str) for key in keys):
+    text_keys = ("start", "stop") if item_type == "IP_ADDRESS_RANGE" else ("value",)
+    if not all(isinstance(item.get(key), str) for key in text_keys):
         return None
     try:
         if item_type == "SUBNET":
@@ -889,14 +889,14 @@ def _compute_traffic_list_view(
     else:
         listed = []
 
-    dangers = [f"Added entries match {text}." for text in _breadth_findings(added)]
-    if added and not dangers:
-        already_broad = _breadth_findings(before_raw)
-        dangers = [
-            f"With the added entries, this list matches {text}."
-            for text in _breadth_findings(after_raw)
-            if text not in already_broad
-        ]
+    added_breadth = _breadth_findings(added)
+    dangers = [f"Added entries match {text}." for text in added_breadth]
+    # The approval binds the complete resulting list, so report its size even when it was broad before.
+    dangers += [
+        f"After this change, the list matches {text}."
+        for text in _breadth_findings(after_raw)
+        if text not in added_breadth
+    ]
     dangers += [f"Removed entries match {text}." for text in _breadth_findings(removed)]
 
     return {
