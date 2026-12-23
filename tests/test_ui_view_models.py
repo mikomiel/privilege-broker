@@ -702,6 +702,20 @@ _SELECTORS = {
     "mac": {"type": "MAC_ADDRESS", "macAddressFilter": _MAC_FILTER},
     "vpn": {"type": "VPN_SERVER", "vpnServerFilter": {"matchOpposite": True, "vpnServerIds": [RULE_3]}},
     "port": {"type": "PORT", "portFilter": _PORT_FILTER},
+    "ipv6-iid": {
+        "type": "IPV6_IID",
+        "ipv6IidFilter": {"matchOpposite": True, "ipv6Iid": "2001:db8::1/::ffff:ffff:ffff:ffff"},
+        "macAddressFilter": _MAC,
+        "portFilter": _PORT_FILTER,
+    },
+    "region": {"type": "REGION", "regionFilter": {"regions": ["AQ", "BV"]}, "portFilter": None},
+    "tunnel": {
+        "type": "SITE_TO_SITE_VPN_TUNNEL",
+        "siteToSiteVpnTunnelFilter": {"siteToSiteVpnTunnelId": RULE_2},
+    },
+    "application": {"type": "APPLICATION", "applicationFilter": {"applicationIds": [1, 2]}},
+    "category": {"type": "APPLICATION_CATEGORY", "applicationCategoryFilter": {"applicationCategoryIds": [1, 2]}},
+    "domain": {"type": "DOMAIN", "domainFilter": {"type": "DOMAINS", "domains": ["example.com", "example.net"]}},
 }
 _TIME = {"startTime": "08:00", "stopTime": "17:00"}
 _PROTOCOLS = {
@@ -715,9 +729,21 @@ _PROTOCOLS = {
         "ipVersion": "IPV4_AND_IPV6",
         "protocolFilter": {"type": "PROTOCOL_NUMBER", "matchOpposite": True, "protocolNumber": 47},
     },
+    **{
+        f"{name.lower()}-{icmp_type}": {
+            "ipVersion": version,
+            "protocolFilter": {
+                "type": "NAMED_PROTOCOL",
+                "matchOpposite": False,
+                "protocol": {"name": name, "typenameFilter": icmp_type},
+            },
+        }
+        for version, name, icmp_type in (("IPV4", "ICMP", "ECHO_REQUEST"), ("IPV6", "ICMPV6", None))
+    },
 }
 _SCHEDULES = {
     "daily": {"mode": "EVERY_DAY", "timeFilter": _TIME},
+    "all-day": {"mode": "EVERY_DAY", "timeFilter": None},
     "weekly": {"mode": "EVERY_WEEK", "repeatOnDays": ["MONDAY", "FRIDAY"], "timeFilter": _TIME},
     "once": {"mode": "ONE_TIME_ONLY", "date": "2030-01-02", "timeFilter": _TIME},
     "custom": {
@@ -801,6 +827,7 @@ def _shown_rule(view):
     keys = (
         "name",
         "description",
+        "description_note",
         "enabled",
         "protocol_text",
         "protocol_negated",
@@ -930,6 +957,80 @@ def test_an_explicit_false_negation_is_decoded(args, path):
     view = _policy_update(_rule(**args), rule)
     assert view["rule"]["extra_fields"] == {}
     assert "(not negated)" in view["diff"]["changed"][0]["after_text"]
+
+
+@pytest.mark.parametrize(
+    ("args", "shown"),
+    [
+        ({"selector": "ipv6-iid"}, f"EXCEPT 2001:db8::1/::ffff:ffff:ffff:ffff · MAC: {_MAC}"),
+        ({"selector": "region"}, "Regions: AQ, BV"),
+        ({"selector": "tunnel"}, f"Site-to-site VPN tunnel: {RULE_2}"),
+        ({"selector": "application"}, "Applications: 1, 2"),
+        ({"selector": "category"}, "Application categories: 1, 2"),
+        ({"selector": "domain"}, "Domains: example.com, example.net"),
+        ({"protocol": "icmp-ECHO_REQUEST"}, "IPv4 · ICMP · type ECHO_REQUEST"),
+        ({"protocol": "icmpv6-None"}, "IPv6 · ICMPV6 · all types (null)"),
+        ({"schedule": "all-day"}, "Every day, all day (null)"),
+    ],
+)
+def test_documented_filters_are_decoded(args, shown):
+    rule = _policy_update(_rule(), _rule(**args))["rule"]
+    assert any(shown in text for text in (rule["source"]["target_text"], rule["protocol_text"], rule["schedule_text"]))
+    assert rule["extra_fields"] == {}
+
+
+@pytest.mark.parametrize(
+    ("args", "path", "value"),
+    [
+        ({"selector": "ipv6-iid"}, ("source", "trafficFilter", "ipv6IidFilter", "ipv6Iid"), ""),
+        ({"selector": "domain"}, ("source", "trafficFilter", "domainFilter", "type"), "OTHER"),
+        ({"selector": "region"}, ("source", "trafficFilter", "regionFilter", "regions"), "AQ"),
+        ({"protocol": "icmp-ECHO_REQUEST"}, ("ipProtocolScope", "protocolFilter", "protocol", "typenameFilter"), ""),
+        ({"protocol": "named"}, ("ipProtocolScope", "protocolFilter", "protocol", "typenameFilter"), "ECHO_REQUEST"),
+        ({"schedule": "all-day"}, ("schedule", "timeFilter"), 0),
+    ],
+)
+def test_an_unexpected_value_in_a_documented_filter_has_a_callout(args, path, value):
+    rule = _changed_at(_rule(**args), path[:-1], operator.setitem, path[-1], value)
+    view = _policy_update(_rule(**args), rule)
+    field = ".".join(path)
+    assert view["rule"]["extra_fields"] == {field: json.dumps(value)}
+    assert any("does not decode" in c["text"] and field in c["text"] for c in view["callouts"])
+
+
+@pytest.mark.parametrize(("value", "note"), [("", "(empty string)"), (None, "(null)")])
+def test_a_description_without_text_has_a_note_and_no_callout(value, note):
+    rule = {**_rule(), "description": value}
+    view = _policy_update(rule, rule)
+    assert (view["rule"]["description"], view["rule"]["description_note"]) == (None, note)
+    assert view["rule"]["extra_fields"] == {}
+    assert not any("does not decode" in c["text"] for c in view["callouts"])
+
+
+@pytest.mark.parametrize(
+    ("value", "shown", "extra"),
+    [
+        (True, " · configurable · ", {}),
+        (False, " · not configurable · ", {}),
+        ("no", "USER_DEFINED", {"metadata.configurable": '"no"'}),
+    ],
+)
+def test_a_deletion_shows_whether_the_rule_is_configurable(value, shown, extra):
+    metadata = {"origin": "USER_DEFINED", "configurable": value}
+    view = _view(
+        {
+            "operation": "delete",
+            "target": {"site_id": SITE, "source_zone": SRC, "destination_zone": DST},
+            "policy_id": RULE_1,
+            "before": {**_rule(), "id": RULE_1, "index": 7, "metadata": metadata},
+            "after": None,
+            "order": {"beforeSystemDefined": [RULE_1], "afterSystemDefined": []},
+            "reason": "Synthetic change",
+        }
+    )
+    assert shown in view["subtitle"]
+    assert view["rule"]["extra_fields"] == extra
+    assert any("does not decode" in c["text"] for c in view["callouts"]) == bool(extra)
 
 
 def test_a_removed_field_is_shown_as_removed_when_its_old_value_has_the_same_text():

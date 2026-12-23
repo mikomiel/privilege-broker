@@ -457,12 +457,26 @@ def _decode_item_filter(fields: _Fields | None, items_type: str) -> tuple[str, b
     return f"{prefix}type {_token(filter_type)}", negated, []
 
 
-# Selector type: (filter key, label, warning noun, ID list key, whether the filter always has matchOpposite).
+# Selector type: (filter key, label, warning noun, ID key, whether the filter always has matchOpposite).
 _ID_SELECTORS = {
     "NETWORK": ("networkFilter", "Networks", "network", "networkIds", True),
     "MAC_ADDRESS": ("macAddressFilter", "MAC", "MAC", "macAddresses", False),
     "VPN_SERVER": ("vpnServerFilter", "VPN servers", "VPN server", "vpnServerIds", True),
+    "IPV6_IID": ("ipv6IidFilter", "IPv6 interface ID", "IPv6 interface ID", "ipv6Iid", True),
+    "REGION": ("regionFilter", "Regions", "region", "regions", False),
+    "SITE_TO_SITE_VPN_TUNNEL": (
+        *("siteToSiteVpnTunnelFilter", "Site-to-site VPN tunnel", "site-to-site VPN tunnel"),
+        *("siteToSiteVpnTunnelId", False),
+    ),
+    "APPLICATION": ("applicationFilter", "Applications", "application", "applicationIds", False),
+    "APPLICATION_CATEGORY": (
+        *("applicationCategoryFilter", "Application categories", "application category"),
+        *("applicationCategoryIds", False),
+    ),
+    "DOMAIN": ("domainFilter", "Domains", "domain", "domains", False),
 }
+_SINGLE_ID_KEYS = ("ipv6Iid", "siteToSiteVpnTunnelId")
+_MAC_LIMITED_SELECTORS = ("IP_ADDRESS", "NETWORK", "IPV6_IID")
 
 
 def _decode_id_filter(traffic: _Fields, selector_type: str) -> tuple[str, bool]:
@@ -471,8 +485,16 @@ def _decode_id_filter(traffic: _Fields, selector_type: str) -> tuple[str, bool]:
     id_filter = traffic.child(key)
     if id_filter is None:
         return f"{label}: (not decoded)", False
+    if selector_type == "DOMAIN" and id_filter.require("type", str) != "DOMAINS":
+        id_filter.leave("type")
     negated, suffix = (id_filter.negated(), "") if has_negation else id_filter.optional_negation()
-    ids = id_filter.require(ids_key, list)
+    if ids_key in _SINGLE_ID_KEYS:
+        single = id_filter.require(ids_key, str)
+        if not single:
+            id_filter.leave(ids_key)
+        ids = [single] if single else None
+    else:
+        ids = id_filter.require(ids_key, list)
     ids_text = "(not decoded)" if ids is None else _tokens(ids)
     return f"{label}: {'EXCEPT ' if negated else ''}{ids_text}{suffix}", negated
 
@@ -503,8 +525,8 @@ def _decode_traffic_side(side: Any, side_name: str, labels: UniFiDisplayLabels) 
             target_text = f"Selector type {_token(selector_type)}"
         if target_negated:
             warnings.append(f"{side_name} {noun} selector uses matchOpposite (EXCEPT / negated match)")
-        # These two selectors can also be limited to one MAC address. The object form is a fallback.
-        if selector_type in ("IP_ADDRESS", "NETWORK") and "macAddressFilter" in traffic:
+        # These selectors can also be limited to one MAC address. The object form is a fallback.
+        if selector_type in _MAC_LIMITED_SELECTORS and "macAddressFilter" in traffic:
             mac_negated = False
             if traffic.take_null("macAddressFilter"):
                 mac_text = "MAC: any (null)"
@@ -572,6 +594,13 @@ def _decode_protocol_scope(scope: Any) -> tuple[str, bool, _Notes]:
         text = "(not decoded)" if name is None else _token(name)
         if filter_type == "PRESET":
             text += " (preset)"
+        elif named is not None and name in ("ICMP", "ICMPV6"):
+            if named.take_null("typenameFilter"):
+                text += " · all types (null)"
+            elif icmp_type := named.take("typenameFilter", str):
+                text += f" · type {_token(icmp_type)}"
+            elif icmp_type == "":
+                named.leave("typenameFilter")
     elif filter_type == "PROTOCOL_NUMBER":
         number = proto.require("protocolNumber", int)
         text = "Protocol (not decoded)" if number is None else f"Protocol #{number}"
@@ -625,7 +654,9 @@ def _decode_schedule(schedule: Any) -> tuple[str, _Notes]:
     if uses_days and isinstance(days, list) and all(day in _DAYS for day in days):
         fields.take("repeatOnDays", list)
         text += f" ({', '.join(day[:3].title() for day in days) or 'no days'})"
-    if mode in _SCHEDULE_PARTS and (time_filter := fields.child("timeFilter", optional=True)) is not None:
+    if mode in _SCHEDULE_PARTS and fields.take_null("timeFilter"):
+        text += ", all day (null)"
+    elif mode in _SCHEDULE_PARTS and (time_filter := fields.child("timeFilter", optional=True)) is not None:
         times = [time_filter.require(key, str) for key in ("startTime", "stopTime")]
         text += " " + "–".join("?" if time is None else _token(time) for time in times)
     return text, fields.notes()
@@ -699,7 +730,7 @@ def _decode_rule_summary(
 ) -> dict[str, Any]:
     """Decode one rule. ``extra_fields`` holds the raw value of everything that has no other place in the view.
 
-    The page shows the ID, index and origin of an existing rule. In a *proposed*
+    The page shows the ID, index and metadata of an existing rule. In a *proposed*
     rule these read-only keys are unexpected, so they stay in ``extra_fields``.
     A key that repeats the value of the *current* rule changes nothing and gets no warning.
     """
@@ -709,6 +740,7 @@ def _decode_rule_summary(
         fields.take("index", int)
         if (metadata := fields.child("metadata", optional=True)) is not None:
             metadata.take("origin", str)
+            metadata.take("configurable", bool)
 
     notes: _Notes = []
 
@@ -739,10 +771,14 @@ def _decode_rule_summary(
     nulls = {key: _NULL_MEANINGS[key] for key in ("connectionStateFilter", "ipsecFilter") if fields.take_null(key)}
     states = fields.take("connectionStateFilter", list)
     ipsec = fields.take("ipsecFilter", str)
+    description = fields.take("description", str)
+    null_description = fields.take_null("description")
     summary = {
         # An empty text is easy to miss, so it stays in extra_fields.
         "name": fields.take("name", str) if rule.get("name") else None,
-        "description": fields.take("description", str) if rule.get("description") else None,
+        "description": description or None,
+        # The page shows this note in another style, so that a description with the same text looks different.
+        "description_note": "(empty string)" if description == "" else "(null)" if null_description else None,
         "enabled": fields.take("enabled", bool),
         "action": action,
         "protocol_text": proto_text,
@@ -868,7 +904,7 @@ def _active_filters(traffic: Mapping[str, Any]) -> set[str]:
         for key in keys
         if isinstance(value := traffic.get(key), dict) and any(value.get(entry) for entry in _FILTER_ENTRY_KEYS)
     }
-    if selector_type in ("IP_ADDRESS", "NETWORK", "IPV6_IID") and traffic.get("macAddressFilter"):
+    if selector_type in _MAC_LIMITED_SELECTORS and traffic.get("macAddressFilter"):
         active.add("macAddressFilter")
     return active
 
@@ -1343,11 +1379,10 @@ def build_unifi_approval_view(
     # For delete, index/origin exist on `before` (which is effective_rule);
     # for update, pull them from `before` so header displays #index · USER_DEFINED.
     rule_index = before.get("index") if isinstance(before, dict) else None
-    rule_origin = (
-        before.get("metadata", {}).get("origin")
-        if isinstance(before, dict) and isinstance(before.get("metadata"), dict)
-        else None
-    )
+    metadata = before.get("metadata") if isinstance(before, dict) else None
+    metadata = metadata if isinstance(metadata, dict) else {}
+    rule_origin = metadata.get("origin")
+    configurable = metadata.get("configurable")
 
     ordered_details.update(
         {
@@ -1378,6 +1413,8 @@ def build_unifi_approval_view(
         subtitle_parts.append(f"#{rule_index}")
     if rule_origin:
         subtitle_parts.append(str(rule_origin))
+    if isinstance(configurable, bool):
+        subtitle_parts.append("configurable" if configurable else "not configurable")
     if policy_id:
         subtitle_parts.append(_short_id(str(policy_id)))
     base_view.update(
