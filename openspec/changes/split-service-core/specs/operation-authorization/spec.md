@@ -1,0 +1,35 @@
+## ADDED Requirements
+
+### Requirement: One passkey ceremony protects every decision
+The broker MUST use the same ceremony for operator sign-in and for the approval of every provider. A challenge MUST be random, short-lived and bound to one purpose, one subject and the digest of the document that the operator decides on. The broker MUST consume a challenge before it verifies an assertion, and MUST read the credential in the transaction that writes the decision.
+
+#### Scenario: Assertion for another purpose
+- **WHEN** a valid assertion for operator sign-in or for one provider is sent as an approval for another provider
+- **THEN** the broker refuses it and issues no authorization
+
+#### Scenario: Challenge is used again
+- **WHEN** an assertion uses a challenge that an earlier attempt consumed, also if that attempt failed
+- **THEN** the broker refuses it, and the operator can start a new ceremony
+
+#### Scenario: Two operators open one request
+- **WHEN** a second operator starts an approval of the same pending request
+- **THEN** the challenge of the first operator stays usable until its deadline or until the limit of open challenges replaces it
+
+#### Scenario: Passkey is removed during the ceremony
+- **WHEN** the passkey is no longer active when the broker writes the decision
+- **THEN** the broker refuses the decision
+
+### Requirement: Schema changes are numbered and atomic
+The broker MUST apply each schema step and its number in one transaction. It MUST refuse to start on a database with a newer number than it knows, and MUST NOT change that database.
+
+#### Scenario: A step fails
+- **WHEN** a schema step fails at start
+- **THEN** the database keeps its previous schema, data and number, and the broker does not start
+
+#### Scenario: Two processes start together
+- **WHEN** two processes open the same older database at the same time
+- **THEN** each step runs once and both processes see the complete schema
+
+#### Scenario: Database from a newer release
+- **WHEN** a release opens a database with a higher number than its last step
+- **THEN** it reports the mismatch and stops without a change

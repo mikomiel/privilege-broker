@@ -1,0 +1,76 @@
+## Context
+
+The service is one process with one SQLite connection and one re-entrant lock. Every authority decision runs in a `BEGIN IMMEDIATE` transaction. Two processes can still share a database for a short time, for example during a restart, so SQLite and not the lock must protect each decision.
+
+## Decisions
+
+### 1. Modules
+
+`core/` imports no provider and no `ui` module. A test checks this rule.
+
+| Module | Owns | Comes from |
+| --- | --- | --- |
+| `core/identity` | Verified agent identity from the mTLS frontend | `pve/authorization.py` |
+| `core/canonical` | Canonical JSON, SHA-256 and base64 helpers | `pve/common.py` |
+| `core/signing` | The signing key: load, sign bytes, verify bytes, export the public key | `LeaseSigner` |
+| `core/store` | Connection, lock, `transaction()` | `BrokerStore` |
+| `core/migrations` | The numbered schema steps | `BrokerStore`, `unifi.py`, `ui/operator.py` |
+| `core/audit` | Append one event in the transaction of the caller | `BrokerStore` |
+| `core/passkeys` | Read of active credentials, counters, bootstrap enrollment | `BrokerStore` |
+| `core/ceremony` | Challenges and the WebAuthn checks | All three flows |
+| `core/pickup`, `core/limits` | Pickup deadlines and request limits | Already separate |
+
+The lease claims, the PVE policy, the certificate rules and the PVE request table stay in `pve/`. The UniFi proposal, grant and request table stay in `unifi.py`. Providers call the core with normal function calls, and the application factory connects them. There is no registry.
+
+`core/signing` is the only module that names a signature algorithm for leases and grants. The certificate rules stay with the certificate code. A later decision about algorithms then changes one place for each.
+
+### 2. Moves keep the old names
+
+Each move is a pure move in its own pull request. The old module re-exports the name, so it is the same object and not a copy. `BrokerStore` stays importable from `pve/service.py` and keeps its public methods. New code imports from `core/`. The private `_transaction` and `_audit` get public names, and the last pull request removes the private ones after all callers use the public ones.
+
+### 3. Numbered migrations
+
+`PRAGMA user_version` holds the number. The steps are an ordered list of functions in the source.
+
+- At start, the broker takes the write transaction, reads the number, runs the missing steps, and writes the new number before the same commit. A failed step leaves the database as it was. A second process waits and then finds nothing to do.
+- Step 1 is the present schema. It accepts an empty database and a database of every released version, because released versions did not write a number. It also creates the UniFi and console tables when these features are off, so that the schema does not depend on the configuration.
+- A number that is higher than the last known step stops the start with a clear message. The broker changes nothing.
+
+### 4. One ceremony
+
+A ceremony has an ID, a purpose (`sign-in`, `pve-approval`, `unifi-approval`), a subject, a document digest, a random 32-byte nonce and a deadline. The challenge is SHA-256 over a canonical encoding of the nonce, purpose, subject, digest and deadline. An assertion for one purpose or document cannot serve another.
+
+- **Begin.** In a write transaction, delete expired ceremonies and store the new one. A request has at most 20 open ceremonies. One more replaces the oldest. Sign-in keeps its global limit. Two operators who open the same request do not cancel each other.
+- **Consume.** The first write transaction deletes the ceremony and commits. The broker finds it by the challenge in the client data for approvals, and by `challenge_id` for sign-in, as today. The value from the browser is only a lookup key.
+- **Decide.** The second write transaction reads the request and the passkey again, computes the challenge from the current document, verifies the assertion, and writes the counter, the decision and the audit event together.
+
+One function reads a passkey for every sign-in and approval. The ceremony returns the credential ID and the operator.
+
+**Behaviour change:** a PVE or UniFi assertion that fails verification now uses up its challenge. Before, the operator could send a second assertion for the same challenge. The page asks for a new challenge on each click, so the operator only clicks again.
+
+### 5. Order
+
+1. Decide every PVE transition in its write transaction ([issue #118](https://github.com/mikomiel/privilege-broker/issues/118)). This is a fix, so it comes before the moves.
+2. Move identity, canonical encoding and signing.
+3. Move the store, the audit log and the passkey table access.
+4. Add the numbered migrations.
+5. Add the ceremony and use it for PVE approval.
+6. Use it for UniFi approval and sign-in, and remove the old challenge code.
+
+## Risks
+
+- **A move hides a change.** Each move pull request contains only moved code, re-exports and imports. The existing tests pass without a change to their assertions.
+- **A step fails on a real database.** Tests upgrade a database of each released schema, with rows in every state.
+- **A downgrade after a later step.** See the rollback section.
+
+## Rollback
+
+Steps 1 to 3 change no stored data, so a deployer can return to the previous release. The migration step adds a number and can add empty tables; releases without schema numbers ignore both. The ceremony adds one table. After a return to an older release, an open approval page needs a reload, and decided requests do not change.
+
+A later release that adds a step cannot be undone by starting a release that checks numbers: that release refuses to start. The deployer restores the backup from before the upgrade.
+
+## Alternatives
+
+- **One large pull request.** Fewer steps, but nobody can review a move and a behaviour change together.
+- **A migration framework.** A new dependency for a short list of functions.
+- **A provider plugin interface.** Two providers do not show what it must contain, and loaded code would run with signing authority.
