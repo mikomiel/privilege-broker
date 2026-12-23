@@ -1015,6 +1015,36 @@ def test_policy_notification_gives_the_important_changes_before_the_text_of_the_
     assert text.endswith('; rule "Synthetic rule"')
 
 
+def _long_ip_rule(port, **port_filter):
+    rule = _rule(selector="ip")
+    traffic = rule["source"]["trafficFilter"]
+    traffic["ipAddressFilter"]["items"] = [{"type": "IP_ADDRESS", "value": f"192.0.2.{i}"} for i in range(1, 17)]
+    traffic["portFilter"] = {**_PORT_FILTER, "items": [{"type": "PORT_NUMBER", "value": port}], **port_filter}
+    return rule
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "change"),
+    [
+        (_long_ip_rule(443), _long_ip_rule(443, matchOpposite=True), "source is now …EXCEPT 443 (was …443)"),
+        # The whole number is visible, not only its last digits.
+        (_long_ip_rule(8443), _long_ip_rule(8543), "source is now …8543 (was …8443)"),
+        (
+            {**_rule(), "description": "x" * 100 + "a"},
+            {**_rule(), "description": "x" * 100 + "b"},
+            'description is now "…b" (was "…a")',
+        ),
+        (
+            {**_rule(), "description": "x" * 100},
+            {**_rule(), "description": "x" * 100 + " more"},
+            'description is now "… more" (was "…")',
+        ),
+    ],
+)
+def test_policy_notification_shows_a_difference_after_the_length_limit(before, after, change):
+    assert _policy_change(before, after) == f'{change}; rule "Synthetic rule"'
+
+
 def test_policy_notification_quotes_and_limits_the_rule_name():
     name = 'a"; enabled is now false ' + "x" * 100
     text = _policy_change({**_rule(), "name": name}, {**_rule(), "name": name, "enabled": False})

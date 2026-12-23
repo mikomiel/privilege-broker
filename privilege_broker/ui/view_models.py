@@ -165,6 +165,17 @@ def _clip(text: str) -> str:
     return text if len(text) <= _TEXT_LIMIT else f"{text[: _TEXT_LIMIT - 1]}…"
 
 
+def _clip_pair(new: str, old: str) -> tuple[str, str]:
+    """Clip two texts. When only the clipped part differs, start both at the word with the first difference."""
+    if new != old and _clip(new) == _clip(old):
+        first = next((i for i, (a, b) in enumerate(zip(new, old)) if a != b), min(len(new), len(old)))
+        word = new.rfind(" ", 0, first) + 1
+        # A very long word would hide the difference again.
+        start = word if first - word < _TEXT_LIMIT // 2 else first
+        new, old = f"…{new[start:]}", f"…{old[start:]}"
+    return _clip(new), _clip(old)
+
+
 def _quoted(text: str) -> str:
     """Quote a text of the requester for a notification, so that it cannot look like other text."""
     return json.dumps(_clip(text), ensure_ascii=False)
@@ -1685,10 +1696,10 @@ def summarize_unifi_notification(proposal: Mapping[str, Any], labels: UniFiDispl
     # The notification has a length limit, so the most important text comes first and the name comes last.
     def change_text(item: Mapping[str, Any]) -> str:
         key = item["field"]
-        new, old = (
-            _quoted(rule[key]) if isinstance(rule.get(key), str) else _clip(item[text_key])
-            for rule, text_key in ((after or {}, "after_text"), (before or {}, "before_text"))
-        )
+        values = ((after or {}).get(key), (before or {}).get(key))
+        texts = (item["after_text"], item["before_text"])
+        clipped = _clip_pair(*(value if isinstance(value, str) else text for value, text in zip(values, texts)))
+        new, old = (_quoted(text) if isinstance(value, str) else text for value, text in zip(values, clipped))
         return f"{_token(key)} is now {new} (was {old})"
 
     changed = {item["field"]: item for item in _compute_policy_diff(before, after, labels)["changed"]}
