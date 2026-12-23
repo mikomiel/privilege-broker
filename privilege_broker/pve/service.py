@@ -18,7 +18,7 @@ import sqlite3
 import threading
 import time
 import uuid
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, nullcontext, suppress
 from dataclasses import dataclass
 from importlib.resources import files
 from pathlib import Path
@@ -55,9 +55,9 @@ from webauthn.helpers.structs import (
 from ..core.limits import (
     MAX_PENDING_REQUESTS_PER_IDENTITY,
     PendingLimitError,
+    agent_limit,
     bind_identity,
     client_address_key,
-    identity_key,
 )
 from ..core.pickup import pickup_view, pve_pickup_deadline
 from ..notifications import DiscordNotifier, approval_message, describe_error
@@ -68,7 +68,8 @@ from ..ui.operator import (
     install_operator_ui,
     validate_session_ttl,
 )
-from ..ui.view_models import build_pve_approval_view, html_json_attribute, render_template
+from ..ui.pages import html_page
+from ..ui.view_models import build_pve_approval_view, html_json_attribute
 from ..unifi import (
     GRANT_TTL as UNIFI_GRANT_TTL,
 )
@@ -385,6 +386,23 @@ class BrokerStore:
             if self._connection.in_transaction:
                 self._connection.execute("ROLLBACK")
             raise
+
+    @contextmanager
+    def _decision(self, request_id: str, now: int | None):
+        """Run one request decision in a write transaction.
+
+        A refusal rolls back everything, also an expiry that the decision
+        found. The expiry is then stored on its own, so that a clock that moves
+        back cannot make the request usable again.
+        """
+        with self._lock:
+            try:
+                with self._transaction():
+                    yield
+            except ValueError:
+                with suppress(ValueError):
+                    self.get_broker_request(request_id, now)
+                raise
 
     def _setup_schema(self) -> None:
         self._connection.executescript(
@@ -793,16 +811,23 @@ class BrokerStore:
                 request["status"] == "pending"
                 or (request["status"] == "approved" and not request["certificate_fetched"])
             ):
-                self._connection.execute(
-                    "UPDATE broker_requests SET status = 'expired' WHERE request_id = ?",
-                    (request_id,),
-                )
-                self._audit(
-                    request_id,
-                    "request_expired",
-                    f"{request['status']} request expired at {request['expires_at']}",
-                    now,
-                )
+                with nullcontext() if self._connection.in_transaction else self._transaction():
+                    expired = self._connection.execute(
+                        "UPDATE broker_requests SET status = 'expired' "
+                        "WHERE request_id = ? AND status = ? AND expires_at = ? "
+                        "AND COALESCE(certificate_fetched, 0) = 0",
+                        (request_id, request["status"], request["expires_at"]),
+                    )
+                    if expired.rowcount == 1:
+                        self._audit(
+                            request_id,
+                            "request_expired",
+                            f"{request['status']} request expired at {request['expires_at']}",
+                            now,
+                        )
+                if expired.rowcount != 1:
+                    # Another process changed the request after the read.
+                    return self.get_broker_request(request_id, now)
                 request["status"] = "expired"
         return request | pickup_view(
             request["status"], request["pickup_deadline"], picked_up=bool(request["certificate_fetched"])
@@ -839,6 +864,16 @@ class BrokerStore:
             )
         return challenge, passkeys
 
+    def _approval_rows(self, request_id: str, credential_id: str) -> tuple[sqlite3.Row | None, sqlite3.Row | None]:
+        """Return the stored challenge and passkey that an approval depends on."""
+        challenge = self._connection.execute(
+            "SELECT * FROM broker_challenges WHERE request_id = ?", (request_id,)
+        ).fetchone()
+        passkey = self._connection.execute(
+            "SELECT * FROM broker_passkeys WHERE credential_id = ?", (credential_id,)
+        ).fetchone()
+        return challenge, passkey
+
     def approve(
         self,
         request_id: str,
@@ -859,14 +894,7 @@ class BrokerStore:
         with self._lock:
             checked_at = now if now is not None else int(time.time())
             request = self.get_broker_request(request_id, checked_at)
-            challenge_row = self._connection.execute(
-                "SELECT * FROM broker_challenges WHERE request_id = ?",
-                (request_id,),
-            ).fetchone()
-            passkey_row = self._connection.execute(
-                "SELECT * FROM broker_passkeys WHERE credential_id = ?",
-                (credential_id,),
-            ).fetchone()
+            challenge_row, passkey_row = self._approval_rows(request_id, credential_id)
             if request["status"] != "pending" or request["expires_at"] < checked_at:
                 raise ValueError("request is not awaiting approval")
             if challenge_row is None or challenge_row["expires_at"] < checked_at:
@@ -917,16 +945,18 @@ class BrokerStore:
                 }
             )
 
-            self._connection.execute("BEGIN IMMEDIATE")
-            try:
+            with self._decision(request_id, now):
                 # Lease signing, serialization and SQLite writer acquisition
                 # can all outlast the earlier checks. Decide immediately before
                 # authority writes, inside the acquired transaction.
                 now = now if now is not None else int(time.time())
-                if request["expires_at"] < now:
+                if self.get_broker_request(request_id, now)["status"] != "pending":
                     raise ValueError("request is not awaiting approval")
-                if challenge_row["expires_at"] < now:
+                stored_challenge, stored_passkey = self._approval_rows(request_id, credential_id)
+                if stored_challenge != challenge_row or challenge_row["expires_at"] < now:
                     raise ValueError("challenge is expired or missing")
+                if stored_passkey != passkey_row:
+                    raise ValueError("credential changed during the approval")
                 if lease.expires_at < now:
                     raise ValueError("lease has expired")
                 pickup_deadline = pve_pickup_deadline(request["expires_at"], now, lease.expires_at)
@@ -952,17 +982,12 @@ class BrokerStore:
                     f"approved by {operator}, lease {lease.lease_id}, fingerprint {canonical.ssh_fingerprint}",
                     now,
                 )
-                self._connection.execute("COMMIT")
-            except Exception:
-                self._connection.execute("ROLLBACK")
-                raise
 
     def deny_no_auth(self, request_id: str, now: int | None = None) -> None:
         """Deny a pending request without requiring WebAuthn verification."""
-        with self._lock:
+        with self._decision(request_id, now):
             now = now if now is not None else int(time.time())
-            request = self.get_broker_request(request_id, now)
-            if request["status"] != "pending" or request["expires_at"] < now:
+            if self.get_broker_request(request_id, now)["status"] != "pending":
                 raise ValueError("request is not awaiting approval")
             self._connection.execute(
                 "UPDATE broker_requests SET status = 'denied' WHERE request_id = ?",
@@ -977,16 +1002,16 @@ class BrokerStore:
 
     def cancel(self, request_id: str, client: VerifiedClient, now: int | None = None) -> None:
         """Cancel a pending request.  Only the original mTLS requester can cancel."""
-        with self._lock:
+        with self._decision(request_id, now):
             now = now if now is not None else int(time.time())
             request = self.get_broker_request(request_id, now)
             self._require_original_client(request, client)
-            cursor = self._connection.execute(
-                "UPDATE broker_requests SET status = 'cancelled' WHERE request_id = ? AND status = 'pending'",
+            if request["status"] != "pending":
+                raise ValueError("request cannot be cancelled")
+            self._connection.execute(
+                "UPDATE broker_requests SET status = 'cancelled' WHERE request_id = ?",
                 (request_id,),
             )
-            if cursor.rowcount != 1:
-                raise ValueError("request cannot be cancelled")
             self._audit(
                 request_id,
                 "request_cancelled",
@@ -999,7 +1024,7 @@ class BrokerStore:
 
         Only the original mTLS identity that created the request may fetch.
         """
-        with self._lock, self._transaction():
+        with self._decision(request_id, now):
             now = now if now is not None else int(time.time())
             request = self.get_broker_request(request_id, now)
             self._require_original_client(request, client)
@@ -1043,7 +1068,7 @@ class BrokerStore:
         # Parse untrusted key material before taking the issuance lock. Every
         # authority decision and the production clock sample belong inside it.
         submitted_key = normalize_public_key(ssh_public_key)
-        with self._lock, self._transaction():
+        with self._decision(request_id, now):
             checked_at = now if now is not None else int(time.time())
             request = self.get_broker_request(request_id, checked_at)
             self._require_original_client(request, client)
@@ -1080,7 +1105,6 @@ class BrokerStore:
             certificate = cert_signer.sign(approved_key, str(serial))
             now = now if now is not None else int(time.time())
             if request["expires_at"] < now:
-                self.get_broker_request(request_id, now)
                 raise ValueError("request has expired")
             if json.loads(request["lease_json"])["expires_at"] < now:
                 raise ValueError("lease has expired")
@@ -1274,7 +1298,7 @@ def create_broker_app(
 
     app = FastAPI(title="PVE approval service", docs_url=None, redoc_url=None, lifespan=lifespan)
     limiter = Limiter(
-        key_func=identity_key,
+        key_func=client_address_key,
         default_limits=["60/minute"],
         headers_enabled=True,
     )
@@ -1317,7 +1341,7 @@ def create_broker_app(
     # ===================================================================
 
     @app.post("/v1/broker/requests", status_code=201)
-    @limiter.limit("10/minute")
+    @agent_limit(limiter, "10/minute")
     def create_broker_request(
         body: CreateBrokerRequest,
         request: Request,
@@ -1357,7 +1381,7 @@ def create_broker_app(
         }
 
     @app.get("/v1/broker/requests/{request_id}")
-    @limiter.limit("30/minute")
+    @agent_limit(limiter, "300/minute")
     def get_broker_request_status(
         request_id: str,
         request: Request,
@@ -1376,7 +1400,7 @@ def create_broker_app(
             raise _http_error(exc) from exc
 
     @app.get("/v1/broker/requests/{request_id}/lease")
-    @limiter.limit("30/minute")
+    @agent_limit(limiter, "120/minute")
     def fetch_lease(
         request_id: str,
         request: Request,
@@ -1390,7 +1414,7 @@ def create_broker_app(
         return lease
 
     @app.post("/v1/broker/requests/{request_id}/certificate")
-    @limiter.limit("5/minute")
+    @agent_limit(limiter, "60/minute")
     def fetch_certificate(
         request_id: str,
         request: Request,
@@ -1427,11 +1451,12 @@ def create_broker_app(
         }
 
     @app.get("/v1/broker/lease-public-key")
-    def lease_public_key() -> dict[str, str]:
+    @agent_limit(limiter, "60/minute")
+    def lease_public_key(request: Request, response: Response) -> dict[str, str]:
         return {"public_key": signer.public_key_openssh(), "format": "openssh"}
 
     @app.post("/v1/broker/requests/{request_id}/cancel")
-    @limiter.limit("60/minute")
+    @agent_limit(limiter, "60/minute")
     def cancel_request(
         request_id: str,
         request: Request,
@@ -1451,7 +1476,7 @@ def create_broker_app(
     # -- Enrollment -------------------------------------------------------
 
     @app.post("/v1/broker/enrollments", status_code=201)
-    @limiter.limit("3/15minutes", key_func=client_address_key)
+    @limiter.limit("3/15minutes")
     def begin_enrollment(
         body: BeginEnrollment,
         request: Request,
@@ -1511,13 +1536,13 @@ def create_broker_app(
         return {"status": "enrolled", "operator": passkey.operator}
 
     @app.get("/v1/broker/enroll/{enrollment_id}", response_class=HTMLResponse)
-    def enrollment_page(enrollment_id: str) -> str:
-        return _ENROLLMENT_HTML_TEMPLATE.format(enrollment_id=html_json_attribute(enrollment_id))
+    def enrollment_page(enrollment_id: str) -> HTMLResponse:
+        return html_page(_ENROLLMENT_HTML_TEMPLATE, {"__ENROLLMENT_ID__": html_json_attribute(enrollment_id)})
 
     # -- Approval ---------------------------------------------------------
 
     @app.get("/v1/broker/requests/{request_id}/approval/options")
-    @limiter.limit("30/minute", key_func=client_address_key)
+    @limiter.limit("30/minute")
     def broker_approval_options(request_id: str, request: Request, response: Response) -> dict[str, Any]:
         try:
             challenge, passkeys = store.begin_authentication(request_id)
@@ -1546,6 +1571,8 @@ def create_broker_app(
     @app.post("/v1/broker/requests/{request_id}/denial")
     @limiter.limit("3/minute")
     def broker_deny(request_id: str, request: Request, response: Response) -> dict[str, str]:
+        if request.headers.get("origin") != origin:
+            raise HTTPException(status_code=403, detail="valid origin header is required")
         try:
             store.deny_no_auth(request_id)
         except ValueError as exc:
@@ -1553,7 +1580,7 @@ def create_broker_app(
         return {"status": "denied"}
 
     @app.get("/v1/broker/requests/{request_id}/approval", response_class=HTMLResponse)
-    @limiter.limit("30/minute", key_func=client_address_key)
+    @limiter.limit("30/minute")
     def broker_approval_page(request_id: str, request: Request, response: Response) -> HTMLResponse:
         try:
             req = store.get_broker_request(request_id)
@@ -1568,7 +1595,7 @@ def create_broker_app(
             now=now,
             grant_ttl_seconds=BROKER_GRANT_TTL_SECONDS,
         )
-        body = render_template(
+        return html_page(
             APPROVAL_HTML_TEMPLATE,
             {
                 "__REQUEST_ID__": html_json_attribute(request_id),
@@ -1580,7 +1607,6 @@ def create_broker_app(
                 "__REQUEST_API_PREFIX__": "/v1/broker/requests",
             },
         )
-        return HTMLResponse(body, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
 
     # -- Browser status poll -----------------------------------------------
 

@@ -77,9 +77,25 @@ Agent routes check the caller's mTLS role first and then count the call against
 its verified identity. One identity can have 10 pending requests per provider;
 the next one gets HTTP 429 until a decision or expiry releases a place.
 
-Browser routes have no mTLS identity. By default they count against the peer
-address. Behind a local frontend that is one address, so all browsers share each
-limit. To give each browser its own limit, the frontend must do all of these:
+Each identity has one count per agent route, for all request IDs together. The
+limits per minute leave room for 10 pending requests and the packaged PVE
+worker, which asks for the status of each request every 5 seconds:
+
+| Route | PVE | UniFi |
+| --- | --- | --- |
+| Create a request | 10 | 60 |
+| Read the status of a request | 300 | 300 |
+| Lease | 120 | - |
+| Certificate, cancel and lease public key, each | 60 | - |
+| Work, claim, result and recovery, each | - | 120 |
+
+Browser routes never count against an mTLS identity, also when the frontend
+sends one. Routes with a request ID count each ID on its own, because browsers
+can share one address: one caller must not stop the approval of all requests.
+
+By default browser routes count against the peer address. Behind a local
+frontend that is one address, so all browsers share each limit. To give each
+browser its own limit, the frontend must do all of these:
 
 1. Set `X-Broker-Client-Address` on every request that it forwards to the broker,
    from the address of the connection that it accepted. Behind another proxy, see
@@ -135,9 +151,21 @@ the operator's WebAuthn key algorithm.
 
 The browser status endpoint reports request authorization, not execution.
 Recipients of an opaque approval URL can deny a pending request without a
-passkey; denial grants no authority. Protect these URLs against unwanted
-cancellation and metadata disclosure. There is no authenticated generic
-execution-outcome API yet.
+passkey; denial grants no authority. The denial route requires an `Origin`
+header that matches the configured origin, for both providers. Protect these
+URLs against unwanted cancellation and metadata disclosure. There is no
+authenticated generic execution-outcome API yet.
+
+### Browser security headers
+
+Every HTML page has a `Content-Security-Policy` with a new nonce for each
+response. The browser runs only the script and style of the page itself, and no
+site can put the page in a frame. The pages also send `X-Frame-Options: DENY`,
+`X-Content-Type-Options: nosniff`, `Cross-Origin-Opener-Policy: same-origin`,
+`Referrer-Policy: no-referrer`, `Cache-Control: no-store` and a
+`Permissions-Policy` that limits passkey creation and use to the origin of the
+broker. Do not replace these headers in the TLS frontend, and do not let it add
+scripts to the pages.
 
 ### Operator history console (`/`)
 

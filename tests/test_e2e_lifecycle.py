@@ -332,8 +332,10 @@ def test_allowed_request_is_approved_dispatched_and_reported(environment) -> Non
     assert status.json()["execution_state"] == "not_executed"
 
 
-@pytest.mark.parametrize("busy_seconds", [65, 180])
-def test_approval_survives_while_the_worker_runs_another_operation(environment, monkeypatch, busy_seconds) -> None:
+@pytest.mark.parametrize(("approved_after", "busy_seconds"), [(10, 65), (10, 180), (290, 45)])
+def test_approval_survives_while_the_worker_runs_another_operation(
+    environment, monkeypatch, approved_after, busy_seconds
+) -> None:
     started = int(time.time())
     clock = [started]
     monkeypatch.setattr(time, "time", lambda: clock[0])
@@ -341,7 +343,7 @@ def test_approval_survives_while_the_worker_runs_another_operation(environment, 
     for _ in range(2):
         environment["bridge"].request_mutation("ct.start", CT_ID, "synthetic end-to-end", transport)
     request_ids = [path.stem for path in (environment["state"] / "input").glob("*.json")]
-    clock[0] = started + 10
+    clock[0] = started + approved_after
     for count, request_id in enumerate(request_ids, start=1):
         _approve(environment, request_id, count=count)
 
@@ -356,7 +358,10 @@ def test_approval_survives_while_the_worker_runs_another_operation(environment, 
 
 def test_denied_request_never_dispatches(environment) -> None:
     request_id = _create(environment)
-    assert environment["client"].post(f"/v1/broker/requests/{request_id}/denial").status_code == 200
+    denied = environment["client"].post(
+        f"/v1/broker/requests/{request_id}/denial", headers={"origin": "https://broker.example.test"}
+    )
+    assert denied.status_code == 200
 
     ssh = DispatcherSsh(environment["dispatch"], env={"FAKE_PCT_LOG": str(environment["log"])})
     process_pending_once(
