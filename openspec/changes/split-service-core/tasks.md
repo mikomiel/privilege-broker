@@ -2,7 +2,7 @@ Each task is one pull request of at most about 400 net lines, not counting moved
 
 ## 1. Fix before the moves
 
-- [ ] 1.1 Decide every PVE transition in its write transaction and store an observed expiry on its own. Test two stores on one database. [Issue #118](https://github.com/mikomiel/privilege-broker/issues/118)
+- [x] 1.1 Decide every PVE transition in its write transaction and store an observed expiry on its own. Test two stores on one database. [Issue #118](https://github.com/mikomiel/privilege-broker/issues/118)
 - [ ] 1.2 Add the browser hardening of design decision 9 in `admin-passkey-management`: response headers with a nonce on every HTML page, and the `Origin` check on denial. [Issue #117](https://github.com/mikomiel/privilege-broker/issues/117)
 
 ## 2. Moves without a behaviour change
