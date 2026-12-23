@@ -24,6 +24,13 @@ from importlib.resources import files
 from pathlib import Path
 from typing import Any, Protocol
 
+from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.hazmat.primitives.serialization import (
+    Encoding,
+    PublicFormat,
+    SSHCertificate,
+    load_ssh_public_identity,
+)
 from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field
@@ -79,10 +86,10 @@ from .authorization import (
     RejectingExtractor,
     TrustedProxyMtlsExtractor,
     VerifiedClient,
-    _public_key_fingerprint,
     b64decode,
     b64encode,
     load_policy,
+    normalize_public_key,
 )
 from .authorization import create_request as broker_create_request
 
@@ -257,6 +264,8 @@ class CaCertificateSigner:
     def sign(self, public_key_pem: str, serial: str) -> str:
         """Sign *public_key_pem* with the CA key and return the SSH certificate.
 
+        The certificate is returned only when it holds exactly that key.
+
         Raises ``ValueError`` for invalid inputs and ``RuntimeError`` for
         CA-key or ``ssh-keygen`` failures.
         """
@@ -267,10 +276,10 @@ class CaCertificateSigner:
         if not os.path.isfile(self._ca_key_path):
             raise RuntimeError(f"CA key not found: {self._ca_key_path}")
 
-        self._builder.validate_public_key(public_key_pem)
+        public_key = normalize_public_key(public_key_pem)
 
         with tempfile.NamedTemporaryFile(mode="w", delete=False) as tmp:
-            tmp.write(public_key_pem)
+            tmp.write(public_key)
             tmp.write("\n")
             pubkey_path = tmp.name
 
@@ -300,7 +309,20 @@ class CaCertificateSigner:
             _safe_unlink(pubkey_path)
             _safe_unlink(pubkey_path + "-cert.pub")
 
+        if _certified_public_key(certificate) != public_key:
+            raise RuntimeError("issued certificate does not hold the approved public key")
         return certificate
+
+
+def _certified_public_key(certificate: str) -> str:
+    """Return the normalized public key inside an OpenSSH certificate."""
+    try:
+        identity = load_ssh_public_identity(certificate.encode("ascii"))
+    except (ValueError, UnsupportedAlgorithm) as exc:
+        raise RuntimeError("issued certificate cannot be parsed") from exc
+    if not isinstance(identity, SSHCertificate):
+        raise RuntimeError("ssh-keygen output is not a certificate")  # noqa: TRY004
+    return identity.public_key().public_bytes(Encoding.OpenSSH, PublicFormat.OpenSSH).decode("ascii")
 
 
 def _safe_unlink(path: str) -> None:
@@ -684,7 +706,6 @@ class BrokerStore:
         if not 1 <= len(normalized_requester) <= 100:
             raise ValueError("requester must contain 1 to 100 characters")
 
-        CertificateCommandBuilder.validate_public_key(ssh_public_key)
         now = now or int(time.time())
         canonical = broker_create_request(
             action=action,
@@ -1002,7 +1023,7 @@ class BrokerStore:
         """
         # Parse untrusted key material before taking the issuance lock. Every
         # authority decision and the production clock sample belong inside it.
-        submitted_fingerprint = _public_key_fingerprint(ssh_public_key)
+        submitted_key = normalize_public_key(ssh_public_key)
         with self._lock, self._transaction():
             checked_at = now if now is not None else int(time.time())
             request = self.get_broker_request(request_id, checked_at)
@@ -1018,7 +1039,9 @@ class BrokerStore:
             if json.loads(request["lease_json"])["expires_at"] < checked_at:
                 raise ValueError("lease has expired")
             stored_fingerprint = request["ssh_fingerprint"]
-            if submitted_fingerprint != stored_fingerprint:
+            # Rows from an earlier version may still hold a key comment.
+            approved_key = normalize_public_key(request["ssh_public_key"])
+            if submitted_key != approved_key:
                 raise ValueError("public key fingerprint does not match the original request")
 
             if cert_signer is None:
@@ -1035,7 +1058,7 @@ class BrokerStore:
             # 63 bits keeps the value inside SQLite's signed INTEGER and
             # ssh-keygen's uint64, and unpredictable to the requester.
             serial = secrets.randbits(63)
-            certificate = cert_signer.sign(ssh_public_key, str(serial))
+            certificate = cert_signer.sign(approved_key, str(serial))
             now = now if now is not None else int(time.time())
             if request["expires_at"] < now:
                 self.get_broker_request(request_id, now)

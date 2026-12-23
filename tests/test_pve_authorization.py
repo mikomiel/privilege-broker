@@ -948,6 +948,31 @@ class TestCertificateCommandBuilder:
         with pytest.raises(ValueError, match="invalid SSH public key"):
             builder.validate_public_key(_VALID_PUB_KEY + "\n ")
 
+    def test_normalize_public_key_drops_the_comment(self) -> None:
+        bare = " ".join(_VALID_PUB_KEY.split()[:2])
+        assert broker.normalize_public_key(bare) == bare
+        assert broker.normalize_public_key(f"{bare}  agent@example extra words") == bare
+
+    @pytest.mark.parametrize(
+        "alter",
+        [
+            lambda kind, data: f"{kind} {data}\n{_ALT_PUB_KEY}",
+            lambda kind, data: f"{kind} {data}\r",
+            lambda kind, data: f"{kind}\t{data}",
+            lambda kind, data: f"{kind} {data[:20]}*{data[20:]}",
+            lambda kind, data: f"{kind} {data}=",
+            lambda kind, data: f"restrict {kind} {data}",
+            lambda kind, data: f"{kind} {data} k\u00e9y",
+            lambda kind, data: f"{kind} {data} {'c' * broker.MAX_PUBLIC_KEY_CHARS}",
+            lambda kind, data: kind,
+        ],
+        ids=["second-line", "carriage-return", "tab", "stray", "padding", "options", "non-ascii", "long", "no-data"],
+    )
+    def test_normalize_public_key_refuses_ambiguous_text(self, alter) -> None:
+        kind, data = _VALID_PUB_KEY.split()[:2]
+        with pytest.raises(ValueError, match="invalid SSH public key"):
+            broker.normalize_public_key(alter(kind, data))
+
     def test_policy_is_fully_server_side_no_overrides(self) -> None:
         policy = broker.CertificatePolicy(source=_SOURCE)
         assert policy.source == "198.51.100.88/32"

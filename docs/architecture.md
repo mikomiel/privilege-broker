@@ -150,6 +150,12 @@ cannot enter an approval flow that could never issue its certificate. These
 refusals do not change valid PVE canonical requests. WebAuthn library errors
 become refusals, not successful approval or raw provider exceptions.
 
+A key must be one line of printable ASCII, at most 512 characters, with
+canonical base64. The service stores the key without its comment, so the
+request digest does not cover a comment. Certificate issue compares the
+submitted key with the stored key, signs the stored key and releases the
+certificate only when it holds that key.
+
 ## Verification and limits
 
 Synthetic tests cover source/identity isolation, enrollment bootstrap,
