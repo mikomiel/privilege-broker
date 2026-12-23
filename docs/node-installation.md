@@ -142,21 +142,31 @@ open connections too:
 ```sh
 systemctl stop privilege-broker-sshd.service
 pkill -u pve-ai-ops sshd
+sleep 30
+pkill -u pve-ai-ops sshd
 ```
+
+The first `pkill` closes the connections that are ready for use. A connection
+that is still in authentication does not belong to the account yet, so `pkill`
+does not find it. After `LoginGraceTime` in `sshd_config`, 20 seconds in the
+sample, it is closed or belongs to the account. The second `pkill` then closes
+it. If you increase `LoginGraceTime`, wait longer. `pkill` returns 1 when it
+finds no connection; that is not an error. All access is stopped only after the
+last command.
 
 An operation that already runs continues to its end. To interrupt it, use
 `systemctl kill --kill-whom=all privilege-broker-sshd.service`. This can leave a
 container operation half done, so use it only in an emergency and check the
 container after it.
 
-Do both steps above also in these cases:
+Do all four steps above also in these cases:
 
 - **The claim database is lost.** With an empty database, a lease that has not
   expired can run again. Stop all access, then wait longer than the longest lease
   lifetime, 300 seconds, before you start the service with a new database.
-- **The broker's user CA key changes.** Stop all access, replace `user_ca.pub`,
-  then start the service. A connection that the old key opened would otherwise
-  stay usable.
+- **The broker's user CA key changes.** Stop all access, only then replace
+  `user_ca.pub`, and start the service. A connection that the old key opened
+  would otherwise stay usable.
 
 See [target dispatcher](configuration.md#target-dispatcher) for the checks and
 the result format.
@@ -178,8 +188,8 @@ that:
 - sshd refuses a key without a certificate
 - the dispatcher refuses a container without a grant
 - sudo refuses commands outside the sample rules
-- the steps in [stop all access](#stop-all-access) close an open connection and
-  let a running operation end
+- the steps in [stop all access](#stop-all-access) close open connections, also
+  those in authentication, and let a running operation end
 
 It does not test each directive in `sshd_config`, a real PVE node or the systemd
 unit.

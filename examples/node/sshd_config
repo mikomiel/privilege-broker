@@ -20,6 +20,7 @@ PasswordAuthentication no
 KbdInteractiveAuthentication no
 PermitRootLogin no
 UsePAM no
+# The steps to stop all access in docs/node-installation.md wait for this time.
 LoginGraceTime 20
 MaxAuthTries 3
 

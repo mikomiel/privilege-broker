@@ -52,6 +52,12 @@ def test_wrapper_passes_only_fixed_options(capsys) -> None:
     argv = shlex.split(script.replace("\\\n", ""), comments=True)
     assert argv[:3] == ["exec", "/usr/bin/env", "-i"]
     options = argv[argv.index("/usr/local/lib/privilege-broker/bin/privilege-broker-dispatcher") + 1 :]
-    # The dispatcher accepts the options and stops at the missing key file.
+    assert options == [
+        *("--policy", "/etc/privilege-broker/policy.json"),
+        *("--lease-public-key", "/etc/privilege-broker/lease.pub"),
+        *("--claim-db", "/var/lib/privilege-broker-dispatcher/claims.sqlite3"),
+        *("--lxc-conf-dir", "/etc/pve/lxc"),
+    ]
+    # The dispatcher accepts the options and refuses the empty request.
     assert main(options, stdin=io.StringIO("{}")) != 0
     assert '"error"' in capsys.readouterr().out
