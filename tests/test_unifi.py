@@ -1679,7 +1679,7 @@ def test_unifi_policy_labels_validation_and_approval_page_view(tmp_path):
         url = f"{API_PREFIX}/{req_id}"
         assert len(sent) == 1
         assert r"Zone A \-\> Zone B" in sent[0][1]
-        assert r"enabled false \-\> true" in sent[0][1]
+        assert r"enabled is now true \(was false\)" in sent[0][1]
         assert "UTC" in sent[0][1]
 
         page = client.get(f"{url}/approval", headers=OPERATOR)
