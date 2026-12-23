@@ -143,10 +143,11 @@ def _visible_page(
     view: dict[str, Any], details: dict[str, Any], request: Any
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Make the text of an approval page visible, with a callout when *request* needed it."""
-    if _visible(request) != request:
-        view["callouts"].append({"level": "warning", "text": _SPECIAL_CHARACTERS_NOTE})
     # The raw sections are ASCII JSON, which already escapes these characters and has its own line breaks.
-    return {**_visible(view), "raw_sections": view["raw_sections"]}, _visible(details)
+    page = {**_visible(view), "raw_sections": view["raw_sections"]}
+    if _visible(request) != request:
+        page["callouts"].append({"level": "warning", "text": _SPECIAL_CHARACTERS_NOTE})
+    return page, _visible(details)
 
 
 def _pretty_json(value: object) -> str:

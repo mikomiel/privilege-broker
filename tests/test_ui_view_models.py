@@ -934,7 +934,7 @@ def _pve_view(req):
 
 
 def _has_note(view):
-    return any("special characters" in callout["text"] for callout in view["callouts"])
+    return any(callout["text"].endswith("for example ⟦U+200B⟧.") for callout in view["callouts"])
 
 
 @pytest.mark.parametrize("field", ["reason", "requester", "self_reported_hostname"])
