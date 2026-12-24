@@ -21,6 +21,8 @@ from subprocess import CompletedProcess
 
 import pytest
 
+from privilege_broker.pve import worker
+from privilege_broker.pve._ssh_capture import SshCaptureError
 from privilege_broker.pve.bridge import ApprovalBridge, BridgeConfig
 from privilege_broker.pve.client import BrokerClient, BrokerClientConfig, BrokerHTTPError, BrokerUnavailable
 from privilege_broker.pve.worker import WorkerConfig, process_pending_once
@@ -43,6 +45,11 @@ LEASE = {
     "approval_binding": {"canonicalization": "pve-approval-v1", "request_digest": "aa" * 32},
     "execution_binding": {"canonicalization": "pve-execution-v1", "arguments_digest": "bb" * 32},
 }
+VALID = {"exit_code": 0, "stdout": "", "stderr": "", "lease_id": LEASE["lease_id"]}
+
+
+def _reply(**changed: object) -> str:
+    return json.dumps({name: value for name, value in {**VALID, **changed}.items() if value is not None})
 
 
 class FakeBroker:
@@ -64,8 +71,12 @@ class FakeBroker:
         self.fetched_lease = 0
         self.fetched_cert = 0
         self.cert_payloads: list[dict | None] = []
+        self.cert_options: list[dict] = []
 
-    def request(self, method: str, path: str, payload: dict | None = None) -> dict:
+    def request(self, method: str, path: str, payload: dict | None = None, **options: object) -> dict:
+        if path.endswith("/result"):
+            # The report files then stay for the tests; test_pve_report_delivery.py tests the calls.
+            raise BrokerUnavailable("broker unavailable: URLError")
         self.calls += 1
         if method == "GET" and path.endswith("/lease"):
             self.fetched_lease += 1
@@ -75,6 +86,7 @@ class FakeBroker:
         if method == "POST" and path.endswith("/certificate"):
             self.fetched_cert += 1
             self.cert_payloads.append(payload)
+            self.cert_options.append(options)
             if self._cert_error is not None:
                 raise self._cert_error
             return {"status": "issued", "certificate": FAKE_CERT}
@@ -91,7 +103,7 @@ class UnavailableBroker:
     def __init__(self) -> None:
         self.calls = 0
 
-    def request(self, method: str, path: str, payload: dict | None = None) -> dict:
+    def request(self, method: str, path: str, payload: dict | None = None, **options: object) -> dict:
         self.calls += 1
         raise BrokerUnavailable("broker unavailable: URLError")
 
@@ -168,7 +180,7 @@ def _key_and_cert_exist(config: WorkerConfig) -> bool:
 
 def test_approved_request_dispatches_and_succeeds(config: WorkerConfig) -> None:
     input_file = _write_input(config)
-    ssh = ScriptedSsh([(0, json.dumps({"exit_code": 0, "lease_id": "lease-1", "replayed": False}))])
+    ssh = ScriptedSsh([(0, _reply(replayed=False))])
     broker = FakeBroker("approved")
 
     process_pending_once(broker, config, now=NOW, ssh_runner=ssh)
@@ -217,7 +229,8 @@ def test_approved_request_dispatches_and_succeeds(config: WorkerConfig) -> None:
 @pytest.mark.parametrize(
     ("code", "stdout", "status"),
     [
-        (255, json.dumps({"exit_code": 255, "lease_id": "lease-1"}), "failed"),
+        (255, _reply(exit_code=255), "failed"),
+        (255, json.dumps({"exit_code": 255, "lease_id": "lease-1"}), "unknown"),  # incomplete
         (255, "", "unknown"),  # the connection was lost
         (1, '{"exit_code": 1, "lea', "unknown"),
     ],
@@ -246,7 +259,7 @@ def test_ssh_timeout_is_unknown_and_never_retried(config: WorkerConfig) -> None:
 
 def test_wrong_node_moves_to_the_next_target_with_the_same_certificate(config: WorkerConfig) -> None:
     _write_input(config)
-    ssh = ScriptedSsh([(3, _NOT_HERE), (0, json.dumps({"exit_code": 0, "lease_id": "lease-1"}))])
+    ssh = ScriptedSsh([(3, _NOT_HERE), (0, _reply())])
     process_pending_once(FakeBroker("approved"), config, now=NOW, ssh_runner=ssh)
 
     result = _result(config)
@@ -261,7 +274,7 @@ def test_wrong_node_moves_to_the_next_target_with_the_same_certificate(config: W
 def test_exit_3_without_the_dispatcher_marker_is_final(config: WorkerConfig) -> None:
     """pct exit codes pass through the dispatcher; only its JSON says wrong node."""
     _write_input(config)
-    ssh = ScriptedSsh([(3, json.dumps({"exit_code": 3, "stderr": "x", "lease_id": "lease-1"}))])
+    ssh = ScriptedSsh([(3, _reply(exit_code=3, stderr="x"))])
     process_pending_once(FakeBroker("approved"), config, now=NOW, ssh_runner=ssh)
     result = _result(config)
     assert result["status"] == "failed"
@@ -273,7 +286,9 @@ def test_no_hosting_node_is_an_error(config: WorkerConfig) -> None:
     _write_input(config)
     ssh = ScriptedSsh([(3, _NOT_HERE), (3, _NOT_HERE)])
     process_pending_once(FakeBroker("approved"), config, now=NOW, ssh_runner=ssh)
-    assert _result(config) == {"status": "error", "error": "container not found on any configured node"}
+    report = {"state": "refused", "code": "TARGET_NOT_FOUND"}
+    error = "container not found on any configured node"
+    assert _result(config) == {"status": "error", "error": error, "report": report}
     assert not _key_and_cert_exist(config)
 
 
@@ -345,7 +360,8 @@ def test_transient_status_retries_remain_bounded_by_expiry(config) -> None:
     process_pending_once(broker, config, now=NOW + 361, ssh_runner=ssh)
     assert _result(config) == {"status": "expired"}
     assert not _key_and_cert_exist(config)
-    assert broker.calls == 2
+    # The third call is the report of the expiry.
+    assert broker.calls == 3
     assert ssh.calls == []
 
 
@@ -359,7 +375,7 @@ def test_broker_unavailable_before_dispatch_is_retried_on_the_next_poll(config: 
 
     # Second poll: the broker answers, dispatch proceeds.
     broker2 = FakeBroker("approved")
-    ssh = ScriptedSsh([(0, "")])
+    ssh = ScriptedSsh([(0, _reply())])
     process_pending_once(broker2, config, now=NOW, ssh_runner=ssh)
     assert _result(config)["status"] == "succeeded"
     assert broker.fetched_lease == 1 and broker2.fetched_lease == 1
@@ -523,7 +539,7 @@ def test_result_and_logs_carry_no_key_or_certificate_material(
     config: WorkerConfig, caplog: pytest.LogCaptureFixture
 ) -> None:
     _write_input(config)
-    ssh = ScriptedSsh([(0, json.dumps({"exit_code": 0, "lease_id": "lease-1", "stdout": "ok"}))])
+    ssh = ScriptedSsh([(0, _reply(stdout="ok"))])
     with caplog.at_level(logging.INFO, logger="privilege_broker.pve.worker"):
         process_pending_once(FakeBroker("approved"), config, now=NOW, ssh_runner=ssh)
     result_text = json.dumps(_result(config))
@@ -652,6 +668,8 @@ def test_unusable_status_does_not_stop_processing_other_requests(config, failure
 
     class Opener:
         def open(self, request, **kwargs):
+            if request.full_url.endswith("/result"):
+                raise TimeoutError
             requested.append(request.full_url)
             response = http.client.HTTPResponse(Socket(streams.pop(0)))
             response.begin()
@@ -818,3 +836,207 @@ def test_capture_failures_are_unknown_and_do_not_echo_details(config, caplog, ki
     assert marker not in caplog.text and marker not in json.dumps(result)
     assert len(calls) == 1
     assert not input_file.exists() and not _key_and_cert_exist(config)
+
+
+# ---------------------------------------------------------------------------
+# Reports for the broker
+# ---------------------------------------------------------------------------
+
+EXPIRES = NOW + 300
+
+
+def _reports(config) -> dict[str, dict]:
+    stored = {path.stem: json.loads(path.read_text()) for path in (config.state_dir / "reports").glob("*")}
+    return {name: {key: data[key] for key in ("state", "code", "expires_at")} for name, data in stored.items()}
+
+
+def _report(state: str, code: str) -> dict[str, dict]:
+    return {"req-1": {"state": state, "code": code, "expires_at": EXPIRES}}
+
+
+@pytest.mark.parametrize(
+    ("returncode", "stdout", "state", "code"),
+    [
+        (0, _reply(), "succeeded", "OPERATION_SUCCEEDED"),
+        (0, _reply(replayed=True, deleted=[]), "succeeded", "OPERATION_SUCCEEDED"),
+        (2, _reply(exit_code=2), "failed", "OPERATION_FAILED"),
+        (247, _reply(exit_code=-9), "failed", "OPERATION_FAILED"),
+        (255, _reply(exit_code=255), "failed", "OPERATION_FAILED"),
+        (1, json.dumps({"error": "lease has expired", "exit_code": 1}), "refused", "DISPATCHER_REFUSED"),
+        (1, json.dumps({"error": "x", "exit_code": 1, "outcome": "unknown"}), "uncertain", "DISPATCHER_UNKNOWN"),
+        # No valid reply for this lease, whatever the exit status says.
+        (0, "", "uncertain", "NO_VALID_REPLY"),
+        (0, "[]", "uncertain", "NO_VALID_REPLY"),
+        (0, "[" * 100_000, "uncertain", "NO_VALID_REPLY"),
+        (0, _reply() + "more", "uncertain", "NO_VALID_REPLY"),
+        (0, _reply(lease_id="lease-2"), "uncertain", "NO_VALID_REPLY"),
+        (0, _reply(lease_id=None), "uncertain", "NO_VALID_REPLY"),
+        (0, _reply(stdout=None), "uncertain", "NO_VALID_REPLY"),
+        (0, _reply(stderr=7), "uncertain", "NO_VALID_REPLY"),
+        (0, _reply(exit_code=False), "uncertain", "NO_VALID_REPLY"),
+        (0, _reply(exit_code=256), "uncertain", "NO_VALID_REPLY"),
+        (0, _reply(exit_code=2), "uncertain", "NO_VALID_REPLY"),
+        (0, _reply(error="x"), "uncertain", "NO_VALID_REPLY"),
+        (0, _reply(outcome="x"), "uncertain", "NO_VALID_REPLY"),
+        (0, json.dumps({"error": "x", "exit_code": 1}), "uncertain", "NO_VALID_REPLY"),
+        (255, _reply(), "uncertain", "NO_VALID_REPLY"),
+        (255, "connection lost", "uncertain", "NO_VALID_REPLY"),
+        (1, json.dumps({"error": "x", "exit_code": 1, "stdout": "ran"}), "uncertain", "NO_VALID_REPLY"),
+        (2, _reply(exit_code=2, lease_id="lease-2"), "uncertain", "NO_VALID_REPLY"),
+        (1, json.dumps({"error": 7, "exit_code": 1}), "uncertain", "NO_VALID_REPLY"),
+        (2, json.dumps({"error": "x", "exit_code": 2}), "uncertain", "NO_VALID_REPLY"),
+        (1, _NOT_HERE, "uncertain", "NO_VALID_REPLY"),
+    ],
+)
+def test_only_a_valid_reply_for_this_lease_is_clear(config: WorkerConfig, returncode, stdout, state, code) -> None:
+    _write_input(config, expires_at=EXPIRES)
+    ssh = ScriptedSsh([(returncode, stdout)])
+    process_pending_once(FakeBroker("approved"), config, now=NOW, ssh_runner=ssh)
+    assert _reports(config) == _report(state, code)
+    result = _result(config)
+    assert result["report"] == {"state": state, "code": code}
+    local = {"succeeded": "succeeded", "failed": "failed", "refused": "failed", "uncertain": "unknown"}
+    assert result["status"] == local[state]
+    assert len(ssh.calls) == 1
+
+
+def test_a_lease_without_an_id_proves_nothing(config) -> None:
+    class NoLeaseId(FakeBroker):
+        def request(self, method: str, path: str, payload: dict | None = None, **options) -> dict:
+            reply = super().request(method, path, payload, **options)
+            reply.pop("lease_id", None)
+            return reply
+
+    _write_input(config, expires_at=EXPIRES)
+    ssh = ScriptedSsh([(0, _reply(lease_id=None))])
+    process_pending_once(NoLeaseId("approved"), config, now=NOW, ssh_runner=ssh)
+    assert _reports(config) == _report("uncertain", "NO_VALID_REPLY")
+
+
+def test_a_missing_target_is_refused_only_when_each_node_says_so(config) -> None:
+    _write_input(config, expires_at=EXPIRES)
+    ssh = ScriptedSsh([(3, _NOT_HERE), (3, _NOT_HERE)])
+    process_pending_once(FakeBroker("approved"), config, now=NOW, ssh_runner=ssh)
+    assert _reports(config) == _report("refused", "TARGET_NOT_FOUND")
+
+    _write_input(config, expires_at=EXPIRES)
+    (config.state_dir / "results" / "req-1.json").unlink()
+    ssh = ScriptedSsh([(3, _NOT_HERE), (255, "")])
+    process_pending_once(FakeBroker("approved"), config, now=NOW, ssh_runner=ssh)
+    assert _reports(config) == _report("uncertain", "NO_VALID_REPLY")
+
+
+@pytest.mark.parametrize(
+    ("error", "code"),
+    [
+        (subprocess.TimeoutExpired("ssh", 240), "NO_VALID_REPLY"),
+        (SshCaptureError("x"), "NO_VALID_REPLY"),
+        (OSError("x"), "WORKER_ERROR"),
+    ],
+)
+def test_an_interrupted_ssh_call_is_uncertain(config, error, code) -> None:
+    def failed(argv, **kwargs):
+        raise error
+
+    _write_input(config, expires_at=EXPIRES)
+    process_pending_once(FakeBroker("approved"), config, now=NOW, ssh_runner=failed)
+    assert _reports(config) == _report("uncertain", code)
+
+
+@pytest.mark.parametrize(
+    ("broker", "later"),
+    [
+        (FakeBroker("approved"), 1000),
+        (FakeBroker("expired"), 0),
+        (FakeBroker("approved", status_error=BrokerHTTPError(404, "x")), 0),
+        (FakeBroker("approved", cert_error=BrokerHTTPError(409, "x")), 0),
+    ],
+    ids=["local-expiry", "broker-expiry", "status-refusal", "certificate-refusal"],
+)
+def test_every_other_end_is_a_worker_error(config, broker, later) -> None:
+    _write_input(config, expires_at=EXPIRES)
+    process_pending_once(broker, config, now=NOW + later, ssh_runner=ScriptedSsh([]))
+    assert _reports(config) == _report("uncertain", "WORKER_ERROR")
+
+
+@pytest.mark.parametrize("status", ["denied", "cancelled", "pending"])
+def test_a_request_without_an_approval_has_no_report(config, status) -> None:
+    _write_input(config)
+    process_pending_once(FakeBroker(status), config, now=NOW, ssh_runner=ScriptedSsh([]))
+    assert _reports(config) == {}
+
+
+def test_an_unavailable_broker_leaves_no_report(config) -> None:
+    _write_input(config)
+    broker = FakeBroker("approved", cert_error=BrokerUnavailable("x"))
+    process_pending_once(broker, config, now=NOW, ssh_runner=ScriptedSsh([]))
+    assert _reports(config) == {}
+
+
+def test_an_unreadable_input_gets_its_modification_time_as_the_limit(config) -> None:
+    bad = _write_bad_input(config, b"{not json", age=61)
+    modified_at = int(bad.stat().st_mtime)
+    process_pending_once(FakeBroker("approved"), config, now=NOW, ssh_runner=ScriptedSsh([]))
+    assert _reports(config) == {"bad": {"state": "uncertain", "code": "WORKER_ERROR", "expires_at": modified_at}}
+
+
+@pytest.mark.parametrize("step", ["results", "reports", "key", "input"])
+@pytest.mark.parametrize("before", [True, False], ids=["before", "after"])
+def test_a_stop_at_each_step_gives_one_dispatch_and_one_report(config, monkeypatch, step, before) -> None:
+    """A stop before the result leaves the certificate, so the outcome is then not known."""
+    input_file = _write_input(config, expires_at=EXPIRES)
+    write, unlink = worker.write_state_json, Path.unlink
+
+    def stop(real, name, *args, **kwargs):
+        if before and name == step:
+            raise KeyboardInterrupt
+        real(*args, **kwargs)
+        if name == step:
+            raise KeyboardInterrupt
+
+    def stopped_write(path, data):
+        stop(write, path.parent.name, path, data)
+
+    def stopped_unlink(path, *args, **kwargs):
+        stop(unlink, "input" if path == input_file else path.suffix[1:], path, *args, **kwargs)
+
+    ssh = ScriptedSsh([(0, _reply())])
+    with monkeypatch.context() as fault:
+        fault.setattr(worker, "write_state_json", stopped_write)
+        fault.setattr(Path, "unlink", stopped_unlink)
+        with pytest.raises(KeyboardInterrupt):
+            process_pending_once(FakeBroker("approved"), config, now=NOW, ssh_runner=ssh)
+
+    process_pending_once(FakeBroker("approved"), config, now=NOW + 1000, ssh_runner=ssh)
+    stopped = before and step == "results"
+    expected = ("uncertain", "WORKER_STOPPED") if stopped else ("succeeded", "OPERATION_SUCCEEDED")
+    assert _reports(config) == _report(*expected)
+    assert len(ssh.calls) == 1
+    assert not input_file.exists()
+    assert list((config.state_dir / "keys").iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "content",
+    ['{"status": "succeeded"}', '{"status": "succeeded", "report": {"state": "succeeded", "code": "X"}}', "{damaged"],
+)
+def test_a_stored_result_without_a_valid_report_is_uncertain(config, content) -> None:
+    """An older worker can stop after its result, and the new worker then finishes the request."""
+    _write_input(config, expires_at=EXPIRES)
+    results = config.state_dir / "results"
+    results.mkdir()
+    (results / "req-1.json").write_text(content)
+    process_pending_once(FakeBroker("approved"), config, now=NOW, ssh_runner=ScriptedSsh([]))
+    assert _reports(config) == _report("uncertain", "WORKER_ERROR")
+    assert (results / "req-1.json").read_text() == content
+
+
+def test_a_report_is_not_a_request(config) -> None:
+    _write_input(config, expires_at=EXPIRES)
+    process_pending_once(FakeBroker("approved"), config, now=NOW, ssh_runner=ScriptedSsh([(0, _reply())]))
+    before = _reports(config)
+    broker = FakeBroker("approved")
+    process_pending_once(broker, config, now=NOW, ssh_runner=ScriptedSsh([]))
+    assert broker.calls == 0
+    assert _reports(config) == before
+    assert (config.state_dir / "reports" / "req-1.json").stat().st_mode & 0o777 == 0o600
