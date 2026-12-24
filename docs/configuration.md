@@ -527,10 +527,10 @@ detect overflow, multiplexes stdin and both output streams, and applies
 `ssh_timeout` to I/O and the wait for exit. Timeout, overflow and capture faults
 terminate the owned local process group and reap its leader before returning an
 unknown outcome. The dispatcher runs `sudo pct` through the same adapter. It
-cannot stop a process that runs as root, so after its command timeout the
-operation can continue, and the outcome is unknown. This is bounded capture and
-cleanup, not an overall heap limit or a sandbox against deliberately escaping
-subprocesses.
+cannot stop a process that runs as root, so after a command timeout, an overflow
+or a capture fault the operation can continue, and the outcome is unknown. This is
+bounded capture and cleanup, not an overall heap limit or a sandbox against
+deliberately escaping subprocesses.
 
 Stored stdout/stderr excerpts are limited to 4096 characters each. The worker
 copies only these fields from the dispatcher JSON, and only with the given type:
