@@ -6,7 +6,9 @@ read the [changes that need an action](#changes-that-need-an-action).
 ## Before the upgrade
 
 1. Wait until no request is pending or approved, and the worker has a result for
-   each request. If the worker stops during an operation, the result is `unknown`.
+   each request. This is a precaution: a request that waits continues after the
+   upgrade if its deadline is not over. But if the worker stops during an operation,
+   the result is `unknown`.
 2. Check the file in `PVE_BROKER_NOTIFY_WEBHOOK_FILE`. The service account must be
    able to read it, and it must not be empty. If you do not use notifications,
    remove the setting.
@@ -33,9 +35,9 @@ If the versions are different for some time:
 
 | Mix | Effect |
 | --- | --- |
-| New service, 0.7.0 bridge and worker | Requests work. The worker sends no report, so `execution_state` stays `awaiting_report` after the pickup. |
-| 0.7.0 service, new bridge | The service ignores the `Idempotency-Key`. When a reply is lost, the bridge repeats the call, and this can make a second request. |
-| 0.7.0 service, new worker | Operations work. The worker [keeps its reports](configuration.md#agent-bridge-and-worker) and sends them after the upgrade, until one day after the deadline of the request. |
+| New service, 0.7.0 bridge and worker | Requests work. The worker sends no report, so `execution_state` stays `awaiting_report` after the pickup. When the reply to a create call is lost, the 0.7.0 bridge reports an error, but the request stays in the service. The operator can approve it, but no worker runs it, and it expires. |
+| 0.7.0 service, new bridge | The service ignores the `Idempotency-Key`. When a reply is lost, the bridge repeats the call, and this can make a second request. The worker runs only the second one. |
+| 0.7.0 service, new worker | Operations work. The worker [keeps its reports](configuration.md#agent-bridge-and-worker) and sends them after the upgrade, until one day after the deadline of the request. Until then, `HTTP 404` for a report in the log of the worker is normal. |
 
 ## After the upgrade
 
