@@ -1,4 +1,4 @@
-Each task is one pull request of at most 400 net lines, with its tests and documentation. Each needs a public-content scan, exact-head CI, an independent review of the exact head and a merge by the rules of `docs/repository-standards.md`. The author checks each source reference of the design at the current `main` first. All tasks refer to [issue #142](https://github.com/mikomiel/privilege-broker/issues/142).
+Each task is one pull request of at most 400 net lines, with its tests and documentation. Each needs a public-content scan, exact-head CI, an independent review of the exact head and a merge by the rules that `AGENTS.md` names. The author checks each source reference of the design at the current `main` first. All tasks refer to [issue #142](https://github.com/mikomiel/privilege-broker/issues/142).
 
 ## 1. Service
 
