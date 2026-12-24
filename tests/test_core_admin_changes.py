@@ -238,8 +238,12 @@ def test_session_that_ended_after_the_proposal_is_refused(admins, ended) -> None
     proposal = _propose(store, first)
     store.connection.execute(ended)
     _refused(store, first, proposal, "session is not active", code=Code.AUTHENTICATION_REQUIRED)
-    with pytest.raises(CeremonyError, match="session is not active"):
+    before = _state(store)
+    with pytest.raises(CeremonyError, match="session is not active") as refused:
         _propose(store, first)
+    assert refused.value.code is Code.AUTHENTICATION_REQUIRED
+    assert _state(store) == before
+    assert _events(store, "identity_proposal_refused") == ["admin unknown: operator session is not active"]
 
 
 def test_name_is_checked_again_when_the_change_is_applied(admins) -> None:
