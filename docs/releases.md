@@ -2,7 +2,8 @@
 
 privilege-broker uses SemVer and Conventional Commits. Version 0.x can include
 breaking changes, which must be identified in release notes. Version `0.0.0`
-was the source bootstrap marker and was never a supported release.
+was the source bootstrap marker and was never a supported release. The
+[upgrade page](upgrading.md) has the steps and the changes from 0.7.0 to 0.8.0.
 
 Release-please is the single owner of version and changelog updates. It uses
 `release-please-config.json` and `.release-please-manifest.json` to propose

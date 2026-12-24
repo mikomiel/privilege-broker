@@ -123,14 +123,21 @@ class DiscordNotifier:
 
     @classmethod
     def from_file(cls, path: str, transport: Transport | None = None) -> DiscordNotifier | None:
-        """Return None when delivery is unconfigured, unreadable or empty."""
+        """Return None without a path. A file that cannot be used is an error.
+
+        The error names neither the path nor the content.
+        """
         if not path:
             return None
         try:
             url = Path(path).read_text(encoding="utf-8").strip()
-        except OSError:
-            return None
-        return cls(url, transport) if url else None
+        except FileNotFoundError:
+            raise ValueError("the webhook file does not exist") from None
+        except (OSError, UnicodeDecodeError):
+            raise ValueError("the webhook file cannot be read as UTF-8 text") from None
+        if not url:
+            raise ValueError("the webhook file is empty")
+        return cls(url, transport)
 
     def send(self, content: str) -> None:
         self._transport(

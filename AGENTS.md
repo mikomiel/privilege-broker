@@ -66,10 +66,12 @@ git diff --check
   an approval must end with the line `Reviewed-Head: <full head SHA>`; see
   `docs/repository-standards.md` "Review and merge". Only the root README and
   CHANGELOG, direct `docs/*.md` files and the named OpenSpec change documents
-  can be ordinary paths. Every other path needs a human merge: broker code,
+  can be ordinary paths. Every other path is sensitive: broker code,
   identity, policy, cryptography, execution, workflows, scripts, tests,
   dependencies, packaging, licences, these instructions and every unknown
-  path.
+  path. A person merges it, or a delegated maintainer session that is not the
+  author. `docs/repository-standards.md` "Review and merge" owns the
+  conditions and the paths that always stay with a person.
 - A source change does not authorize a tag, a release, a package or image
   publication, an infrastructure write, a production probe or a deployment.
   Each of these requires separate operator authorization.

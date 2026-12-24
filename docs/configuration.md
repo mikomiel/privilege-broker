@@ -53,6 +53,14 @@ an app, open a database or load private keys. The legacy autostart environment
 flag is not an entrypoint. A normal ASGI lifespan closes the factory-owned
 SQLite connection at shutdown.
 
+The factory writes the log lines of the service to standard error, from level
+`INFO`, with time, level and logger name. To use your own format, give uvicorn a
+`--log-config` file with a handler for the `privilege_broker` logger or for the
+root logger. The factory then changes nothing. Set the level of that logger to
+`INFO`: the root logger starts with `WARNING`, which hides the `INFO` lines. Do
+not put the handler on a logger below `privilege_broker`. The factory does not
+find it there, and the lines of that logger appear twice.
+
 | Environment variable | Requirement |
 | --- | --- |
 | `PVE_BROKER_DATABASE` | Required private SQLite state path; protect the database, WAL and shared-memory files together. Before an upgrade, make a [backup](database.md#upgrade) |
@@ -65,7 +73,7 @@ SQLite connection at shutdown.
 | `PVE_BROKER_MTLS_CLIENTS_JSON` | Explicit identity-to-observed-IP map; unset rejects all agent calls. A value may be one address or a non-empty list, for example `{"agent-demo":"192.0.2.10"}` |
 | `PVE_BROKER_CA_KEY_PATH` | Optional private, unencrypted OpenSSH CA key for local `ssh-keygen`; absent returns `not_ready` for certificate fetch |
 | `PVE_BROKER_CERT_SOURCE` | Required when CA signing is configured: one explicit restricted CIDR (lists are not supported) |
-| `PVE_BROKER_NOTIFY_WEBHOOK_FILE` | Optional private file containing the server-owned Discord webhook URL |
+| `PVE_BROKER_NOTIFY_WEBHOOK_FILE` | Optional private file containing the server-owned Discord webhook URL. The service does not start when it cannot use the file (see [operator notifications](#operator-notifications)) |
 | `PVE_BROKER_LABELS_FILE` | Optional version-1 JSON file mapping positive container ID strings to deployer-owned display labels (never grants authority; PVE `policy.json` remains unchanged) |
 | `PVE_BROKER_OPERATOR_SESSION_TTL_SECONDS` | Optional integer lifetime for read-only operator console sessions on `/` (default `28800` / 8 hours, bounds `300` to `86400`) |
 | `PVE_BROKER_TRUST_CLIENT_ADDRESS_HEADER` | Defaults to disabled; only the value `true` makes the broker read `X-Broker-Client-Address` (see [request limits](#request-limits)) |
@@ -132,16 +140,59 @@ needs the same token as `/ready`, and hides itself in the same way.
 | --- | --- | --- |
 | `privilege_broker_ready` | Gauge | 1 for each readiness `check` that passes or is not required, or 0 |
 | `privilege_broker_database_free_bytes` | Gauge | Free bytes on the file system of the database |
+| `privilege_broker_http_replies_total` | Counter | HTTP replies for each `route`, `method` and `status` |
 | `privilege_broker_audit_events_total` | Counter | Audit events for each `event` name |
 
 A request for the metrics also runs the readiness check, so the monitoring
 system does not need to call `/ready`. If the database does not answer, the
 reply has no event totals, but it still shows the failed check.
 
+The HTTP replies start at zero with each start of the service. `route` is the
+template of the route, such as `/v1/broker/requests/{request_id}`. All paths
+that match no route count together as `unmatched`, which includes `/ready` and
+`/metrics` without the correct token. A method that HTTP seldom uses counts as
+`other`. The status 500 is always present for each route.
+
 The event totals are in the database and stay after a restart. Each name is
 always present, also with the value 0. The name `other` counts events that this
 release does not know. A restored backup also restores its earlier totals. No
 label contains a request ID, reason, target, identity or address.
+
+### Alerts
+
+The [sample rules](../examples/monitoring/alerts.yaml) are for Prometheus. They
+expect a scrape job with this name on the broker host:
+
+```yaml
+scrape_configs:
+  - job_name: privilege-broker
+    scrape_interval: 1m
+    authorization:
+      credentials_file: /etc/prometheus/privilege-broker-token
+    static_configs:
+      - targets: ["127.0.0.1:8000"]
+```
+
+Use the port of your service. The file contains the token of
+`PVE_BROKER_MONITORING_TOKEN_FILE`, and only the monitoring system needs to read
+this copy.
+
+| Alert | First response |
+| --- | --- |
+| `PrivilegeBrokerDoesNotAnswer` | Check the service and its log. A wrong token has the same effect, because the broker then replies 404. |
+| `PrivilegeBrokerNotReady` | Call `/ready` and read the code of the failed check in [Readiness](#readiness). A restart does not repair a full disk or a missing key. |
+| `PrivilegeBrokerNotificationFailed` | Open the operator console, because a request can wait there. Then check the webhook file and the egress of the service. |
+| `PrivilegeBrokerServerErrors` | Read the service log at the time of the error. |
+| `PrivilegeBrokerManyRefusedPasskeys` | Check the origin in the browser and the clock of the broker. If you find no cause, treat it as an attack and close the access to the frontend. |
+
+The rules have no severity and no receiver. Add the labels that your alert
+manager uses, and send one test alert to a person before you depend on them.
+
+After you restore a backup, the event totals are lower than before. Prometheus
+reads this as a new start of the counter, so the two alerts for events can fire
+once without a new event.
+
+An alert never changes a request. It does not approve, deny or repeat one.
 
 ### Request bodies
 
@@ -228,9 +279,12 @@ worker, which asks for the status of each request every 5 seconds:
 | Result | 120 | 120 |
 | Work, claim and recovery, each | - | 120 |
 
-A client that waits for `poll_after_seconds` between two status calls of a
-request stays below the status limit, also with 10 pending requests and a worker
-with the same identity.
+The status limit is enough for 10 active requests of one identity, if the client
+waits for `poll_after_seconds` between two status calls of a request. A PVE
+worker with the same identity is included. An active request waits for a decision
+or for its pickup. The limit of 10 pending requests does not count an approved
+one, so an identity can have more active requests. A client then needs a longer
+interval, or some calls can get 429.
 
 The approval routes for a browser have the same limits per minute for both
 providers. They count each address and each request ID on its own:
@@ -241,9 +295,11 @@ providers. They count each address and each request ID on its own:
 | Approval | 5 |
 | Denial | 3 |
 
-An open approval page asks for the status every 3 seconds, so it uses 20 of the
-30 status calls. A route without its own limit has the default limit: 60 per
-minute for each address and URL path.
+An open approval page asks for the status every 3 seconds until the pickup, so
+it uses 20 of the 30 status calls. After the pickup, a PVE page asks every 15
+seconds, and only while a report that the worker announced is missing. A route
+without its own limit has the default limit: 60 per minute for each address and
+URL path.
 
 The PVE approval page, its options and status, the approval and the denial are
 for the browser of an operator. The broker refuses a caller with a configured
@@ -347,7 +403,9 @@ certificate fetch. Altered keys, other identities, expired requests and replay
 fail. Only valid Ed25519 SSH request keys are accepted; this is separate from
 the operator's WebAuthn key algorithm.
 
-The browser status endpoint reports request authorization, not execution.
+The browser status endpoint reports the state of the authorization. For PVE it
+also returns `report_state`, the result that the worker claims. This is not proof
+of an execution.
 Recipients of an opaque approval URL can deny a pending request without a
 passkey; denial grants no authority. Approval, denial and the completion of an
 enrollment require an `Origin` header that matches the configured origin. A
@@ -385,10 +443,16 @@ The session grants **read-only history access only**. Approving any request
 still requires a fresh per-request, digest-bound passkey assertion, and direct
 approval URLs remain reachable without signing in first. A PVE row shows the
 state and the code that the worker reported, with the words `reported by the
-worker, not verified`. Without a report, it shows only that the certificate was
-fetched. The approval page shows the same. A report never has the colour of
-success, because the broker does not observe a PVE execution. UniFi rows report
-approval status separately from executor-reported execution outcomes.
+worker, not verified`. Without a report, it shows `no report yet` when the worker
+announced one, or `no report, and the worker did not announce one`. The approval
+page shows the same. A report never has the colour of success, because the broker
+does not observe a PVE execution. UniFi rows report approval status separately
+from executor-reported execution outcomes.
+
+An open approval page shows a report that arrives after the pickup, when the
+worker announced it. The page asks every 15 seconds while it is visible, until
+the first report or until 30 minutes after the page was loaded. Load the page
+again to see a later change, for example two reports that differ.
 
 `PVE_BROKER_LABELS_FILE` uses the shape
 `{"version": 1, "containers": {"9001": "app-example"}}`. Unreadable files,
@@ -498,7 +562,7 @@ client = BrokerClient(
 )
 bridge = ApprovalBridge(
     BridgeConfig(
-        state_dir=Path("/var/lib/example-broker"),  # holds input/ results/ keys/
+        state_dir=Path("/var/lib/example-broker"),  # holds input/ results/ keys/ reports/
         public_url="https://broker.example.test",  # approval-page base URL
         requester="example-agent",  # 1-100 characters
     )
@@ -517,8 +581,9 @@ worker_config = WorkerConfig(
 The client connects directly to the configured HTTPS endpoint with environment
 proxies disabled. It rejects every redirect, including same-origin redirects,
 rather than forwarding the mTLS context or accepting a downgrade to HTTP.
-HTTP error bodies are read only up to the detail limit and closed, including
-when a body read fails; producing an error message does not drain the response.
+The client reads at most 16 KiB of an HTTP error body to find the code of the
+refusal, and the error message contains at most 1024 characters of it. It then
+closes the response without reading the rest, also when a body read fails.
 Interrupted response framing is a transient availability failure. For fixed
 lengths, the client checks `Content-Length` against the body actually read;
 chunked framing remains the transport's responsibility. Invalid lengths and
@@ -541,6 +606,26 @@ the key that it made. If the fingerprint is different or missing, the bridge tri
 once to cancel the request and raises an error. It writes no input file, so the
 worker never uses this request.
 
+The bridge sends a new `Idempotency-Key` with each create call. When the reply is
+lost (a network error, a timeout or HTTP 502, 503 or 504), it repeats the call
+once with the same key and the same SSH key. The reply can then be a request that
+the operator has already approved. When the second call also fails, the bridge
+raises `BrokerUnavailable`, also after a refusal such as 403 or 429: the first call
+can have created a request. A clear refusal of the first call is not repeated.
+
+A broker that does not know the key ignores it. The repeated call can then create a
+second request with the same content. The bridge cannot see this. It returns the
+link of the second request, and the worker never uses the first one, which expires.
+Upgrade the broker before the bridge to avoid this. If the operator sees two equal
+requests, only the link from the bridge leads to the operation.
+
+The bridge gives each call at most 12 seconds, and starts no repetition when 25
+seconds are over. The timeout of the client applies when it is shorter. It limits
+each wait for the network, not the sum of all waits in one call. The bridge does
+not store the key and never uses it again after this one repetition. A key is safe
+for [one hour](architecture.md#implemented-source-boundary), because the broker can
+delete the first request after that.
+
 If creation or publication fails, cleanup removes the key and temporary input
 created by that attempt. An existing key is neither overwritten nor removed.
 Cleanup covers failures that return through Python; process termination or a
@@ -561,8 +646,11 @@ request that was approved close to its decision deadline. The library accepts a
 smaller value; the worker command refuses it. An input
 file that is not a JSON object ends as `error` when it is older than
 `expiry_grace`, counted from its modification time. Such a file names no key, so
-an ephemeral key that belonged to it stays in `keys/`. A file that cannot be
-read because of an I/O error stays for the next poll. Transient
+an ephemeral key that belonged to it stays in `keys/`. When a
+state file of one request cannot be read, written or deleted, the worker logs the
+request and tries it again at the next poll. The other requests continue. In
+`input/` and `reports/`, the worker skips a JSON file whose name has other characters
+than ASCII letters, digits and hyphens. It logs the name and does not delete the file. Transient
 broker failures (network, timeout, HTTP 429/502/503/504) before dispatch keep
 the request for the next poll. Final status-poll refusals, including HTTP
 401/403/404, finish as `error` and remove the pending input and key rather than
@@ -572,14 +660,15 @@ and never requests a second certificate. Dispatch uses fixed non-interactive SSH
 (`BatchMode`, `IdentitiesOnly`, no TTY, pinned known hosts, configured port) and
 sends `{"action", "ct_id", "lease", "signature"}` on stdin, preserving the
 dispatcher wire contract. A node that does not host the target answers exit 3
-with `not_on_this_node` and the next configured node is tried with the same
-certificate. A transport timeout, capture-limit abort, capture I/O failure or a
-non-zero exit without a dispatcher JSON answer is `unknown`: the remote
+with exactly `{"error": "not_on_this_node", "exit_code": 3}`, and the next configured
+node is tried with the same certificate. A transport timeout, capture-limit abort,
+capture I/O failure, an outcome that the dispatcher marked as unknown, or any exit status without a valid
+dispatcher reply is `unknown`: the remote
 operation may have run, so no failover or redispatch is attempted. A request
 whose certificate file exists without a result, because the worker stopped
 during dispatch, also ends as `unknown` without a broker call. After the result
-is published, the worker deletes the keys and then the input; the next poll
-finishes a cleanup that was interrupted. Stopping the local SSH process does not prove remote cancellation.
+is published, the worker stores the report, then deletes the keys and then the
+input; the next poll finishes these steps after a stop. Stopping the local SSH process does not prove remote cancellation.
 Results in `results/{request_id}.json` are
 `succeeded`, `failed`, `unknown`, `error`,
 `denied`, `cancelled` or `expired`. Worker-generated diagnostics use fixed
@@ -590,6 +679,58 @@ HTTP refusal is reported as `broker status HTTP <code>` or
 `dispatch failed`. These summaries do not contain key or certificate material.
 Captured executor output remains operational data, not a general secret
 scrubber: the trusted executor must not emit credentials.
+
+The worker also makes a report for the broker from each stored result, except for
+`denied` and `cancelled`. `reports/{request_id}.json` has a fixed `state` and `code`
+and the deadline of the request. The worker sends only the state and the code. It
+never sends output, a node name or an error text.
+
+| Local result | `state` | `code` |
+| --- | --- | --- |
+| Exit status 0 with a valid dispatcher reply for this lease | `succeeded` | `OPERATION_SUCCEEDED` |
+| Other exit status with a valid dispatcher reply for this lease | `failed` | `OPERATION_FAILED` |
+| Refusal by the dispatcher before it started the operation | `refused` | `DISPATCHER_REFUSED` |
+| Each configured node said that it does not have the container | `refused` | `TARGET_NOT_FOUND` |
+| The dispatcher marked the outcome as unknown | `uncertain` | `DISPATCHER_UNKNOWN` |
+| Timeout, lost connection or no valid dispatcher reply | `uncertain` | `NO_VALID_REPLY` |
+| The worker stopped during the dispatch | `uncertain` | `WORKER_STOPPED` |
+| Any other error or an expiry | `uncertain` | `WORKER_ERROR` |
+
+A valid reply is one complete JSON object with the lease ID, the same exit status and
+both outputs. A refusal has only an error and exit status 1. The result of a dispatch
+to a node is `succeeded` for `succeeded`, `failed` for `failed` and `refused`, and
+`unknown` for `uncertain`. Its member `report` has the same state and code.
+
+Each poll sends the reports after the pending requests. A failed report never changes
+the local result and never repeats an operation:
+
+| Answer of the broker | What the worker does |
+| --- | --- |
+| 200 | Deletes the report file |
+| Network error, 429, 502, 503 or 504 | Keeps all reports and tries one of them again later |
+| 404 `route_not_found`, from a broker without this route | The same |
+| 403, because the broker got no client identity | The same. Correct the proxy configuration |
+| Any other 4xx without a `code`, for example from a proxy | The same |
+| Other 5xx, with or without a `code`, or an unusable reply | Tries this report again later and continues with the others |
+| 409 `result_conflict` or any other 4xx with a `code` | Logs it once and deletes the report file |
+
+The wait starts at 5 seconds, or at 60 seconds after 429, and doubles up to 5 minutes.
+It continues after a restart. The worker tries each report at least once. It stops one
+day after the deadline of the request, logs that the report was not delivered and
+deletes the report file.
+
+A poll sends at most ten reports and starts no further report after 5 seconds. A
+report call waits at most 5 seconds for each step of the connection, or for the
+timeout of the client when that is shorter. A broker that does not answer thus delays
+the next poll by about 5 seconds, and by about 10 seconds when it stops during a round.
+The worker command holds its lock on the state directory all the time.
+
+While the key or the input of a request cannot be deleted, the worker keeps the file of
+a finished report and marks it as `done`, so that it does not make the report again.
+
+Upgrade the broker first, then the bridge and the worker. A new worker also works with
+an older broker, but the reports then stay in `reports/` until the upgrade or the time
+limit. An older worker ignores `reports/`.
 
 The default SSH adapter requires POSIX nonblocking pipes and retains at most
 64 KiB combined stdout/stderr bytes. It reads at most one additional byte to
@@ -721,7 +862,9 @@ output. It cannot stop a process of another account, for example after `sudo`.
 Then the call returns after about 34 seconds. The next call waits at most 30
 seconds for that process, and then reports that another call still runs.
 
-A create call without a valid reply is reported as unknown and is never repeated.
+A create call without a valid reply is reported as unknown, and the server never
+repeats it. Only the bridge can repeat a call to the broker, as described for the
+[bridge](#agent-bridge-and-worker).
 The agent must not repeat it before the operator checks the pending requests. The
 stderr of the command goes only to the stderr of the server, at most 4 KiB for
 each call. Control and invisible characters in replies are shown as code points,
@@ -859,9 +1002,18 @@ outcome, and never enable a general shell as a substitute for the dispatcher.
 ## Operator notifications
 
 The destination comes only from `PVE_BROKER_NOTIFY_WEBHOOK_FILE`, never a
-request. An unset, empty or unreadable file disables delivery; it is not a
-successful send. Operators must verify delivery configuration separately.
-The URL is a credential, so only its file path belongs in configuration.
+request. The URL is a credential, so only its file path belongs in configuration.
+
+Without the setting, or with an empty value, delivery is off, and the service
+writes one log line about it at start. When the setting has a value, the service
+does not start if the file is missing, unreadable or empty. The error names the
+setting and the problem, but not the path or the content. The service reads the
+file only at start and sends no test message, so it does not find a wrong URL.
+Operators must verify delivery separately.
+
+Older versions started without notifications when the file was missing,
+unreadable or empty. Before an upgrade, make sure that the account of the service
+can read the file and that the file is not empty, or remove the setting.
 
 The sender escapes agent-controlled text, disables mentions and link embeds,
 uses English labels and explicit UTC expiry, and applies a transport timeout.

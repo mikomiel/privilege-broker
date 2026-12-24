@@ -135,6 +135,10 @@ class Readiness:
         )
 
 
+#: Set in the scope of an answered call, so that the reply counter can name the page.
+PAGE_KEY = "privilege_broker.monitoring_page"
+
+
 class MonitoringLayer:
     """Answer *pages* for the correct token and pass on every other call.
 
@@ -158,6 +162,7 @@ class MonitoringLayer:
         ):
             await self._app(scope, receive, send)
             return
+        scope[PAGE_KEY] = scope["path"]
         reply = await run_in_threadpool(self._pages[scope["path"]])
         await reply(scope, receive, send)
 

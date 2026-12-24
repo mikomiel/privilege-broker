@@ -89,6 +89,7 @@ from ..core.passkeys import (
 )
 from ..core.pickup import pickup_view, poll_after_seconds, pve_pickup_deadline
 from ..core.refusals import Refusal, install_refusal_format
+from ..core.replies import HttpReplies, ReplyCounterLayer
 from ..core.request_body import InputError, JsonObject, install_request_body_rules
 from ..notifications import DiscordNotifier, approval_message, describe_error
 from ..ui.labels import PveDisplayLabels, load_pve_labels
@@ -1013,6 +1014,22 @@ def _agent_status_view(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _browser_status(row: dict[str, Any]) -> dict[str, Any]:
+    """Return what the approval page compares to find a change, and when to ask again."""
+    return {
+        "status": row["status"],
+        "pickup_state": row["pickup_state"],
+        "pickup_deadline": row["pickup_deadline"],
+        "report_state": row["result_state"],
+        "poll_after_seconds": poll_after_seconds(
+            row["status"],
+            row["result_state"] or "awaiting_report",
+            picked_up=bool(row["certificate_fetched"]),
+            report_expected=bool(row["report_expected"]),
+        ),
+    }
+
+
 # ---------------------------------------------------------------------------
 # App factory
 # ---------------------------------------------------------------------------
@@ -1446,6 +1463,7 @@ def create_broker_app(
             now=now,
             grant_ttl_seconds=BROKER_GRANT_TTL_SECONDS,
         )
+        view_model |= _browser_status(req)
         return html_page(
             APPROVAL_HTML_TEMPLATE,
             {
@@ -1468,7 +1486,7 @@ def create_broker_app(
             req = store.get_broker_request(request_id)
         except ValueError as exc:
             raise Refusal(404, Code.REQUEST_NOT_FOUND, "not found") from exc
-        return {key: req[key] for key in ("status", "pickup_state", "pickup_deadline")}
+        return _browser_status(req)
 
     if unifi_policy is not None:
         def notify_unifi(request_id: str, message: str) -> None:
@@ -1495,12 +1513,14 @@ def create_broker_app(
     )
     if monitoring_token:
         readiness = _readiness(store, cert_signer, policy)
+        replies = HttpReplies(app.routes)
         # The last layer that is added runs first, before the limits and the identity checks.
         app.add_middleware(
             monitoring.MonitoringLayer,
             token=monitoring_token,
-            pages={"/ready": readiness.reply, "/metrics": lambda: metrics_reply(store, readiness)},
+            pages={"/ready": readiness.reply, "/metrics": lambda: metrics_reply(store, readiness, replies)},
         )
+        app.add_middleware(ReplyCounterLayer, replies=replies)
     return app
 
 
@@ -1525,6 +1545,21 @@ def _readiness(store: BrokerStore, cert_signer: CaCertificateSigner | None, poli
     )
 
 
+def _show_log_lines() -> None:
+    """Write the log lines of this package to stderr, unless the deployment configured logging.
+
+    uvicorn configures only its own loggers. The root logger stays as it is, so
+    that the lines of other libraries do not become visible.
+    """
+    logger = logging.getLogger("privilege_broker")
+    if logger.hasHandlers():
+        return
+    handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
+
+
 def create_broker_app_from_env() -> FastAPI:
     """Create an approval app from explicit deployment configuration.
 
@@ -1532,6 +1567,7 @@ def create_broker_app_from_env() -> FastAPI:
     extractor deliberately remains rejecting until the separate TLS front-end
     adapter is configured; this prevents an accidental plain HTTP client path.
     """
+    _show_log_lines()
     database_path = os.environ.get("PVE_BROKER_DATABASE", "")
     key_path = os.environ.get("PVE_BROKER_LEASE_KEY_PATH", "")
     rp_id = os.environ.get("PVE_BROKER_RP_ID", "")
@@ -1598,9 +1634,12 @@ def create_broker_app_from_env() -> FastAPI:
         )
 
     # A path, never the URL itself: the webhook URL is a credential.
-    notifier = DiscordNotifier.from_file(os.environ.get("PVE_BROKER_NOTIFY_WEBHOOK_FILE", ""))
+    try:
+        notifier = DiscordNotifier.from_file(os.environ.get("PVE_BROKER_NOTIFY_WEBHOOK_FILE", ""))
+    except ValueError as exc:
+        raise RuntimeError(f"PVE_BROKER_NOTIFY_WEBHOOK_FILE is invalid: {exc}") from None
     if notifier is None:
-        _LOG.info("approval notifications disabled: no webhook file")
+        _LOG.info("approval notifications disabled: PVE_BROKER_NOTIFY_WEBHOOK_FILE is not set")
 
     pve_labels_path = os.environ.get("PVE_BROKER_LABELS_FILE", "")
     pve_labels: PveDisplayLabels | None = None
