@@ -7,8 +7,10 @@ To add a step, follow "Add a schema step" in ``docs/database.md``.
 
 from __future__ import annotations
 
+import hashlib
 import sqlite3
 import time
+import uuid
 from collections.abc import Callable
 
 from .store import Store
@@ -286,8 +288,76 @@ def _step_7(execute: Execute) -> None:
         execute(f"ALTER TABLE broker_requests ADD COLUMN {column}")
 
 
+def _step_8(execute: Execute) -> None:
+    """Add the admins, and give each present passkey a record and an admin.
+
+    ``broker_passkeys`` does not change: it stays the set of active passkeys for
+    each release. Unknown times stay NULL. Sessions end, because a present one
+    does not name its passkey.
+    """
+    execute(
+        """
+        CREATE TABLE broker_admins (
+            admin_id TEXT PRIMARY KEY,
+            user_handle BLOB NOT NULL UNIQUE,
+            display_name TEXT NOT NULL,
+            created_at INTEGER,
+            created_by TEXT,
+            removed_at INTEGER
+        )
+        """
+    )
+    execute("CREATE UNIQUE INDEX idx_broker_admins_name ON broker_admins (display_name) WHERE removed_at IS NULL")
+    execute(
+        """
+        CREATE TABLE broker_passkey_records (
+            credential_id TEXT PRIMARY KEY,
+            admin_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            public_key BLOB NOT NULL,
+            backup_eligible INTEGER,
+            backed_up INTEGER,
+            created_at INTEGER,
+            last_used_at INTEGER,
+            revoked_at INTEGER,
+            revoked_by TEXT
+        )
+        """
+    )
+    execute("CREATE INDEX idx_broker_passkey_records_admin ON broker_passkey_records (admin_id)")
+    for table in ("broker_requests", "unifi_broker_requests"):
+        for column in ("approved_admin_id", "approved_passkey"):
+            execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
+    for column in ("session_id", "admin_id", "credential_id"):
+        execute(f"ALTER TABLE broker_operator_sessions ADD COLUMN {column} TEXT")
+    execute("DELETE FROM broker_operator_sessions")
+
+    for (operator,) in execute("SELECT DISTINCT operator FROM broker_passkeys").fetchall():
+        admin_id = str(uuid.uuid4())
+        # Enrollment used this handle, and a discoverable passkey returns it.
+        user_handle = hashlib.sha256(f"pve-broker:{operator}".encode()).digest()
+        execute(
+            "INSERT INTO broker_admins (admin_id, user_handle, display_name) VALUES (?, ?, ?)",
+            (admin_id, user_handle, operator),
+        )
+        execute(
+            """
+            INSERT INTO broker_passkey_records (credential_id, admin_id, name, public_key)
+            SELECT credential_id, ?, 'Passkey ' || ROW_NUMBER() OVER (ORDER BY rowid), public_key
+            FROM broker_passkeys WHERE operator = ?
+            """,
+            (admin_id, operator),
+        )
+    execute(
+        """
+        INSERT OR IGNORE INTO broker_bootstrap_state (state, consumed_at)
+        SELECT 'consumed', CAST(strftime('%s', 'now') AS INTEGER) WHERE EXISTS (SELECT 1 FROM broker_passkeys)
+        """
+    )
+
+
 #: Step 1 is the first entry. Only append: a released step never changes.
-STEPS: tuple[Callable[[Execute], None], ...] = (_step_1, _step_2, _step_3, _step_4, _step_5, _step_6, _step_7)
+STEPS: tuple[Callable[[Execute], None], ...] = (_step_1, _step_2, _step_3, _step_4, _step_5, _step_6, _step_7, _step_8)
 
 
 def migrate(store: Store) -> None:

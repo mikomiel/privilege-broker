@@ -12,6 +12,7 @@ from collections.abc import Iterable, Mapping
 from starlette.responses import Response
 
 from .audit import EVENTS, event_totals
+from .maintenance import Maintenance
 from .monitoring import NOT_REQUIRED, OK, Readiness, free_bytes
 from .replies import HttpReplies
 from .store import Store
@@ -25,7 +26,9 @@ LOCK_WAIT_SECONDS = 1.0
 _Sample = tuple[Mapping[str, str], int]
 
 
-def metrics_reply(store: Store, readiness: Readiness, replies: HttpReplies) -> Response:
+def metrics_reply(
+    store: Store, readiness: Readiness, replies: HttpReplies, maintenance: Maintenance
+) -> Response:
     """Write all metrics. Without an answer of the database, the event totals are left out."""
     lines = _metric(
         "privilege_broker_ready",
@@ -46,6 +49,18 @@ def metrics_reply(store: Store, readiness: Readiness, replies: HttpReplies) -> R
         "counter",
         "HTTP replies since the start of the process.",
         replies.samples(),
+    )
+    lines += _metric(
+        "privilege_broker_maintenance_last_success_timestamp_seconds",
+        "gauge",
+        "Time of the last complete maintenance run, or 0 before the first one.",
+        [({}, maintenance.last_success)],
+    )
+    lines += _metric(
+        "privilege_broker_maintenance_failures_total",
+        "counter",
+        "Failed maintenance runs since the start of the process.",
+        [({}, maintenance.failures)],
     )
     totals = _totals(store)
     if totals is not None:

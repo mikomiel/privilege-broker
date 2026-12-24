@@ -8,6 +8,7 @@ numbers created. ``schemas/step-N.sql`` is the schema after step N; release
 
 from __future__ import annotations
 
+import hashlib
 import re
 import sqlite3
 import threading
@@ -67,6 +68,8 @@ def _fill(path: Path) -> dict[str, list[dict]]:
                         (500 + position, values["request_id"], event),
                     )
         connection.execute("INSERT INTO broker_passkeys VALUES ('demo', 'operator', x'00ff', 7)")
+        # Each release stores this together with the first passkey.
+        connection.execute("INSERT INTO broker_bootstrap_state VALUES ('consumed', 400)")
         return _rows(connection)
 
 
@@ -247,3 +250,100 @@ def test_release_0_7_0_sees_only_the_active_passkeys(tmp_path) -> None:
     with closing(sqlite3.connect(path)) as release:
         assert release.execute("SELECT * FROM broker_passkeys").fetchall() == [("active", "operator", b"key", 1)]
         release.execute("INSERT OR REPLACE INTO broker_passkeys VALUES ('active', 'operator', x'00', 2)")
+
+
+def _admins(connection: sqlite3.Connection) -> dict[str, list[tuple]]:
+    """Return the admins by name, each with the name, ID and key of its passkeys."""
+    found: dict[str, list[tuple]] = {}
+    for name, *passkey in connection.execute(
+        "SELECT a.display_name, r.name, r.credential_id, r.public_key FROM broker_admins a "
+        "JOIN broker_passkey_records r USING (admin_id) ORDER BY a.display_name, r.name"
+    ):
+        found.setdefault(name, []).append(tuple(passkey))
+    return found
+
+
+@pytest.mark.parametrize("schema", UNNUMBERED)
+def test_present_passkeys_get_an_admin_and_a_record(tmp_path, schema) -> None:
+    path = _create(tmp_path / "broker.sqlite3", schema)
+    # This name breaks the rules for a new name, but it must stay.
+    long_name = " Zoë\u200b" * 30
+    keys = [("k1", "operator", b"1", 7), ("k2", long_name, b"2", 0), ("k3", "operator", b"3", 9)]
+    with closing(sqlite3.connect(path)) as release, release:
+        release.executemany("INSERT INTO broker_passkeys VALUES (?, ?, ?, ?)", keys)
+        if "broker_operator_sessions" in _schema(release):
+            release.execute("INSERT INTO broker_operator_sessions VALUES ('hash', 'operator', 1, 9999999999)")
+    with closing(BrokerStore(path, "synthetic-key")) as store:
+        migrate(store)
+        read = store.connection.execute
+        assert _admins(store.connection) == {
+            "operator": [("Passkey 1", "k1", b"1"), ("Passkey 2", "k3", b"3")],
+            long_name: [("Passkey 1", "k2", b"2")],
+        }
+        assert {row["display_name"]: row["user_handle"] for row in read("SELECT * FROM broker_admins")} == {
+            name: hashlib.sha256(f"pve-broker:{name}".encode()).digest() for name in ("operator", long_name)
+        }
+        assert read("SELECT COUNT(DISTINCT admin_id) FROM broker_admins").fetchone()[0] == 2
+        # The migration does not know these times and does not invent them.
+        assert {tuple(row) for row in read("SELECT created_at, removed_at FROM broker_admins")} == {(None, None)}
+        assert {
+            tuple(row) for row in read("SELECT created_at, last_used_at, revoked_at FROM broker_passkey_records")
+        } == {(None, None, None)}
+        assert [tuple(row) for row in read("SELECT * FROM broker_passkeys ORDER BY credential_id")] == keys
+        assert read("SELECT COUNT(*) FROM broker_operator_sessions").fetchone()[0] == 0
+        # Bootstrap stays closed, also after the last passkey is gone.
+        read("DELETE FROM broker_passkeys")
+        assert not store.consume_bootstrap("synthetic-key")
+
+
+def test_database_without_a_passkey_gets_no_admin_and_keeps_bootstrap_open(tmp_path) -> None:
+    path = _create(tmp_path / "broker.sqlite3", "step-1")
+    with closing(BrokerStore(path, "synthetic-key")) as store:
+        migrate(store)
+        assert _admins(store.connection) == {}
+        assert store.consume_bootstrap("synthetic-key")
+
+
+def test_failure_after_the_admins_step_keeps_passkeys_and_sessions(tmp_path, monkeypatch) -> None:
+    path = _create(tmp_path / "broker.sqlite3", "step-1")
+    _fill(path)
+    with closing(sqlite3.connect(path)) as release, release:
+        release.execute("INSERT INTO broker_operator_sessions VALUES ('hash', 'operator', 1, 9999999999)")
+    before = _state(path)
+    monkeypatch.setattr(migrations, "STEPS", (*migrations.STEPS, _fails_after_a_change))
+    with closing(Store(path)) as store, pytest.raises(sqlite3.OperationalError, match="no such table: missing"):
+        migrate(store)
+    assert _state(path) == before
+
+
+def test_two_active_admins_cannot_have_the_same_name(tmp_path) -> None:
+    with closing(Store(tmp_path / "broker.sqlite3")) as store:
+        migrate(store)
+        insert = "INSERT INTO broker_admins (admin_id, user_handle, display_name, removed_at) VALUES (?, ?, 'demo', ?)"
+        store.connection.execute(insert, ("1", b"1", 5))
+        store.connection.execute(insert, ("2", b"2", None))
+        with pytest.raises(sqlite3.IntegrityError):
+            store.connection.execute(insert, ("3", b"3", None))
+
+
+def test_release_0_7_0_signs_in_and_approves_on_the_new_schema(tmp_path) -> None:
+    """These are the statements of that release. It names each column that it writes."""
+    path = _create(tmp_path / "broker.sqlite3", "step-1")
+    _fill(path)
+    with closing(Store(path)) as store:
+        migrate(store)
+    with closing(sqlite3.connect(path)) as release, release:
+        release.execute(
+            "INSERT INTO broker_operator_sessions (token_hash, operator, created_at, expires_at) "
+            "VALUES ('hash', 'operator', 1, 2)"
+        )
+        session = release.execute("SELECT session_id, admin_id, credential_id FROM broker_operator_sessions")
+        assert session.fetchall() == [(None, None, None)]
+        for table in EVENTS:
+            changed = release.execute(
+                f"UPDATE {table} SET status = 'approved', approved_by = 'operator' WHERE status = 'pending'"
+            )
+            assert changed.rowcount == 2
+            assert release.execute(
+                f"SELECT DISTINCT approved_admin_id, approved_passkey FROM {table}"
+            ).fetchall() == [(None, None)]

@@ -1632,71 +1632,23 @@ def test_retention_respects_batch_cap_and_runs_with_indexes(tmp_path):
         store.close()
 
 
-def test_retention_runs_on_startup_and_throttles_work_and_create(tmp_path, monkeypatch):
-    clock = [1_700_000_000]
-    monkeypatch.setattr("privilege_broker.unifi.time.time", lambda: clock[0])
-    db = tmp_path / "startup_prune.sqlite"
+def test_calls_and_the_creation_of_the_app_do_not_run_the_retention(tmp_path):
+    db = tmp_path / "calls.sqlite"
     store, client = app_at(db, LeaseSigner.generate())
     try:
         old_id = client.post(API_PREFIX, json=proposal("create"), headers=REQUESTER).json()["request_id"]
-        with store.transaction():
-            store.connection.execute(
-                "UPDATE unifi_broker_requests SET expires_at = ? WHERE request_id = ?",
-                (clock[0] - 31 * 86400, old_id),
-            )
+        store.connection.execute("UPDATE unifi_broker_requests SET expires_at = 1")
     finally:
         store.close()
-
-    reopened, client = app_at(db, LeaseSigner.generate())
+    store, client = app_at(db, LeaseSigner.generate())
     try:
-        assert (
-            reopened.connection.execute(
-                "SELECT COUNT(*) FROM unifi_broker_requests WHERE request_id = ?", (old_id,)
-            ).fetchone()[0]
-            == 0
-        )
-
-        def _insert_expired() -> str:
-            req_id = client.post(API_PREFIX, json=proposal("create"), headers=REQUESTER).json()["request_id"]
-            with reopened.transaction():
-                reopened.connection.execute(
-                    "UPDATE unifi_broker_requests SET expires_at = ? WHERE request_id = ?",
-                    (clock[0] - 31 * 86400, req_id),
-                )
-            return req_id
-
-        throttled_id = _insert_expired()
-        clock[0] += 59
         assert client.get("/v1/unifi/work", headers=WORKER).status_code == 200
         assert client.post(API_PREFIX, json=proposal("create"), headers=REQUESTER).status_code == 201
-        assert (
-            reopened.connection.execute(
-                "SELECT COUNT(*) FROM unifi_broker_requests WHERE request_id = ?", (throttled_id,)
-            ).fetchone()[0]
-            == 1
-        )
-
-        clock[0] += 1
-        assert client.get("/v1/unifi/work", headers=WORKER).status_code == 200
-        assert (
-            reopened.connection.execute(
-                "SELECT COUNT(*) FROM unifi_broker_requests WHERE request_id = ?", (throttled_id,)
-            ).fetchone()[0]
-            == 0
-        )
-
-        create_pruned_id = _insert_expired()
-        clock[0] += 60
-        fresh = client.post(API_PREFIX, json=proposal("create"), headers=REQUESTER)
-        assert fresh.status_code == 201, fresh.text
-        assert (
-            reopened.connection.execute(
-                "SELECT COUNT(*) FROM unifi_broker_requests WHERE request_id = ?", (create_pruned_id,)
-            ).fetchone()[0]
-            == 0
-        )
+        assert store.connection.execute(
+            "SELECT COUNT(*) FROM unifi_broker_requests WHERE request_id = ?", (old_id,)
+        ).fetchone()[0] == 1
     finally:
-        reopened.close()
+        store.close()
 
 
 def test_unifi_policy_labels_validation_and_approval_page_view(tmp_path):
