@@ -42,8 +42,11 @@ Protect the backup in the same way as the database.
 
 | Earlier release | Result on the upgraded database |
 | --- | --- |
-| 0.7.0 or earlier | It ignores the number and the tables that it does not know, and starts. |
+| 0.7.0 or earlier | It ignores the number and the tables that it does not know, and starts. An approval that is open during the return needs a new click on its page. |
 | A release that knows fewer steps than the number in the database | It reports both numbers, changes nothing and does not start. Restore the backup from before the upgrade, or start the newer release again. |
+
+Release 0.7.0 and earlier accept every row in `broker_passkeys`. A passkey that
+was removed stays removed there, because its row is deleted.
 
 Release 0.4.0 and earlier do not store the creation time of a request. If you
 use such a release and then upgrade again, the operator history estimates this
@@ -118,5 +121,8 @@ person before two pull requests add a step at the same time.
    statement on each line. The tests in `tests/test_core_migrations.py` then
    compare the step with this file, and upgrade a database of each earlier
    release and of each earlier step.
-9. Add a test for the data that the step changes.
-10. Describe in this page what an earlier release does with the new schema.
+9. Keep only active passkeys in `broker_passkeys`, with its four columns. An
+   earlier release does not know a column that disables a passkey, so remove the
+   row instead.
+10. Add a test for the data that the step changes.
+11. Describe in this page what an earlier release does with the new schema.

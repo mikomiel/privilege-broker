@@ -645,7 +645,8 @@ def test_approval_page_and_status_response_agree_in_every_state(provider, tmp_pa
 
     def approve(url: str) -> None:
         challenge = client.get(f"{url}/approval/options", headers=UNIFI_OP).json()["challenge"]
-        body = {"credential": {"id": PASSKEY_ID, "challenge": challenge}}
+        client_data = b64encode(json.dumps({"challenge": challenge}).encode())
+        body = {"credential": {"id": PASSKEY_ID, "challenge": challenge, "response": {"clientDataJSON": client_data}}}
         assert client.post(f"{url}/approval", json=body, headers=UNIFI_OP).status_code == 200
 
     def state(url: str) -> tuple[str, str | None]:

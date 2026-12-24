@@ -645,6 +645,22 @@ const showStatus = () => {
   }
 };
 
+const watchPending = () => {
+  updateCountdown();
+  countdownTimer = setInterval(updateCountdown, 1000);
+  startPolling();
+};
+
+// Each click starts with a new challenge, so the operator can repeat a refused attempt.
+const offerRetry = detail => {
+  const reason = typeof detail === 'string' ? detail : 'passkey confirmation was not completed';
+  stateEl.className = 'error';
+  stateEl.textContent = `Not approved: ${reason}. Click "Approve with passkey" to try again.`;
+  approveBtn.disabled = false;
+  denyBtn.disabled = false;
+  watchPending();
+};
+
 setStatusBadge(view.status);
 
 if (view.status !== 'pending') {
@@ -655,9 +671,7 @@ if (view.status !== 'pending') {
     stateEl.textContent = view.ineligible_reason;
     approveBtn.disabled = true;
   }
-  updateCountdown();
-  countdownTimer = setInterval(updateCountdown, 1000);
-  startPolling();
+  watchPending();
 }
 
 const decide = async decision => {
@@ -679,7 +693,7 @@ const decide = async decision => {
     const optionsResp = await fetch(`__REQUEST_API_PREFIX__/${id}/approval/options`);
     const options = await optionsResp.json();
     if (!optionsResp.ok) {
-      setFinal('error', typeof options.detail === 'string' ? options.detail : 'Passkey challenge was not completed.');
+      offerRetry(options.detail);
       return;
     }
     options.challenge = bytes(options.challenge);
@@ -694,10 +708,13 @@ const decide = async decision => {
     const result = await fetch(`__REQUEST_API_PREFIX__/${id}/${decision}`, {
       method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({credential: payload})
     });
-    if (!result.ok) throw new Error('decision rejected');
+    if (!result.ok) {
+      offerRetry((await result.json()).detail);
+      return;
+    }
     setFinal('approved', 'Approval recorded.', 'approved');
     startPolling();
-  } catch (_) { setFinal('error', 'Passkey challenge was not completed.'); }
+  } catch (_) { offerRetry(); }
 };
 approveBtn.onclick = () => decide('approval');
 denyBtn.onclick = () => decide('denial');
