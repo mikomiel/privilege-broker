@@ -76,10 +76,13 @@ size limits and isolation. The Python app cannot establish these host facts.
 ### Request bodies
 
 The service refuses a request body above 256 KiB (262,144 bytes) with HTTP 413,
-on every route and before it reads a passkey, a session or the database. The
-refusal counts against the request limit of the route. A UniFi proposal has a
-smaller limit of 32 KiB, measured in its canonical JSON form. Set the limit of
-the frontend to 256 KiB or more; a smaller one can refuse a valid proposal.
+on every route of the broker and before it reads a passkey, a session or the
+database. The refusal counts against the request limit of the route. The schema
+route `GET /openapi.json` does not read a body, so it has no such limit.
+
+A UniFi proposal has a smaller limit of 32 KiB, measured in its canonical JSON
+form. Set the limit of the frontend to 256 KiB or more; a smaller one can refuse
+a valid proposal.
 
 A request that is not valid gets HTTP 422. The reply never repeats the input:
 
@@ -92,7 +95,8 @@ when the service has its own fixed text for the reason, for example `reorder
 must change the current ordering`. When a request has a field that the service
 does not know, `location` names the object that contains it. Some refusals that
 need the stored request have only `detail`. `NaN`, infinite numbers and text
-with a lone surrogate are not valid in any body.
+with a lone surrogate are not valid in any JSON body. For these, `location` is
+`["body", 0]` and does not name the field.
 
 ### Request limits
 

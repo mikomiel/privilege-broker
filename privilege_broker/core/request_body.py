@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from typing import Annotated, Any
@@ -11,6 +12,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from pydantic import JsonValue, ValidationError, ValidatorFunctionWrapHandler, WrapValidator
+from starlette.requests import ClientDisconnect
 
 #: A UniFi proposal has at most 32 KiB in canonical JSON. The same proposal is at
 #: most six times as long when a client escapes each character as ``\\uXXXX``.
@@ -40,6 +42,15 @@ class _BoundedRequest(Request):
                 raise _BodyTooLarge
             yield chunk
 
+    async def json(self) -> Any:
+        body = await super().json()
+        try:
+            _check_json(body)
+        except InputError as reason:
+            # FastAPI answers any other error from here with 400 and not with 422.
+            raise json.JSONDecodeError(reason, "", 0) from None  # type: ignore[arg-type]
+        return body
+
 
 class _BoundedBodyRoute(APIRoute):
     """Read the complete body, within the limit, before a dependency or the route runs.
@@ -61,6 +72,8 @@ class _BoundedBodyRoute(APIRoute):
                 if not hasattr(request.state, "view_rate_limit"):
                     request.app.state.limiter._check_request_limit(request, self.endpoint, False)
                 raise HTTPException(413, "the request body is too large") from None
+            except ClientDisconnect:
+                raise HTTPException(400, "the client closed the connection") from None
             return await handle(request)
 
         return bounded
@@ -88,7 +101,7 @@ def install_request_body_rules(app: FastAPI) -> None:
     app.add_exception_handler(RequestValidationError, _refuse_invalid)
 
 
-def _check_json(value: Any, validate: ValidatorFunctionWrapHandler) -> Any:
+def _check_json(value: Any) -> None:
     """Refuse values that Python reads from JSON but cannot write as UTF-8 JSON."""
     pending = [value]
     while pending:
@@ -102,6 +115,9 @@ def _check_json(value: Any, validate: ValidatorFunctionWrapHandler) -> Any:
             raise InputError("numbers must be finite")
         elif isinstance(item, str) and any("\ud800" <= char <= "\udfff" for char in item):
             raise InputError("text must be valid Unicode")
+
+
+def _hide_names(value: Any, validate: ValidatorFunctionWrapHandler) -> Any:
     try:
         return validate(value)
     except ValidationError:
@@ -109,5 +125,6 @@ def _check_json(value: Any, validate: ValidatorFunctionWrapHandler) -> Any:
         raise InputError("the value is not a valid JSON object") from None
 
 
-#: An object from the caller whose keys the broker does not declare.
-JsonObject = Annotated[dict[str, JsonValue], WrapValidator(_check_json)]
+#: An object from the caller whose keys the broker does not declare. A body model
+#: must use this type and not ``dict``, because an error in a ``dict`` names the key.
+JsonObject = Annotated[dict[str, JsonValue], WrapValidator(_hide_names)]

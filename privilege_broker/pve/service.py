@@ -158,6 +158,12 @@ class CreateBrokerRequest(BaseModel):
     self_reported_hostname: str = Field(default="", max_length=255)
 
 
+class CertificateRequest(BaseModel):
+    """Other fields, such as a "serial", are ignored: the broker assigns the serial."""
+
+    ssh_public_key: str = ""
+
+
 class CompleteAssertion(BaseModel):
     credential: JsonObject
 
@@ -1159,18 +1165,16 @@ def create_broker_app(
         request_id: str,
         request: Request,
         response: Response,
-        body: dict[str, str],
+        body: CertificateRequest,
         client: VerifiedClient = mtls_client,
     ) -> dict[str, Any]:
-        ssh_public_key = body.get("ssh_public_key", "")
-        if not ssh_public_key:
+        if not body.ssh_public_key:
             raise HTTPException(status_code=400, detail="ssh_public_key is required")
-        # A "serial" in the body is ignored: the broker assigns it.
         try:
             certificate = store.fetch_certificate_gate(
                 request_id,
                 client,
-                ssh_public_key,
+                body.ssh_public_key,
                 cert_signer=cert_signer,
             )
         except ValueError as exc:

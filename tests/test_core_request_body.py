@@ -2,18 +2,26 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
-from typing import Annotated
+from collections.abc import Mapping
+from typing import Annotated, Any, get_args, get_origin
 
 import pytest
 from fastapi import Body, FastAPI
+from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
-from pydantic import AfterValidator
+from pydantic import AfterValidator, BaseModel, JsonValue
 from test_operator_ui import ORIGIN, PVE_REQ, UNIFI_OP, _make_app, _ssh_pubkey
 from test_unifi import OPERATOR, REQUESTER, app_at, proposal
 
-from privilege_broker.core.request_body import MAX_REQUEST_BODY_BYTES, InputError, install_request_body_rules
+from privilege_broker.core.request_body import (
+    MAX_REQUEST_BODY_BYTES,
+    InputError,
+    JsonObject,
+    install_request_body_rules,
+)
 from privilege_broker.pve.authorization import LeaseSigner
 from privilege_broker.unifi import API_PREFIX, MAX_PROPOSAL_BYTES, _canonical
 
@@ -121,24 +129,94 @@ def test_a_large_body_counts_against_the_limit_of_the_route(console):
 
 
 @pytest.mark.parametrize("value", ["NaN", "-Infinity", "1e999", '"\\ud800"', '{"\\udfff": 1}', '["\\ud800x"]'])
-def test_values_that_are_not_valid_json_text_get_422(console, value):
+def test_values_that_are_not_valid_json_text_get_422_on_every_route(console, value):
     store, client = console
     changes = store.connection.total_changes
-    credential = f'{{"credential": {{"id": "a", "x": {value}}}}}'
-    pve = json.dumps(_pve_body(reason=0)).replace('"reason": 0', f'"reason": {value}')
-    rule = json.dumps(_largest_proposal()).replace('"enabled": false', f'"enabled": false, "x": {value}')
-    for url, raw, headers, location in (
-        (PVE_PREFIX, pve, PVE_REQ, ["body", "reason"]),
-        (f"{PVE_PREFIX}/{UNKNOWN_ID}/approval", credential, {}, ["body", "credential"]),
-        (f"{API_PREFIX}/{UNKNOWN_ID}/approval", credential, UNIFI_OP, ["body", "credential"]),
-        ("/v1/operator/session", credential, UNIFI_OP, ["body", "credential"]),
-        (API_PREFIX, rule, {**PVE_REQ, "x-pve-broker-mtls-identity": "unifi-req",
-                            "x-pve-broker-mtls-source-ip": "192.0.2.10"}, ["body", "create", "after"]),
-    ):
-        response = client.post(url, content=raw, headers={**headers, **JSON})
-        assert response.status_code == 422, (url, response.text)
-        assert response.json()["detail"] == "the request is not valid"
-        assert location in [field["location"] for field in response.json()["fields"]]
+    routes = [route for route in client.app.routes if isinstance(route, APIRoute) and route.dependant.body_params]
+    assert len(routes) == 9
+    reason = "text must be valid Unicode" if "ud" in value else "numbers must be finite"
+    # The field is known on some routes, unknown on others, and always refused.
+    fields = ("action", "ssh_public_key", "credential", "operator", "reason", "x")
+    for route in routes:
+        url = re.sub(r"\{\w+\}", UNKNOWN_ID, route.path)
+        for field in fields:
+            response = client.post(url, content=f'{{"{field}": {value}}}', headers=JSON)
+            assert response.status_code == 422, (url, field, response.text)
+            assert response.json() == {
+                "detail": "the request is not valid",
+                "fields": [{"location": ["body", 0], "type": "json_invalid", "message": reason}],
+            }
+    assert store.connection.total_changes == changes
+
+
+def test_text_with_a_surrogate_pair_is_valid(console):
+    _, client = console
+    raw = json.dumps(_pve_body(reason="\U0001f600"))
+    assert "\\ud83d\\ude00" in raw
+    assert client.post(PVE_PREFIX, content=raw, headers={**PVE_REQ, **JSON}).status_code == 201
+
+
+def _open_objects(kind: object, metadata: tuple = ()) -> list[object]:
+    """Return each part of a body type that takes any key and is not a JsonObject."""
+    if any(item is JsonObject.__metadata__[0] for item in metadata):
+        return []
+    if get_origin(kind) is Annotated:
+        return _open_objects(kind.__origin__, kind.__metadata__)
+    if isinstance(kind, type) and issubclass(kind, BaseModel):
+        found = [kind] if kind.model_config.get("extra") == "allow" else []
+        return found + [
+            item
+            for field in kind.model_fields.values()
+            for item in _open_objects(field.annotation, tuple(field.metadata))
+        ]
+    if (get_origin(kind) or kind) in (dict, Mapping, Any, JsonValue):
+        return [kind]
+    return [item for part in get_args(kind) for item in _open_objects(part)]
+
+
+def test_no_route_takes_an_open_object_that_is_not_a_json_object(console):
+    class Nested(BaseModel):
+        values: list[dict[str, str]] | None
+
+    assert _open_objects(dict[str, str]) and _open_objects(Nested) and _open_objects(Nested | int)
+    assert _open_objects(JsonObject | None) == []
+    params = [
+        (route.path, param.field_info)
+        for route in console[1].app.routes
+        if isinstance(route, APIRoute)
+        for param in route.dependant.body_params
+    ]
+    assert len(params) == 9
+    for path, info in params:
+        assert _open_objects(info.annotation, tuple(info.metadata)) == [], path
+
+
+def test_a_certificate_request_ignores_other_fields_and_needs_a_key(console):
+    _, client = console
+    url = f"{PVE_PREFIX}/{UNKNOWN_ID}/certificate"
+    for body in ({}, {"ssh_public_key": ""}, {MARK: [MARK], "serial": 7}):
+        response = client.post(url, json=body, headers=PVE_REQ)
+        assert (response.status_code, response.json()) == (400, {"detail": "ssh_public_key is required"})
+    assert client.post(url, json={"ssh_public_key": _ssh_pubkey(), "serial": 7}, headers=PVE_REQ).status_code == 409
+
+
+def test_a_client_that_disconnects_gets_400_and_no_traceback(console):
+    store, client = console
+    sent: list[dict] = []
+    parts = iter([{"type": "http.request", "body": b"{", "more_body": True}, {"type": "http.disconnect"}])
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST", "scheme": "https",
+             "path": PVE_PREFIX, "raw_path": PVE_PREFIX.encode(), "query_string": b"", "root_path": "",
+             "headers": [(b"content-type", b"application/json")], "client": ("127.0.0.1", 1), "server": ("x", 443)}
+
+    async def receive() -> dict:
+        return next(parts, {"type": "http.disconnect"})
+
+    async def send(message: dict) -> None:
+        sent.append(message)
+
+    changes = store.connection.total_changes
+    asyncio.run(client.app(scope, receive, send))
+    assert sent[0]["status"] == 400
     assert store.connection.total_changes == changes
 
 
@@ -165,6 +243,10 @@ def test_a_refusal_does_not_repeat_the_input(unifi, console):
     ]
     refused.append(client.post(API_PREFIX, content=f'{{"{MARK}"', headers={**REQUESTER, **JSON}))
     refused.append(client.get(f"{API_PREFIX}/{MARK}/status", headers=OPERATOR))
+    refused += [
+        console[1].post(f"{PVE_PREFIX}/{UNKNOWN_ID}/certificate", json=body, headers=PVE_REQ)
+        for body in ({"ssh_public_key": [MARK]}, {"ssh_public_key": {MARK: MARK}, MARK: 1})
+    ]
     refused.append(console[1].post(PVE_PREFIX, json=_pve_body(ct_id=MARK, reason=MARK * 50), headers=PVE_REQ))
     for response in refused:
         assert response.status_code == 422
