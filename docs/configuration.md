@@ -165,6 +165,19 @@ worker, which asks for the status of each request every 5 seconds:
 | Certificate, cancel and lease public key, each | 60 | - |
 | Work, claim, result and recovery, each | - | 120 |
 
+The approval routes for a browser have the same limits per minute for both
+providers. They count each address and each request ID on its own:
+
+| Browser route | Limit |
+| --- | --- |
+| Approval page, its options and its status, each | 30 |
+| Approval | 5 |
+| Denial | 3 |
+
+An open approval page asks for the status every 3 seconds, so it uses 20 of the
+30 status calls. A route without its own limit has the default limit: 60 per
+minute for each address and URL path.
+
 The PVE approval page, its options and status, the approval and the denial are
 for the browser of an operator. The broker refuses a caller with a configured
 mTLS identity, of either provider, on these five routes with HTTP 403. It does
@@ -177,8 +190,10 @@ as a browser, and an approval always needs a passkey.
 
 Calls that the broker refuses because of the role have their own count: 60 per
 minute for each identity, or for each address without a configured identity, for
-all these routes and the agent routes of both providers together. They do not use
-the limits of valid calls. The next refused call gets HTTP 429.
+all these routes and the agent routes of both providers together. A call to a
+UniFi browser route without the operator proxy authorization is in the same count.
+Refused calls do not use the limits of valid calls. The next refused call gets
+HTTP 429.
 
 The service reads the body before it checks the role. An agent that sends a body
 above the size limit to one of the five routes gets HTTP 413. A body that is not
@@ -186,9 +201,12 @@ valid JSON gets HTTP 422 on `POST /v1/broker/requests/{request_id}/approval`; th
 other four routes do not parse a body. These calls count against the limit of the
 route, but for the identity of the agent and not for the address of a browser.
 
-Other browser routes never count against an mTLS identity, also when the frontend
-sends one. Routes with a request ID count each ID on its own, because browsers
-can share one address: one caller must not stop the approval of all requests.
+The UniFi browser routes do not refuse a caller with an mTLS identity that also
+has the operator proxy authorization, but they count its calls for that identity.
+Enrollment and the operator console never count against an mTLS identity, also
+when the frontend sends one. Routes with a request ID count each ID on its own,
+because browsers can share one address: one caller must not stop the approval of
+all requests.
 
 By default browser routes count against the peer address. Behind a local
 frontend that is one address, so all browsers share each limit. To give each
