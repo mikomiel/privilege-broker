@@ -250,8 +250,14 @@ def _step_3(execute: Execute) -> None:
     )
 
 
+def _step_4(execute: Execute) -> None:
+    """Add one total for each audit event name, with the events that are stored now."""
+    execute("CREATE TABLE broker_event_totals (event TEXT PRIMARY KEY, total INTEGER NOT NULL)")
+    execute("INSERT INTO broker_event_totals SELECT event, COUNT(*) FROM broker_audit_events GROUP BY event")
+
+
 #: Step 1 is the first entry. Only append: a released step never changes.
-STEPS: tuple[Callable[[Execute], None], ...] = (_step_1, _step_2, _step_3)
+STEPS: tuple[Callable[[Execute], None], ...] = (_step_1, _step_2, _step_3, _step_4)
 
 
 def migrate(store: Store) -> None:

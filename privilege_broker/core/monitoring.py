@@ -1,4 +1,4 @@
-"""Readiness of the broker, behind the token of the monitoring system.
+"""Readiness of the broker, and the access to the pages of the monitoring system.
 
 A readiness check shows if the broker can store a decision. It gives no
 authority, and it is not a reason to restart the service.
@@ -17,12 +17,11 @@ from pathlib import Path
 
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from .store import Store
 
-READY_PATH = "/ready"
 MIN_TOKEN_LENGTH = 32
 #: A small commit succeeds on a full disk, because it needs no new page.
 MIN_FREE_BYTES = 16 * 1024 * 1024
@@ -83,12 +82,20 @@ def check_database(store: Store) -> str:
     return OK
 
 
-def check_storage(directory: Path) -> str:
+def free_bytes(directory: Path) -> int | None:
+    """Return the space that the service account can use, or None without an answer."""
     try:
         status = os.statvfs(directory)
     except OSError:
+        return None
+    return status.f_bavail * status.f_frsize
+
+
+def check_storage(directory: Path) -> str:
+    free = free_bytes(directory)
+    if free is None:
         return "error"
-    return OK if status.f_bavail * status.f_frsize >= MIN_FREE_BYTES else "low"
+    return OK if free >= MIN_FREE_BYTES else "low"
 
 
 def check_temporary_directory() -> str:
@@ -118,37 +125,40 @@ class Readiness:
                 self._valid_until = time.monotonic() + RESULT_SECONDS
             return dict(self._codes)
 
+    def reply(self) -> Response:
+        codes = self.codes()
+        ready = all(code in (OK, NOT_REQUIRED) for code in codes.values())
+        return JSONResponse(
+            {"status": "ready" if ready else "not_ready", "checks": codes},
+            status_code=200 if ready else 503,
+            headers={"Cache-Control": "no-store"},
+        )
+
 
 class MonitoringLayer:
-    """Answer the monitoring paths for the correct token and pass on every other call.
+    """Answer *pages* for the correct token and pass on every other call.
 
-    The router has no such route. A caller without the token thus gets the reply
+    The router has no such routes. A caller without the token thus gets the reply
     for an unknown path: a route would show itself through its rate limit
     headers, its 405 reply, the redirect of a final slash and the API schema.
     """
 
-    def __init__(self, app: ASGIApp, *, token: str, readiness: Readiness) -> None:
+    def __init__(self, app: ASGIApp, *, token: str, pages: Mapping[str, Callable[[], Response]]) -> None:
         _require_token(token)
         self._app = app
         self._token = token.encode("ascii")
-        self._readiness = readiness
+        self._pages = dict(pages)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if (
             scope["type"] != "http"
             or scope["method"] != "GET"
-            or scope["path"] != READY_PATH
+            or scope["path"] not in self._pages
             or not self._authorized(Headers(scope=scope))
         ):
             await self._app(scope, receive, send)
             return
-        codes = await run_in_threadpool(self._readiness.codes)
-        ready = all(code in (OK, NOT_REQUIRED) for code in codes.values())
-        reply = JSONResponse(
-            {"status": "ready" if ready else "not_ready", "checks": codes},
-            status_code=200 if ready else 503,
-            headers={"Cache-Control": "no-store"},
-        )
+        reply = await run_in_threadpool(self._pages[scope["path"]])
         await reply(scope, receive, send)
 
     def _authorized(self, headers: Headers) -> bool:

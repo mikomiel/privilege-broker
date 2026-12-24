@@ -69,7 +69,7 @@ SQLite connection at shutdown.
 | `PVE_BROKER_LABELS_FILE` | Optional version-1 JSON file mapping positive container ID strings to deployer-owned display labels (never grants authority; PVE `policy.json` remains unchanged) |
 | `PVE_BROKER_OPERATOR_SESSION_TTL_SECONDS` | Optional integer lifetime for read-only operator console sessions on `/` (default `28800` / 8 hours, bounds `300` to `86400`) |
 | `PVE_BROKER_TRUST_CLIENT_ADDRESS_HEADER` | Defaults to disabled; only the value `true` makes the broker read `X-Broker-Client-Address` (see [request limits](#request-limits)) |
-| `PVE_BROKER_MONITORING_TOKEN_FILE` | Optional private file with the bearer token for [`GET /ready`](#readiness): at least 32 printable ASCII characters without spaces. The service does not start when it cannot use the file |
+| `PVE_BROKER_MONITORING_TOKEN_FILE` | Optional private file with the bearer token for [`GET /ready`](#readiness) and [`GET /metrics`](#metrics): at least 32 printable ASCII characters without spaces. The service does not start when it cannot use the file |
 
 The factory does not create keys, install a TLS frontend, populate a target
 policy or provision credentials. Protect secret files and process access with
@@ -119,9 +119,29 @@ or a missing key. Use a reply of 503 for several minutes as an alert, because
 another process or a certificate that is being signed can hold the database for a
 short time. The check does not show that a notification or an executor works.
 
-Refuse `/ready` in the TLS frontend, on the listeners for browsers and for
-agents. The monitoring system must reach the loopback port on the broker host,
-or a separate listener that you protect.
+Refuse `/ready` and `/metrics` in the TLS frontend, on the listeners for
+browsers and for agents. The monitoring system must reach the loopback port on
+the broker host, or a separate listener that you protect.
+
+### Metrics
+
+`GET /metrics` gives the state of the broker in the Prometheus text format. It
+needs the same token as `/ready`, and hides itself in the same way.
+
+| Metric | Type | Meaning |
+| --- | --- | --- |
+| `privilege_broker_ready` | Gauge | 1 for each readiness `check` that passes or is not required, or 0 |
+| `privilege_broker_database_free_bytes` | Gauge | Free bytes on the file system of the database |
+| `privilege_broker_audit_events_total` | Counter | Audit events for each `event` name |
+
+A request for the metrics also runs the readiness check, so the monitoring
+system does not need to call `/ready`. If the database does not answer, the
+reply has no event totals, but it still shows the failed check.
+
+The event totals are in the database and stay after a restart. Each name is
+always present, also with the value 0. The name `other` counts events that this
+release does not know. A restored backup also restores its earlier totals. No
+label contains a request ID, reason, target, identity or address.
 
 ### Request bodies
 

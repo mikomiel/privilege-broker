@@ -100,6 +100,7 @@ def _visible(reply) -> tuple:
     return reply.status_code, reply.content, sorted(reply.headers.items())
 
 
+@pytest.mark.parametrize("path", ["/ready", "/metrics"])
 @pytest.mark.parametrize("token", [TOKEN, ""])
 @pytest.mark.parametrize(
     "headers",
@@ -112,20 +113,21 @@ def _visible(reply) -> tuple:
         [("Authorization", f"Bearer {TOKEN}"), ("Authorization", f"Bearer {TOKEN}")],
     ],
 )
-def test_caller_without_the_token_gets_the_reply_of_an_unknown_path(store, token, headers) -> None:
+def test_caller_without_the_token_gets_the_reply_of_an_unknown_path(store, token, headers, path) -> None:
     client = _client(store, token=token)
     for method in ("GET", "HEAD", "POST", "PUT", "DELETE", "OPTIONS"):
         for suffix in ("", "/", "/x"):
             unknown = client.request(method, "/nowhere" + suffix, headers=headers)
             assert unknown.status_code == 404
-            assert _visible(client.request(method, "/ready" + suffix, headers=headers)) == _visible(unknown)
+            assert _visible(client.request(method, path + suffix, headers=headers)) == _visible(unknown)
 
 
 def test_correct_token_does_not_open_another_method_or_path(store) -> None:
     client = _client(store)
-    for method, path in (("POST", "/ready"), ("HEAD", "/ready"), ("GET", "/ready/")):
-        assert client.request(method, path, headers=AUTHORIZED).status_code == 404
-    assert "/ready" not in client.get("/openapi.json").json()["paths"]
+    for page in ("/ready", "/metrics"):
+        for method, path in (("POST", page), ("HEAD", page), ("GET", page + "/")):
+            assert client.request(method, path, headers=AUTHORIZED).status_code == 404
+        assert page not in client.get("/openapi.json").json()["paths"]
 
 
 def test_monitoring_token_has_no_effect_on_other_routes(store) -> None:
