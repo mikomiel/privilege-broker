@@ -189,6 +189,13 @@ restarts or key rotation do not create another initial-enrollment entitlement.
 Disable enrollment after provisioning. General passkey administration and
 recovery are not implemented.
 
+Each click on the approval page of a PVE request starts a new challenge. It is
+valid for 5 minutes, and only for that request with its content at that time.
+A request has at most 20 open challenges, so two operators can open the same
+page. The first attempt with a challenge uses it up, also if the broker refuses
+the attempt. The operator then clicks again. The audit log keeps an event
+`passkey_ceremony_refused` with a fixed reason, and no data of the passkey.
+
 Agent requests use `POST /v1/broker/requests`; identity is not taken from its
 body. Browser approval returns only `{"status":"approved"}`, never a lease
 or certificate. The same authenticated agent can fetch its lease and make one
@@ -198,8 +205,9 @@ the operator's WebAuthn key algorithm.
 
 The browser status endpoint reports request authorization, not execution.
 Recipients of an opaque approval URL can deny a pending request without a
-passkey; denial grants no authority. The denial route requires an `Origin`
-header that matches the configured origin, for both providers. Protect these
+passkey; denial grants no authority. Approval, denial and the completion of an
+enrollment require an `Origin` header that matches the configured origin. A
+browser sends it, and a proxy must not remove it. Protect these
 URLs against unwanted cancellation and metadata disclosure. There is no
 authenticated generic execution-outcome API yet.
 

@@ -96,7 +96,7 @@ def service(tmp_path):
             enrollment_enabled=True,
             enrollment_key=BOOTSTRAP,
         )
-        with TestClient(app) as client:
+        with TestClient(app, headers={"Origin": ORIGIN}) as client:
             yield client, store
 
 
@@ -249,6 +249,8 @@ def test_counter_rollback_and_wrong_signing_key_are_refused(service):
         ).status_code
         == 409
     )
+    # The refused attempt used up the challenge, so the page asks for a new one.
+    challenge = client.get(f"/v1/broker/requests/{request_id}/approval/options").json()["challenge"]
     other = SoftwareAuthenticator()
     other.credential_id = authenticator.credential_id
     assert (

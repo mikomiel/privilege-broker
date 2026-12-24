@@ -250,7 +250,7 @@ def environment(tmp_path: Path):
         ssh_timeout=60,
         expiry_grace=0,
     )
-    with TestClient(app) as client:
+    with TestClient(app, headers={"Origin": "https://broker.example.test"}) as client:
         authenticator = _enroll(client)
         yield {
             "authenticator": authenticator,

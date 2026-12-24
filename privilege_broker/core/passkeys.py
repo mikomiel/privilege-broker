@@ -150,10 +150,10 @@ class PasskeyStore(Store):
         normalized = operator.strip()
         if not 1 <= len(normalized) <= 100:
             raise ValueError("operator must contain 1 to 100 characters")
-        now = now or int(time.time())
         enrollment_id = str(uuid.uuid4())
         challenge = secrets.token_bytes(32)
-        with self._lock:
+        with self.transaction():
+            now = now if now is not None else int(time.time())
             passkeys = self.list_passkeys()
             self._connection.execute(
                 "INSERT INTO broker_enrollments VALUES (?, ?, ?, ?, 'pending')",

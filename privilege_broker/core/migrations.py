@@ -221,8 +221,25 @@ def _step_1(execute: Execute) -> None:
         execute(statement)
 
 
+def _step_2(execute: Execute) -> None:
+    """Add the open passkey ceremonies. The earlier challenge tables stay for release 0.7.0."""
+    execute(
+        """
+        CREATE TABLE broker_ceremonies (
+            sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+            ceremony_id TEXT NOT NULL UNIQUE,
+            purpose TEXT NOT NULL,
+            subject TEXT NOT NULL,
+            challenge BLOB NOT NULL UNIQUE,
+            nonce BLOB NOT NULL,
+            expires_at INTEGER NOT NULL
+        )
+        """
+    )
+
+
 #: Step 1 is the first entry. Only append: a released step never changes.
-STEPS: tuple[Callable[[Execute], None], ...] = (_step_1,)
+STEPS: tuple[Callable[[Execute], None], ...] = (_step_1, _step_2)
 
 
 def migrate(store: Store) -> None:

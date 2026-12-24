@@ -19,6 +19,7 @@ import pytest
 
 from privilege_broker.core import migrations
 from privilege_broker.core.migrations import SchemaVersionError, migrate
+from privilege_broker.core.passkeys import BrokerPasskey
 from privilege_broker.core.store import Store
 from privilege_broker.pve.authorization import LeaseSigner
 from privilege_broker.pve.common import Policy
@@ -232,3 +233,17 @@ def test_lock_that_is_held_too_long_stops_the_start(tmp_path, monkeypatch, schem
             migrate(store)
         holder.execute("ROLLBACK")
     assert _state(path) == before
+
+
+def test_release_0_7_0_sees_only_the_active_passkeys(tmp_path) -> None:
+    """After a return, that release accepts each row and writes four values by position."""
+    path = tmp_path / "broker.sqlite3"
+    with closing(BrokerStore(path)) as store:
+        migrate(store)
+        for name in ("active", "removed"):
+            store.add_passkey(BrokerPasskey(name, "operator", b"key", 1))
+        store.connection.execute("DELETE FROM broker_passkeys WHERE credential_id = 'removed'")
+        assert _schema(store.connection)["broker_passkeys"] == _recorded("step-1")["broker_passkeys"]
+    with closing(sqlite3.connect(path)) as release:
+        assert release.execute("SELECT * FROM broker_passkeys").fetchall() == [("active", "operator", b"key", 1)]
+        release.execute("INSERT OR REPLACE INTO broker_passkeys VALUES ('active', 'operator', x'00', 2)")
