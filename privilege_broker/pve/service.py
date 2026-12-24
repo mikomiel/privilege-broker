@@ -9,7 +9,6 @@ request by default unless a verified mTLS context is supplied.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import os
@@ -84,6 +83,7 @@ from ..core.passkeys import (
     PasskeyStore,
     RegistrationResult,
     RegistrationVerifier,
+    enrollment_user_handle,
 )
 from ..core.pickup import pickup_view, poll_after_seconds, pve_pickup_deadline
 from ..core.refusals import Refusal, install_refusal_format
@@ -213,6 +213,15 @@ class CompleteRegistration(BaseModel):
 # ---------------------------------------------------------------------------
 
 
+def _own_page(credential: dict[str, Any]) -> bool:
+    """Return whether no other origin embedded the page.
+
+    The ``webauthn`` package checks the origin, but not these two fields.
+    """
+    client_data = json.loads(b64decode(credential["response"]["clientDataJSON"]))
+    return client_data.get("crossOrigin", False) is False and "topOrigin" not in client_data
+
+
 class WebAuthnAssertionVerifier:
     """Real WebAuthn assertion verifier using the webauthn package."""
 
@@ -233,6 +242,8 @@ class WebAuthnAssertionVerifier:
             )
         except WebAuthnException:
             raise ValueError("passkey assertion verification failed") from None
+        if not _own_page(credential):
+            raise ValueError("passkey assertion verification failed")
         return passkey.operator, verified.new_sign_count
 
 
@@ -255,6 +266,8 @@ class WebAuthnRegistrationVerifier:
             )
         except WebAuthnException:
             raise ValueError("passkey registration verification failed") from None
+        if not _own_page(credential):
+            raise ValueError("passkey registration verification failed")
         return RegistrationResult(
             b64encode(verified.credential_id),
             verified.credential_public_key,
@@ -652,7 +665,7 @@ class BrokerStore(PasskeyStore):
             if request["status"] != "pending":
                 raise CeremonyError("request is not awaiting approval", Code.REQUEST_STATE_CONFLICT)
             canonical = self._reconstruct_canonical(request)
-            operator = ceremony.verify(self, credential, canonical.digest(), verifier).operator
+            passkey = ceremony.verify(self, credential, canonical.digest(), verifier)
             try:
                 lease = lease_factory.create_lease(
                     request=canonical,
@@ -694,16 +707,26 @@ class BrokerStore(PasskeyStore):
             self._connection.execute(
                 """UPDATE broker_requests SET
                     status = 'approved', approved_by = ?,
+                    approved_admin_id = ?, approved_passkey = ?,
                     lease_id = ?, lease_json = ?,
                     expires_at = ?, pickup_deadline = ?
                 WHERE request_id = ?""",
-                (operator, lease.lease_id, lease_json, pickup_deadline, pickup_deadline, request_id),
+                (
+                    passkey.operator,
+                    passkey.admin_id,
+                    passkey.reference,
+                    lease.lease_id,
+                    lease_json,
+                    pickup_deadline,
+                    pickup_deadline,
+                    request_id,
+                ),
             )
             append_event(
                 self,
                 request_id,
                 "request_approved",
-                f"approved by {operator}, lease {lease.lease_id}, fingerprint {canonical.ssh_fingerprint}",
+                f"approved by {passkey.operator}, lease {lease.lease_id}, fingerprint {canonical.ssh_fingerprint}",
                 now,
             )
 
@@ -1048,6 +1071,7 @@ def create_broker_app(
     if store is None or signer is None:
         raise ValueError("an explicit store and lease signer are required")
     migrate(store)
+    store.adopt_passkeys()
     effective_pve_labels = pve_labels if pve_labels is not None else PveDisplayLabels()
     validate_session_ttl(operator_session_ttl_seconds)
     extractor = extractor or RejectingExtractor()
@@ -1308,7 +1332,7 @@ def create_broker_app(
             rp_name="PVE SSH Broker",
             user_name=row["operator"],
             user_display_name=row["operator"],
-            user_id=hashlib.sha256(f"pve-broker:{row['operator']}".encode("utf-8")).digest(),
+            user_id=enrollment_user_handle(row["operator"]),
             challenge=row["challenge"],
             exclude_credentials=[PublicKeyCredentialDescriptor(id=b64decode(k.credential_id)) for k in passkeys],
             authenticator_selection=AuthenticatorSelectionCriteria(

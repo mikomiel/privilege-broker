@@ -1098,7 +1098,7 @@ def install_unifi_routes(
                 ineligible = _pending_proposal_error(row)
                 if ineligible is not None:
                     raise CeremonyError(str(ineligible), ineligible.code)
-                operator = ceremony.verify(store, body.credential, row["digest"], verifier).operator
+                passkey = ceremony.verify(store, body.credential, row["digest"], verifier)
                 # The request can expire during the verification.
                 now = int(time.time())
                 if _state(row, now) != "pending":
@@ -1107,16 +1107,24 @@ def install_unifi_routes(
                 table.execute(
                     """
                     UPDATE unifi_broker_requests
-                    SET status = 'approved', approved_by = ?, expires_at = ?, pickup_deadline = ?
+                    SET status = 'approved', approved_by = ?, approved_admin_id = ?, approved_passkey = ?,
+                        expires_at = ?, pickup_deadline = ?
                     WHERE request_id = ?
                     """,
-                    (operator, pickup_deadline, pickup_deadline, str(request_id)),
+                    (
+                        passkey.operator,
+                        passkey.admin_id,
+                        passkey.reference,
+                        pickup_deadline,
+                        pickup_deadline,
+                        str(request_id),
+                    ),
                 )
                 append_event(
                     store,
                     str(request_id),
                     "unifi_request_approved",
-                    f"operator {operator}, digest {row['digest']}",
+                    f"operator {passkey.operator}, digest {row['digest']}",
                     now,
                 )
         except CeremonyError as exc:

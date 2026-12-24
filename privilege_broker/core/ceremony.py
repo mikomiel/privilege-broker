@@ -86,6 +86,8 @@ class Ceremony:
         passkey = store.get_passkey(credential_id) if isinstance(credential_id, str) else None
         if passkey is None:
             raise CeremonyError("credential is not registered")
+        if not _user_handle_matches(credential, passkey.user_handle):
+            raise CeremonyError("user handle does not belong to the passkey")
         try:
             operator, sign_count = verifier.verify(credential, self.challenge(digest), passkey)
         except ValueError:
@@ -195,6 +197,21 @@ def _client_challenge(credential: dict[str, Any]) -> bytes:
         return b64decode(client_data["challenge"])
     except (KeyError, TypeError, ValueError, RecursionError):
         raise CeremonyError("credential client data is invalid") from None
+
+
+def _user_handle_matches(credential: dict[str, Any], expected: bytes) -> bool:
+    """Compare the user handle of the authenticator, if it returned one.
+
+    A passkey that is not discoverable can return none, or an empty one.
+    """
+    response = credential.get("response")
+    user_handle = response.get("userHandle") if isinstance(response, dict) else None
+    if user_handle is None or user_handle == "":
+        return True
+    try:
+        return b64decode(user_handle) == expected
+    except (TypeError, ValueError, AttributeError):
+        return False
 
 
 def _time(now: int | None) -> int:
