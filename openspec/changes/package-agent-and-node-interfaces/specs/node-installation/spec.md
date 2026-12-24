@@ -8,8 +8,8 @@ The base installation MUST contain the target dispatcher and MUST NOT install a 
 - **THEN** the dispatcher command starts, and the server packages are absent
 
 #### Scenario: Service starts without its extra
-- **WHEN** a deployer starts the approval service from a base installation
-- **THEN** the start fails with an error that names the `server` extra and the install documentation, and no partial service runs
+- **WHEN** the approval service module is imported in a base installation
+- **THEN** the import fails with an error that names the `server` extra and the install documentation, and no partial service runs
 
 ### Requirement: The forced command is fixed
 The sample forced command MUST start only the typed dispatcher with paths that the deployer fixed. It MUST NOT pass a caller-supplied argument, the original SSH command or the caller's environment to the dispatcher. The dispatcher account MUST NOT be able to change the wrapper, the installed code, the policy or the lease public key.
@@ -30,7 +30,7 @@ The sample SSH configuration MUST accept only certificates from the configured u
 - **THEN** authentication fails, and the dispatcher does not start
 
 ### Requirement: Privilege escalation repeats the target scope
-The sample sudo rules MUST permit only the fixed container commands for each granted action and container. A rule MUST name one container and MUST NOT use a wildcard for it.
+The sample sudo rules MUST permit only the fixed container commands for each granted action and container. A rule MUST name one container and MUST NOT use a wildcard for it. A snapshot rule MUST pin the broker snapshot-name format.
 
 #### Scenario: Container without a grant
 - **WHEN** the dispatcher account asks sudo to run a permitted verb on a container that has no grant

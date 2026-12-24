@@ -10,8 +10,13 @@ requires-python = ">=3.11"
 license = "AGPL-3.0-only"
 license-files = ["LICENSE"]
 readme = "README.md"
+# The base is the node and agent part. It must stay free of the server packages.
 dependencies = [
     "cryptography==51.0.1",
+]
+
+[project.optional-dependencies]
+server = [
     "fastapi==0.168.3",
     "pydantic==2.14.4",
     "slowapi==0.1.10",
@@ -30,6 +35,7 @@ Issues = "https://github.com/mikomiel/privilege-broker/issues"
 
 [dependency-groups]
 dev = [
+    "privilege-broker[server]",
     "pytest==9.2.0",
     "ruff==0.17.8",
     "PyYAML==6.0.3",
