@@ -83,7 +83,7 @@ jobs:
         run: |
           set -euo pipefail
           uv venv --python 3.12 "$RUNNER_TEMP/privilege-broker-wheel"
-          uv pip install --python "$RUNNER_TEMP/privilege-broker-wheel/bin/python" dist/*.whl
+          uv pip install --python "$RUNNER_TEMP/privilege-broker-wheel/bin/python" "$(echo dist/*.whl)[server]"
           cd "$RUNNER_TEMP"
           "$RUNNER_TEMP/privilege-broker-wheel/bin/python" -I - <<'PY'
           import asyncio
