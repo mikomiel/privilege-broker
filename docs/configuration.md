@@ -116,7 +116,27 @@ worker, which asks for the status of each request every 5 seconds:
 | Certificate, cancel and lease public key, each | 60 | - |
 | Work, claim, result and recovery, each | - | 120 |
 
-Browser routes never count against an mTLS identity, also when the frontend
+The PVE approval page, its options and status, the approval and the denial are
+for the browser of an operator. The broker refuses a caller with a configured
+mTLS identity, of either provider, on these five routes with HTTP 403. It does
+this before it reads the request. An agent reads
+`GET /v1/broker/requests/{request_id}` and withdraws its own pending request with
+`POST /v1/broker/requests/{request_id}/cancel`. An operator must thus not use a
+browser with a client certificate of an agent. This rule separates roles; it is
+not a barrier. A caller without a certificate that can reach these routes counts
+as a browser, and an approval always needs a passkey.
+
+Calls that the broker refuses because of the role have their own count: 60 per
+minute for each identity, or for each address without a configured identity, for
+all these routes and the agent routes of both providers together. They do not use
+the limits of valid calls. The next refused call gets HTTP 429.
+
+The service reads the body before it checks the role. An agent that sends a body
+above the size limit to one of the five routes gets HTTP 413. This call counts
+against the limit of the route, but for the identity of the agent and not for the
+address of a browser. A body that is not valid JSON gets HTTP 422 first.
+
+Other browser routes never count against an mTLS identity, also when the frontend
 sends one. Routes with a request ID count each ID on its own, because browsers
 can share one address: one caller must not stop the approval of all requests.
 
