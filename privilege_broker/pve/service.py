@@ -799,13 +799,21 @@ class BrokerStore(PasskeyStore):
 # ---------------------------------------------------------------------------
 
 
+_LOG = logging.getLogger(__name__)
+
+#: The only text that a client gets about an error inside the service.
+INTERNAL_ERROR_TEXT = "the broker has an internal error; contact the operator of the broker"
+
+
 def _http_error(exc: ValueError) -> Refusal:
     if isinstance(exc, PendingLimitError):
         return Refusal(429, exc.code, str(exc))
     if isinstance(exc, RefusedError):
         return Refusal(409, exc.code, str(exc))
     # Not a refusal: an error inside the service, for example in the certificate policy.
-    return Refusal(409, Code.INTERNAL_ERROR, str(exc))
+    # Do not log the repr of the exception: a codec error has the complete text in it.
+    _LOG.error("internal error in a broker request: %s: %r", type(exc).__name__, str(exc))
+    return Refusal(409, Code.INTERNAL_ERROR, INTERNAL_ERROR_TEXT)
 
 
 def _agent_status_view(row: dict[str, Any]) -> dict[str, Any]:
@@ -842,9 +850,6 @@ def _agent_status_view(row: dict[str, Any]) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # App factory
 # ---------------------------------------------------------------------------
-
-
-_LOG = logging.getLogger(__name__)
 
 
 def _notify(notifier: DiscordNotifier, store: BrokerStore, request_id: str, content: str) -> None:

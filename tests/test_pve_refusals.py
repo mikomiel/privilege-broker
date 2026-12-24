@@ -224,14 +224,27 @@ def test_a_deadline_that_passes_during_signing(broker, monkeypatch, limit, detai
     _check(client.post(f"{url}/certificate", headers=PVE_REQ, **CERTIFICATE), 409, detail, Code.REQUEST_EXPIRED)
 
 
-def test_an_error_inside_the_service_is_not_a_refusal(broker, monkeypatch):
+@pytest.mark.parametrize(
+    ("error", "logged"),
+    [
+        (ValueError("two\nlines"), "ValueError: 'two\\nlines'"),
+        # The repr of this error contains the complete text.
+        (UnicodeEncodeError("ascii", "private text \u00e9", 13, 14, "x"), "position 13: x"),
+    ],
+)
+def test_an_error_inside_the_service_is_not_a_refusal(broker, monkeypatch, caplog, error, logged):
     def fail(*_):
-        raise ValueError("certificate source restriction is required")
+        raise error
 
     url = _request(*broker, approved=True)
     monkeypatch.setattr(_Signer, "sign", fail)
     response = broker[1].post(f"{url}/certificate", headers=PVE_REQ, **CERTIFICATE)
-    _check(response, 409, "certificate source restriction is required", Code.INTERNAL_ERROR)
+    detail = "the broker has an internal error; contact the operator of the broker"
+    _check(response, 409, detail, Code.INTERNAL_ERROR)
+    [record] = [record for record in caplog.records if record.name == "privilege_broker.pve.service"]
+    assert record.levelname == "ERROR"
+    assert logged in record.getMessage()
+    assert "private text" not in caplog.text
 
 
 def test_a_decision_on_a_request_that_does_not_wait(broker):
