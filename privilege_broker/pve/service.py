@@ -78,6 +78,7 @@ from ..core.limits import (
     identity_key,
     refusal,
 )
+from ..core.maintenance import Maintenance
 from ..core.metrics import metrics_reply
 from ..core.migrations import migrate
 from ..core.passkeys import (
@@ -111,6 +112,7 @@ from ..unifi import (
     UniFiPolicy,
     install_unifi_routes,
     load_unifi_policy,
+    retention_job,
 )
 from .authorization import (
     EXCLUDED_ACTIONS,
@@ -1084,7 +1086,9 @@ def create_broker_app(
         a delivery failure does not approve or invalidate the request.
     lifespan:
         Optional FastAPI lifespan for caller-owned resource cleanup. The
-        environment factory uses it to close its store at shutdown.
+        environment factory uses it to close its store at shutdown. The
+        maintenance task runs only inside the lifespan and stops before this
+        cleanup.
     trust_client_address:
         Count browser routes per ``X-Broker-Client-Address``. Enable it only
         when the frontend overwrites that header on every request.
@@ -1102,7 +1106,15 @@ def create_broker_app(
     verifier = verifier or WebAuthnAssertionVerifier(rp_id, origin)
     registration_verifier = registration_verifier or WebAuthnRegistrationVerifier(rp_id, origin)
 
-    app = FastAPI(title="PVE approval service", docs_url=None, redoc_url=None, lifespan=lifespan)
+    maintenance = Maintenance([retention_job(store, unifi_policy)] if unifi_policy is not None else [])
+
+    @asynccontextmanager
+    async def with_maintenance(app: FastAPI):
+        async with lifespan(app) if lifespan is not None else nullcontext() as state:
+            with maintenance.running():
+                yield state
+
+    app = FastAPI(title="PVE approval service", docs_url=None, redoc_url=None, lifespan=with_maintenance)
     install_request_body_rules(app)
     install_refusal_format(app)
     limiter = Limiter(
@@ -1494,7 +1506,10 @@ def create_broker_app(
         app.add_middleware(
             monitoring.MonitoringLayer,
             token=monitoring_token,
-            pages={"/ready": readiness.reply, "/metrics": lambda: metrics_reply(store, readiness, replies)},
+            pages={
+                "/ready": readiness.reply,
+                "/metrics": lambda: metrics_reply(store, readiness, replies, maintenance),
+            },
         )
         app.add_middleware(ReplyCounterLayer, replies=replies)
     return app
