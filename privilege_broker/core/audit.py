@@ -38,6 +38,12 @@ EVENTS = frozenset(
     }
 )
 
+#: The events that change who can approve. They are never deleted.
+IDENTITY_EVENTS = frozenset({"enrollment_bootstrap_completed", "passkey_enrolled"})
+
+#: No setting permits the deletion of a younger event.
+MINIMUM_RETENTION_SECONDS = 90 * 24 * 60 * 60
+
 
 def append_event(store: Store, request_id: str, event: str, summary: str, now: int) -> None:
     """Append one event and add it to the total of its name.

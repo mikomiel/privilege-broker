@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import sqlite3
+import time
 from pathlib import Path
 
 import pytest
@@ -322,3 +323,64 @@ def test_the_path_of_the_database_is_not_read_as_options(service: Store, copy: P
     shutil.move(service.directory, odd)
     assert _run(odd / "broker.sqlite3", copy) == 0
     assert _ids(copy) == [1, 2, 3]
+
+
+def _verify(database: Path, copy: Path) -> int:
+    return main(["verify", "--database", str(database), "--directory", str(copy)])
+
+
+def test_verify_accepts_an_equal_copy_and_prints_a_recorded_gap(
+    service: Store, database: Path, copy: Path, capsys
+) -> None:
+    assert _verify(database, copy) == 1
+    assert _run(database, copy) == 0
+    _append(service, 3)
+    _delete(service, "event_id = 5")
+    assert _run(database, copy) == 3
+    assert _verify(database, copy) == 0
+    output = capsys.readouterr().out
+    assert "rows 5-5 were deleted before the export" in output
+    assert output.endswith("compared 5 rows of 2 files, IDs 1-6\n")
+
+
+def test_verify_reports_changed_and_missing_rows(service: Store, database: Path, copy: Path, capsys) -> None:
+    append_event(service, "synthetic-operator", "passkey_enrolled", "synthetic", 1_000)
+    append_event(service, "synthetic-request", "request_created", "synthetic", int(time.time()))
+    assert _run(database, copy) == 0
+    _delete(service, "event_id = 1")  # old enough for retention
+    assert _verify(database, copy) == 0
+    service.connection.execute("UPDATE broker_audit_events SET summary = 'other' WHERE event_id = 2")
+    _delete(service, "event_id IN (4, 5)")
+    capsys.readouterr()
+    assert _verify(database, copy) == 3
+    found = [line.split(": ", 1)[1] for line in capsys.readouterr().out.splitlines() if line.startswith("FOUND")]
+    assert found == [
+        "different in the database: 2",
+        "identity events that are missing in the database: 4",
+        "missing in the database, but too young for retention: 5",
+    ]
+
+
+def test_verify_reports_a_damaged_and_a_missing_file(service: Store, database: Path, copy: Path, capsys) -> None:
+    for _ in range(3):
+        assert _run(database, copy) == 0
+        _append(service, 1)
+    first, second, _ = _files(copy)
+    (copy / first).write_bytes(b"")
+    (copy / second).unlink()
+    capsys.readouterr()
+    assert _verify(database, copy) == 3
+    output = capsys.readouterr().out
+    assert f"FOUND {first} is damaged" in output
+    assert ": IDs 4-4\n" in output and "compared 1 rows of 2 files" in output
+
+
+def test_verify_reports_a_database_that_ends_before_the_copy(
+    service: Store, database: Path, copy: Path, capsys
+) -> None:
+    assert _run(database, copy) == 0
+    _delete(service, "event_id = 3")
+    service.connection.execute("UPDATE sqlite_sequence SET seq = 2 WHERE name = 'broker_audit_events'")
+    capsys.readouterr()
+    assert _verify(database, copy) == 3
+    assert "the database ends at ID 2, but the copy ends at ID 3" in capsys.readouterr().out
