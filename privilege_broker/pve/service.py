@@ -88,6 +88,7 @@ from ..core.passkeys import (
 )
 from ..core.pickup import POLL_WAITING_SECONDS, pickup_view, poll_after_seconds, pve_pickup_deadline
 from ..core.refusals import Refusal, install_refusal_format
+from ..core.replies import HttpReplies, ReplyCounterLayer
 from ..core.request_body import JsonObject, install_request_body_rules
 from ..notifications import DiscordNotifier, approval_message, describe_error
 from ..ui.labels import PveDisplayLabels, load_pve_labels
@@ -1331,12 +1332,14 @@ def create_broker_app(
     )
     if monitoring_token:
         readiness = _readiness(store, cert_signer, policy)
+        replies = HttpReplies(app.routes)
         # The last layer that is added runs first, before the limits and the identity checks.
         app.add_middleware(
             monitoring.MonitoringLayer,
             token=monitoring_token,
-            pages={"/ready": readiness.reply, "/metrics": lambda: metrics_reply(store, readiness)},
+            pages={"/ready": readiness.reply, "/metrics": lambda: metrics_reply(store, readiness, replies)},
         )
+        app.add_middleware(ReplyCounterLayer, replies=replies)
     return app
 
 
