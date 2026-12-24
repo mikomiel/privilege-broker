@@ -15,8 +15,11 @@ class Code(StrEnum):
     ACCESS_DENIED = "access_denied"
     AUTHENTICATION_REQUIRED = "authentication_required"
     BODY_TOO_LARGE = "body_too_large"
+    CAPABILITY_MISSING = "capability_missing"
     CERTIFICATE_ALREADY_FETCHED = "certificate_already_fetched"
     CONNECTION_CLOSED = "connection_closed"
+    DIGEST_MISMATCH = "digest_mismatch"
+    INTERNAL_ERROR = "internal_error"
     INVALID_REQUEST = "invalid_request"
     KEY_MISMATCH = "key_mismatch"
     METHOD_NOT_ALLOWED = "method_not_allowed"
@@ -28,6 +31,7 @@ class Code(StrEnum):
     REQUEST_EXPIRED = "request_expired"
     REQUEST_NOT_FOUND = "request_not_found"
     REQUEST_STATE_CONFLICT = "request_state_conflict"
+    RESULT_CONFLICT = "result_conflict"
     ROUTE_NOT_FOUND = "route_not_found"
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import re
 from pathlib import Path
 
@@ -10,6 +11,7 @@ from fastapi.testclient import TestClient
 from test_operator_ui import ORIGIN, PVE_REQ, _make_app
 from test_unifi import REQUESTER, app_at
 
+import privilege_broker
 from privilege_broker.core.codes import Code
 from privilege_broker.pve.authorization import LeaseSigner
 from privilege_broker.unifi import API_PREFIX
@@ -76,5 +78,64 @@ def test_an_unknown_request_is_not_an_unknown_path(tmp_path):
     response = client.get(f"{API_PREFIX}/{UNKNOWN_ID}", headers=REQUESTER)
     assert response.status_code == 404
     assert response.json()["detail"] == "request not found"
-    assert response.json().get("code") != "route_not_found"
+    assert response.json()["code"] == "request_not_found"
     store.close()
+
+
+# The functions that can raise a plain error. It is not a refusal of a request:
+# the configuration is wrong, or the caller turns the error into a refusal.
+PLAIN_ERRORS = {
+    "core/identity.py": {"__init__", "extract"},
+    "pve/service.py": {"create_broker_app", "create_broker_app_from_env", "verify"},
+    "ui/operator.py": {"validate_session_ttl"},
+    "unifi.py": {"_operation_capability", "check_identities", "install_unifi_routes"},
+}
+#: The modules that build the replies with a code.
+FORMAT = {"core/refusals.py", "core/request_body.py"}
+
+
+def _refusals_without_a_code(source: str) -> tuple[list[int], set[str]]:
+    """Return the lines with an HTTP refusal, and the functions that raise a plain error."""
+    lines: list[int] = []
+    functions: set[str] = set()
+
+    def visit(node: ast.AST, function: str) -> None:
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            function = node.name
+        if isinstance(node, ast.Call):
+            name = ast.unparse(node.func).rpartition(".")[2]
+            status = len(node.args) > 1 or any(word.arg == "status_code" for word in node.keywords)
+            if name in {"HTTPException", "RouterException"} or (name.endswith("Response") and status):
+                lines.append(node.lineno)
+        if isinstance(node, ast.Raise) and node.exc is not None:
+            raised = node.exc.func if isinstance(node.exc, ast.Call) else node.exc
+            if ast.unparse(raised) in {"ValueError", "PermissionError"}:
+                functions.add(function)
+        for child in ast.iter_child_nodes(node):
+            visit(child, function)
+
+    visit(ast.parse(source), "")
+    return lines, functions
+
+
+def test_each_refusal_in_the_source_has_a_code() -> None:
+    """A plain error reaches the client as `internal_error`, so no refusal may use one."""
+    root = Path(privilege_broker.__file__).parent
+    paths = [*root.glob("core/*.py"), *(root / name for name in ("pve/service.py", "ui/operator.py", "unifi.py"))]
+    found = {path.relative_to(root).as_posix(): _refusals_without_a_code(path.read_text("utf-8")) for path in paths}
+    assert {name: lines for name, (lines, _) in found.items() if lines and name not in FORMAT} == {}
+    assert {name: functions for name, (_, functions) in found.items() if functions} == PLAIN_ERRORS
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("def f():\n    raise HTTPException(409, 'x')", ([2], set())),
+        ("def f():\n    raise fastapi.HTTPException(status_code=409)", ([2], set())),
+        ("def f():\n    return JSONResponse({}, status_code=409)", ([2], set())),
+        ("def f():\n    raise ValueError('x') from None", ([], {"f"})),
+        ("def f():\n    raise Refusal(409, code, 'x')\n    return JSONResponse({}, headers={})", ([], set())),
+    ],
+)
+def test_the_source_check_finds_a_refusal_without_a_code(source, expected) -> None:
+    assert _refusals_without_a_code(source) == expected

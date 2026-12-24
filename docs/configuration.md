@@ -118,34 +118,36 @@ does not name the field.
 
 ### Refusal codes
 
-A JSON refusal has a text for a person in `detail`. The refusals in this table
-also have a `code` for a program:
+Each JSON refusal has a text for a person in `detail` and a `code` for a program:
 
 | Code | Status | Reason |
 | --- | --- | --- |
 | `access_denied` | 403, 409 | The identity, its source, its role or the origin is not accepted |
-| `authentication_required` | 401 | The enrollment key is missing or wrong |
-| `body_too_large` | 413 | The request body is above the size limit |
+| `authentication_required` | 401 | The enrollment key is missing or wrong, or the operator is not signed in |
+| `body_too_large` | 413 | The request body or the proposal is above the size limit |
+| `capability_missing` | 409 | The UniFi executor does not report the capability for this operation |
 | `certificate_already_fetched` | 409 | The one certificate of this request is already issued |
 | `connection_closed` | 400 | The client closed the connection before the end of the body |
-| `invalid_request` | 400, 409, 422 | A value is not valid; with 422, see `fields` |
+| `digest_mismatch` | 409 | The stored proposal does not match its digest |
+| `internal_error` | 409 | An error in the broker. The operator of the broker must check it, not the agent |
+| `invalid_request` | 400, 409, 422 | A value is not valid; `fields` names it, if present |
 | `key_mismatch` | 409 | The SSH key is not the key of this request |
 | `method_not_allowed` | 405 | The path does not accept this method |
 | `no_passkey` | 409 | No passkey is registered |
 | `passkey_refused` | 409 | The passkey check failed; the code does not say why |
 | `pending_limit_reached` | 429 | The identity has too many pending requests |
-| `policy_refused` | 409 | The policy does not permit this action or target |
+| `policy_refused` | 403, 409 | The policy does not permit this action or target |
 | `rate_limited` | 429 | The request limit of the route is reached |
 | `request_expired` | 409 | The time of this request or its lease is over |
 | `request_not_found` | 404, 409 | No request has this ID |
 | `request_state_conflict` | 409 | The state of the request or enrollment does not permit this call |
+| `result_conflict` | 409 | The caller has no claim for this result, or another result is stored |
 | `route_not_found` | 404 | The path does not exist or is not available |
 
-A code never gets another meaning, but a text can change. The refusals of the
-UniFi and operator routes do not all have a code yet. A client must decide from the HTTP status when `code` is
-missing or unknown. A `rate_limited` reply also has the text in `error`, as in
-earlier releases. An unhandled error (HTTP 500) and a refusal by the TLS frontend
-do not use this format.
+A code never gets another meaning, but a text can change. A client must decide
+from the HTTP status when `code` is missing or unknown. A `rate_limited` reply
+also has the text in `error`, as in earlier releases. An unhandled error (HTTP
+500) and a refusal by the TLS frontend do not use this format.
 
 ### Request limits
 
@@ -619,6 +621,7 @@ The bridge and the worker share two files, both readable only by their owner.
 the tools `pve_mutation_request` and `pve_mutation_status` over stdio. It has no
 network listener and reads no credential. For each call it starts the configured
 command once, sends one frame through stdin and reads one reply.
+[The release process](releases.md) describes the files with the program.
 
 | Environment variable | Requirement |
 | --- | --- |

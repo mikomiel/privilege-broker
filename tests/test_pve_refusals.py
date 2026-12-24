@@ -224,6 +224,16 @@ def test_a_deadline_that_passes_during_signing(broker, monkeypatch, limit, detai
     _check(client.post(f"{url}/certificate", headers=PVE_REQ, **CERTIFICATE), 409, detail, Code.REQUEST_EXPIRED)
 
 
+def test_an_error_inside_the_service_is_not_a_refusal(broker, monkeypatch):
+    def fail(*_):
+        raise ValueError("certificate source restriction is required")
+
+    url = _request(*broker, approved=True)
+    monkeypatch.setattr(_Signer, "sign", fail)
+    response = broker[1].post(f"{url}/certificate", headers=PVE_REQ, **CERTIFICATE)
+    _check(response, 409, "certificate source restriction is required", Code.INTERNAL_ERROR)
+
+
 def test_a_decision_on_a_request_that_does_not_wait(broker):
     store, client = broker
     url = _request(store, client)

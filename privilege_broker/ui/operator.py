@@ -9,7 +9,7 @@ import time
 from importlib.resources import files
 from typing import TYPE_CHECKING, Annotated, Any
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, StringConstraints
 from webauthn import generate_authentication_options
@@ -19,7 +19,9 @@ from webauthn.helpers.structs import PublicKeyCredentialDescriptor, UserVerifica
 from ..core.audit import append_event
 from ..core.canonical import b64decode
 from ..core.ceremony import CeremonyError, Purpose, begin, decision
+from ..core.codes import Code
 from ..core.pickup import pickup_view
+from ..core.refusals import Refusal
 from ..core.request_body import JsonObject
 from .labels import PveDisplayLabels, UniFiDisplayLabels
 from .pages import html_page
@@ -124,7 +126,7 @@ def install_operator_ui(
 
     def _require_origin(request: Request) -> None:
         if request.headers.get("origin") != origin:
-            raise HTTPException(status_code=403, detail="valid origin header is required")
+            raise Refusal(403, Code.ACCESS_DENIED, "valid origin header is required")
 
     def _current_session(request: Request, now: int) -> dict[str, Any] | None:
         raw_token = request.cookies.get(cookie_name)
@@ -403,7 +405,7 @@ def install_operator_ui(
         with store.transaction():
             passkeys = store.list_passkeys()
             if not passkeys:
-                raise HTTPException(status_code=409, detail="no registered passkeys")
+                raise Refusal(409, Code.NO_PASSKEY, "no registered passkeys")
             challenge_id, challenge = begin(
                 store,
                 Purpose.SIGN_IN,
@@ -452,7 +454,7 @@ def install_operator_ui(
                     now,
                 )
         except CeremonyError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from None
+            raise Refusal(409, exc.code, str(exc)) from None
 
         response = JSONResponse(
             {"authenticated": True, "operator": operator, "expires_at": expires_at},
@@ -503,18 +505,18 @@ def install_operator_ui(
         now = int(time.time())
         session = _current_session(request, now)
         if session is None:
-            raise HTTPException(status_code=401, detail="operator authentication required")
+            raise Refusal(401, Code.AUTHENTICATION_REQUIRED, "operator authentication required")
         if provider not in _VALID_PROVIDERS:
-            raise HTTPException(status_code=400, detail="invalid provider filter")
+            raise Refusal(400, Code.INVALID_REQUEST, "invalid provider filter")
         if status not in _VALID_STATUSES:
-            raise HTTPException(status_code=400, detail="invalid status filter")
+            raise Refusal(400, Code.INVALID_REQUEST, "invalid status filter")
         cleaned_q = q.strip()
         if len(cleaned_q) > 100:
-            raise HTTPException(status_code=400, detail="search query exceeds 100 characters")
+            raise Refusal(400, Code.INVALID_REQUEST, "search query exceeds 100 characters")
         if not 1 <= limit <= 100:
-            raise HTTPException(status_code=400, detail="limit must be between 1 and 100")
+            raise Refusal(400, Code.INVALID_REQUEST, "limit must be between 1 and 100")
         if offset < 0:
-            raise HTTPException(status_code=400, detail="offset must be non-negative")
+            raise Refusal(400, Code.INVALID_REQUEST, "offset must be non-negative")
         if provider == "unifi" and unifi_policy is None:
             return JSONResponse(
                 {
