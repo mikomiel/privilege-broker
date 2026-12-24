@@ -16,6 +16,7 @@ import privilege_broker
 from privilege_broker.core import metrics, monitoring
 from privilege_broker.core.audit import EVENTS, append_event, event_totals, list_events
 from privilege_broker.core.migrations import STEPS, migrate
+from privilege_broker.core.replies import HttpReplies
 from privilege_broker.core.store import Store
 from privilege_broker.pve.authorization import LeaseSigner
 from privilege_broker.pve.common import Policy
@@ -25,6 +26,7 @@ TOKEN = "synthetic-monitoring-token-000000"
 AUTHORIZED = {"Authorization": f"Bearer {TOKEN}"}
 SOURCE = Path(privilege_broker.__file__).parent
 SAMPLE = re.compile(r'([a-z_]+)(?:\{([a-z]+)="([a-z_]+)"\})? (\d+)')
+REPLY = re.compile(r'privilege_broker_http_replies_total\{route="([^"]+)",method="(\w+)",status="(\d{3})"\} (\d+)')
 
 
 @pytest.fixture()
@@ -46,7 +48,7 @@ def _samples(text: str) -> dict[tuple[str, str | None], int]:
     """Parse every line that is not a comment, and refuse any other form."""
     found = {}
     for line in text.splitlines():
-        if not line.startswith("# "):
+        if not line.startswith("# ") and not REPLY.fullmatch(line):
             match = SAMPLE.fullmatch(line)
             assert match, line
             assert (match[1], match[3]) not in found
@@ -142,7 +144,7 @@ def test_page_has_each_name_and_check(store, client) -> None:
 
 def test_each_metric_has_one_description_and_type(client) -> None:
     text = client.get("/metrics", headers=AUTHORIZED).text
-    names = {name for name, _ in _samples(text)}
+    names = {name for name, _ in _samples(text)} | {"privilege_broker_http_replies_total"}
     for kind in ("HELP", "TYPE"):
         assert sorted(re.findall(rf"^# {kind} (\S+) .+$", text, re.M)) == sorted(names)
     assert set(re.findall(r"^# TYPE \S+_total (\S+)$", text, re.M)) == {"counter"}
@@ -159,7 +161,7 @@ def test_name_of_another_release_counts_as_other(store, client) -> None:
 
 def test_not_required_check_counts_as_passed(store) -> None:
     readiness = monitoring.Readiness({"demo": lambda: monitoring.NOT_REQUIRED, "other": lambda: "busy"})
-    samples = _samples(metrics.metrics_reply(store, readiness).body.decode())
+    samples = _samples(metrics.metrics_reply(store, readiness, HttpReplies(())).body.decode())
     assert samples["privilege_broker_ready", "demo"] == 1
     assert samples["privilege_broker_ready", "other"] == 0
 

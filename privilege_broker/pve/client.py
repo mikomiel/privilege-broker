@@ -142,8 +142,19 @@ class BrokerClient:
         self._opener = opener
         self._broker_url = config.broker_url.rstrip("/")
 
-    def request(self, method: str, path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    def request(
+        self,
+        method: str,
+        path: str,
+        payload: dict[str, Any] | None = None,
+        *,
+        idempotency_key: str | None = None,
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
         """Send one JSON request and return the decoded object.
+
+        ``idempotency_key`` is one UUID for a create call and its repetition.
+        ``timeout`` can only make the configured timeout shorter.
 
         Raises ``BrokerUnavailable`` for transient failures, ``BrokerHTTPError``
         for final HTTP refusals and ``RuntimeError`` for unusable bodies.
@@ -151,14 +162,13 @@ class BrokerClient:
         if not path.startswith("/"):
             raise ValueError("path must start with '/'")
         body = json.dumps(payload).encode("utf-8") if payload is not None else None
-        request = urllib.request.Request(
-            f"{self._broker_url}{path}",
-            method=method,
-            data=body,
-            headers={"Content-Type": "application/json"} if body else {},
-        )
+        headers = {"Content-Type": "application/json"} if body else {}
+        if idempotency_key is not None:
+            headers["Idempotency-Key"] = idempotency_key
+        request = urllib.request.Request(f"{self._broker_url}{path}", method=method, data=body, headers=headers)
+        limit = self._config.timeout if timeout is None else min(self._config.timeout, timeout)
         try:
-            with self._opener.open(request, timeout=self._config.timeout) as response:
+            with self._opener.open(request, timeout=limit) as response:
                 expected_length = None
                 declared_length = response.headers.get("Content-Length")
                 # Match the transport's chunked framing decision. A bounded

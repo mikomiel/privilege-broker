@@ -4,7 +4,8 @@ Reads one JSON frame from stdin, answers with one JSON frame on stdout and
 ends. A local program starts it directly or through ``sudo``; a program on
 another host starts it through SSH with a forced command. The sender is not
 trusted: the frame is checked completely before this module reads a credential
-or contacts the broker. A create call is never repeated here.
+or contacts the broker. The bridge repeats a create call only when the reply
+is lost, and then with the same idempotency key.
 """
 
 from __future__ import annotations

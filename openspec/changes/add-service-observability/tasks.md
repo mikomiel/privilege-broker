@@ -7,8 +7,8 @@ Each task is one pull request of at most about 400 net lines, with its tests and
 ## 2. Metrics and alerts
 
 - [x] 2.1 Add the list of event names, the event totals with their schema step, and `GET /metrics` with the readiness and event values. Test that the list equals the names in the source, that a total commits and rolls back with its row, that the step counts the present rows, and that a database that does not answer still gives a reply. [Issue #156](https://github.com/mikomiel/privilege-broker/issues/156)
-- [ ] 2.2 Add the counter of HTTP replies. Test a refusal by the limiter, a body that is too large, an unhandled error, an unknown path and an unknown method. Test that marker text in a reason, identity, target and address does not appear in the metrics. [Issue #156](https://github.com/mikomiel/privilege-broker/issues/156)
-- [ ] 2.3 Add the sample alert rules and the first response for each one. Test that each metric and label value in the rules exists. [Issue #156](https://github.com/mikomiel/privilege-broker/issues/156)
+- [x] 2.2 Add the counter of HTTP replies. Test a refusal by the limiter, a body that is too large, an unhandled error, an unknown path and an unknown method. Test that marker text in a reason, identity, target and address does not appear in the metrics. [Issue #156](https://github.com/mikomiel/privilege-broker/issues/156)
+- [x] 2.3 Add the sample alert rules and the first response for each one. Test that each metric and label value in the rules exists. [Issue #156](https://github.com/mikomiel/privilege-broker/issues/156)
 
 ## 3. Maintenance
 
