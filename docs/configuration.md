@@ -52,7 +52,9 @@ Use one worker and one store per process. Importing the module does not start
 an app, open a database or load private keys. The legacy autostart environment
 flag is not an entrypoint. The ASGI lifespan runs the
 [maintenance task](#maintenance) and closes the factory-owned SQLite connection
-at shutdown. Do not turn it off, for example with `--lifespan off`.
+at shutdown. Do not turn it off, for example with `--lifespan off`. An application
+that mounts the broker application must run the lifespan of the broker
+application, because a mount does not do this.
 
 The factory writes the log lines of the service to standard error, from level
 `INFO`, with time, level and logger name. To use your own format, give uvicorn a
