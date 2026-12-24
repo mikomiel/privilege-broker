@@ -122,6 +122,23 @@ def test_request_sends_method_path_and_json_body() -> None:
     assert json.loads(request.data.decode()) == {"action": "ct.reboot"}
 
 
+def test_request_sends_the_key_only_when_it_is_given() -> None:
+    opener = _FakeOpener([_FakeResponse(b"{}"), _FakeResponse(b"{}")])
+    _client(opener).request("POST", "/x", {}, idempotency_key="synthetic-key")
+    _client(opener).request("POST", "/x", {})
+    assert [request.get_header("Idempotency-key") for request in opener.requests] == ["synthetic-key", None]
+
+
+@pytest.mark.parametrize(("timeout", "used"), [(None, 15.0), (4.0, 4.0), (60.0, 15.0)])
+def test_a_call_can_only_shorten_the_configured_timeout(timeout, used, monkeypatch) -> None:
+    opener = _FakeOpener([_FakeResponse(b"{}")])
+    seen = []
+    real_open = opener.open
+    monkeypatch.setattr(opener, "open", lambda request, timeout: seen.append(timeout) or real_open(request))
+    _client(opener).request("GET", "/x", timeout=timeout)
+    assert seen == [used]
+
+
 def test_request_without_payload_sends_no_body() -> None:
     opener = _FakeOpener([_FakeResponse(b'{"status": "ok"}')])
     assert _client(opener).request("GET", "/health") == {"status": "ok"}
