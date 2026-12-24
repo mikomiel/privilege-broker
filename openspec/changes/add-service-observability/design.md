@@ -30,7 +30,7 @@ An ASGI layer around the application answers `GET /ready` and `GET /metrics` whe
 | Check | Passes when | Codes of a failure |
 | --- | --- | --- |
 | `database` | One row in a small table changes and the commit succeeds on the connection that the decisions use | `busy`, `read_only`, `full`, `error` |
-| `storage` | The file system of the database has at least 16 MiB free | `low`, `error` |
+| `storage` | The file system of the database has at least 16 MiB free; this limit is fixed | `low`, `error` |
 | `certificate_authority` | `ssh-keygen -y` can load the key, or the PVE policy grants no operation | `missing`, `unusable` |
 | `temporary_directory` | A private file can be written and removed in the directory that signing uses, or the PVE policy grants no operation | `unusable` |
 
@@ -143,7 +143,7 @@ Status 0 means complete, 1 means that the command could not do its work, and 3 m
 7. Unknown outcomes for UniFi, then for PVE after issue #155.
 8. PVE request retention, after step 7.
 
-Each schema step contains only what its slice uses. An index comes with the query that needs it.
+Each schema step contains only what its slice uses. An index comes with the query that needs it. Steps 1 to 3 ship in one release, and step 4 ships in the next one.
 
 ## Risks
 
@@ -169,11 +169,10 @@ Release 0.7.0 and earlier ignore the schema number and start. They do not add to
 
 ## Open decisions
 
-| No. | Decision | Recommendation | Who |
-| --- | --- | --- | --- |
-| 1 | Minimum audit retention, which is also the period in which `verify` reports each missing row | 90 days. It is longer than the 30 days that UniFi requests stay by default, and leaves time to repair an export. | Operator |
-| 2 | Which events are never deleted | Only events that change who can approve. Refused attempts follow the retention limit. | Operator |
-| 3 | What "checked" needs | A signed-in session and a valid `Origin`, as it gives no authority. A passkey for each case adds work without protection. | Operator |
-| 4 | Limit for free storage in `/ready` | A fixed 16 MiB, without a setting | Coordinator |
-| 5 | Own writer for the text format, or a library | Own writer | Coordinator |
-| 6 | Releases | Steps 1 to 3 in one release, and step 4 in the next one | Coordinator |
+The operator makes these decisions. None of them blocks a task before 4.2.
+
+| No. | Decision | Recommendation |
+| --- | --- | --- |
+| 1 | Minimum audit retention, which is also the period in which `verify` reports each missing row | 90 days. It is longer than the 30 days that UniFi requests stay by default, and leaves time to repair an export. |
+| 2 | Which events are never deleted | Only events that change who can approve. Refused attempts follow the retention limit. |
+| 3 | What "checked" needs | A signed-in session and a valid `Origin`, as it gives no authority. A passkey for each case adds work without protection. |
