@@ -2577,16 +2577,18 @@ class TestRequestExpiry:
         self._approve(store, signer, request_id, now)
         deadline = now + svc.BROKER_GRANT_TTL_SECONDS
         store.connection.execute("UPDATE broker_requests SET expires_at = ?", (deadline,))
-        store.connection.execute("ALTER TABLE broker_requests DROP COLUMN pickup_deadline")
-        for table, index in (("broker", "broker"), ("unifi_broker", "unifi")):
-            store.connection.execute(f"DROP INDEX idx_{index}_requests_idempotency")
-            store.connection.execute(f"ALTER TABLE {table}_requests DROP COLUMN idempotency_key")
-        for column in ("result_state", "result_code", "reported_at", "report_expected"):
-            store.connection.execute(f"ALTER TABLE broker_requests DROP COLUMN {column}")
-        store.connection.execute("DROP TABLE broker_ceremonies")
-        store.connection.execute("PRAGMA user_version = 0")
+        path = tmp_path / "earlier.sqlite3"
+        schema = Path(__file__).parent / "schemas" / "unnumbered-v0.5.0.sql"
+        with closing(sqlite3.connect(path)) as earlier, earlier:
+            earlier.executescript(schema.read_text(encoding="utf-8"))
+            names = [column[1] for column in earlier.execute("PRAGMA table_info(broker_requests)")]
+            assert "pickup_deadline" not in names
+            row = store.connection.execute(f"SELECT {', '.join(names)} FROM broker_requests").fetchone()
+            earlier.execute(
+                f"INSERT INTO broker_requests ({', '.join(names)}) VALUES ({', '.join('?' * len(names))})", tuple(row)
+            )
 
-        upgraded = svc.BrokerStore(tmp_path / "broker.sqlite3", _ENROLLMENT_KEY)
+        upgraded = svc.BrokerStore(path, _ENROLLMENT_KEY)
         resources.callback(upgraded.close)
         migrate(upgraded)
         row = upgraded.get_broker_request(request_id, now=deadline)
