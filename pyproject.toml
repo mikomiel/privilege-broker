@@ -20,6 +20,7 @@ dependencies = [
 ]
 
 [project.scripts]
+privilege-broker-bridge = "privilege_broker.pve.bridge_command:main"
 privilege-broker-dispatcher = "privilege_broker.pve.dispatcher:main"
 privilege-broker-worker = "privilege_broker.pve.worker_command:main"
 

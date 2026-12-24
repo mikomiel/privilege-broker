@@ -969,12 +969,19 @@ def dispatch(
             claim_store.close()
 
 
-def read_request(source: Any, *, limit: int = MAX_REQUEST_BYTES, timeout: float = REQUEST_READ_TIMEOUT) -> str:
+def read_request(
+    source: Any,
+    *,
+    limit: int = MAX_REQUEST_BYTES,
+    timeout: float = REQUEST_READ_TIMEOUT,
+    errors: str = "replace",
+) -> str:
     """Read at most *limit* request bytes, within *timeout* seconds.
 
     A pipe is read through a selector so a caller that never closes stdin or
     streams forever cannot hold the dispatcher open or grow its memory. Text
     sources without a file descriptor are read with the same byte bound.
+    ``errors`` applies to invalid UTF-8 from a pipe.
     """
     try:
         descriptor = source.fileno()
@@ -1024,7 +1031,7 @@ def read_request(source: Any, *, limit: int = MAX_REQUEST_BYTES, timeout: float 
         # A descriptor that cannot be registered or read is still a refusal,
         # never a traceback with empty stdout.
         raise ValueError("request could not be read") from None
-    return b"".join(chunks).decode("utf-8", errors="replace")
+    return b"".join(chunks).decode("utf-8", errors=errors)
 
 
 def main(

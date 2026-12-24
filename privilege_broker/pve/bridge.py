@@ -27,6 +27,21 @@ from .common import TYPED_ACTIONS
 _UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
 
+def validate_mutation(action: object, ct_id: object, reason: object) -> None:
+    """Refuse arguments that no broker request may contain."""
+    if not isinstance(action, str) or action not in TYPED_ACTIONS:
+        raise ValueError(f"action must be one of {sorted(TYPED_ACTIONS)}")
+    if type(ct_id) is not int or ct_id < 1:
+        raise ValueError("ct_id must be a positive integer")
+    if not isinstance(reason, str) or not reason.strip() or len(reason) > 500:
+        raise ValueError("reason must be 1-500 characters")
+
+
+def validate_request_id(request_id: object) -> None:
+    if not isinstance(request_id, str) or not _UUID_RE.fullmatch(request_id):
+        raise ValueError("request_id must be a canonical UUID")
+
+
 @dataclass(frozen=True)
 class BridgeConfig:
     """Explicit bridge configuration; no deployment defaults exist."""
@@ -90,13 +105,7 @@ class ApprovalBridge:
         ``approval_url`` to hand to the operator. On failure, remove the key
         and temporary input created by this attempt. Publish complete JSON only.
         """
-        if action not in TYPED_ACTIONS:
-            raise ValueError(f"action must be one of {sorted(TYPED_ACTIONS)}")
-        if type(ct_id) is not int or ct_id < 1:
-            raise ValueError("ct_id must be a positive integer")
-        if not isinstance(reason, str) or not reason.strip() or len(reason) > 500:
-            raise ValueError("reason must be 1-500 characters")
-
+        validate_mutation(action, ct_id, reason)
         private_key = Ed25519PrivateKey.generate()
         key_id = uuid.uuid4().hex
         key_path = self._keys_dir / f"{key_id}.key"
@@ -147,8 +156,7 @@ class ApprovalBridge:
 
     def read_status(self, request_id: str) -> dict[str, Any]:
         """Return the worker's terminal result, ``pending``, or ``unknown``."""
-        if not isinstance(request_id, str) or not _UUID_RE.fullmatch(request_id):
-            raise ValueError("request_id must be a canonical UUID")
+        validate_request_id(request_id)
         # A worker publishes its result before removing the input. Observe
         # the input first so that handoff cannot look like a missing request.
         pending = (self._input_dir / f"{request_id}.json").exists()
