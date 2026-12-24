@@ -254,6 +254,7 @@ def test_unified_history_filters_pagination_xss_and_honest_states(tmp_path: Path
         # Active operator session cookie NEVER authorizes approval without per-request passkey.
         bad_approve = client.post(
             f"/v1/broker/requests/{pve_id}/approval",
+            headers={"origin": ORIGIN},
             json={"credential": {"id": PASSKEY_ID, "challenge": "not-valid"}},
         )
         assert bad_approve.status_code == 409

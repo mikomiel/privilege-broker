@@ -32,6 +32,7 @@ from cryptography.hazmat.primitives.serialization import (
 )
 from fastapi.testclient import TestClient
 
+from privilege_broker.core.canonical import b64decode, b64encode
 from privilege_broker.core.migrations import migrate
 from privilege_broker.core.pickup import PVE_PICKUP_WINDOW_SECONDS
 from privilege_broker.pve import authorization as broker
@@ -39,6 +40,7 @@ from privilege_broker.pve import service as svc
 
 if TYPE_CHECKING:
     from fastapi import FastAPI as _FastAPI
+    from httpx import Response as _Response
 
     from privilege_broker.pve.authorization import LeaseSigner as _LeaseSigner
     from privilege_broker.pve.authorization import RejectingExtractor as _RejectingExtractor
@@ -113,12 +115,26 @@ class FixedIdentityExtractor:
         return self._client
 
 
+def _assertion(challenge: bytes, credential_id: str = "credential-1") -> dict[str, object]:
+    """Return a fake assertion with the client data of a browser."""
+    client_data = json.dumps({"challenge": b64encode(challenge)}).encode()
+    return {"id": credential_id, "proof": "verified", "response": {"clientDataJSON": b64encode(client_data)}}
+
+
+def _approve_in_browser(client: TestClient, request_id: str) -> _Response:
+    """Do what the approval page does on a click."""
+    url = f"/v1/broker/requests/{request_id}/approval"
+    options = client.get(f"{url}/options")
+    assert options.status_code == 200, options.text
+    credential = _assertion(b64decode(options.json()["challenge"]))
+    return client.post(url, json={"credential": credential}, headers=_ORIGIN)
+
+
 class FakeVerifier:
     """Fake WebAuthn assertion verifier for tests."""
 
     def verify(self, credential: dict[str, object], challenge: bytes, passkey: _BrokerPasskey) -> tuple[str, int]:
-        assert challenge
-        if credential.get("proof") != "verified":
+        if credential != _assertion(challenge, passkey.credential_id):
             raise ValueError("WebAuthn verification failed")
         return passkey.operator, passkey.sign_count + 1
 
@@ -320,13 +336,9 @@ class TestBrowserCannotFetchLease:
         request_id = resp.json()["request_id"]
 
         # Begin authentication
-        client.get(f"/v1/broker/requests/{request_id}/approval/options")
 
         # Approve
-        approve_resp = client.post(
-            f"/v1/broker/requests/{request_id}/approval",
-            json={"credential": {"id": "credential-1", "proof": "verified"}},
-        )
+        approve_resp = _approve_in_browser(client, request_id)
         assert approve_resp.status_code == 200
         data = approve_resp.json()
         assert data == {"status": "approved"}
@@ -357,11 +369,7 @@ class TestAlteredPublicKey:
         request_id = resp.json()["request_id"]
 
         # Approve
-        client.get(f"/v1/broker/requests/{request_id}/approval/options")
-        client.post(
-            f"/v1/broker/requests/{request_id}/approval",
-            json={"credential": {"id": "credential-1", "proof": "verified"}},
-        )
+        _approve_in_browser(client, request_id)
 
         # Try cert fetch with _ALT_PUB_KEY
         cert_resp = client.post(
@@ -400,11 +408,7 @@ class TestWrongClientIdentity:
         request_id = resp.json()["request_id"]
 
         # Approve
-        c.get(f"/v1/broker/requests/{request_id}/approval/options")
-        c.post(
-            f"/v1/broker/requests/{request_id}/approval",
-            json={"credential": {"id": "credential-1", "proof": "verified"}},
-        )
+        _approve_in_browser(c, request_id)
         return request_id, c
 
     def test_lease_fetch_with_wrong_identity(self, store: _BrokerStore, signer: _LeaseSigner, client_factory) -> None:
@@ -503,11 +507,7 @@ class TestApproval:
         resp = client.post("/v1/broker/requests", json=_body(ssh_public_key=ssh_key))
         assert resp.status_code == 201
         request_id = resp.json()["request_id"]
-        client.get(f"/v1/broker/requests/{request_id}/approval/options")
-        client.post(
-            f"/v1/broker/requests/{request_id}/approval",
-            json={"credential": {"id": "credential-1", "proof": "verified"}},
-        )
+        _approve_in_browser(client, request_id)
         return request_id
 
     def test_create_returns_fingerprint(self, client: TestClient) -> None:
@@ -577,11 +577,7 @@ class TestLeaseScope:
         resp = client.post("/v1/broker/requests", json=_body())
         request_id = resp.json()["request_id"]
 
-        client.get(f"/v1/broker/requests/{request_id}/approval/options")
-        client.post(
-            f"/v1/broker/requests/{request_id}/approval",
-            json={"credential": {"id": "credential-1", "proof": "verified"}},
-        )
+        _approve_in_browser(client, request_id)
 
         lease_resp = client.get(f"/v1/broker/requests/{request_id}/lease")
         lease = lease_resp.json()
@@ -597,11 +593,7 @@ class TestLeaseScope:
         resp = client.post("/v1/broker/requests", json=_body())
         request_id = resp.json()["request_id"]
 
-        client.get(f"/v1/broker/requests/{request_id}/approval/options")
-        client.post(
-            f"/v1/broker/requests/{request_id}/approval",
-            json={"credential": {"id": "credential-1", "proof": "verified"}},
-        )
+        _approve_in_browser(client, request_id)
 
         lease_resp = client.get(f"/v1/broker/requests/{request_id}/lease")
         lease_data = lease_resp.json()
@@ -640,11 +632,7 @@ class TestCertificatePlaceholderGate:
         resp = client.post("/v1/broker/requests", json=_body())
         request_id = resp.json()["request_id"]
 
-        client.get(f"/v1/broker/requests/{request_id}/approval/options")
-        client.post(
-            f"/v1/broker/requests/{request_id}/approval",
-            json={"credential": {"id": "credential-1", "proof": "verified"}},
-        )
+        _approve_in_browser(client, request_id)
 
         # The placeholder validates but cannot consume state before signing exists.
         first = client.post(
@@ -666,11 +654,7 @@ class TestCertificatePlaceholderGate:
         resp = client.post("/v1/broker/requests", json=_body())
         request_id = resp.json()["request_id"]
 
-        client.get(f"/v1/broker/requests/{request_id}/approval/options")
-        client.post(
-            f"/v1/broker/requests/{request_id}/approval",
-            json={"credential": {"id": "credential-1", "proof": "verified"}},
-        )
+        _approve_in_browser(client, request_id)
 
         client.post(
             f"/v1/broker/requests/{request_id}/certificate",
@@ -684,11 +668,7 @@ class TestCertificatePlaceholderGate:
         resp = client.post("/v1/broker/requests", json=_body())
         request_id = resp.json()["request_id"]
 
-        client.get(f"/v1/broker/requests/{request_id}/approval/options")
-        client.post(
-            f"/v1/broker/requests/{request_id}/approval",
-            json={"credential": {"id": "credential-1", "proof": "verified"}},
-        )
+        _approve_in_browser(client, request_id)
 
         # Before fetch
         before = client.get(f"/v1/broker/requests/{request_id}").json()
@@ -797,11 +777,7 @@ class TestAgentStatusContract:
 
     def _create_and_approve(self, client: TestClient) -> str:
         request_id = self._create(client)
-        client.get(f"/v1/broker/requests/{request_id}/approval/options")
-        client.post(
-            f"/v1/broker/requests/{request_id}/approval",
-            json={"credential": {"id": "credential-1", "proof": "verified"}},
-        )
+        _approve_in_browser(client, request_id)
         return request_id
 
     def test_status_view_shape_and_contract_enums(self, client: TestClient) -> None:
@@ -1087,6 +1063,7 @@ class TestPasskeyEnrollment:
         complete_resp = client.post(
             f"/v1/broker/enrollments/{enrollment_id}/complete",
             json={"credential": {"proof": "registered"}},
+            headers=_ORIGIN,
         )
         assert complete_resp.status_code == 200
         assert complete_resp.json()["status"] == "enrolled"
@@ -1097,6 +1074,7 @@ class TestPasskeyEnrollment:
         retry = client.post(
             f"/v1/broker/enrollments/{enrollment_id}/complete",
             json={"credential": {"proof": "registered"}},
+            headers=_ORIGIN,
         )
         assert retry.status_code == 409
 
@@ -1213,11 +1191,7 @@ class TestCancel:
         request_id = resp.json()["request_id"]
 
         # Approve first
-        client.get(f"/v1/broker/requests/{request_id}/approval/options")
-        client.post(
-            f"/v1/broker/requests/{request_id}/approval",
-            json={"credential": {"id": "credential-1", "proof": "verified"}},
-        )
+        _approve_in_browser(client, request_id)
 
         # Cancel should fail since status is 'approved', not 'pending'
         cancel_resp = client.post(f"/v1/broker/requests/{request_id}/cancel")
@@ -1246,11 +1220,7 @@ class TestAudit:
         resp = client.post("/v1/broker/requests", json=_body())
         request_id = resp.json()["request_id"]
 
-        client.get(f"/v1/broker/requests/{request_id}/approval/options")
-        client.post(
-            f"/v1/broker/requests/{request_id}/approval",
-            json={"credential": {"id": "credential-1", "proof": "verified"}},
-        )
+        _approve_in_browser(client, request_id)
 
         events = store.audit_events(request_id)
         event_types = [e["event"] for e in events]
@@ -1276,11 +1246,7 @@ class TestAudit:
         resp = client.post("/v1/broker/requests", json=_body())
         request_id = resp.json()["request_id"]
 
-        client.get(f"/v1/broker/requests/{request_id}/approval/options")
-        client.post(
-            f"/v1/broker/requests/{request_id}/approval",
-            json={"credential": {"id": "credential-1", "proof": "verified"}},
-        )
+        _approve_in_browser(client, request_id)
         client.post(
             f"/v1/broker/requests/{request_id}/certificate",
             json={"ssh_public_key": _VALID_PUB_KEY},
@@ -1298,11 +1264,7 @@ class TestAudit:
         resp = client.post("/v1/broker/requests", json=_body())
         request_id = resp.json()["request_id"]
 
-        client.get(f"/v1/broker/requests/{request_id}/approval/options")
-        client.post(
-            f"/v1/broker/requests/{request_id}/approval",
-            json={"credential": {"id": "credential-1", "proof": "verified"}},
-        )
+        _approve_in_browser(client, request_id)
         client.post(
             f"/v1/broker/requests/{request_id}/certificate",
             json={"ssh_public_key": _VALID_PUB_KEY},
@@ -1363,10 +1325,7 @@ class TestModuleIsolation:
         assert created.status_code == 201
         request_id = created.json()["request_id"]
         assert client.get(f"/v1/broker/requests/{request_id}/approval/options").status_code == 200
-        approved = client.post(
-            f"/v1/broker/requests/{request_id}/approval",
-            json={"credential": {"id": "credential-1", "proof": "verified"}},
-        )
+        approved = _approve_in_browser(client, request_id)
         assert approved.json() == {"status": "approved"}
         lease = client.get(f"/v1/broker/requests/{request_id}/lease")
         assert lease.status_code == 200
@@ -1456,7 +1415,7 @@ class TestRealCertificateIssuance:
         assert req_resp.status_code == 201
         request_id = req_resp.json()["request_id"]
 
-        store.begin_authentication(request_id, now=now)
+        challenge, _ = store.begin_authentication(request_id, now=now)
         passkeys = store.connection.execute("SELECT * FROM broker_passkeys").fetchall()
         assert len(passkeys) >= 1
         passkey = svc.BrokerPasskey(
@@ -1469,7 +1428,7 @@ class TestRealCertificateIssuance:
         factory = broker.LeaseFactory(signer, _POLICY)
         store.approve(
             request_id,
-            {"id": passkey.credential_id, "proof": "verified"},
+            _assertion(challenge, passkey.credential_id),
             verifier=FakeVerifier(),
             lease_factory=factory,
             now=now,
@@ -1500,7 +1459,7 @@ class TestRealCertificateIssuance:
         assert req_resp.status_code == 201
         request_id = req_resp.json()["request_id"]
 
-        store.begin_authentication(request_id, now=now)
+        challenge, _ = store.begin_authentication(request_id, now=now)
         passkeys = store.connection.execute("SELECT * FROM broker_passkeys").fetchall()
         passkey = svc.BrokerPasskey(
             passkeys[0]["credential_id"],
@@ -1512,7 +1471,7 @@ class TestRealCertificateIssuance:
         factory = broker.LeaseFactory(signer, _POLICY)
         store.approve(
             request_id,
-            {"id": passkey.credential_id, "proof": "verified"},
+            _assertion(challenge, passkey.credential_id),
             verifier=FakeVerifier(),
             lease_factory=factory,
             now=now,
@@ -1546,10 +1505,10 @@ class TestRealCertificateIssuance:
         one died inside ssh-keygen. The broker now picks it and records it.
         """
         request_id = cert_client.post("/v1/broker/requests", json=_body()).json()["request_id"]
-        _, passkeys = store.begin_authentication(request_id)
+        challenge, passkeys = store.begin_authentication(request_id)
         store.approve(
             request_id,
-            {"id": passkeys[0].credential_id, "proof": "verified"},
+            _assertion(challenge, passkeys[0].credential_id),
             verifier=FakeVerifier(),
             lease_factory=broker.LeaseFactory(signer, _POLICY),
         )
@@ -1594,10 +1553,10 @@ class TestRealCertificateIssuance:
             policy=_POLICY,
             now=now,
         )
-        _, passkeys = store.begin_authentication(request_id, now=now)
+        challenge, passkeys = store.begin_authentication(request_id, now=now)
         store.approve(
             request_id,
-            {"id": passkeys[0].credential_id, "proof": "verified"},
+            _assertion(challenge, passkeys[0].credential_id),
             verifier=FakeVerifier(),
             lease_factory=broker.LeaseFactory(signer, _POLICY),
             now=now,
@@ -1631,10 +1590,10 @@ class TestRealCertificateIssuance:
             policy=_POLICY,
             now=now,
         )
-        _, passkeys = store.begin_authentication(request_id, now=now)
+        challenge, passkeys = store.begin_authentication(request_id, now=now)
         store.approve(
             request_id,
-            {"id": passkeys[0].credential_id, "proof": "verified"},
+            _assertion(challenge, passkeys[0].credential_id),
             verifier=FakeVerifier(),
             lease_factory=broker.LeaseFactory(signer, _POLICY),
             now=now,
@@ -1723,7 +1682,7 @@ class TestRejectWrongKeyFormat:
         assert resp.status_code == 201
         request_id = resp.json()["request_id"]
 
-        store.begin_authentication(request_id)
+        challenge, _ = store.begin_authentication(request_id)
         passkeys = store.connection.execute("SELECT * FROM broker_passkeys").fetchall()
         passkey = svc.BrokerPasskey(
             passkeys[0]["credential_id"],
@@ -1734,7 +1693,7 @@ class TestRejectWrongKeyFormat:
         factory = broker.LeaseFactory(signer, _POLICY)
         store.approve(
             request_id,
-            {"id": passkey.credential_id, "proof": "verified"},
+            _assertion(challenge, passkey.credential_id),
             verifier=FakeVerifier(),
             lease_factory=factory,
         )
@@ -1771,7 +1730,7 @@ class TestCertificateGateResilience:
         assert resp.status_code == 201
         request_id = resp.json()["request_id"]
 
-        store.begin_authentication(request_id)
+        challenge, _ = store.begin_authentication(request_id)
         passkeys = store.connection.execute("SELECT * FROM broker_passkeys").fetchall()
         p = svc.BrokerPasskey(
             passkeys[0]["credential_id"],
@@ -1782,7 +1741,7 @@ class TestCertificateGateResilience:
         factory = broker.LeaseFactory(signer, _POLICY)
         store.approve(
             request_id,
-            {"id": p.credential_id, "proof": "verified"},
+            _assertion(challenge, p.credential_id),
             verifier=FakeVerifier(),
             lease_factory=factory,
         )
@@ -1807,10 +1766,10 @@ def _approved_request(store, signer, extractor, public_key=_VALID_PUB_KEY) -> st
     _, request_id, _ = store.create_broker_request(
         "ct.reboot", 9001, "key binding", "operator", "agent-demo", extractor.extract(), public_key, policy=_POLICY
     )
-    store.begin_authentication(request_id)
+    challenge, _ = store.begin_authentication(request_id)
     store.approve(
         request_id,
-        {"id": "credential-1", "proof": "verified"},
+        _assertion(challenge),
         FakeVerifier(),
         broker.LeaseFactory(signer, _POLICY),
     )
@@ -1960,10 +1919,10 @@ def test_certificate_rechecks_expiry_after_validation_before_issuance(
                 return signer.sign_lease(replace(lease, expires_at=lease.issued_at + 30, signature=""))
 
         lease_factory = ShortLeaseFactory(signer, _POLICY)
-    store.begin_authentication(request_id, now=approval_time)
+    challenge, _ = store.begin_authentication(request_id, now=approval_time)
     store.approve(
         request_id,
-        {"id": "credential-1", "proof": "verified"},
+        _assertion(challenge),
         FakeVerifier(),
         lease_factory,
         now=approval_time,
@@ -2066,11 +2025,11 @@ def test_authority_decisions_sample_time_after_waiting_for_the_lock(store, signe
         policy=_POLICY,
         now=created,
     )
-    store.begin_authentication(request_id, now=deadline - 10)
+    challenge, _ = store.begin_authentication(request_id, now=deadline - 10)
     if operation in {"lease", "certificate"}:
         store.approve(
             request_id,
-            {"id": "credential-1", "proof": "verified"},
+            _assertion(challenge),
             FakeVerifier(),
             broker.LeaseFactory(signer, _POLICY),
             now=deadline - 10,
@@ -2089,7 +2048,7 @@ def test_authority_decisions_sample_time_after_waiting_for_the_lock(store, signe
     operations = {
         "approval": lambda: store.approve(
             request_id,
-            {"id": "credential-1", "proof": "verified"},
+            _assertion(challenge),
             FakeVerifier(),
             broker.LeaseFactory(signer, _POLICY),
         ),
@@ -2185,11 +2144,11 @@ def test_expiry_during_verification_or_signing_cannot_commit_authority(
             policy=_POLICY,
             now=created,
         )
-        store.begin_authentication(request_id, now=deadline - 10)
+        challenge, _ = store.begin_authentication(request_id, now=deadline - 10)
         if stage == "certificate":
             store.approve(
                 request_id,
-                {"id": "credential-1", "proof": "verified"},
+                _assertion(challenge),
                 FakeVerifier(),
                 broker.LeaseFactory(signer, _POLICY),
                 now=deadline - 10,
@@ -2226,7 +2185,7 @@ def test_expiry_during_verification_or_signing_cannot_commit_authority(
         elif stage == "approval":
             store.approve(
                 request_id,
-                {"id": "credential-1", "proof": "verified"},
+                _assertion(challenge),
                 SlowAssertion(),
                 broker.LeaseFactory(signer, _POLICY),
             )
@@ -2250,11 +2209,11 @@ def test_expiry_during_verification_or_signing_cannot_commit_authority(
 def _assert_no_approval_commit(store, request_id):
     assert store.get_broker_request(request_id)["lease_json"] is None
     assert store.list_passkeys()[0].sign_count == 0
-    assert (
-        store.connection.execute("SELECT 1 FROM broker_challenges WHERE request_id = ?", (request_id,)).fetchone()
-        is not None
-    )
-    assert "request_approved" not in [event["event"] for event in store.audit_events(request_id)]
+    # The attempt used up its challenge and left one event.
+    assert store.connection.execute("SELECT COUNT(*) FROM broker_ceremonies").fetchone()[0] == 0
+    events = [event["event"] for event in store.audit_events(request_id)]
+    assert events.count("passkey_ceremony_refused") == 1
+    assert "request_approved" not in events
 
 
 def test_approval_refuses_expiry_during_genuine_lease_signing(store, signer, extractor, monkeypatch):
@@ -2269,7 +2228,7 @@ def test_approval_refuses_expiry_during_genuine_lease_signing(store, signer, ext
         policy=_POLICY,
         now=1_000_000,
     )
-    store.begin_authentication(request_id, now=deadline - 10)
+    challenge, _ = store.begin_authentication(request_id, now=deadline - 10)
     clock = [deadline - 1]
     monkeypatch.setattr(svc.time, "time", lambda: clock[0])
     signed = []
@@ -2285,7 +2244,7 @@ def test_approval_refuses_expiry_during_genuine_lease_signing(store, signer, ext
     with pytest.raises(ValueError):
         store.approve(
             request_id,
-            {"id": "credential-1", "proof": "verified"},
+            _assertion(challenge),
             FakeVerifier(),
             AdvancingLeaseFactory(signer, _POLICY),
         )
@@ -2311,11 +2270,11 @@ def test_transaction_acquisition_rechecks_deadlines_before_authority_writes(
             policy=_POLICY,
             now=1_000_000,
         )
-        target.begin_authentication(request_id, now=deadline - 10)
+        challenge, _ = target.begin_authentication(request_id, now=deadline - 10)
         if operation in {"certificate", "lease"}:
             target.approve(
                 request_id,
-                {"id": "credential-1", "proof": "verified"},
+                _assertion(challenge),
                 FakeVerifier(),
                 broker.LeaseFactory(signer, _POLICY),
                 now=deadline - 10,
@@ -2366,7 +2325,7 @@ def test_transaction_acquisition_rechecks_deadlines_before_authority_writes(
         if operation == "approval":
             return target.approve(
                 request_id,
-                {"id": "credential-1", "proof": "verified"},
+                _assertion(challenge),
                 FakeVerifier(),
                 broker.LeaseFactory(signer, _POLICY),
             )
@@ -2493,10 +2452,10 @@ class TestRequestExpiry:
         return request_id
 
     def _approve(self, store: _BrokerStore, signer: _LeaseSigner, request_id: str, now: int) -> None:
-        _, passkeys = store.begin_authentication(request_id, now=now)
+        challenge, passkeys = store.begin_authentication(request_id, now=now)
         store.approve(
             request_id,
-            {"id": passkeys[0].credential_id, "proof": "verified"},
+            _assertion(challenge, passkeys[0].credential_id),
             verifier=FakeVerifier(),
             lease_factory=broker.LeaseFactory(signer, _POLICY),
             now=now,
@@ -2607,6 +2566,7 @@ class TestRequestExpiry:
         deadline = now + svc.BROKER_GRANT_TTL_SECONDS
         store.connection.execute("UPDATE broker_requests SET expires_at = ?", (deadline,))
         store.connection.execute("ALTER TABLE broker_requests DROP COLUMN pickup_deadline")
+        store.connection.execute("DROP TABLE broker_ceremonies")
         store.connection.execute("PRAGMA user_version = 0")
 
         upgraded = svc.BrokerStore(tmp_path / "broker.sqlite3", _ENROLLMENT_KEY)
@@ -2621,11 +2581,11 @@ class TestRequestExpiry:
     def test_first_decision_of_two_processes_stays(self, store, signer, extractor, tmp_path, operation) -> None:
         now = 1_000_000
         request_id = self._create(store, extractor, now)
-        store.begin_authentication(request_id, now=now)
+        challenge, _ = store.begin_authentication(request_id, now=now)
         operations = {
             "approve": lambda: store.approve(
                 request_id,
-                {"id": "credential-1", "proof": "verified"},
+                _assertion(challenge),
                 FakeVerifier(),
                 broker.LeaseFactory(signer, _POLICY),
                 now=now,
@@ -2644,18 +2604,19 @@ class TestRequestExpiry:
     @pytest.mark.parametrize(
         ("change", "reason"),
         [
-            ("DELETE FROM broker_passkeys", "credential changed"),
-            ("UPDATE broker_passkeys SET sign_count = 99", "credential changed"),
-            ("DELETE FROM broker_challenges", "challenge is expired or missing"),
-            ("UPDATE broker_challenges SET challenge = x'00'", "challenge is expired or missing"),
+            ("DELETE FROM broker_passkeys", "credential is not registered"),
+            ("UPDATE broker_requests SET reason = 'another reason'", "assertion verification failed"),
+            ("DELETE FROM broker_ceremonies", "challenge is expired or missing"),
+            ("UPDATE broker_ceremonies SET nonce = x'00'", "assertion verification failed"),
+            ("UPDATE broker_ceremonies SET challenge = x'00'", "challenge is expired or missing"),
         ],
     )
-    def test_approval_refuses_a_passkey_or_challenge_that_changed(
+    def test_approval_refuses_a_document_passkey_or_challenge_that_changed(
         self, store, signer, extractor, tmp_path, change, reason
     ) -> None:
         now = 1_000_000
         request_id = self._create(store, extractor, now)
-        store.begin_authentication(request_id, now=now)
+        challenge, _ = store.begin_authentication(request_id, now=now)
         with pytest.raises(ValueError, match=reason):
             self._run_behind_writer(
                 store,
@@ -2663,7 +2624,7 @@ class TestRequestExpiry:
                 change,
                 lambda: store.approve(
                     request_id,
-                    {"id": "credential-1", "proof": "verified"},
+                    _assertion(challenge),
                     FakeVerifier(),
                     broker.LeaseFactory(signer, _POLICY),
                     now=now,
@@ -2687,22 +2648,26 @@ class TestRequestExpiry:
     def test_second_store_denies_during_an_approval(self, store, signer, extractor, tmp_path) -> None:
         now = 1_000_000
         request_id = self._create(store, extractor, now)
-        store.begin_authentication(request_id, now=now)
+        challenge, _ = store.begin_authentication(request_id, now=now)
         with closing(svc.BrokerStore(tmp_path / "broker.sqlite3", _ENROLLMENT_KEY)) as other:
+            transactions = []
 
-            class DenyingVerifier(FakeVerifier):
-                def verify(self, *args):
-                    other.deny_no_auth(request_id, now=now)
-                    return super().verify(*args)
+            def deny_after_the_challenge_was_used(statement: str) -> None:
+                if statement == "BEGIN IMMEDIATE":
+                    transactions.append(statement)
+                    if len(transactions) == 2:
+                        other.deny_no_auth(request_id, now=now)
 
+            store.connection.set_trace_callback(deny_after_the_challenge_was_used)
             with pytest.raises(ValueError, match="not awaiting approval"):
                 store.approve(
                     request_id,
-                    {"id": "credential-1", "proof": "verified"},
-                    DenyingVerifier(),
+                    _assertion(challenge),
+                    FakeVerifier(),
                     broker.LeaseFactory(signer, _POLICY),
                     now=now,
                 )
+            store.connection.set_trace_callback(None)
             row = other.get_broker_request(request_id, now=now)
         assert (row["status"], row["lease_json"]) == ("denied", None)
         assert store.list_passkeys()[0].sign_count == 0
@@ -2850,11 +2815,7 @@ class TestRequestPolicy:
 
     def test_lease_body_carries_no_openspec_field(self, client: TestClient) -> None:
         request_id = client.post("/v1/broker/requests", json=_body()).json()["request_id"]
-        client.get(f"/v1/broker/requests/{request_id}/approval/options")
-        client.post(
-            f"/v1/broker/requests/{request_id}/approval",
-            json={"credential": {"id": "credential-1", "proof": "verified"}},
-        )
+        _approve_in_browser(client, request_id)
         lease = client.get(f"/v1/broker/requests/{request_id}/lease").json()
         assert "openspec_change_ref" not in lease
 
