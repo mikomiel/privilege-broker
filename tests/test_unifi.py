@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from privilege_broker import unifi as unifi_mod
+from privilege_broker.core.migrations import migrate
 from privilege_broker.pve.authorization import LeaseSigner, b64decode, b64encode
 from privilege_broker.pve.common import Policy
 from privilege_broker.pve.service import BrokerPasskey, BrokerStore, create_broker_app
@@ -143,6 +144,7 @@ def app_at(
     traffic_list_sites: list[str] | None = None,
 ):
     store = BrokerStore(db)
+    migrate(store)
     if not store.has_passkey():
         store.add_passkey(BrokerPasskey(PASSKEY_ID, "operator-example", b"example", 0))
     policy = UniFiPolicy(
@@ -1713,6 +1715,7 @@ def test_unifi_policy_labels_validation_and_approval_page_view(tmp_path):
 
     sent: list[tuple[str, str]] = []
     store = BrokerStore(tmp_path / "labels.sqlite")
+    migrate(store)
     store.add_passkey(BrokerPasskey(PASSKEY_ID, "operator-example", b"example", 0))
     from privilege_broker.notifications import DiscordNotifier
 

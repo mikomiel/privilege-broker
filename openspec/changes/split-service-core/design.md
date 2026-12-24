@@ -32,7 +32,7 @@ Each move is a pure move in its own pull request. The old module re-exports the 
 
 `PRAGMA user_version` holds the number. The steps are an ordered list of functions in the source.
 
-- At start, the broker takes the write transaction, reads the number, runs the missing steps, and writes the new number before the same commit. A failed step leaves the database as it was. A second process waits and then finds nothing to do.
+- At start, the broker takes the write transaction, reads the number, runs the missing steps, and writes the new number before the same commit. A failed step leaves the database as it was. A second process waits and then finds nothing to do. The broker also reads the number before it takes a lock: the last number needs no write, and a newer number stops the start.
 - WAL mode is set before this transaction, because SQLite cannot change it inside one. SQLite also does not wait for a lock on that statement, so the broker repeats it for at most 5 seconds, as the dispatcher does. The write transaction waits for the same time. After that, the broker does not start.
 - Step 1 is the present schema. It accepts an empty database and a database of every released version, because released versions did not write a number. It also creates the UniFi and console tables when these features are off, so that the schema does not depend on the configuration.
 - A number that is higher than the last known step stops the start with a clear message. The broker changes nothing.

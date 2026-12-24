@@ -42,6 +42,10 @@ The broker MUST apply each schema step and its number in one transaction. It MUS
 - **WHEN** a schema step fails at start
 - **THEN** the database keeps its previous schema, data and number, and the broker does not start
 
+#### Scenario: Database already has the last number
+- **WHEN** a release opens a database with the number of its last step
+- **THEN** it runs no step and takes no write lock for the schema
+
 #### Scenario: Two processes start together
 - **WHEN** two processes open the same older database at the same time
 - **THEN** each step runs once and both processes see the complete schema
