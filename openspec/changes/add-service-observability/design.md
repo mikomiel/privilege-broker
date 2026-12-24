@@ -121,7 +121,7 @@ The task starts and stops with the application. It runs each 60 seconds, in a wo
 - an identity event that is missing in the database
 - another row that is missing in the database although it is younger than the minimum audit retention.
 
-It also reports the missing IDs that a header records. An export that stops after it wrote such a file does not return status 3, and the next run does not report the gap again.
+It also always prints the missing IDs that a header records, but does not return status 3 for them alone. Status 3 stays for a difference between the files and the database. An export that stops after it wrote such a file does not return status 3, and the next run does not report the gap again.
 
 Status 0 means complete, 1 means that the command could not do its work, and 3 means that it found something.
 

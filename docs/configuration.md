@@ -198,10 +198,16 @@ An alert never changes a request. It does not approve, deny or repeat one.
 
 `privilege-broker-audit export` copies new audit rows to files. It only reads the
 database, so the service can run at the same time. Run it regularly, for example
-from a timer, as the account of the service:
+from a timer, as the account of the service. Create the directory once, as root,
+and replace `SERVICE_ACCOUNT` with that account:
 
 ```sh
-install -d -m 0700 /var/lib/privilege-broker-audit
+install -d -m 0700 -o SERVICE_ACCOUNT /var/lib/privilege-broker-audit
+```
+
+Then run this command as the account of the service:
+
+```sh
 privilege-broker-audit export --database "$PVE_BROKER_DATABASE" --directory /var/lib/privilege-broker-audit
 ```
 
