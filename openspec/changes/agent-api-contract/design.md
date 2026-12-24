@@ -190,7 +190,7 @@ This change owns the result route, its columns and the key. Issue #156 owns the 
 
 Refusal codes, the link and the poll interval need no schema step. A return to the release before them is a normal downgrade.
 
-A release that knows fewer schema steps does not start on the upgraded database. The return then needs the backup from before the upgrade, as `docs/database.md` describes. Stop the worker first and keep its state directory. An older worker leaves `reports/` alone, and a later upgrade sends the reports that are still in time.
+Release 0.7.0 and earlier ignore the schema number and start on the upgraded database, so the return needs no backup. They ignore the `Idempotency-Key`, and they keep the stored reports but do not show them. A later release that knows fewer schema steps does not start on the upgraded database. The return then needs the backup from before the upgrade. `docs/database.md` describes both cases. Stop the worker first and keep its state directory. An older worker leaves `reports/` alone, and a later upgrade sends the reports that are still in time.
 
 ## Alternatives
 
