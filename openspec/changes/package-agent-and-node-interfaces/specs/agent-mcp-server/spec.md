@@ -51,6 +51,17 @@ The server and the bridge command MUST accept only one JSON object with the know
 - **WHEN** the approval URL in a create reply is not the configured public URL with the path for the request ID
 - **THEN** the server does not return that URL, and it reports an unknown outcome
 
+### Requirement: Text from the command is visible data
+The server MUST replace each control or invisible character in text from the command with its code point before the text reaches the client. It MUST show a refusal message as one line with a label that names it as the reason from the broker side. In the `stdout` and `stderr` members of a status result, the line feed and the tab MUST stay unchanged.
+
+#### Scenario: Refusal contains hidden text
+- **WHEN** a refusal message contains a line break, an escape sequence or a zero-width character
+- **THEN** the tool returns one labelled line that shows the code point of each such character
+
+#### Scenario: Result contains command output
+- **WHEN** a status result contains `stdout` with several lines and an escape sequence
+- **THEN** the lines stay, and the escape character is replaced with its code point
+
 ### Requirement: A command call is bounded
 The server MUST limit the run time and the output of the command. It MUST NOT return stderr, the exit status or a local path to the client.
 

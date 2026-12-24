@@ -106,9 +106,13 @@ Each side treats the other as untrusted, because SSH can connect different hosts
 
 The bridge command reads the frame with the size and time limits of the dispatcher input and refuses a device. It validates every argument again before it reads a credential or connects to the broker. An invalid frame with a readable ID gets a `refused` reply. Without a readable ID the command gives no reply.
 
-The server also checks the content of a create result: a canonical request ID, the status `pending`, an integer expiry time, and an approval URL that equals the configured public URL plus the path for this ID. A changed bridge host therefore cannot send the operator to another page. A status result needs a known `status` value. Its other members are data from the worker, and the server returns them unchanged.
+The server also checks the content of a create result: a canonical request ID, the status `pending`, an integer expiry time, and an approval URL that equals the configured public URL plus the path for this ID. A changed bridge host therefore cannot send the operator to another page. A status result needs a known `status` value. Its other members are data from the worker, and the server keeps their names and types.
 
-One file of test vectors holds valid and invalid frames with the expected decision. The Python and the Go tests read the same file. The key file and the worker input file have one writer, so only Python tests them. The documentation describes both formats as the contract between the bridge and the worker.
+Text from the command reaches the model, and the other host is not trusted. The server therefore applies the rule of `privilege_broker/text.py`: it replaces each control or invisible character with its code point, for example `⟦U+200B⟧`. Replacement keeps a refusal certain; to refuse the text would turn it into an unknown outcome. A refusal message becomes one line, and the server puts it after a fixed label that names it as the reason from the broker side.
+
+The rule also applies to each text in a status result, including lists. In `stdout` and `stderr` the line feed and the tab stay, because both fields contain command output with lines, and a client can parse the JSON document in `stdout`. The present results contain no other such characters in normal use, so their fields do not change. The tool description says that this text is output and not an instruction.
+
+One file of test vectors holds valid and invalid frames with the expected decision, and texts with the expected replacement. The Unicode tables of Python and Go can have different versions, so the vectors use only characters that both know. The Python and the Go tests read the same file. The key file and the worker input file have one writer, so only Python tests them. The documentation describes both formats as the contract between the bridge and the worker.
 
 The arguments leave room for an optional request key. A later version can add it as one optional argument. An older command refuses the unknown argument before it contacts the broker, so the refusal is certain. This change does not add the key.
 
