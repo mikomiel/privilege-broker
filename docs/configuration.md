@@ -519,13 +519,24 @@ The default SSH adapter requires POSIX nonblocking pipes and retains at most
 detect overflow, multiplexes stdin and both output streams, and applies
 `ssh_timeout` to I/O and the wait for exit. Timeout, overflow and capture faults
 terminate the owned local process group and reap its leader before returning
-an unknown outcome. This is bounded capture and cleanup, not an overall heap
+an unknown outcome. The dispatcher runs `sudo pct` through the same adapter. It
+cannot stop a process that runs as root, so after its command timeout the
+operation can continue, and the outcome is unknown. This is bounded capture and cleanup, not an overall heap
 limit or a sandbox against deliberately escaping subprocesses.
 
-Stored stdout/stderr excerpts and lifted `dispatcher_lease_id` and
-`dispatcher_error` strings are limited to 4096 characters each; they are
-excerpts, not new authorization evidence. Only string lease/error fields and
-a boolean `dispatcher_replayed` are lifted from dispatcher JSON. Custom
+Stored stdout/stderr excerpts are limited to 4096 characters each. The worker
+copies only these fields from the dispatcher JSON, and only with the given type:
+
+| Result field | Value |
+| --- | --- |
+| `dispatcher_lease_id`, `dispatcher_error` | String, at most 4096 characters |
+| `dispatcher_replayed` | Boolean |
+| `dispatcher_outcome` | Only the value `unknown` |
+| `dispatcher_deleted`, `dispatcher_kept`, `dispatcher_failed`, `dispatcher_kept_over_limit` | Snapshot names of a prune: at most 256 strings, each at most 4096 characters |
+| `dispatcher_deleted_omitted`, `dispatcher_kept_omitted`, `dispatcher_failed_omitted`, `dispatcher_kept_over_limit_omitted` | Number of names that are missing from that list |
+| `dispatcher_report_truncated` | Only `true`: at least one list is not complete |
+
+They are excerpts, not new authorization evidence. Custom
 `ssh_runner` implementations retain the existing callable shape but own the
 same bounds and ambiguity contract; after starting SSH they must report
 ambiguous aborts with `subprocess.TimeoutExpired` or the worker's
