@@ -69,6 +69,7 @@ from ..core.limits import (
     identity_key,
     refusal,
 )
+from ..core.metrics import metrics_reply
 from ..core.migrations import migrate
 from ..core.passkeys import (
     CHALLENGE_TTL_SECONDS,
@@ -915,7 +916,8 @@ def create_broker_app(
         Count browser routes per ``X-Broker-Client-Address``. Enable it only
         when the frontend overwrites that header on every request.
     monitoring_token:
-        Bearer token for ``GET /ready``. Without it, the path does not exist.
+        Bearer token for ``GET /ready`` and ``GET /metrics``. Without it, the
+        paths do not exist.
     """
     if store is None or signer is None:
         raise ValueError("an explicit store and lease signer are required")
@@ -1291,11 +1293,12 @@ def create_broker_app(
         unifi_grant_ttl_seconds=UNIFI_GRANT_TTL,
     )
     if monitoring_token:
+        readiness = _readiness(store, cert_signer, policy)
         # The last layer that is added runs first, before the limits and the identity checks.
         app.add_middleware(
             monitoring.MonitoringLayer,
             token=monitoring_token,
-            readiness=_readiness(store, cert_signer, policy),
+            pages={"/ready": readiness.reply, "/metrics": lambda: metrics_reply(store, readiness)},
         )
     return app
 
