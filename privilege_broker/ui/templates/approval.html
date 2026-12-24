@@ -608,44 +608,48 @@ function updateCountdown() {
   }
 }
 
-const startPolling = shown => {
+const startPolling = () => {
   if (pollTimer) clearInterval(pollTimer);
   pollTimer = setInterval(async () => {
     try {
       const r = await fetch(`__REQUEST_API_PREFIX__/${id}/status`);
       if (!r.ok) return;
       const data = await r.json();
-      if (data.status === shown.status && data.pickup_state === shown.pickup_state) return;
-      // After the end of the wait, other parts of the page also change, for example the execution state.
-      if (shown.pickup_state === 'waiting') window.location.reload();
-      else showStatus(data);
+      if (data.status === view.status && (data.pickup_state ?? null) === view.pickup_state) return;
+      // Other parts of the page changed too, so load all of it again. This text stays while the page is not available.
+      setFinal('pending', 'The state of this request changed. Reload the page to see it.', data.status);
+      countdownEl.textContent = '';
+      startPolling();
+      if (!(await fetch(window.location.href)).ok) return;
+      clearInterval(pollTimer);
+      window.location.reload();
     } catch (_) { /* ignore network errors */ }
   }, 3000);
 };
 
-const showStatus = data => {
-  const pickupText = view.pickup_texts[data.pickup_state];
-  if (data.pickup_state === 'waiting') {
+const showStatus = () => {
+  const pickupText = view.pickup_texts[view.pickup_state];
+  if (view.pickup_state === 'waiting') {
     setFinal('approved', pickupText, 'approved');
-    deadline = data.pickup_deadline;
+    deadline = view.pickup_deadline;
     deadlineText = ['Pickup ends in', 'Pickup time ended'];
     updateCountdown();
     countdownTimer = setInterval(updateCountdown, 1000);
-    startPolling(data);
-  } else if (data.status === 'approved') {
+    startPolling();
+  } else if (view.status === 'approved') {
     setFinal('approved', pickupText || 'Approval recorded.', 'approved');
-  } else if (data.status === 'denied') {
+  } else if (view.status === 'denied') {
     setFinal('denied', 'Denied. No action will run.', 'denied');
-  } else if (data.status === 'cancelled' || data.status === 'expired') {
-    const name = data.status.charAt(0).toUpperCase() + data.status.slice(1);
-    setFinal('denied', (pickupText || name + '.') + ' No action will run.', data.status);
+  } else if (view.status === 'cancelled' || view.status === 'expired') {
+    const name = view.status.charAt(0).toUpperCase() + view.status.slice(1);
+    setFinal('denied', (pickupText || name + '.') + ' No action will run.', view.status);
   }
 };
 
 setStatusBadge(view.status);
 
 if (view.status !== 'pending') {
-  showStatus(view);
+  showStatus();
 } else {
   if (view.ineligible_reason) {
     stateEl.className = 'error';
@@ -654,7 +658,7 @@ if (view.status !== 'pending') {
   }
   updateCountdown();
   countdownTimer = setInterval(updateCountdown, 1000);
-  startPolling(view);
+  startPolling();
 }
 
 const decide = async decision => {
@@ -693,7 +697,7 @@ const decide = async decision => {
     });
     if (!result.ok) throw new Error('decision rejected');
     setFinal('approved', 'Approval recorded.', 'approved');
-    startPolling({status: 'approved', pickup_state: null});
+    startPolling();
   } catch (_) { setFinal('error', 'Passkey challenge was not completed.'); }
 };
 approveBtn.onclick = () => decide('approval');

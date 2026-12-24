@@ -81,7 +81,7 @@ _PVE_PICKUP_TEXTS = {
 }
 _UNIFI_PICKUP_TEXTS = {
     "waiting": "Approved. Waiting for the executor to claim the request.",
-    "picked_up": "Approved. The executor claimed the request. The Execution field shows the reported result.",
+    "picked_up": "Approved. The executor claimed the request. The Execution field shows the execution state.",
     "expired_unused": "The approval expired unused. The executor did not claim the request in time.",
 }
 

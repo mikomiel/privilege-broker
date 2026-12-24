@@ -350,7 +350,8 @@ coordination; the worker command locks its state directory. The worker polls `in
 A request past its deadline plus `expiry_grace` is
 expired locally without asking the broker, which bounds all retries. Do not set
 `expiry_grace` below the 60-second minimum pickup time, or the worker can drop a
-request that was approved close to its decision deadline. An input
+request that was approved close to its decision deadline. The library accepts a
+smaller value; the worker command refuses it. An input
 file that is not a JSON object ends as `error` when it is older than
 `expiry_grace`, counted from its modification time. Such a file names no key, so
 an ephemeral key that belonged to it stays in `keys/`. A file that cannot be
@@ -412,7 +413,9 @@ pruning is included with the dispatcher; the generic outcome API remains OpenSpe
 
 `privilege-broker-worker` runs the worker from environment variables. It takes
 no option other than `--help`. It exits with status 2 and names every missing or
-invalid variable when the configuration is incomplete.
+invalid variable when the configuration is incomplete. It exits with status 1 and
+names the variable when it cannot use a certificate, key, CA or known-hosts file
+or the state directory. The sample unit then starts it again.
 
 | Environment variable | Requirement |
 | --- | --- |
@@ -423,7 +426,8 @@ invalid variable when the configuration is incomplete.
 | `PVE_WORKER_SSH_TARGETS` | Required comma-separated `user@host` list, tried in order |
 | `PVE_WORKER_SSH_PORT` | Required SSH port of the targets |
 | `PVE_WORKER_KNOWN_HOSTS` | Required absolute path of the pinned host keys |
-| `PVE_WORKER_POLL_INTERVAL`, `PVE_WORKER_SSH_TIMEOUT`, `PVE_WORKER_EXPIRY_GRACE` | Optional positive seconds; defaults `5`, `240` and `60` |
+| `PVE_WORKER_POLL_INTERVAL`, `PVE_WORKER_SSH_TIMEOUT` | Optional positive seconds; defaults `5` and `240` |
+| `PVE_WORKER_EXPIRY_GRACE` | Optional seconds, at least `60`, the minimum pickup time; default `60` |
 
 The command holds a lock on `worker.lock` in the state directory. A second
 worker command for the same directory exits with status 2. The lock does not
@@ -432,8 +436,13 @@ cover library callers or a network filesystem.
 The [sample unit](../examples/worker/privilege-broker-worker.service) and
 [environment file](../examples/worker/worker.env) run the worker as a
 dedicated account. The bridge must use the same account, because request inputs
-and ephemeral keys are readable only by their owner. A stop during a dispatch
-ends that request as `unknown` at the next start; the worker never repeats it.
+and ephemeral keys are readable only by their owner.
+
+The worker writes the certificate file just before the first SSH connection. After
+a stop with that file present, the next start ends the request as `unknown` and
+never repeats the operation. After an earlier stop, no operation ran. The next
+start continues with the request, or ends it as `error` if the broker already
+issued the certificate.
 
 ## Target dispatcher
 
@@ -465,7 +474,8 @@ The command `privilege-broker-dispatcher` (also
 `--pct-path` override the fixed helper paths and `--command-timeout` overrides
 the operation budget. It reads one request
 from stdin. That read is bounded to 64 KiB and 10 seconds, so a caller cannot
-stream input, withhold EOF or grow the process before authorization runs. It prints one JSON document and exits with the operation's exit code,
+stream input, withhold EOF or grow the process before authorization runs. A terminal or another
+character device as stdin is refused before the first read. It prints one JSON document and exits with the operation's exit code,
 `1` for a refusal or `3` for `not_on_this_node`.
 
 The dispatcher enforces, in order: request shape, lease structure, audience,

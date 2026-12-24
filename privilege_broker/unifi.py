@@ -19,16 +19,12 @@ from webauthn import generate_authentication_options
 from webauthn.helpers import options_to_json
 from webauthn.helpers.structs import PublicKeyCredentialDescriptor, UserVerificationRequirement
 
+from .core.canonical import b64decode, b64encode
+from .core.identity import TrustedProxyMtlsExtractor, VerifiedClient
 from .core.limits import MAX_PENDING_REQUESTS_PER_IDENTITY, PendingLimitError, agent_limit, bind_identity
 from .core.pickup import UNIFI_PICKUP_WINDOW_SECONDS, pickup_view
+from .core.signing import SigningKey
 from .notifications import unifi_approval_message
-from .pve.authorization import (
-    LeaseSigner,
-    TrustedProxyMtlsExtractor,
-    VerifiedClient,
-    b64decode,
-    b64encode,
-)
 from .ui.labels import UniFiDisplayLabels
 from .ui.pages import html_page
 from .ui.view_models import (
@@ -668,7 +664,7 @@ def _prune_terminal_requests(
 def install_unifi_routes(
     app: FastAPI,
     store: BrokerStore,
-    signer: LeaseSigner,
+    signer: SigningKey,
     verifier: AssertionVerifier,
     limiter: Limiter,
     policy: UniFiPolicy,
@@ -1275,7 +1271,7 @@ def install_unifi_routes(
                 "issued_at": now,
                 "expires_at": grant_expires_at,
             }
-            signature = signer.private_key.sign(_canonical(grant).encode())
+            signature = signer.sign(_canonical(grant).encode())
             table.execute(
                 "UPDATE unifi_broker_requests SET claimed_at = ?, claimed_by = ?, expires_at = ? WHERE request_id = ?",
                 (now, client.identity, grant_expires_at, str(request_id)),

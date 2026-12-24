@@ -7,7 +7,7 @@ Each task is one pull request of at most about 400 net lines, not counting moved
 
 ## 2. Moves without a behaviour change
 
-- [ ] 2.1 Move identity, canonical encoding and signing. Test that the old names are the same objects and that `core/` imports no provider and no `ui` module. [Issue #119](https://github.com/mikomiel/privilege-broker/issues/119)
+- [x] 2.1 Move identity, canonical encoding and signing. Test that the old names are the same objects and that `core/` imports no provider and no `ui` module. [Issue #119](https://github.com/mikomiel/privilege-broker/issues/119)
 - [ ] 2.2 Move the store, the audit log and the passkey table access. Give the transaction and the audit append public names, and use them in `unifi.py` and `ui/operator.py`. [Issue #119](https://github.com/mikomiel/privilege-broker/issues/119)
 
 ## 3. Schema
