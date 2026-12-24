@@ -132,11 +132,18 @@ needs the same token as `/ready`, and hides itself in the same way.
 | --- | --- | --- |
 | `privilege_broker_ready` | Gauge | 1 for each readiness `check` that passes or is not required, or 0 |
 | `privilege_broker_database_free_bytes` | Gauge | Free bytes on the file system of the database |
+| `privilege_broker_http_replies_total` | Counter | HTTP replies for each `route`, `method` and `status` |
 | `privilege_broker_audit_events_total` | Counter | Audit events for each `event` name |
 
 A request for the metrics also runs the readiness check, so the monitoring
 system does not need to call `/ready`. If the database does not answer, the
 reply has no event totals, but it still shows the failed check.
+
+The HTTP replies start at zero with each start of the service. `route` is the
+template of the route, such as `/v1/broker/requests/{request_id}`. All paths
+that match no route count together as `unmatched`, which includes `/ready` and
+`/metrics` without the correct token. A method that HTTP seldom uses counts as
+`other`. The status 500 is always present for each route.
 
 The event totals are in the database and stay after a restart. Each name is
 always present, also with the value 0. The name `other` counts events that this
@@ -228,9 +235,12 @@ worker, which asks for the status of each request every 5 seconds:
 | Result | 120 | 120 |
 | Work, claim and recovery, each | - | 120 |
 
-A client that waits for `poll_after_seconds` between two status calls of a
-request stays below the status limit, also with 10 pending requests and a worker
-with the same identity.
+The status limit is enough for 10 active requests of one identity, if the client
+waits for `poll_after_seconds` between two status calls of a request. A PVE
+worker with the same identity is included. An active request waits for a decision
+or for its pickup. The limit of 10 pending requests does not count an approved
+one, so an identity can have more active requests. A client then needs a longer
+interval, or some calls can get 429.
 
 The approval routes for a browser have the same limits per minute for both
 providers. They count each address and each request ID on its own:

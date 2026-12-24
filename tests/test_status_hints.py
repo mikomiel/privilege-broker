@@ -130,6 +130,22 @@ def test_unifi_status_from_creation_to_the_result(firewall, clock):
     assert _read(client, lost, REQUESTER) == ("approved", NOW + 100, None)
 
 
+@pytest.mark.parametrize("late", [False, True], ids=["in time", "after uncertain"])
+@pytest.mark.parametrize("state", ["succeeded", "failed", "refused", "uncertain"])
+def test_unifi_status_with_each_result(firewall, clock, state, late):
+    _, client = firewall
+    url = f"{unifi.API_PREFIX}/{_create_unifi(client)['request_id']}"
+    assert client.post(f"{url}/approval", json=approve(client, url), headers=OPERATOR).status_code == 200
+    assert client.post(f"{url}/claim", headers=WORKER).status_code == 200
+    if late:
+        clock[0] += 3600
+        assert client.get(url, headers=REQUESTER).json()["execution_state"] == "uncertain"
+    result = client.post(f"{url}/result", json={"state": state, "code": "UNIFI_DEMO"}, headers=WORKER)
+    assert result.status_code == 200
+    assert client.get(url, headers=REQUESTER).json()["execution_state"] == state
+    assert _read(client, url, REQUESTER) == ("approved", NOW + 90, None)
+
+
 @pytest.mark.parametrize("status", ["denied", "expired", "expired_unused"])
 def test_unifi_status_of_a_request_that_ended(firewall, clock, status):
     _, client = firewall
