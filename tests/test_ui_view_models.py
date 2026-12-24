@@ -15,10 +15,12 @@ from privilege_broker.pve.service import BROKER_GRANT_TTL_SECONDS
 from privilege_broker.ui.labels import PveDisplayLabels, UniFiDisplayLabels, load_pve_labels
 from privilege_broker.ui.view_models import (
     build_pve_approval_view,
+    build_pve_history_item,
     build_unifi_approval_view,
     build_unifi_history_item,
     render_template,
     summarize_unifi_notification,
+    visible_text,
 )
 from privilege_broker.unifi import GRANT_TTL, REQUEST_TTL
 
@@ -544,6 +546,7 @@ def test_traffic_list_shows_every_entry_with_the_widest_first(operation):
         ("PORTS", [_ports(1, 1023), _ports(1024, 65535)], "every port"),
         ("PORTS", [_ports(1024, 65535)], "64,512 of 65,535 ports"),
         ("PORTS", [_ports(8000, 9000)], None),
+        ("IPV4_ADDRESSES", [_subnet("192.0.2.0/24"), _subnet("not-a-network")], "a range of unknown size (1 entry)"),
     ],
 )
 def test_traffic_list_breadth_callout(list_type, items, expected):
@@ -807,7 +810,7 @@ def _shown_rule(view):
     return json.dumps([rule["action"]["summary"], sides, [rule[key] for key in keys]], sort_keys=True)
 
 
-def _policy_update(before, after):
+def _policy_update(before, after, reason="Synthetic change"):
     existing = {"id": RULE_1, "index": 7, "metadata": {"origin": "USER_DEFINED"}}
     return _view(
         {
@@ -817,7 +820,7 @@ def _policy_update(before, after):
             "before": {**before, **existing},
             "after": after,
             "order": {"beforeSystemDefined": [RULE_1], "afterSystemDefined": []},
-            "reason": "Synthetic change",
+            "reason": reason,
         }
     )
 
@@ -936,6 +939,129 @@ def test_a_removed_field_is_shown_as_removed_when_its_old_value_has_the_same_tex
 def test_the_order_of_connection_states_is_not_a_change():
     after = {**_rule(), "connectionStateFilter": ["ESTABLISHED", "NEW"]}
     assert _policy_update(_rule(), after)["diff"]["changed"] == []
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        pytest.param("a\x00\x1b\x7f\x85b", "a⟦U+0000⟧⟦U+001B⟧⟦U+007F⟧⟦U+0085⟧b", id="control"),
+        pytest.param("a\r\n\tb", "a⟦U+000D⟧⟦U+000A⟧⟦U+0009⟧b", id="line-breaks"),
+        pytest.param("a\u202eb\u2066c\u200f", "a⟦U+202E⟧b⟦U+2066⟧c⟦U+200F⟧", id="bidirectional"),
+        pytest.param("a\u200b\u200d\ufeff\u00adb", "a⟦U+200B⟧⟦U+200D⟧⟦U+FEFF⟧⟦U+00AD⟧b", id="zero-width"),
+        pytest.param("a\u00a0\u3000\u2028b", "a⟦U+00A0⟧⟦U+3000⟧⟦U+2028⟧b", id="spaces"),
+        pytest.param("a\u3164\u2800\ufe0f\U000e0101b", "a⟦U+3164⟧⟦U+2800⟧⟦U+FE0F⟧⟦U+E0101⟧b", id="blank-letters"),
+        pytest.param("a\U000e0041\ue000\ud800b", "a⟦U+E0041⟧⟦U+E000⟧⟦U+D800⟧b", id="tags-private-surrogate"),
+        pytest.param("⟦U+200B⟧", "⟦U+27E6⟧U+200B⟦U+27E7⟧", id="imitated-marker"),
+        pytest.param("Zażółć  gęś – Ελλάδα, עברית, 日本 🔒", "Zażółć  gęś – Ελλάδα, עברית, 日本 🔒", id="ordinary"),
+    ],
+)
+def test_visible_text(text, expected):
+    assert visible_text(text) == expected
+
+
+def _pve_request(**overrides):
+    return {
+        "action": "ct.start",
+        "ct_id": 9001,
+        "reason": "Synthetic reason",
+        "requester": "declared-agent",
+        "self_reported_hostname": "declared-host",
+        "mtls_identity": "verified-agent",
+        "observed_source_ip": "192.0.2.10",
+        "ssh_fingerprint": "SHA256:synthetic",
+        "digest": "b" * 64,
+        "status": "pending",
+        "approved_by": None,
+        "certificate_fetched": 0,
+        "created_at": 1_800_000_000,
+        "expires_at": 1_800_000_300,
+        "request_id": "pve-1",
+        "canonical": json.dumps({"action": "ct.start", "ct_id": 9001}),
+        **overrides,
+    }
+
+
+def _pve_view(req):
+    return build_pve_approval_view(
+        request_id="pve-1",
+        req=req,
+        snapshot_retention_days=14,
+        pve_labels=PveDisplayLabels(),
+        now=1_800_000_010,
+        grant_ttl_seconds=BROKER_GRANT_TTL_SECONDS,
+    )
+
+
+def _has_note(view):
+    return any(callout["text"].endswith("for example ⟦U+200B⟧.") for callout in view["callouts"])
+
+
+@pytest.mark.parametrize("field", ["reason", "requester", "self_reported_hostname"])
+def test_pve_page_shows_special_characters_in_each_claimed_field(field):
+    view, details = _pve_view(_pve_request(**{field: "safe\u202etext"}))
+    assert view["requester_context"][field] == details[field] == "safe⟦U+202E⟧text"
+    assert _has_note(view)
+    assert not _has_note(_pve_view(_pve_request())[0])
+
+
+def _unifi_page(reason, name="Synthetic rule"):
+    rule = {**_rule(), "name": name}
+    return _policy_update(rule, {**rule, "enabled": False}, reason=reason)
+
+
+@pytest.mark.parametrize(
+    ("reason", "shown", "note"),
+    [
+        pytest.param("one\ntwo", "one\ntwo", False, id="line-break"),
+        pytest.param("10\u00a0GB", "10⟦U+00A0⟧GB", False, id="no-break-space"),
+        pytest.param("10\u202f000", "10⟦U+202F⟧000", False, id="narrow-no-break-space"),
+        pytest.param("\u26a0\ufe0f check", "\u26a0⟦U+FE0F⟧ check", False, id="emoji-variation"),
+        pytest.param("\U0001f468\u200d\U0001f4bb", "\U0001f468⟦U+200D⟧\U0001f4bb", False, id="emoji-joiner"),
+        pytest.param("a\u202eb", "a⟦U+202E⟧b", True, id="bidirectional"),
+        pytest.param("a\u200bb", "a⟦U+200B⟧b", True, id="zero-width-space"),
+        pytest.param("a\u200db", "a⟦U+200D⟧b", True, id="joiner-in-a-word"),
+        pytest.param("a\ufe0fb", "a⟦U+FE0F⟧b", True, id="variation-in-a-word"),
+        pytest.param("\u200dab", "⟦U+200D⟧ab", True, id="joiner-at-the-start"),
+        pytest.param("one\r\ntwo", "one⟦U+000D⟧\ntwo", True, id="carriage-return"),
+        pytest.param("one\ntwo\u200b", "one\ntwo⟦U+200B⟧", True, id="line-break-and-zero-width"),
+    ],
+)
+def test_page_warns_only_about_unusual_characters_in_the_reason(reason, shown, note):
+    pve, details = _pve_view(_pve_request(reason=reason))
+    unifi = _unifi_page(reason)
+    assert pve["requester_context"]["reason"] == details["reason"] == unifi["requester_context"]["reason"] == shown
+    assert (_has_note(pve), _has_note(unifi)) == (note, note)
+
+
+@pytest.mark.parametrize("name", ["a\nb", "a\u00a0b", "a\u202fb", "\u26a0\ufe0f", "\U0001f468\u200d\U0001f4bb"])
+def test_page_warns_about_each_special_character_in_a_name(name):
+    view = _unifi_page("Synthetic reason", name)
+    assert view["rule"]["name"] == visible_text(name) != name
+    assert _has_note(view)
+    assert _has_note(_pve_view(_pve_request(requester=name))[0])
+
+
+def test_unifi_page_shows_special_characters_in_names_and_reason():
+    rule = {**_rule(), "name": "Block\u200b all"}
+    view = _policy_update(_rule(), rule)
+    assert view["title"] == view["rule"]["name"] == "Block⟦U+200B⟧ all"
+    assert view["diff"]["changed"][0]["after_text"] == "Block⟦U+200B⟧ all"
+    assert _has_note(view)
+    assert not _has_note(_policy_update(_rule(), {**_rule(), "name": "Other"}))
+    # The raw JSON keeps its line breaks and the exact stored value.
+    after = next(section["content"] for section in view["raw_sections"] if section["title"] == "After")
+    assert json.loads(after)["name"] == "Block\u200b all"
+
+
+def test_history_shows_special_characters_and_searches_the_stored_text():
+    item = build_pve_history_item(
+        _pve_request(reason="safe\u202etext"),
+        PveDisplayLabels(),
+        1_800_000_010,
+        grant_ttl_seconds=BROKER_GRANT_TTL_SECONDS,
+    )
+    assert item["reason"] == item["subtitle"] == "safe⟦U+202E⟧text"
+    assert "safe\u202etext" in item["search_text"]
 
 
 def _policy_proposal(before, after):
@@ -1103,3 +1229,81 @@ def test_read_only_keys_that_repeat_the_current_rule_have_no_warning():
     view = _policy_update(_rule(), {**_rule(), **current, "index": 8})
     (text,) = [callout["text"] for callout in view["callouts"] if "does not decode" in callout["text"]]
     assert "does not decode: index." in text
+
+
+def test_policy_notification_shows_special_characters_in_names():
+    before = {**_rule(), "name": "Old\u202ename"}
+    after = {**_rule(), "name": "Old\u200bname"}
+    assert _policy_change(before, after) == (
+        'name is now "Old⟦U+200B⟧name" (was "Old⟦U+202E⟧name"); rule "Old⟦U+202E⟧name"'
+    )
+    long_name = {**_rule(), "name": "\u200b" * 300}
+    assert len(_policy_change(long_name, {**long_name, "enabled": False})) < 200
+
+
+def test_traffic_list_notification_shows_special_characters_in_the_name():
+    proposal = {
+        "operation": "traffic_list_delete",
+        "site_id": SITE,
+        "list_id": TLIST,
+        "before": {"name": "Ports\u2066", "type": "PORTS", "items": [_ports(1, 2)]},
+        "after": None,
+    }
+    _, text = summarize_unifi_notification(proposal, _labels())
+    assert text == 'Delete PORTS list (1 items): "Ports⟦U+2066⟧"'
+
+
+_WEB = {"type": "PORT_NUMBER", "value": 443}
+_DNS = {"type": "PORT_NUMBER", "value": 53}
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "added", "removed", "unchanged"),
+    [
+        ([_WEB], [_WEB, _WEB], ["443"], [], ["443"]),
+        ([_WEB, _WEB], [_WEB], [], ["443"], ["443"]),
+        ([_WEB, _WEB, _DNS], [_DNS, _WEB, _WEB], [], [], ["53", "443", "443"]),
+        ([_WEB, _WEB], [_DNS, _DNS], ["53", "53"], ["443", "443"], []),
+    ],
+)
+def test_repeated_traffic_list_entries_are_counted(before, after, added, removed, unchanged):
+    traffic_list = _traffic_list("update", "PORTS", before=before, after=after)["traffic_list"]
+    assert (traffic_list["before_count"], traffic_list["after_count"]) == (len(before), len(after))
+    assert (traffic_list["added"], traffic_list["removed"]) == (added, removed)
+    assert sorted(traffic_list["unchanged"]) == sorted(unchanged)
+
+
+def test_traffic_list_notification_gives_the_counts_before_the_name():
+    proposal = {
+        "operation": "traffic_list_update",
+        "site_id": SITE,
+        "list_id": TLIST,
+        "before": {"name": "x" * 100, "type": "PORTS", "items": [_WEB]},
+        "after": {"name": "x" * 100 + " (+0 / -0)", "type": "PORTS", "items": [_WEB, _DNS]},
+    }
+    _, text = summarize_unifi_notification(proposal, _labels())
+    assert text.startswith('Update PORTS list (+1 / -0); name is now "… (+0 / -0)" (was "…"); list "xxx')
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        {"type": "IP_ADDRESS", "value": "fe80::1%x, 2001:db8::1"},
+        {"type": "IP_ADDRESS_RANGE", "start": "fe80::1%a", "stop": "fe80::2%a"},
+    ],
+)
+def test_an_address_with_a_zone_index_is_shown_as_json(item):
+    rule = _rule(selector="ip")
+    rule["source"]["trafficFilter"]["ipAddressFilter"]["items"] = [item]
+    text = _policy_update(rule, rule)["rule"]["source"]["target_text"]
+    assert text == "IP: " + json.dumps(item, sort_keys=True, separators=(",", ":"))
+
+
+def test_an_unusual_key_is_shown_in_quotes():
+    # The first letter is Cyrillic.
+    assert _policy_update(_rule(), {**_rule(), "\u0430ction": 1})["rule"]["extra_fields"] == {'"\\u0430ction"': "1"}
+    before = _rule(selector="ip")
+    before["source"]["trafficFilter"]["x; enabled"] = 1
+    text = _policy_change(before, _rule(selector="ip"))
+    assert text.startswith('removes source "x; enabled"; ')
+    assert any('Removes from the source: "x; enabled".' in d for d in _dangers(_policy_update(before, _rule("ip"))))

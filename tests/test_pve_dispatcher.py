@@ -722,7 +722,7 @@ def test_dev_null_stdin_is_refused_with_json(config, private_key) -> None:
             clock=lambda: NOW,
         )
     assert exit_code == 1
-    assert json.loads(out.getvalue()) == {"error": "request is not valid JSON", "exit_code": 1}
+    assert json.loads(out.getvalue()) == {"error": "request input must not be a device", "exit_code": 1}
     assert runner.calls == []
     assert not config.claim_db_path.exists()
 
