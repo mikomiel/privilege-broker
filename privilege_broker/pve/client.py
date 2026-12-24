@@ -30,8 +30,12 @@ class BrokerUnavailable(RuntimeError):
     """The broker was not reached, or asked the caller to come back later.
 
     A network or timeout failure, or HTTP 429, 502, 503 or 504. The same call
-    may be repeated later.
+    may be repeated later. ``status`` is ``None`` without an HTTP answer.
     """
+
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 class BrokerHTTPError(RuntimeError):
@@ -158,7 +162,7 @@ class BrokerClient:
                 exc.close()
             message = f"broker HTTP {exc.status}: {_truncate(detail)}"
             if exc.status in _RETRYABLE_STATUSES:
-                raise BrokerUnavailable(message) from exc
+                raise BrokerUnavailable(message, exc.status) from exc
             raise BrokerHTTPError(exc.status, message) from exc
         except (urllib.error.URLError, TimeoutError, OSError, http.client.IncompleteRead) as exc:
             raise BrokerUnavailable(f"broker unavailable: {type(exc).__name__}") from exc

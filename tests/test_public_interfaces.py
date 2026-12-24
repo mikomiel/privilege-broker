@@ -16,6 +16,7 @@ DOCUMENTED_MODULES = (
     "privilege_broker.notifications",
     "privilege_broker.pve.authorization",
     "privilege_broker.pve.bridge",
+    "privilege_broker.pve.bridge_command",
     "privilege_broker.pve.client",
     "privilege_broker.pve.common",
     "privilege_broker.pve.dispatcher",
