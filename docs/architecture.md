@@ -223,7 +223,7 @@ ordering (`reorder`), or an opted-in site traffic-matching list
 (`traffic_list_create`, `traffic_list_update`, `traffic_list_delete`). The
 configured UniFi executor atomically claims an approved request and receives a
 signed grant for that proposal. A result is accepted from that executor and
-shown to the original requester. Bounded retention prunes expired, denied,
+shown to the original requester. The maintenance task prunes expired, denied,
 and completed rows past `request_retention_seconds` from
 `unifi_broker_requests` while preserving `broker_audit_events` and never
 deleting unreconciled claims without a stored result. See the deployment
@@ -240,7 +240,8 @@ service requirements.
 
 Standalone adaptations remove the implicit shared temporary database,
 ephemeral default signer, import-time autostart and private certificate-source
-default. The factory closes its store through ASGI lifespan. FastAPI owns
+default. The factory closes its store through ASGI lifespan, after the
+maintenance task has stopped. FastAPI owns
 notification tasks instead of untracked daemon threads. The sender uses
 standard-library HTTP, English labels and UTC expiry, not a private HTTP
 helper or deployment-specific locale.
