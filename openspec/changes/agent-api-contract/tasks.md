@@ -27,6 +27,6 @@ Each task is one pull request of at most about 400 net lines, with its tests and
 
 ## 5. Acceptance
 
-- [ ] 5.1 Run one synthetic lifecycle with a new broker, bridge and worker, and one for each mixed pair in the design. Check that the release notes name the new `execution_state` values and the upgrade order. [Issue #155](https://github.com/mikomiel/privilege-broker/issues/155)
+- [x] 5.1 Run one synthetic lifecycle with a new broker, bridge and worker, and one for each mixed pair in the design. Check that the release notes name the new `execution_state` values and the upgrade order. [Issue #155](https://github.com/mikomiel/privilege-broker/issues/155)
 
 A release, the upgrade of the broker, bridge and worker, and runtime acceptance are separate work that the operator authorizes.

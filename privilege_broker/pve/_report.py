@@ -42,6 +42,8 @@ def dispatch_report(returncode: int, stdout: str, lease_id: object) -> dict[str,
     # The system keeps only the low byte of an exit code.
     if type(exit_code) is not int or exit_code & 0xFF != returncode:
         return NO_VALID_REPLY
+    if reply == {"error": "not_on_this_node", "exit_code": 3}:
+        return TARGET_NOT_FOUND
     if reply.keys() == {"error", "exit_code"} and isinstance(reply["error"], str) and exit_code == 1:
         return DISPATCHER_REFUSED
     if (

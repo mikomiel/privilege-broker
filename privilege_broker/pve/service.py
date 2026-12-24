@@ -993,6 +993,22 @@ def _agent_status_view(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _browser_status(row: dict[str, Any]) -> dict[str, Any]:
+    """Return what the approval page compares to find a change, and when to ask again."""
+    return {
+        "status": row["status"],
+        "pickup_state": row["pickup_state"],
+        "pickup_deadline": row["pickup_deadline"],
+        "report_state": row["result_state"],
+        "poll_after_seconds": poll_after_seconds(
+            row["status"],
+            row["result_state"] or "awaiting_report",
+            picked_up=bool(row["certificate_fetched"]),
+            report_expected=bool(row["report_expected"]),
+        ),
+    }
+
+
 # ---------------------------------------------------------------------------
 # App factory
 # ---------------------------------------------------------------------------
@@ -1435,6 +1451,7 @@ def create_broker_app(
             now=now,
             grant_ttl_seconds=BROKER_GRANT_TTL_SECONDS,
         )
+        view_model |= _browser_status(req)
         return html_page(
             APPROVAL_HTML_TEMPLATE,
             {
@@ -1457,7 +1474,7 @@ def create_broker_app(
             req = store.get_broker_request(request_id)
         except ValueError as exc:
             raise Refusal(404, Code.REQUEST_NOT_FOUND, "not found") from exc
-        return {key: req[key] for key in ("status", "pickup_state", "pickup_deadline")}
+        return _browser_status(req)
 
     if unifi_policy is not None:
         def notify_unifi(request_id: str, message: str) -> None:
