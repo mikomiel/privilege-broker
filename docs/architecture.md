@@ -91,14 +91,14 @@ the next status call:
 - `null` in every other state, because the client does not have to wait. A late
   UniFi result can still replace `uncertain`.
 
-A client that loses the reply to a create call of either provider can repeat the call without
-a second request. For that, it sends an `Idempotency-Key` header with a new UUID
-for each operation, and the same UUID with the same body when it repeats the
-call:
+A client that loses the reply to a create call of either provider can repeat the
+call without a second request. For that, it sends an `Idempotency-Key` header
+with a new UUID for each operation, and the same UUID with the same body when it
+repeats the call:
 
 - The reply to a repeated call has the status 200 instead of 201. It contains
-  the first request with its present status and its unchanged deadline. The
-  operator gets no second notification.
+  the first request with its present status and deadline. The repeated call does
+  not change the deadline, and the operator gets no second notification.
 - A repeated call also finds the first request when the policy has changed or
   when the identity has too many pending requests. It counts against the
   request limit of the route.
