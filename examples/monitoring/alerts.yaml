@@ -1,0 +1,36 @@
+# Sample Prometheus alert rules for the approval service. "Alerts" in
+# docs/configuration.md has the first response for each one. The rules expect
+# the scrape job name "privilege-broker" and an interval of at most one minute.
+groups:
+  - name: privilege-broker
+    rules:
+      - alert: PrivilegeBrokerDoesNotAnswer
+        expr: up{job="privilege-broker"} == 0 or absent(up{job="privilege-broker"})
+        for: 5m
+        annotations:
+          summary: The approval service gives no metrics.
+
+      - alert: PrivilegeBrokerNotReady
+        # The HTTP status of /metrics stays 200 when a check fails.
+        expr: privilege_broker_ready{job="privilege-broker"} == 0
+        for: 5m
+        annotations:
+          summary: The readiness check {{ $labels.check }} fails.
+
+      - alert: PrivilegeBrokerNotificationFailed
+        expr: increase(privilege_broker_audit_events_total{job="privilege-broker", event="notification_failed"}[15m]) > 0
+        annotations:
+          summary: An approval notification was not delivered.
+
+      - alert: PrivilegeBrokerServerErrors
+        # /ready replies 503 when a check fails, which has its own alert.
+        expr: >-
+          sum by (job, instance) (increase(
+          privilege_broker_http_replies_total{job="privilege-broker", route!="/ready", status=~"5.."}[15m])) > 0
+        annotations:
+          summary: The approval service replied with a server error.
+
+      - alert: PrivilegeBrokerManyRefusedPasskeys
+        expr: increase(privilege_broker_audit_events_total{job="privilege-broker", event="passkey_ceremony_refused"}[15m]) > 10
+        annotations:
+          summary: More than 10 passkey attempts were refused in 15 minutes.
