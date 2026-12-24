@@ -33,6 +33,15 @@ class SoftwareAuthenticator:
         self.key = ec.generate_private_key(ec.SECP384R1() if es384 else ec.SECP256R1())
         self.credential_id = secrets.token_bytes(32)
 
+    def cose_key(self) -> dict:
+        numbers = self.key.public_key().public_numbers()
+        algorithm, curve, size = (-35, 2, 48) if self.es384 else (-7, 1, 32)
+        x, y = (number.to_bytes(size, "big") for number in (numbers.x, numbers.y))
+        return {1: 2, 3: algorithm, -1: curve, -2: x, -3: y}
+
+    def sign(self, data: bytes) -> bytes:
+        return self.key.sign(data, ec.ECDSA(hashes.SHA256()))
+
     def credential(
         self,
         challenge,
@@ -59,26 +68,14 @@ class SoftwareAuthenticator:
         auth_data = hashlib.sha256(rp_id.encode()).digest() + bytes([flags]) + count.to_bytes(4, "big")
         response = {"clientDataJSON": b64encode(client_data)}
         if registration:
-            numbers = self.key.public_key().public_numbers()
-            algorithm, curve, size = (-35, 2, 48) if self.es384 else (-7, 1, 32)
-            cose_key = cbor2.dumps(
-                {
-                    1: 2,
-                    3: algorithm,
-                    -1: curve,
-                    -2: numbers.x.to_bytes(size, "big"),
-                    -3: numbers.y.to_bytes(size, "big"),
-                }
-            )
+            cose_key = cbor2.dumps(self.cose_key())
             auth_data += bytes(16) + len(self.credential_id).to_bytes(2, "big") + self.credential_id + cose_key
             response["attestationObject"] = b64encode(
                 cbor2.dumps({"fmt": "none", "authData": auth_data, "attStmt": {}})
             )
         else:
             response["authenticatorData"] = b64encode(auth_data)
-            response["signature"] = b64encode(
-                self.key.sign(auth_data + hashlib.sha256(client_data).digest(), ec.ECDSA(hashes.SHA256()))
-            )
+            response["signature"] = b64encode(self.sign(auth_data + hashlib.sha256(client_data).digest()))
         return {
             "id": b64encode(self.credential_id),
             "rawId": b64encode(self.credential_id),
@@ -212,7 +209,8 @@ def test_registration_refuses_an_algorithm_that_was_not_offered(service):
     url = f"/v1/broker/enrollments/{enrollment_id}/complete"
     credential = SoftwareAuthenticator(es384=True).credential(challenge, registration=True, count=0)
     response = client.post(url, json={"credential": credential})
-    assert (response.status_code, response.json()["detail"]) == (409, "passkey registration verification failed")
+    unsupported = "this authenticator cannot be used; use another authenticator"
+    assert (response.status_code, response.json()["detail"]) == (409, unsupported)
     assert not store.has_passkey()
     offered = SoftwareAuthenticator().credential(challenge, registration=True, count=0)
     assert client.post(url, json={"credential": offered}).json()["status"] == "enrolled"

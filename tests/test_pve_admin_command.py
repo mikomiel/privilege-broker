@@ -15,11 +15,12 @@ from test_core_admins import BOOTSTRAP, _add_admin, _events, _sign_in, broker, e
 from test_core_migrations import LAST, SCHEMAS, _create
 
 from privilege_broker.core.admins import revision
+from privilege_broker.core.algorithms import algorithm_name
 from privilege_broker.core.audit import event_totals
 from privilege_broker.core.canonical import b64encode
 from privilege_broker.core.migrations import migrate
 from privilege_broker.pve import admin_command
-from privilege_broker.pve.admin_command import algorithm_name, main
+from privilege_broker.pve.admin_command import main
 from privilege_broker.pve.service import BrokerStore
 
 ES256 = cbor2.dumps({1: 2, 3: -7, -1: 1, -2: b"x" * 32, -3: b"y" * 32})

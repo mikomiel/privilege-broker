@@ -25,8 +25,16 @@ document.getElementById('enroll').onclick = async () => {
       attestationObject: b64(credential.response.attestationObject), clientDataJSON: b64(credential.response.clientDataJSON)
     }};
     const result = await fetch(`/v1/broker/enrollments/${id}/complete`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({credential: payload})});
-    if (!result.ok) throw new Error('enrollment rejected'); state.textContent = 'Passkey enrolled.';
-  } catch (error) { state.textContent = 'Passkey enrollment was not completed.'; }
+    if (!result.ok) {
+      const refusal = await result.json();
+      state.textContent = `Passkey not enrolled: ${refusal.detail}.`;
+      return;
+    }
+    state.textContent = 'Passkey enrolled.';
+  } catch (error) {
+    // Some browsers report an authenticator without a permitted algorithm only as a general error.
+    state.textContent = 'Passkey enrollment was not completed. Try again. If it fails again, use another authenticator.';
+  }
 };
 </script>
 </body>
