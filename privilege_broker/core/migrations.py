@@ -280,8 +280,14 @@ def _step_6(execute: Execute) -> None:
     )
 
 
+def _step_7(execute: Execute) -> None:
+    """Add the report of the worker. A present row has none and expects none."""
+    for column in ("result_state TEXT", "result_code TEXT", "reported_at INTEGER", "report_expected INTEGER"):
+        execute(f"ALTER TABLE broker_requests ADD COLUMN {column}")
+
+
 #: Step 1 is the first entry. Only append: a released step never changes.
-STEPS: tuple[Callable[[Execute], None], ...] = (_step_1, _step_2, _step_3, _step_4, _step_5, _step_6)
+STEPS: tuple[Callable[[Execute], None], ...] = (_step_1, _step_2, _step_3, _step_4, _step_5, _step_6, _step_7)
 
 
 def migrate(store: Store) -> None:

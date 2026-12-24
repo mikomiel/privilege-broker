@@ -19,7 +19,7 @@ UNIFI_PICKUP_WINDOW_SECONDS = 90
 #: Time between two status calls of one request that waits for a decision or a
 #: pickup. The status limit of an identity leaves room for this interval.
 POLL_WAITING_SECONDS = 5
-#: The same time while the operation runs.
+#: The same time while the operation runs, or while a report of its result is due.
 POLL_EXECUTING_SECONDS = 15
 
 
@@ -48,13 +48,16 @@ def pickup_view(status: str, deadline: int | None, *, picked_up: bool) -> dict[s
     return {"pickup_state": state, "pickup_deadline": deadline}
 
 
-def poll_after_seconds(status: str, execution_state: str, *, picked_up: bool) -> int | None:
+def poll_after_seconds(
+    status: str, execution_state: str, *, picked_up: bool, report_expected: bool = False
+) -> int | None:
     """Return the advised time until the next status call, or ``None`` to stop.
 
-    *status* is the effective status. The value is advice for a client. It
-    changes no deadline and no request limit.
+    *status* is the effective status. Without *report_expected*, a missing
+    report can stay missing, so the client does not have to wait. The value is
+    advice for a client. It changes no deadline and no request limit.
     """
-    if execution_state == "executing":
+    if execution_state == "executing" or (execution_state == "awaiting_report" and report_expected):
         return POLL_EXECUTING_SECONDS
     if status == "pending" or (status == "approved" and not picked_up):
         return POLL_WAITING_SECONDS

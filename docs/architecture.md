@@ -75,11 +75,39 @@ observed source address may read it, and a cross-identity read is refused
 without disclosing any request field. The response carries the approval
 lifecycle as `status` (`pending`, `approved`, `denied`, `expired` or
 `cancelled`; `approved` means authorized) plus a separate `execution_state`
-from a closed vocabulary (`not_executed`, `executing`, `succeeded`, `failed`,
-`uncertain`). The broker reports only `not_executed`: approval, lease fetch and
-certificate issuance are authorization events, never execution evidence, and
-no agent-supplied execution evidence is accepted. An uncertain outcome is
-never reported as success.
+from a closed vocabulary. Approval, lease fetch and certificate issuance are
+authorization events, never execution evidence:
+
+| Certificate | Report of the worker | `execution_state` |
+| --- | --- | --- |
+| Not fetched | - | `not_executed` |
+| Fetched | None | `awaiting_report` |
+| Fetched | One | The reported state: `succeeded`, `failed`, `refused` or `uncertain` |
+| Fetched | Two different ones | `uncertain` |
+
+`awaiting_report` does not say that the operation runs, ran or did not run. PVE
+does not use the state `executing`.
+
+A worker reports with `POST /v1/broker/requests/{request_id}/result` and a body
+such as `{"state": "succeeded", "code": "OPERATION_SUCCEEDED"}`. The broker
+accepts a report only from the original mTLS identity and source address, and
+only after the certificate was fetched. A late report is accepted as long as the
+request exists.
+
+A report is a claim and not proof. The bridge uses the same identity as the
+worker, so the broker cannot know which of them sent it. The status reply thus
+has `execution_report` with the code, the time and `verified: false`. The broker
+never uses a report to give, renew, repeat or refuse authority. Check the target
+before you request the same operation again.
+
+The same report again changes nothing. A different report makes the outcome
+`uncertain` with the code `CONFLICTING_REPORTS`, and the reply is 409
+`result_conflict`. No later report changes this. `reported_at` is then the time
+of the conflict. The audit log keeps both reports with their times.
+
+A worker that will report sends the header `Execution-Report: expected` with its
+certificate request. The header has no effect on the certificate. Without it, a
+missing report is normal for that worker.
 
 The create reply of both providers contains `approval_url`, the same link as in
 the notification. The create and status replies contain `expires_at`, the
@@ -87,9 +115,11 @@ deadline of the present phase, and `poll_after_seconds`, the advised time until
 the next status call:
 
 - 5 while the request waits for a decision or for its pickup.
-- 15 while a UniFi operation runs.
+- 15 while a UniFi operation runs, or while a PVE worker that said that it will
+  report has not reported yet.
 - `null` in every other state, because the client does not have to wait. A late
-  UniFi result can still replace `uncertain`.
+  UniFi result can still replace `uncertain`, and a late PVE report can still
+  replace `awaiting_report`.
 
 A client that loses the reply to a create call of either provider can repeat the
 call without a second request. For that, it sends an `Idempotency-Key` header
