@@ -49,11 +49,13 @@ EVENTS = frozenset(
 )
 
 
-def append_event(store: Store, request_id: str, event: str, summary: str, now: int) -> None:
+def append_event(store: Store, request_id: str, event: str, summary: str, now: int, *, total: bool = True) -> None:
     """Append one event and add it to the total of its name.
 
     Both commit with the decision of the caller, or together in a transaction
-    of their own when the caller has none.
+    of their own when the caller has none. *total* is false only for the
+    database of an earlier release, which has no totals. The migration counts
+    the events that are present.
     """
     # Serialize the shared connection even for callers without a larger
     # transition; authority paths already hold the reentrant store lock.
@@ -62,11 +64,12 @@ def append_event(store: Store, request_id: str, event: str, summary: str, now: i
             "INSERT INTO broker_audit_events (created_at, request_id, event, summary) VALUES (?, ?, ?, ?)",
             (now, request_id, event, summary[:500]),
         )
-        store.connection.execute(
-            "INSERT INTO broker_event_totals (event, total) VALUES (?, 1) "
-            "ON CONFLICT (event) DO UPDATE SET total = total + 1",
-            (event,),
-        )
+        if total:
+            store.connection.execute(
+                "INSERT INTO broker_event_totals (event, total) VALUES (?, 1) "
+                "ON CONFLICT (event) DO UPDATE SET total = total + 1",
+                (event,),
+            )
 
 
 def event_totals(store: Store) -> dict[str, int]:

@@ -83,12 +83,34 @@ Release 0.7.0 and earlier do not count audit events. If you use such a release
 and then upgrade again, the event totals in the [metrics](configuration.md#metrics)
 do not contain the events from that time.
 
-## Show the admins
+## Show the admins, revoke a passkey and end sessions
 
-`privilege-broker-admin list` shows the admins, their passkeys with the
-algorithm, and their sessions. It reads the path from `PVE_BROKER_DATABASE`,
-changes no data and never migrates the database, so it can also read the
-database of an earlier release. It can run while the service runs.
+`privilege-broker-admin` works on the broker host. It has no network route and
+needs no passkey.
+
+| Command | Effect |
+| --- | --- |
+| `list` | Shows the admins, their passkeys with the algorithm, and their sessions. Changes no data |
+| `revoke REFERENCE` | Revokes one passkey and ends its sessions |
+| `revoke REFERENCE --last` | The same, also for the last passkey of an admin |
+| `sign-out` | Ends all sessions |
+| `sign-out "SESSION"` | Ends one session |
+
+`REFERENCE` and `SESSION` come from `list`. The first characters are sufficient
+if only one passkey or session starts with them. The command refuses an empty
+value.
+
+**The last passkey:** if you revoke the last passkey of the broker, nobody can
+sign in or approve, and the bootstrap enrollment stays closed. Recovery on the
+host is then the only way back, and **this release has no recovery command**.
+Until a later release adds it, only the restore of a backup helps.
+Revoke the last passkey only if it is stolen or unknown.
+
+The commands read the path from `PVE_BROKER_DATABASE` and never migrate the
+database, so they also work on the database of an earlier release. They can run
+while the service runs. A revocation has effect on the next decision of the
+service. An approval from before the revocation stays usable until its deadline.
+Each change writes an audit event with the actor `host`.
 
 The command must run as the account that owns the database. Each other account
 is refused, also `root`, because it could leave `-wal` and `-shm` files that the
@@ -146,22 +168,20 @@ Follow these steps:
 3. Wait until 5 minutes after the time of the backup. After that time, every
    deadline of a request, a pickup, a lease and a grant in the backup is over.
    The clock of the host must be correct.
-4. End all operator sessions, and compare the passkeys with those that must be
-   active:
+4. End all sessions, and compare the passkeys with those that must be active.
+   Run the commands as [described above](#show-the-admins-revoke-a-passkey-and-end-sessions),
+   with the image of this release or a later one. An earlier release can still
+   open the database after them:
 
    ```sh
-   sqlite3 "$PVE_BROKER_DATABASE" "DELETE FROM broker_operator_sessions;"
-   sqlite3 "$PVE_BROKER_DATABASE" "SELECT operator, credential_id FROM broker_passkeys;"
+   privilege-broker-admin sign-out
+   privilege-broker-admin list
    ```
 
-   A backup from release 0.4.0 or earlier has no operator sessions, and the
-   first command reports `no such table`. Continue with the second command.
-
-   Remove each passkey that must not be active. Replace `CREDENTIAL_ID` with
-   the value from the list:
+   Revoke each passkey that must not be active:
 
    ```sh
-   sqlite3 "$PVE_BROKER_DATABASE" "DELETE FROM broker_passkeys WHERE credential_id = 'CREDENTIAL_ID';"
+   privilege-broker-admin revoke REFERENCE
    ```
 
 5. Keep `PVE_BROKER_ENROLLMENT_ENABLED` unset, unless a new first passkey is

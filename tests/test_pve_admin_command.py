@@ -1,4 +1,4 @@
-"""The host command shows the admins and passkeys of a database, and does not change it."""
+"""The host command shows the admins of a database, and changes only what it is told to."""
 
 from __future__ import annotations
 
@@ -11,12 +11,16 @@ from contextlib import closing
 
 import cbor2
 import pytest
-from test_core_admins import _add_admin, _sign_in, broker, enrolled  # noqa: F401
+from test_core_admins import BOOTSTRAP, _add_admin, _events, _sign_in, broker, enrolled  # noqa: F401
 from test_core_migrations import LAST, SCHEMAS, _create
 
+from privilege_broker.core.admins import revision
+from privilege_broker.core.audit import event_totals
 from privilege_broker.core.canonical import b64encode
+from privilege_broker.core.migrations import migrate
 from privilege_broker.pve import admin_command
 from privilege_broker.pve.admin_command import algorithm_name, main
+from privilege_broker.pve.service import BrokerStore
 
 ES256 = cbor2.dumps({1: 2, 3: -7, -1: 1, -2: b"x" * 32, -3: b"y" * 32})
 
@@ -35,8 +39,8 @@ def _list(capsys) -> str:
     return captured.out
 
 
-def _refused(capsys, code: int = 1) -> str:
-    assert main(["list"]) == code
+def _refused(capsys, code: int = 1, command: tuple[str, ...] = ("list",)) -> str:
+    assert main([*command]) == code
     captured = capsys.readouterr()
     assert captured.out == ""
     return captured.err
@@ -173,7 +177,7 @@ def test_another_account_is_refused_before_the_database_is_opened(path, monkeypa
         # The test runs as root, so the database gets another owner.
         os.chown(path, 65534, -1)
     monkeypatch.setattr(admin_command.os, "geteuid", lambda: user)
-    monkeypatch.setattr(admin_command, "Store", lambda path: pytest.fail("the database was opened"))
+    monkeypatch.setattr(admin_command, "PasskeyStore", lambda path: pytest.fail("the database was opened"))
     assert "run it as the account of the service" in _refused(capsys)
 
 
@@ -191,7 +195,7 @@ def test_file_that_is_not_a_database_of_this_release_is_refused(path, capsys) ->
     path.touch()
     assert "is not a database of the broker" in _refused(capsys)
     path.write_bytes(b"text" * 1000)
-    assert "the database cannot be read" in _refused(capsys)
+    assert "the database cannot be used" in _refused(capsys)
     path.unlink()
     _create(path, f"step-{LAST}", LAST + 1)
     assert f"has schema number {LAST + 1}" in _refused(capsys)
@@ -215,3 +219,190 @@ def test_command_runs_as_a_module(path) -> None:
         env={"PVE_BROKER_DATABASE": str(path)},
     )
     assert (result.returncode, result.stdout, result.stderr) == (0, "No passkey\nNo session\n", "")
+
+
+# -- Revocation and sign-out ---------------------------------------------------
+
+
+def _run(capsys, *command: str) -> str:
+    assert main([*command]) == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    return captured.out
+
+
+def _rows(store, table: str, columns: str = "*") -> list[tuple]:
+    return [tuple(row) for row in store.connection.execute(f"SELECT {columns} FROM {table}")]
+
+
+def test_revocation_takes_effect_in_the_running_service(path, enrolled, capsys) -> None:  # noqa: F811
+    store, client, first = enrolled
+    second = _add_admin(store, "second-demo")
+    _sign_in(client, second)
+    _sign_in(client, first)
+    reference = _reference(b64encode(first.credential_id))
+    before = revision(store)
+    opened = client.post("/v1/operator/session/options").json()
+    # Each admin has one session.
+    output = _run(capsys, "revoke", reference[:12], "--last")
+    assert output == f"Revoked passkey {reference} of operator-demo. Ended sessions: 1\n"
+
+    assert client.get("/v1/operator/requests").status_code == 401
+    credential = first.credential(opened["options"]["challenge"], count=2)
+    refused = client.post(
+        "/v1/operator/session", json={"challenge_id": opened["challenge_id"], "credential": credential}
+    )
+    assert refused.status_code == 409
+    assert _sign_in(client, second, 2).status_code == 200
+
+    record = "revoked_at IS NOT NULL, revoked_by"
+    assert sorted(_rows(store, "broker_passkey_records", record), key=str) == [(0, None), (1, "host")]
+    # The event makes each open proposal stale. It has no evidence.
+    assert revision(store) == before + 1
+    columns = "kind, actor, target, document, digest, passkey, signature"
+    assert _rows(store, "broker_identity_events", columns) == [
+        ("passkey.revoke", "host", reference, None, None, None, None)
+    ]
+    assert _events(store, "passkey_revoked") == [f"host, target {reference[:36]}"]
+    assert event_totals(store)["passkey_revoked"] == 1
+
+
+def test_last_passkey_needs_the_option_and_keeps_bootstrap_closed(path, enrolled, capsys) -> None:  # noqa: F811
+    store, client, authenticator = enrolled
+    _add_admin(store, "second-demo")
+    reference = _reference(b64encode(authenticator.credential_id))
+    before = _dump(path)
+    # Another admin does not make it less final for this one.
+    error = _refused(capsys, command=("revoke", reference))
+    assert "the last passkey of operator-demo" in error
+    assert "recovery on this host is the only way back, and this release has no recovery command" in error
+    assert _dump(path) == before
+
+    store.connection.execute("DELETE FROM broker_bootstrap_state")
+    for passkey in store.list_passkeys():
+        _run(capsys, "revoke", passkey.reference, "--last")
+    assert not store.has_passkey()
+    assert not store.consume_bootstrap(BOOTSTRAP)
+    assert client.post("/v1/operator/session/options").json()["code"] == "no_passkey"
+
+
+def test_passkey_of_an_admin_with_two_needs_no_option(path, enrolled, capsys) -> None:  # noqa: F811
+    store, client, first = enrolled
+    second = _add_admin(store, "operator-demo")
+    _run(capsys, "revoke", _reference(b64encode(first.credential_id)))
+    assert _sign_in(client, second).status_code == 200
+
+
+def test_passkey_without_an_admin_is_revoked_for_an_earlier_release(path, enrolled, capsys) -> None:  # noqa: F811
+    store = enrolled[0]
+    store.connection.execute("INSERT INTO broker_passkeys VALUES ('later', 'earlier-release', ?, 0)", (ES256,))
+    _run(capsys, "revoke", _reference("later"))
+    assert ("later",) not in _rows(store, "broker_passkeys", "credential_id")
+    assert len(store.list_passkeys()) == 1
+
+
+def test_sign_out_ends_one_session_or_all(path, enrolled, capsys) -> None:  # noqa: F811
+    store, client, authenticator = enrolled
+    _sign_in(client, authenticator)
+    _sign_in(client, authenticator, 2)
+    insert = (
+        "INSERT INTO broker_operator_sessions (token_hash, operator, created_at, expires_at) VALUES (?, 'old', 0, 0)"
+    )
+    store.connection.execute(insert, ("earlier-release",))
+    present = [row[0] for row in _rows(store, "broker_operator_sessions", "session_id") if row[0]]
+    assert len(present) >= 1
+    assert _run(capsys, "sign-out", present[0]) == "Ended sessions: 1\n"
+    assert (present[0],) not in _rows(store, "broker_operator_sessions", "session_id")
+    assert _run(capsys, "sign-out") == f"Ended sessions: {len(present)}\n"
+    assert _rows(store, "broker_operator_sessions") == []
+    assert client.get("/v1/operator/requests").status_code == 401
+    # Nothing to end is not a change.
+    assert _run(capsys, "sign-out") == "Ended sessions: 0\n"
+    assert _rows(store, "broker_identity_events", "kind, actor, target") == [
+        ("session.end", "host", present[0]),
+        ("session.end-all", "host", "all"),
+    ]
+    assert _events(store, "session_ended") == [f"host, target {present[0]}"]
+    assert _events(store, "all_sessions_ended") == ["host, target all"]
+
+
+def test_empty_unknown_or_unclear_value_changes_nothing(path, enrolled, capsys) -> None:  # noqa: F811
+    store = enrolled[0]
+    names = ("demo-a", "demo-b", "demo-c")
+    for name in names:
+        store.connection.execute("INSERT INTO broker_passkeys VALUES (?, 'demo', ?, 0)", (name, ES256))
+        store.connection.execute(
+            "INSERT INTO broker_operator_sessions VALUES (?, 'demo', 0, 0, ?, NULL, NULL)", (name, name)
+        )
+    # Seventeen references have at least two with the same first character.
+    for number in range(17):
+        store.connection.execute("INSERT INTO broker_passkeys VALUES (?, 'demo', ?, 0)", (f"key-{number}", ES256))
+    first = [_reference(row[0])[0] for row in _rows(store, "broker_passkeys", "credential_id")]
+    shared = next(character for character in first if first.count(character) > 1)
+    before = _dump(path)
+    for command, problem in (
+        (("revoke", ""), "the passkey reference is empty"),
+        (("revoke", "x"), "no passkey reference starts with this text"),
+        (("revoke", shared, "--last"), "more than one passkey reference starts with this text"),
+        (("sign-out", ""), "the session ID is empty"),
+        (("sign-out", "x"), "no session ID starts with this text"),
+        (("sign-out", "demo-"), "more than one session ID starts with this text"),
+    ):
+        assert problem in _refused(capsys, command=command)
+    assert _dump(path) == before
+
+
+@pytest.mark.parametrize("command", ["revoke", "sign-out"])
+def test_change_without_its_audit_row_is_not_applied(path, enrolled, capsys, command) -> None:  # noqa: F811
+    store, client, authenticator = enrolled
+    _sign_in(client, authenticator)
+    store.connection.execute(
+        "CREATE TRIGGER refuse BEFORE INSERT ON broker_audit_events BEGIN SELECT RAISE(ABORT, 'refused'); END"
+    )
+    before = _dump(path)
+    values = [_reference(b64encode(authenticator.credential_id)), "--last"] if command == "revoke" else []
+    assert "the database cannot be used" in _refused(capsys, command=(command, *values))
+    assert _dump(path) == before
+
+
+@pytest.mark.parametrize("schema", sorted(file.stem for file in SCHEMAS.glob("*.sql")))
+def test_changes_in_each_schema_use_only_its_tables(path, capsys, schema) -> None:
+    number = int(schema.removeprefix("step-")) if schema.startswith("step-") else 0
+    _create(path, schema, number)
+    session = (
+        "INSERT INTO broker_operator_sessions (token_hash, operator, created_at, expires_at) VALUES (?, 'x', 0, 0)"
+    )
+    with closing(sqlite3.connect(path, isolation_level=None)) as connection:
+        connection.row_factory = sqlite3.Row
+        execute = connection.execute
+        schema_query = "SELECT name, sql FROM sqlite_master ORDER BY name"
+        tables = [tuple(row) for row in execute(schema_query)]
+        names = {name for name, _ in tables}
+        for name in ("demo-a", "demo-b"):
+            execute("INSERT INTO broker_passkeys VALUES (?, 'operator-demo', ?, 7)", (name, ES256))
+        has_sessions = "broker_operator_sessions" in names
+        if has_sessions:
+            execute(session, ("one",))
+        # Below step 8, both belong to one admin. At step 8 and later, no admin has them yet.
+        options = () if number < 8 else ("--last",)
+        ended = int(has_sessions)
+        assert f"Ended sessions: {ended}\n" in _run(capsys, "revoke", _reference("demo-a"), *options)
+        if has_sessions:
+            execute(session, ("two",))
+        assert _run(capsys, "sign-out") == f"Ended sessions: {ended}\n"
+        assert "--last" in _refused(capsys, command=("revoke", _reference("demo-b")))
+        _run(capsys, "revoke", _reference("demo-b"), "--last")
+
+        assert [tuple(row) for row in execute(schema_query)] == tables
+        assert execute("PRAGMA user_version").fetchone()[0] == number
+        assert execute("SELECT COUNT(*) FROM broker_passkeys").fetchone()[0] == 0
+        assert execute("SELECT state FROM broker_bootstrap_state").fetchone()[0] == "consumed"
+        events = [row["event"] for row in execute("SELECT event FROM broker_audit_events ORDER BY event_id")]
+        assert events == ["passkey_revoked", *["all_sessions_ended"] * ended, "passkey_revoked"]
+        if "broker_event_totals" in names:
+            assert dict(execute("SELECT event, total FROM broker_event_totals").fetchall())["passkey_revoked"] == 2
+    # The next start of this release migrates the database, and the bootstrap stays closed.
+    with closing(BrokerStore(path, BOOTSTRAP)) as store:
+        migrate(store)
+        assert event_totals(store)["passkey_revoked"] == 2
+        assert not store.consume_bootstrap(BOOTSTRAP)

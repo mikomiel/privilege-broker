@@ -154,8 +154,8 @@ If someone intercepts the link and registers first, the invited person sees a us
 | Command | Effect |
 | --- | --- |
 | `list` | Shows admins, passkey names, references and algorithms, sessions and open invitations |
-| `revoke <reference>` | Revokes one passkey, also the last one, and records bootstrap as consumed |
-| `sign-out` | Deletes all sessions |
+| `revoke <reference> [--last]` | Revokes one passkey and records bootstrap as consumed. The last passkey of an admin needs `--last` |
+| `sign-out [<session>]` | Deletes all sessions, or the one with this ID |
 | `recover start (--admin <name> \| --new-admin <name>)` | Prints a one-time registration link, valid for 15 minutes |
 | `recover finish --code <code> [--remove-others]` | Activates the candidate with that comparison code and revokes all earlier passkeys and sessions of the same admin |
 
@@ -165,6 +165,8 @@ If someone intercepts the link and registers first, the invited person sees a us
 - If the only passkey is stolen, `revoke` and `sign-out` stop the thief at once, and `recover start` creates the way back in.
 - The command can run while the service runs. Every authority decision reads its rows inside the write transaction, so a second process cannot leave a stale decision. This applies to PVE and UniFi approval and to sign-in as well.
 - On a migrated database, commands write the same events with the actor `host`. The command only stores the event. The maintenance task of the service sends the notice. On a database without the event table, a command writes only the audit row, and no notice follows. This is the only exception from the rule of one event and one notice for each applied change.
+
+A reference or a session ID can be shortened to a prefix that fits only one. An empty value is refused, so an empty shell variable in quotes cannot end all sessions. A session of an earlier release has no ID, so only `sign-out` without a value ends it.
 
 A person with this access can already replace the database and read the signing keys. The command adds no authority; it replaces manual SQL edits.
 

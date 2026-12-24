@@ -104,6 +104,14 @@ The broker MUST offer recovery only as a command on its host. No network route M
 - **WHEN** a person on the host revokes the only passkey and signs out all sessions
 - **THEN** nobody can sign in or approve until recovery finishes on the host
 
+#### Scenario: Host command gets an empty or unclear value
+- **WHEN** the reference or the session ID is empty, or starts more than one passkey or session
+- **THEN** the host command changes nothing
+
+#### Scenario: Last passkey without the option
+- **WHEN** a person on the host revokes the last passkey of an admin without `--last`
+- **THEN** the host command changes nothing, and says that recovery can be the only way back
+
 #### Scenario: Restored database
 - **WHEN** a person on the host lists and revokes passkeys and ends the sessions in a database that only an earlier release opened
 - **THEN** the commands do this with the tables that exist, and the earlier release can still open the database

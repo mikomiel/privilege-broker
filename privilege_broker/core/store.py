@@ -47,6 +47,12 @@ class Store:
         """The shared connection; hold :attr:`lock` or a transaction to use it."""
         return self._connection
 
+    def has_table(self, name: str) -> bool:
+        """Return whether the database has this table. One of an earlier release can miss it."""
+        with self._lock:
+            query = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?"
+            return self._connection.execute(query, (name,)).fetchone() is not None
+
     def close(self) -> None:
         """Release the owned SQLite connection after its users have stopped."""
         with self._lock:
