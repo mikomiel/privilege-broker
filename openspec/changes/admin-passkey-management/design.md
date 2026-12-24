@@ -22,7 +22,7 @@ The maintainer decided the admin model: several equal admins, named passkeys, th
 | `broker_admins` | `admin_id` (random UUID), `user_handle` (unique), `display_name`, `created_at`, `created_by`, `removed_at` |
 | `broker_passkey_records` | One row per credential ever accepted: `credential_id`, `admin_id`, `name`, `algorithm`, `public_key`, `backup_eligible`, `backed_up`, `created_at`, `last_used_at`, `revoked_at`, `revoked_by` |
 | `broker_registrations` | Open registrations: purpose (`bootstrap`, `add`, `invitation`, `recovery`), session, admin or proposed name, user handle, token hash, challenge, candidate credential, state, deadline |
-| `broker_identity_pending` | One proposed change per session: canonical document, digest, deadline |
+| `broker_identity_pending` | One proposed change per session: canonical document, deadline. The broker computes the digest from the document |
 | `broker_identity_events` | Applied changes, append-only: sequence number, time, kind, actor, target, canonical document, authorizing passkey, assertion evidence, notice state |
 
 Both request tables gain nullable `approved_admin_id` and `approved_passkey` columns. All released versions insert into them with named columns, so they continue to work. `approved_by` stays the display name at the time of approval.
@@ -33,6 +33,7 @@ Both request tables gain nullable `approved_admin_id` and `approved_passkey` col
 - The identity revision is the highest sequence number in `broker_identity_events`.
 - Display names are 1 to 100 characters after normalization, contain no control, bidirectional or zero-width characters, and are unique among active admins. The broker checks this again when it applies a change.
 - Limits: 20 active admins, 10 passkeys per admin, 5 open invitations.
+- Two names are the same when they differ only in case, width (NFKC) or the number of spaces. A passkey name is unique among the active passkeys of its admin.
 - New user handles are 64 random bytes ([WebAuthn §14.6.1](https://www.w3.org/TR/webauthn-3/#sctn-user-handle-privacy)). A credential ID that has a record, active or revoked, cannot be registered again.
 - The interface, logs and audit show a passkey by its name and a short SHA-256 reference. They never contain a credential ID, public key, token, challenge or assertion. Sign-in and approval options still carry the active credential IDs, because existing passkeys may not be discoverable.
 
@@ -83,7 +84,7 @@ This follows the OWASP rules that a change of authorization method uses the curr
 | Rename a passkey or an admin | The owner | No admin edits another admin's names |
 | Add a passkey | The owner | No admin adds a passkey to another admin |
 | Revoke a passkey | Any admin | Asserted with a different passkey; refused for an admin's last passkey |
-| Remove an admin | Any admin | Refused for the last active admin with a passkey; revokes all passkeys of that admin |
+| Remove an admin | Any admin | Refused for the last active admin with a passkey; revokes all passkeys of that admin. An admin can remove themselves, also with the passkey that goes |
 | Create, cancel or confirm an invitation | Any admin | See decision 5 |
 | Revoke one session, an admin's sessions or all sessions | Any admin | Takes effect at once, including for the caller |
 

@@ -34,7 +34,7 @@ A new passkey MUST have no authority until an authorized change that contains th
 - **THEN** the broker refuses it and audits the refusal
 
 ### Requirement: The last passkey cannot be revoked
-Once an admin exists, a change from the network MUST leave at least one active admin with an active passkey, and MUST NOT take the last passkey from an active admin. The broker MUST check this in the transaction that applies the change. A passkey MUST NOT authorize its own revocation. Only the host command MAY revoke a last passkey.
+Once an admin exists, a change from the network MUST leave at least one active admin with an active passkey, and MUST NOT take the last passkey from an active admin. The broker MUST check this in the transaction that applies the change. A passkey MUST NOT authorize its own revocation, except when its admin removes themselves and another active admin has an active passkey. Only the host command MAY revoke a last passkey.
 
 #### Scenario: Last passkey
 - **WHEN** a revocation would leave an active admin without a passkey
