@@ -34,6 +34,17 @@ uv run python scripts/check_estate_identifiers.py
 git diff --check
 ```
 
+For a change in `mcp-server/`, also run the Go checks there. `go.mod` names the
+toolchain. A separate CI job, `go-vulnerabilities`, checks for known vulnerabilities:
+
+```sh
+cd mcp-server
+gofmt -l .
+go mod tidy -diff
+go vet ./...
+go test -race ./...
+```
+
 Ruff configuration has one owner, `ruff.toml`. The locked toolchain follows
 the other public Python projects: uv, Ruff, pytest and a wheel build.
 Tests use temporary state, synthetic identities and no private services.

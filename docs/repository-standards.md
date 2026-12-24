@@ -87,7 +87,7 @@ does not weaken these protections.
 ## Security and supply chain
 
 [SECURITY.md](../SECURITY.md) owns private reporting and runtime boundaries.
-Dependabot groups uv and Actions updates with bounded PR counts. Dependency
+Dependabot groups uv, Go module and Actions updates with bounded PR counts. Dependency
 review rejects newly introduced high/critical vulnerabilities. CodeQL uses
 GitHub's repository-managed default setup, not a private self-hosted runner.
 Gitleaks and the private-identifier scanner inspect trees, history and commit

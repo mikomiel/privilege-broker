@@ -572,3 +572,31 @@ def test_release_please_leaves_a_tagged_draft_for_the_release_workflow() -> None
     assert config["draft"] is True
     assert config["force-tag-creation"] is True
     assert config["include-component-in-tag"] is False
+
+
+def test_the_go_jobs_use_the_toolchain_of_the_module_and_pinned_tools() -> None:
+    jobs = workflow("ci.yml")["jobs"]
+    commands = {}
+    for name in ("go", "go-vulnerabilities"):
+        job = jobs[name]
+        assert job["env"] == {"GOTOOLCHAIN": "local"}
+        assert not any("if" in step or "continue-on-error" in step for step in job["steps"])
+        setup = next(step for step in job["steps"] if "setup-go" in step.get("uses", ""))
+        assert PINNED_ACTION.match(setup["uses"])
+        assert setup["with"] == {"go-version-file": "mcp-server/go.mod", "cache": False}
+        commands[name] = "\n".join(step.get("run", "") for step in job["steps"])
+    for check in ("gofmt -l .", "go mod tidy -diff", "go vet ./...", "go test -race ./..."):
+        assert check in commands["go"]
+    # The go job can be a required check, so it must not need the external database.
+    assert "govulncheck" not in commands["go"]
+    assert re.search(r"govulncheck@v\d+\.\d+\.\d+ \./\.\.\.", commands["go-vulnerabilities"])
+    assert re.search(r"^toolchain go1\.\d+\.\d+$", (ROOT / "mcp-server/go.mod").read_text(), re.MULTILINE)
+
+
+def test_dependabot_covers_every_package_ecosystem() -> None:
+    updates = yaml.safe_load((ROOT / ".github" / "dependabot.yml").read_text())["updates"]
+    assert {(entry["package-ecosystem"], entry["directory"]) for entry in updates} == {
+        ("github-actions", "/"),
+        ("uv", "/"),
+        ("gomod", "/mcp-server"),
+    }
