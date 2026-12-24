@@ -115,13 +115,8 @@ def apply_change(
         target = _change(store, change, actor, document["params"], checked_at)
         store.connection.execute("DELETE FROM broker_identity_pending WHERE session_id = ?", (session_id,))
         _store_event(store, ceremony, passkey, credential, row["document"], target, checked_at)
-        append_event(
-            store,
-            change_id,
-            change.event,
-            f"admin {actor}, passkey {passkey.reference[:16]}, target {target[:36]}, digest {digest}",
-            checked_at,
-        )
+        summary = f"admin {actor}, passkey {passkey.reference[:16]}, target {target[:36]}, digest {digest}"
+        change.audit(store, change_id, summary, checked_at)
         return revision(store)
 
 
@@ -349,19 +344,50 @@ def _active_admin(store: PasskeyStore, admin_id: str) -> str:
 
 @dataclass(frozen=True)
 class _Change:
-    """One kind of change. ``apply`` checks its own rules and returns the target."""
+    """One kind of change. ``apply`` checks its own rules and returns the target.
 
-    event: str
+    ``audit`` gives the event name as text, because a test reads all names from the source.
+    """
+
     params: frozenset[str]
     apply: Callable[[PasskeyStore, str, dict[str, Any], int], str]
+    audit: Callable[[PasskeyStore, str, str, int], None]
 
 
 _CHANGES = {
-    "admin.rename": _Change("admin_renamed", frozenset({"name"}), _rename_admin),
-    "passkey.rename": _Change("passkey_renamed", frozenset({"name", "passkey"}), _rename_passkey),
-    "passkey.revoke": _Change("passkey_revoked", frozenset({"passkey"}), _revoke_passkey),
-    "admin.remove": _Change("admin_removed", frozenset({"admin"}), _remove_admin),
-    "session.end": _Change("session_ended", frozenset({"session"}), _end_session),
-    "admin.sign-out": _Change("admin_signed_out", frozenset({"admin"}), _sign_out_admin),
-    "session.end-all": _Change("all_sessions_ended", frozenset(), _sign_out_all),
+    "admin.rename": _Change(
+        frozenset({"name"}),
+        _rename_admin,
+        lambda store, change, summary, now: append_event(store, change, "admin_renamed", summary, now),
+    ),
+    "passkey.rename": _Change(
+        frozenset({"name", "passkey"}),
+        _rename_passkey,
+        lambda store, change, summary, now: append_event(store, change, "passkey_renamed", summary, now),
+    ),
+    "passkey.revoke": _Change(
+        frozenset({"passkey"}),
+        _revoke_passkey,
+        lambda store, change, summary, now: append_event(store, change, "passkey_revoked", summary, now),
+    ),
+    "admin.remove": _Change(
+        frozenset({"admin"}),
+        _remove_admin,
+        lambda store, change, summary, now: append_event(store, change, "admin_removed", summary, now),
+    ),
+    "session.end": _Change(
+        frozenset({"session"}),
+        _end_session,
+        lambda store, change, summary, now: append_event(store, change, "session_ended", summary, now),
+    ),
+    "admin.sign-out": _Change(
+        frozenset({"admin"}),
+        _sign_out_admin,
+        lambda store, change, summary, now: append_event(store, change, "admin_signed_out", summary, now),
+    ),
+    "session.end-all": _Change(
+        frozenset(),
+        _sign_out_all,
+        lambda store, change, summary, now: append_event(store, change, "all_sessions_ended", summary, now),
+    ),
 }

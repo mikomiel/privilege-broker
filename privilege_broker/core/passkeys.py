@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import secrets
 import sqlite3
 import time
@@ -14,6 +15,8 @@ from typing import Any, Protocol
 from .audit import append_event
 from .codes import Code, RefusedError
 from .store import Store
+
+_LOG = logging.getLogger(__name__)
 
 CHALLENGE_TTL_SECONDS = 300
 
@@ -222,16 +225,13 @@ class PasskeyStore(Store):
             with self.transaction():
                 adopt = self._connection.execute("SELECT 1 FROM broker_admins LIMIT 1").fetchone() is None
                 for row in self._connection.execute(query).fetchall():
-                    passkey = _passkey(row)
+                    passkey, now = _passkey(row), int(time.time())
+                    summary = f"passkey {passkey.reference[:16]} of {passkey.operator}"
                     if adopt:
                         self.add_passkey(passkey)
-                    append_event(
-                        self,
-                        "bootstrap",
-                        "passkey_adopted" if adopt else "passkey_without_admin",
-                        f"passkey {passkey.reference[:16]} of {passkey.operator}",
-                        int(time.time()),
-                    )
+                        append_event(self, "bootstrap", "passkey_adopted", summary, now)
+                    else:
+                        append_event(self, "bootstrap", "passkey_without_admin", summary, now)
 
     def begin_enrollment(self, operator: str, now: int | None = None) -> tuple[str, bytes, list[BrokerPasskey]]:
         """Start a passkey enrollment, returning (enrollment_id, challenge, existing_passkeys)."""
@@ -275,8 +275,12 @@ class PasskeyStore(Store):
                 raise RefusedError("enrollment is not pending", Code.REQUEST_STATE_CONFLICT)
             try:
                 verified = verifier.verify(credential, enrollment["challenge"])
+            except RefusedError:
+                raise
             except ValueError as exc:
-                raise RefusedError(str(exc), Code.PASSKEY_REFUSED) from None
+                # Do not log the repr of the exception: a codec error has the complete text in it.
+                _LOG.warning("passkey registration failed: %s: %r", type(exc).__name__, str(exc))
+                raise RefusedError("passkey registration verification failed", Code.PASSKEY_REFUSED) from None
             checked_at = now if now is not None else int(time.time())
             if enrollment["expires_at"] < checked_at:
                 raise RefusedError("enrollment is not pending", Code.REQUEST_STATE_CONFLICT)

@@ -61,7 +61,8 @@ def _names(store) -> list[str]:
 
 def _state(store) -> list[str]:
     """Return every row that a refused change must leave as it was."""
-    ignored = ("broker_audit_events", "broker_ceremonies", "broker_identity_pending", "sqlite_sequence")
+    audit = ("broker_audit_events", "broker_event_totals")
+    ignored = (*audit, "broker_ceremonies", "broker_identity_pending", "sqlite_sequence")
     return [line for line in store.connection.iterdump() if not any(f'INTO "{name}"' in line for name in ignored)]
 
 
