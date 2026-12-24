@@ -95,7 +95,7 @@ The task starts and stops with the application. It runs each 60 seconds, in a wo
 | `PVE_BROKER_AUDIT_RETENTION_SECONDS` | Audit rows stay | 7776000 (90 days), open decision 1 |
 
 - An upgrade deletes nothing that the earlier release kept.
-- PVE retention deletes a request that was denied, cancelled or expired, or whose outcome is known or checked. It counts from the last deadline. It never deletes a request with an open unknown outcome. The minimum keeps a request for a late worker report and for an idempotency key. This slice therefore comes after the PVE result of issue #155.
+- PVE retention deletes a request that was denied, cancelled or expired, or whose certificate was fetched. It counts from the last deadline. It never deletes a request with an open unknown outcome, or one whose announced report can still arrive. The minimum keeps a request for a late worker report and for an idempotency key. This slice therefore comes after the PVE result of issue #155.
 - Audit retention deletes a row when it is older than the limit, its request no longer exists in either provider, and it is not an identity event. Rows that belong to no request, such as a refused sign-in, follow the same limit.
 - Identity events are never deleted. They are the events that change who can approve: today `passkey_enrolled` and `enrollment_bootstrap_completed`, and later each applied change of `admin-passkey-management`. A refused attempt is not an identity event, because a caller without a session can cause it, and the log would then grow without a limit.
 - The task reads the audit log by ID in batches and remembers its position in memory. It needs no new index.
@@ -127,7 +127,10 @@ Status 0 means complete, 1 means that the command could not do its work, and 3 m
 ### 8. Unknown outcomes
 
 - For UniFi, a claim that has no result after its grant ended, or a reported result `uncertain`, is an unknown outcome. The task or the result route writes `unifi_execution_uncertain` once for each request. The schema step marks the cases that exist at the upgrade without an event for each one.
-- For PVE, the rule comes from issue #155: a certificate was fetched and no report came, or the reports differ. Requests from before that release have no report and are not cases.
+- For PVE, a stored result `uncertain`, which includes two different reports, is an unknown outcome.
+- For PVE, a missing report is an unknown outcome only when the worker announced a report. With issue #155, a new worker announces it when it fetches the certificate, and the broker stores this with the request. The case opens 86400 seconds after the last deadline of the request, when the worker has stopped its regular attempts.
+- A request without the announcement is not a case. An older worker never reports, so each of its operations would send an alert, and its rows would stay for ever. The announcement is a statement of the requester side, like the result, and gives no authority.
+- A late result does not close a case. Only the operator does.
 - The console shows open cases. A signed-in operator can mark one as checked. The broker stores who and when, and writes an audit event.
 - "Checked" gives no authority, starts nothing and does not change the reported result. A late result is still stored. The UniFi retention, which today keeps a claim without a result for ever, can then delete a checked case.
 - The alert fires on a new event and not on the number of open cases, so an old case does not hide a new one.

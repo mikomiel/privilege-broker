@@ -83,6 +83,14 @@ The broker MUST write one audit event when the outcome of an execution becomes u
 - **WHEN** an executor claimed a request and its grant ended without a result
 - **THEN** the broker writes one event, also after later maintenance runs
 
+#### Scenario: Announced report does not arrive
+- **WHEN** a PVE worker announced a report and none arrived in the permitted time
+- **THEN** the broker writes one event, and retention keeps the request until an operator checks the case
+
+#### Scenario: Worker does not announce a report
+- **WHEN** a PVE worker fetched a certificate without the announcement and sends no result
+- **THEN** the broker opens no case, and retention can delete the request after its limit
+
 #### Scenario: Operator checks a case
 - **WHEN** a signed-in operator marks a case as checked
 - **THEN** the broker stores who and when, and the request cannot run again
@@ -93,4 +101,4 @@ The broker MUST write one audit event when the outcome of an execution becomes u
 
 #### Scenario: Result arrives late
 - **WHEN** a valid result arrives after the case was opened or checked
-- **THEN** the broker stores the result as before
+- **THEN** the broker stores the result as before, and an open case stays open
