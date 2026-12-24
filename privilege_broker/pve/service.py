@@ -61,6 +61,7 @@ from ..core.audit import append_event, list_events
 from ..core.canonical import b64decode, b64encode
 from ..core.ceremony import AssertionVerifier, CeremonyError, Purpose, begin, decision
 from ..core.codes import Code, RefusedError
+from ..core.idempotency import idempotency_key
 from ..core.identity import (
     MtlsIdentityExtractor,
     RejectingExtractor,
@@ -86,7 +87,7 @@ from ..core.passkeys import (
     RegistrationResult,
     RegistrationVerifier,
 )
-from ..core.pickup import POLL_WAITING_SECONDS, pickup_view, poll_after_seconds, pve_pickup_deadline
+from ..core.pickup import pickup_view, poll_after_seconds, pve_pickup_deadline
 from ..core.refusals import Refusal, install_refusal_format
 from ..core.replies import HttpReplies, ReplyCounterLayer
 from ..core.request_body import JsonObject, install_request_body_rules
@@ -368,6 +369,28 @@ def _request_key(public_key: str) -> str:
         raise RefusedError(str(exc), Code.INVALID_REQUEST) from exc
 
 
+#: The input of a create call that must be the same when a client repeats it.
+_CREATE_INPUT = (
+    "action",
+    "ct_id",
+    "reason",
+    "requester",
+    "self_reported_hostname",
+    "ssh_public_key",
+    "observed_source_ip",
+)
+
+
+def _policy_refusal(action: str, ct_id: int, policy: Policy) -> RefusedError | None:
+    if action in EXCLUDED_ACTIONS:
+        return RefusedError(f"action '{action}' is excluded", Code.POLICY_REFUSED)
+    if not policy.allows(action, ct_id):
+        return RefusedError(
+            f"action '{action}' on CT {ct_id} is not permitted by the operate policy", Code.POLICY_REFUSED
+        )
+    return None
+
+
 class BrokerStore(PasskeyStore):
     """Persists the broker request lifecycle next to passkeys and audit.
 
@@ -420,12 +443,34 @@ class BrokerStore(PasskeyStore):
         Returns:
             (canonical_request, request_id, expires_at).
         """
-        if action in EXCLUDED_ACTIONS:
-            raise RefusedError(f"action '{action}' is excluded", Code.POLICY_REFUSED)
-        if not policy.allows(action, ct_id):
-            raise RefusedError(
-                f"action '{action}' on CT {ct_id} is not permitted by the operate policy", Code.POLICY_REFUSED
-            )
+        row, _ = self.submit_broker_request(
+            action, ct_id, reason, requester, self_reported_hostname, client, ssh_public_key, policy=policy, now=now
+        )
+        return self._reconstruct_canonical(row), row["request_id"], row["expires_at"]
+
+    def submit_broker_request(
+        self,
+        action: str,
+        ct_id: int,
+        reason: str,
+        requester: str,
+        self_reported_hostname: str,
+        client: VerifiedClient,
+        ssh_public_key: str,
+        *,
+        policy: Policy,
+        key: str | None = None,
+        now: int | None = None,
+    ) -> tuple[dict[str, Any], bool]:
+        """Create a request, or find the one that *client* created with the same *key*.
+
+        Returns the row as :meth:`get_broker_request` does, and whether it is new.
+        A request that was found keeps its deadline. It is also found when the
+        policy or the number of pending requests does not permit a new one.
+        """
+        refusal = _policy_refusal(action, ct_id, policy)
+        if refusal is not None and key is None:
+            raise refusal
 
         normalized_reason = reason.strip()
         if not 1 <= len(normalized_reason) <= 500:
@@ -450,6 +495,19 @@ class BrokerStore(PasskeyStore):
         expires_at = now + BROKER_GRANT_TTL_SECONDS
 
         with self.transaction():
+            if key is not None:
+                first = self._connection.execute(
+                    "SELECT * FROM broker_requests WHERE mtls_identity = ? AND idempotency_key = ?",
+                    (client.identity, key),
+                ).fetchone()
+                if first is not None:
+                    if any(first[name] != getattr(canonical, name) for name in _CREATE_INPUT):
+                        raise RefusedError(
+                            "the idempotency key belongs to a request with different input", Code.IDEMPOTENCY_CONFLICT
+                        )
+                    return self.get_broker_request(first["request_id"], now), False
+                if refusal is not None:
+                    raise refusal
             pending = self._connection.execute(
                 """SELECT COUNT(*) FROM broker_requests
                 WHERE status = 'pending' AND expires_at >= ? AND mtls_identity = ?""",
@@ -463,8 +521,9 @@ class BrokerStore(PasskeyStore):
                     self_reported_hostname, mtls_identity, observed_source_ip,
                     ssh_public_key, ssh_fingerprint, request_nonce,
                     canonical, digest, status, expires_at,
-                    approved_by, lease_id, lease_json, certificate_fetched, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, NULL, NULL, NULL, 0, ?)""",
+                    approved_by, lease_id, lease_json, certificate_fetched, created_at,
+                    idempotency_key
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, NULL, NULL, NULL, 0, ?, ?)""",
                 (
                     request_id,
                     canonical.action,
@@ -481,6 +540,7 @@ class BrokerStore(PasskeyStore):
                     canonical.digest(),
                     expires_at,
                     now,
+                    key,
                 ),
             )
             append_event(
@@ -490,8 +550,7 @@ class BrokerStore(PasskeyStore):
                 f"{action} on CT{ct_id} by {client.identity} fingerprint {canonical.ssh_fingerprint}",
                 now,
             )
-
-        return canonical, request_id, expires_at
+            return self.get_broker_request(request_id, now), True
 
     def get_broker_request(self, request_id: str, now: int | None = None) -> dict[str, Any]:
         """Return the full broker request row as a dict, with its ``pickup_state``.
@@ -1035,8 +1094,9 @@ def create_broker_app(
         background_tasks: BackgroundTasks,
         client: VerifiedClient = mtls_client,
     ) -> dict[str, Any]:
+        key = idempotency_key(request)
         try:
-            canonical, request_id, expires_at = store.create_broker_request(
+            row, created = store.submit_broker_request(
                 action=body.action,
                 ct_id=body.ct_id,
                 reason=body.reason,
@@ -1045,28 +1105,33 @@ def create_broker_app(
                 client=client,
                 ssh_public_key=body.ssh_public_key,
                 policy=policy,
+                key=key,
             )
+            view = _agent_status_view(row)
         except ValueError as exc:
             raise _http_error(exc) from exc
+        request_id = row["request_id"]
         approval_url = f"{origin}/v1/broker/requests/{request_id}/approval"
-        if notifier is not None:
+        if not created:
+            response.status_code = 200
+        elif notifier is not None:
             content = approval_message(
-                action=canonical.action,
-                ct_id=canonical.ct_id,
-                reason=canonical.reason,
-                expires_at=expires_at,
+                action=row["action"],
+                ct_id=row["ct_id"],
+                reason=row["reason"],
+                expires_at=row["expires_at"],
                 approval_url=approval_url,
-                ct_label=effective_pve_labels.ct_label(canonical.ct_id),
+                ct_label=effective_pve_labels.ct_label(row["ct_id"]),
             )
             background_tasks.add_task(_notify, notifier, store, request_id, content)
         return {
             "request_id": request_id,
-            "status": "pending",
-            "expires_at": expires_at,
-            "digest": canonical.digest(),
-            "ssh_fingerprint": canonical.ssh_fingerprint,
+            "status": view["status"],
+            "expires_at": view["expires_at"],
+            "digest": view["digest"],
+            "ssh_fingerprint": view["ssh_fingerprint"],
             "approval_url": approval_url,
-            "poll_after_seconds": POLL_WAITING_SECONDS,
+            "poll_after_seconds": view["poll_after_seconds"],
         }
 
     @app.get("/v1/broker/requests/{request_id}")

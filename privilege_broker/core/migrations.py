@@ -256,8 +256,20 @@ def _step_4(execute: Execute) -> None:
     execute("INSERT INTO broker_event_totals SELECT event, COUNT(*) FROM broker_audit_events GROUP BY event")
 
 
+def _step_5(execute: Execute) -> None:
+    """Add the optional key of a PVE create call. A present row has none."""
+    execute("ALTER TABLE broker_requests ADD COLUMN idempotency_key TEXT")
+    execute(
+        """
+        CREATE UNIQUE INDEX idx_broker_requests_idempotency
+            ON broker_requests (mtls_identity, idempotency_key)
+            WHERE idempotency_key IS NOT NULL
+        """
+    )
+
+
 #: Step 1 is the first entry. Only append: a released step never changes.
-STEPS: tuple[Callable[[Execute], None], ...] = (_step_1, _step_2, _step_3, _step_4)
+STEPS: tuple[Callable[[Execute], None], ...] = (_step_1, _step_2, _step_3, _step_4, _step_5)
 
 
 def migrate(store: Store) -> None:

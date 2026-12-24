@@ -78,9 +78,9 @@ The two `awaiting_report` values need the statement of decision 6, so they come 
 - With the same input, the reply contains the first request with its present status. The HTTP status is 200 instead of 201.
 - With different input, the reply is 409 `idempotency_conflict`. The source address is part of the input, because only the original source can use the request.
 - PVE compares the stored action, target, reason, requester, hostname, SSH key and source. UniFi compares the proposal digest and the source. No extra digest is stored. A client must thus send the same SSH key again.
-- The broker looks for the key after the validation of the body, but before the policy check and the pending limit. A repeated call then succeeds also with ten pending requests.
+- The broker looks for the key after the validation of the body, but before the policy check and the pending limit. A repeated call then succeeds also with ten pending requests. With a key, a call that has an invalid value and is also outside the policy thus gets the refusal for the invalid value.
 - The lookup and the insert are in one write transaction. A partial unique index on identity and key protects two processes.
-- A replay writes no row and no audit event, sends no notification and changes no deadline. It counts against the route limit.
+- A replay creates no row, sends no notification, extends no deadline and gives no authority. It can only store that the deadline is over, with the one audit event for this, as a status call does. It counts against the route limit.
 - A key lives as long as its request. The UniFi retention can be as short as 3600 seconds. The contract is thus: do not repeat a key more than one hour after the first call.
 
 A client without the header gets the behaviour of today.

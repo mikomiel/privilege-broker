@@ -19,6 +19,7 @@ class Code(StrEnum):
     CERTIFICATE_ALREADY_FETCHED = "certificate_already_fetched"
     CONNECTION_CLOSED = "connection_closed"
     DIGEST_MISMATCH = "digest_mismatch"
+    IDEMPOTENCY_CONFLICT = "idempotency_conflict"
     INTERNAL_ERROR = "internal_error"
     INVALID_REQUEST = "invalid_request"
     KEY_MISMATCH = "key_mismatch"
