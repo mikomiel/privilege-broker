@@ -7,7 +7,7 @@ import json
 from contextlib import closing
 
 import pytest
-from test_operator_ui import ORIGIN, _make_app, _sign_in
+from test_operator_ui import ORIGIN, PASSKEY_ID, _make_app, _sign_in, _Verifier
 from test_unifi import (
     OPERATOR,
     OTHER,
@@ -284,6 +284,35 @@ def test_sign_in_refusals(console):
     _check(response, 409, "challenge is expired or missing", Code.PASSKEY_REFUSED)
     store.connection.execute("DELETE FROM broker_passkeys")
     _check(client.post(f"{SESSION}/options"), 409, "no registered passkeys", Code.NO_PASSKEY)
+
+
+@pytest.mark.parametrize(
+    ("changes", "operator", "detail"),
+    [
+        ({"challenge": "x"}, None, "passkey assertion verification failed"),
+        ({"id": "unknown"}, None, "credential is not registered"),
+        ({}, "other-operator", "credential operator mismatch"),
+    ],
+)
+def test_a_sign_in_with_a_wrong_credential(console, monkeypatch, changes, operator, detail):
+    store, client = console
+    if operator:
+        monkeypatch.setattr(_Verifier, "verify", lambda *_: (operator, 1))
+    options = client.post(f"{SESSION}/options").json()
+    credential = {"id": PASSKEY_ID, "challenge": options["options"]["challenge"]}
+    body = {"challenge_id": options["challenge_id"], "credential": credential | changes}
+    response = client.post(SESSION, json=body)
+    _check(response, 409, detail, Code.PASSKEY_REFUSED)
+    assert "set-cookie" not in response.headers
+    assert store.connection.execute("SELECT COUNT(*) FROM broker_operator_sessions").fetchone()[0] == 0
+    # The attempt used the challenge, so the right credential does not help now.
+    monkeypatch.undo()
+    _check(
+        client.post(SESSION, json=body | {"credential": credential}),
+        409,
+        "challenge is expired or missing",
+        Code.PASSKEY_REFUSED,
+    )
 
 
 def test_history_refusals(console):

@@ -240,8 +240,26 @@ def _step_2(execute: Execute) -> None:
     )
 
 
-def _add_pve_idempotency(execute: Execute) -> None:
-    """Add the optional key of a create call. A present row has none."""
+def _step_3(execute: Execute) -> None:
+    """Add the single row that a readiness check writes to prove a commit."""
+    execute(
+        """
+        CREATE TABLE broker_readiness (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            checked_at INTEGER NOT NULL
+        )
+        """
+    )
+
+
+def _step_4(execute: Execute) -> None:
+    """Add one total for each audit event name, with the events that are stored now."""
+    execute("CREATE TABLE broker_event_totals (event TEXT PRIMARY KEY, total INTEGER NOT NULL)")
+    execute("INSERT INTO broker_event_totals SELECT event, COUNT(*) FROM broker_audit_events GROUP BY event")
+
+
+def _step_5(execute: Execute) -> None:
+    """Add the optional key of a PVE create call. A present row has none."""
     execute("ALTER TABLE broker_requests ADD COLUMN idempotency_key TEXT")
     execute(
         """
@@ -252,8 +270,8 @@ def _add_pve_idempotency(execute: Execute) -> None:
     )
 
 
-def _add_unifi_idempotency(execute: Execute) -> None:
-    """Add the optional key of a create call. A present row has none."""
+def _step_6(execute: Execute) -> None:
+    """Add the optional key of a UniFi create call. A present row has none."""
     execute("ALTER TABLE unifi_broker_requests ADD COLUMN idempotency_key TEXT")
     execute(
         """
@@ -264,13 +282,13 @@ def _add_unifi_idempotency(execute: Execute) -> None:
     )
 
 
-def _add_pve_result(execute: Execute) -> None:
+def _step_7(execute: Execute) -> None:
     """Add the report of the worker. A present row has none and expects none."""
     for column in ("result_state TEXT", "result_code TEXT", "reported_at INTEGER", "report_expected INTEGER"):
         execute(f"ALTER TABLE broker_requests ADD COLUMN {column}")
 
 
-def _add_admins(execute: Execute) -> None:
+def _step_8(execute: Execute) -> None:
     """Add the admins, and give each present passkey a record and an admin.
 
     ``broker_passkeys`` does not change: it stays the set of active passkeys for
@@ -338,7 +356,7 @@ def _add_admins(execute: Execute) -> None:
     )
 
 
-def _add_identity_changes(execute: Execute) -> None:
+def _step_9(execute: Execute) -> None:
     """Add the proposed changes of the admins and the events of the applied ones.
 
     The highest ``sequence`` is the revision of the admins. An event of the host
@@ -379,11 +397,13 @@ def _add_identity_changes(execute: Execute) -> None:
 STEPS: tuple[Callable[[Execute], None], ...] = (
     _step_1,
     _step_2,
-    _add_pve_idempotency,
-    _add_unifi_idempotency,
-    _add_pve_result,
-    _add_admins,
-    _add_identity_changes,
+    _step_3,
+    _step_4,
+    _step_5,
+    _step_6,
+    _step_7,
+    _step_8,
+    _step_9,
 )
 
 

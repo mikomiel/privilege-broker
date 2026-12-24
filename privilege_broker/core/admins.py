@@ -111,13 +111,8 @@ def apply_change(
         target = change.apply(store, actor, document["params"])
         store.connection.execute("DELETE FROM broker_identity_pending WHERE session_id = ?", (session_id,))
         _store_event(store, ceremony, passkey, credential, row["document"], target, checked_at)
-        append_event(
-            store,
-            change_id,
-            change.event,
-            f"admin {actor}, passkey {passkey.reference[:16]}, target {target[:36]}, digest {digest}",
-            checked_at,
-        )
+        summary = f"admin {actor}, passkey {passkey.reference[:16]}, target {target[:36]}, digest {digest}"
+        change.audit(store, change_id, summary, checked_at)
         return revision(store)
 
 
@@ -244,14 +239,25 @@ def _rename_passkey(store: PasskeyStore, actor: str, params: dict[str, Any]) -> 
 
 @dataclass(frozen=True)
 class _Change:
-    """One kind of change. ``apply`` checks its own rules and returns the target."""
+    """One kind of change. ``apply`` checks its own rules and returns the target.
 
-    event: str
+    ``audit`` gives the event name as text, because a test reads all names from the source.
+    """
+
     params: frozenset[str]
     apply: Callable[[PasskeyStore, str, dict[str, Any]], str]
+    audit: Callable[[PasskeyStore, str, str, int], None]
 
 
 _CHANGES = {
-    "admin.rename": _Change("admin_renamed", frozenset({"name"}), _rename_admin),
-    "passkey.rename": _Change("passkey_renamed", frozenset({"name", "passkey"}), _rename_passkey),
+    "admin.rename": _Change(
+        frozenset({"name"}),
+        _rename_admin,
+        lambda store, change, summary, now: append_event(store, change, "admin_renamed", summary, now),
+    ),
+    "passkey.rename": _Change(
+        frozenset({"name", "passkey"}),
+        _rename_passkey,
+        lambda store, change, summary, now: append_event(store, change, "passkey_renamed", summary, now),
+    ),
 }

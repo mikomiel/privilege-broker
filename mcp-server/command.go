@@ -65,6 +65,11 @@ func (c *command) call(ctx context.Context, frame []byte) (output []byte, starte
 	case <-wait.Done():
 		return nil, false, errBusy
 	}
+	// With a free slot and a canceled call, select can take either case.
+	if wait.Err() != nil {
+		<-c.slot
+		return nil, false, errBusy
+	}
 
 	running, cancel := context.WithTimeout(context.Background(), c.timeout)
 	process := exec.CommandContext(running, c.argv[0], c.argv[1:]...)
