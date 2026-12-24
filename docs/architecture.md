@@ -125,6 +125,7 @@ only the base package. These are the supported surfaces at this stage:
 | Agent bridge | `privilege_broker.pve.bridge.ApprovalBridge` with `BridgeConfig` | Create a typed request, publish pending input atomically, read the worker status |
 | Broker client | `privilege_broker.pve.client.BrokerClient` with `BrokerClientConfig` | mTLS HTTPS calls with explicit trust material; redirects refused |
 | Bridge command | `privilege-broker-bridge` | Answer one request or status frame for a program in another account or on another host |
+| MCP server | `privilege-broker-mcp` (Go, `mcp-server/`) | Offer request and status to an MCP client through the bridge command |
 | Execution worker | `privilege_broker.pve.worker.WorkerConfig`, `process_pending_once`, `run` | Poll approvals, fetch the lease and certificate, dispatch, publish the result |
 | Worker command | `privilege-broker-worker` | Run the worker from environment variables with one lock per state directory |
 | Target dispatcher | `privilege-broker-dispatcher` or `python -m privilege_broker.pve.dispatcher` | Verify the lease, claim it durably, run one fixed argv or the policy-bounded prune |
