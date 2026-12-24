@@ -93,6 +93,7 @@ class Broker(http.server.ThreadingHTTPServer):
         _certificate(folder, "server", authority)
         _certificate(folder, "client", authority)
         context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH, cafile=folder / "ca.pem")
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.verify_mode = ssl.CERT_REQUIRED
         context.load_cert_chain(folder / "server.pem", folder / "server.key")
         self.socket = context.wrap_socket(self.socket, server_side=True)
