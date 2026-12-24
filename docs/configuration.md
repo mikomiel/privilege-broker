@@ -614,6 +614,7 @@ The bridge and the worker share two files, both readable only by their owner.
 the tools `pve_mutation_request` and `pve_mutation_status` over stdio. It has no
 network listener and reads no credential. For each call it starts the configured
 command once, sends one frame through stdin and reads one reply.
+[The release process](releases.md) describes the files with the program.
 
 | Environment variable | Requirement |
 | --- | --- |
