@@ -65,7 +65,8 @@ def broker(tmp_path):
 
 
 def _passkey(store) -> None:
-    store.add_passkey(BrokerPasskey(PASSKEY_ID, "operator-demo", b"pk-bytes", 1))
+    if store.get_passkey(PASSKEY_ID) is None:
+        store.add_passkey(BrokerPasskey(PASSKEY_ID, "operator-demo", b"pk-bytes", 1))
 
 
 def _create(client, **changes):
@@ -334,7 +335,8 @@ def test_enrollment_completion_refusals(broker):
     _check(complete(first, "bad"), 409, REGISTRATION_FAILED, Code.PASSKEY_REFUSED)
     _passkey(store)
     _check(complete(first), 409, "passkey is already registered", Code.PASSKEY_REFUSED)
-    store.connection.execute("UPDATE broker_passkeys SET credential_id = 'other'")
+    for table in ("broker_passkeys", "broker_passkey_records"):
+        store.connection.execute(f"UPDATE {table} SET credential_id = 'other'")
     _check(complete(second), 409, "enrollment bootstrap is unavailable", Code.REQUEST_STATE_CONFLICT)
 
 

@@ -454,6 +454,13 @@ first attempt with a challenge uses it up, also if the broker refuses the
 attempt. The operator then clicks again. The audit log keeps an event
 `passkey_ceremony_refused` with a fixed reason, and no data of the passkey.
 
+Each passkey belongs to an admin. Only an active passkey of an active admin can
+sign in or approve. The broker checks this again in the transaction that stores
+the approval. The approval stores the admin and a SHA-256 reference of the
+passkey, not only the name. The broker refuses a user handle that does not
+belong to the admin, and a passkey that was used in a page embedded in another
+origin. Some authenticators return no user handle, and that is permitted.
+
 Agent requests use `POST /v1/broker/requests`; identity is not taken from its
 body. Browser approval returns only `{"status":"approved"}`, never a lease
 or certificate. The same authenticated agent can fetch its lease and make one
@@ -495,7 +502,7 @@ single-use WebAuthn challenge, verifies an enrolled passkey with user
 verification required, and issues a server-stored session token in an
 `HttpOnly`, `SameSite=Strict` cookie (`__Host-broker_session` with `Secure`
 over HTTPS). `POST /v1/operator/logout` revokes the session server-side and
-clears the cookie.
+clears the cookie. The session ends when its passkey or its admin is not active.
 
 The session grants **read-only history access only**. Approving any request
 still requires a fresh per-request, digest-bound passkey assertion, and direct
