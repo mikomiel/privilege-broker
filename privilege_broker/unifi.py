@@ -19,6 +19,7 @@ from webauthn import generate_authentication_options
 from webauthn.helpers import options_to_json
 from webauthn.helpers.structs import PublicKeyCredentialDescriptor, UserVerificationRequirement
 
+from .core.audit import append_event
 from .core.canonical import b64decode, b64encode
 from .core.identity import TrustedProxyMtlsExtractor, VerifiedClient
 from .core.limits import MAX_PENDING_REQUESTS_PER_IDENTITY, PendingLimitError, agent_limit, bind_identity
@@ -652,7 +653,8 @@ def _prune_terminal_requests(
         return 0
     table.executemany("DELETE FROM unifi_broker_requests WHERE request_id = ?", ids)
     deleted = len(ids)
-    store._audit(
+    append_event(
+        store,
         "unifi-retention",
         "unifi_requests_pruned",
         f"pruned {deleted} terminal/expired request(s) older than {cutoff}",
@@ -680,8 +682,8 @@ def install_unifi_routes(
     requesters = TrustedProxyMtlsExtractor(policy.requesters)
     executor = TrustedProxyMtlsExtractor({policy.executor: policy.executor_sources})
     table = store.connection
-    with store._lock:
-        with store._transaction():
+    with store.lock:
+        with store.transaction():
             table.execute(
                 """
                 CREATE TABLE IF NOT EXISTS unifi_broker_requests (
@@ -805,13 +807,13 @@ def install_unifi_routes(
                     if row["scope_key"] != expected_key:
                         updates.append((expected_key, row["request_id"]))
                 if updates:
-                    with store._transaction():
+                    with store.transaction():
                         table.executemany(
                             "UPDATE unifi_broker_requests SET scope_key = ? WHERE request_id = ?",
                             updates,
                         )
                 last_id = batch[-1]["request_id"]
-            with store._transaction():
+            with store.transaction():
                 table.execute(
                     """
                     CREATE INDEX IF NOT EXISTS idx_unifi_scope_key_missing
@@ -843,14 +845,14 @@ def install_unifi_routes(
                     if key is not None:
                         updates.append((key, row["request_id"]))
                 if updates:
-                    with store._transaction():
+                    with store.transaction():
                         table.executemany(
                             "UPDATE unifi_broker_requests SET scope_key = ? WHERE request_id = ?",
                             updates,
                         )
                 last_id = batch[-1]["request_id"]
             if not has_missing_index:
-                with store._transaction():
+                with store.transaction():
                     table.execute(
                         """
                         CREATE INDEX IF NOT EXISTS idx_unifi_scope_key_missing
@@ -880,14 +882,14 @@ def install_unifi_routes(
                         if expected_key != zone_scope:
                             live_updates.append((expected_key, row["request_id"]))
                     if live_updates:
-                        with store._transaction():
+                        with store.transaction():
                             table.executemany(
                                 "UPDATE unifi_broker_requests SET scope_key = ? WHERE request_id = ?",
                                 live_updates,
                             )
                     cursor = (live_batch[-1]["expires_at"], live_batch[-1]["request_id"])
         startup_now = int(time.time())
-        with store._transaction():
+        with store.transaction():
             _prune_terminal_requests(store, startup_now, policy.request_retention_seconds)
         last_prune_at: int | None = startup_now
 
@@ -901,7 +903,7 @@ def install_unifi_routes(
     def _maybe_prune_with_transaction(now: int) -> None:
         nonlocal last_prune_at
         if _prune_due(now):
-            with store._transaction():
+            with store.transaction():
                 _prune_terminal_requests(store, now, policy.request_retention_seconds)
             last_prune_at = now
 
@@ -996,8 +998,8 @@ def install_unifi_routes(
         request_id = str(uuid4())
         now = int(time.time())
         scope_key = _scope_key(_proposal_capability(body), _scope_ref(body))
-        with store._lock:
-            with store._transaction():
+        with store.lock:
+            with store.transaction():
                 did_prune = _prune_due(now)
                 if did_prune:
                     _prune_terminal_requests(store, now, policy.request_retention_seconds)
@@ -1027,8 +1029,12 @@ def install_unifi_routes(
                         now,
                     ),
                 )
-                store._audit(
-                    request_id, "unifi_request_created", f"{body.operation} by {client.identity}, digest {digest}", now
+                append_event(
+                    store,
+                    request_id,
+                    "unifi_request_created",
+                    f"{body.operation} by {client.identity}, digest {digest}",
+                    now,
                 )
             if did_prune:
                 last_prune_at = now
@@ -1056,7 +1062,7 @@ def install_unifi_routes(
         response: Response,
         client: VerifiedClient = requester,
     ) -> dict[str, Any]:
-        with store._lock:
+        with store.lock:
             row = _row(request_id)
             if (row["requester"], row["source"]) != (client.identity, client.source_ip):
                 raise HTTPException(404, "request not found")
@@ -1065,7 +1071,7 @@ def install_unifi_routes(
     @app.get(API_PREFIX + "/{request_id}/approval", response_class=HTMLResponse)
     def approval_page(request_id: UUID, request: Request) -> HTMLResponse:
         _operator(request)
-        with store._lock:
+        with store.lock:
             row = _row(request_id)
         now = int(time.time())
         proposal = json.loads(row["proposal"])
@@ -1100,7 +1106,7 @@ def install_unifi_routes(
     @app.get(API_PREFIX + "/{request_id}/status")
     def browser_status(request_id: UUID, request: Request) -> dict[str, Any]:
         _operator(request)
-        with store._lock:
+        with store.lock:
             row = _row(request_id)
             now = int(time.time())
             return {"status": _state(row, now), **_pickup(row, now)}
@@ -1108,7 +1114,7 @@ def install_unifi_routes(
     @app.get(API_PREFIX + "/{request_id}/approval/options")
     def approval_options(request_id: UUID, request: Request) -> dict[str, Any]:
         _operator(request)
-        with store._lock, store._transaction():
+        with store.transaction():
             row = _row(request_id)
             now = int(time.time())
             if _state(row, now) != "pending":
@@ -1136,7 +1142,7 @@ def install_unifi_routes(
     @app.post(API_PREFIX + "/{request_id}/approval")
     def approve(request_id: UUID, body: Assertion, request: Request) -> dict[str, str]:
         _operator(request, changing=True)
-        with store._lock, store._transaction():
+        with store.transaction():
             row = _row(request_id)
             now = int(time.time())
             if _state(row, now) != "pending" or row["challenge"] is None or now >= row["challenge_expires"]:
@@ -1155,9 +1161,7 @@ def install_unifi_routes(
             if operator != key.operator or _state(row, now) != "pending":
                 raise HTTPException(409, "approval binding failed")
             pickup_deadline = now + UNIFI_PICKUP_WINDOW_SECONDS
-            table.execute(
-                "UPDATE broker_passkeys SET sign_count = ? WHERE credential_id = ?", (count, key.credential_id)
-            )
+            store.set_sign_count(key.credential_id, count)
             table.execute(
                 """
                 UPDATE unifi_broker_requests
@@ -1166,15 +1170,19 @@ def install_unifi_routes(
                 """,
                 (operator, pickup_deadline, pickup_deadline, str(request_id)),
             )
-            store._audit(
-                str(request_id), "unifi_request_approved", f"operator {operator}, digest {row['digest']}", now
+            append_event(
+                store,
+                str(request_id),
+                "unifi_request_approved",
+                f"operator {operator}, digest {row['digest']}",
+                now,
             )
         return {"status": "approved"}
 
     @app.post(API_PREFIX + "/{request_id}/denial")
     def deny(request_id: UUID, request: Request) -> dict[str, str]:
         _operator(request, changing=True)
-        with store._lock, store._transaction():
+        with store.transaction():
             now = int(time.time())
             if _state(_row(request_id), now) != "pending":
                 raise HTTPException(409, "request is not awaiting a decision")
@@ -1182,7 +1190,7 @@ def install_unifi_routes(
                 "UPDATE unifi_broker_requests SET status = 'denied', challenge = NULL WHERE request_id = ?",
                 (str(request_id),),
             )
-            store._audit(str(request_id), "unifi_request_denied", "denied on operator route", now)
+            append_event(store, str(request_id), "unifi_request_denied", "denied on operator route", now)
         return {"status": "denied"}
 
     @app.get("/v1/unifi/work")
@@ -1194,7 +1202,7 @@ def install_unifi_routes(
         if not scopes:
             return {"request_ids": [], "recover_ids": []}
         scope_count = len(scopes)
-        with store._lock:
+        with store.lock:
             now = int(time.time())
             _maybe_prune_with_transaction(now)
             rows = table.execute(
@@ -1219,7 +1227,7 @@ def install_unifi_routes(
         worker: VerifiedClient = worker_client,
     ) -> dict[str, Any]:
         caps = _executor_capabilities(request)
-        with store._lock:
+        with store.lock:
             row = _row(request_id)
             if row["claimed_by"] != worker.identity or row["result"] is not None:
                 raise HTTPException(409, "reconciliation is unavailable")
@@ -1245,7 +1253,7 @@ def install_unifi_routes(
         client: VerifiedClient = worker_client,
     ) -> dict[str, Any]:
         caps = _executor_capabilities(request)
-        with store._lock, store._transaction():
+        with store.transaction():
             row = _row(request_id)
             now = int(time.time())
             if _state(row, now) != "approved" or row["claimed_at"] is not None:
@@ -1276,8 +1284,12 @@ def install_unifi_routes(
                 "UPDATE unifi_broker_requests SET claimed_at = ?, claimed_by = ?, expires_at = ? WHERE request_id = ?",
                 (now, client.identity, grant_expires_at, str(request_id)),
             )
-            store._audit(
-                str(request_id), "unifi_execution_claimed", f"executor {client.identity}, digest {row['digest']}", now
+            append_event(
+                store,
+                str(request_id),
+                "unifi_execution_claimed",
+                f"executor {client.identity}, digest {row['digest']}",
+                now,
             )
         return {"grant": grant, "signature": b64encode(signature), "proposal": proposal.model_dump(mode="json")}
 
@@ -1291,7 +1303,7 @@ def install_unifi_routes(
         client: VerifiedClient = worker_client,
     ) -> dict[str, Any]:
         encoded = _canonical(body.encoded_dict())
-        with store._lock, store._transaction():
+        with store.transaction():
             row = _row(request_id)
             if row["claimed_by"] != client.identity:
                 raise HTTPException(409, "result has no claim or conflicts with a stored result")
@@ -1312,7 +1324,7 @@ def install_unifi_routes(
                 table.execute(
                     "UPDATE unifi_broker_requests SET result = ? WHERE request_id = ?", (encoded, str(request_id))
                 )
-                store._audit(str(request_id), "unifi_execution_result", f"{body.state}: {body.code}", now)
+                append_event(store, str(request_id), "unifi_execution_result", f"{body.state}: {body.code}", now)
             return _view(_row(request_id), now)
 
 

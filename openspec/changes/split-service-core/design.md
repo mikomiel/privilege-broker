@@ -26,7 +26,7 @@ In the service, `core/signing` is the only module that names a signature algorit
 
 ### 2. Moves keep the old names
 
-Each move is a pure move in its own pull request. The old module re-exports the name, so it is the same object and not a copy. `BrokerStore` stays importable from `pve/service.py` and keeps its public methods. New code imports from `core/`. The private `_transaction` and `_audit` get public names, and the last pull request removes the private ones after all callers use the public ones.
+Each move is a pure move in its own pull request. The old module re-exports the name, so it is the same object and not a copy. `BrokerStore` stays importable from `pve/service.py` and keeps its public methods. New code imports from `core/`. The private `_transaction` and `_audit` get public names. Task 2.2 removes `_audit`, because nothing calls it after the move. The last pull request removes `_transaction` after all callers use the public name.
 
 ### 3. Numbered migrations
 
