@@ -514,6 +514,15 @@ if (view.kind === 'unifi_policy') {
   addKvRow(dl, 'Container', el('span', 'pill ' + severityClass(view.severity), view.title));
   addKvRow(dl, 'Action', el('span', 'mono', view.operation));
   addKvRow(dl, 'Execution', view.execution_note);
+  const report = view.worker_report;
+  if (report && report.state) {
+    // The view model gives the colour, which is never the colour of success.
+    const claim = el('div');
+    claim.append(el('span', 'pill ' + report.level, report.state), el('span', '', ` ${report.code}, ${report.note}`));
+    addKvRow(dl, 'Worker report', claim);
+  } else if (report) {
+    addKvRow(dl, 'Worker report', report.note);
+  }
   if (view.status === 'approved') {
     addKvRow(dl, 'Certificate', view.certificate_fetched ? 'Issued (fetched by worker)' : 'Not yet fetched');
   }
@@ -542,6 +551,7 @@ addKvRow(auditDl, 'Created', formatTs(view.created_at));
 addKvRow(auditDl, 'Expires', formatTs(view.expires_at));
 if (view.pickup_deadline) addKvRow(auditDl, 'Pickup deadline', formatTs(view.pickup_deadline));
 if (view.approved_by) addKvRow(auditDl, 'Approved by', view.approved_by);
+if (view.worker_report && view.worker_report.reported_at) addKvRow(auditDl, 'Reported at', formatTs(view.worker_report.reported_at));
 if (view.execution_state && view.provider === 'unifi') {
   const resText = view.result && view.result.code ? `${view.execution_state} (${view.result.code})` : view.execution_state;
   addKvRow(auditDl, 'Execution', resText);
