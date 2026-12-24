@@ -32,7 +32,8 @@ never issued for one approval, and an ambiguous dispatch is never repeated.
 Once the certificate file exists, a request is never dispatched again. After
 the result is published, the report for the broker is stored, then the keys and
 then the input are deleted; a later poll finishes these steps after a stop. The
-report comes only from the stored result. This version does not send it.
+report comes only from the stored result. Each poll sends the reports after the
+requests; a failed report never changes the result or repeats an operation.
 
 State directory layout::
 
@@ -58,6 +59,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from ._report import NO_VALID_REPLY, TARGET_NOT_FOUND, WORKER_STOPPED, dispatch_report, stored_report
+from ._report_delivery import send_reports
 from ._ssh_capture import SshCaptureError, SshOutputLimitExceeded, run_ssh
 from ._state import write_state_json
 from .client import BrokerClient, BrokerHTTPError, BrokerUnavailable
@@ -205,7 +207,12 @@ def dispatch(
 
     # The certificate request carries only the public key: the serial is the
     # broker's choice, never the caller's.
-    cert_resp = client.request("POST", f"/v1/broker/requests/{request_id}/certificate", {"ssh_public_key": public_key})
+    cert_resp = client.request(
+        "POST",
+        f"/v1/broker/requests/{request_id}/certificate",
+        {"ssh_public_key": public_key},
+        report_expected=True,
+    )
     certificate = cert_resp.get("certificate") if isinstance(cert_resp, dict) else None
     if not isinstance(certificate, str) or not certificate:
         raise ValueError("broker did not issue a certificate")
@@ -347,10 +354,16 @@ def process_pending_once(
     ssh_runner: SshRunner | None = None,
     logger: logging.Logger | None = None,
 ) -> None:
-    """Process every pending input file once."""
+    """Process every pending input file once, then send the reports that are due."""
     log = logger or _LOG
-    runner: SshRunner = ssh_runner or run_ssh
-    now = int(time.time()) if now is None else now
+    _process_inputs(client, config, int(time.time()) if now is None else now, ssh_runner or run_ssh, log)
+    # The operations above can take minutes.
+    send_reports(client, config.state_dir / "reports", int(time.time()) if now is None else now, log)
+
+
+def _process_inputs(
+    client: BrokerClient, config: WorkerConfig, now: int, runner: SshRunner, log: logging.Logger
+) -> None:
     input_dir = config.state_dir / "input"
     results_dir = config.state_dir / "results"
     if not input_dir.is_dir():

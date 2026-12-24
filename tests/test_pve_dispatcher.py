@@ -771,7 +771,7 @@ def test_stalled_request_read_times_out() -> None:
 class _WorkerBroker:
     """Minimal broker: approved status, one lease and one certificate."""
 
-    def request(self, method: str, path: str, payload: dict | None = None) -> dict:
+    def request(self, method: str, path: str, payload: dict | None = None, **options) -> dict:
         if path.endswith("/lease"):
             return {"lease_id": LEASE_ID, "signature": "AAAA", "audience": AUDIENCE}
         if path.endswith("/certificate"):

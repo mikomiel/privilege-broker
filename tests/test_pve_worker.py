@@ -71,8 +71,12 @@ class FakeBroker:
         self.fetched_lease = 0
         self.fetched_cert = 0
         self.cert_payloads: list[dict | None] = []
+        self.cert_options: list[dict] = []
 
-    def request(self, method: str, path: str, payload: dict | None = None) -> dict:
+    def request(self, method: str, path: str, payload: dict | None = None, **options: object) -> dict:
+        if path.endswith("/result"):
+            # The report files then stay for the tests; test_pve_report_delivery.py tests the calls.
+            raise BrokerUnavailable("broker unavailable: URLError")
         self.calls += 1
         if method == "GET" and path.endswith("/lease"):
             self.fetched_lease += 1
@@ -82,6 +86,7 @@ class FakeBroker:
         if method == "POST" and path.endswith("/certificate"):
             self.fetched_cert += 1
             self.cert_payloads.append(payload)
+            self.cert_options.append(options)
             if self._cert_error is not None:
                 raise self._cert_error
             return {"status": "issued", "certificate": FAKE_CERT}
@@ -98,7 +103,7 @@ class UnavailableBroker:
     def __init__(self) -> None:
         self.calls = 0
 
-    def request(self, method: str, path: str, payload: dict | None = None) -> dict:
+    def request(self, method: str, path: str, payload: dict | None = None, **options: object) -> dict:
         self.calls += 1
         raise BrokerUnavailable("broker unavailable: URLError")
 
@@ -355,7 +360,8 @@ def test_transient_status_retries_remain_bounded_by_expiry(config) -> None:
     process_pending_once(broker, config, now=NOW + 361, ssh_runner=ssh)
     assert _result(config) == {"status": "expired"}
     assert not _key_and_cert_exist(config)
-    assert broker.calls == 2
+    # The third call is the report of the expiry.
+    assert broker.calls == 3
     assert ssh.calls == []
 
 
@@ -662,6 +668,8 @@ def test_unusable_status_does_not_stop_processing_other_requests(config, failure
 
     class Opener:
         def open(self, request, **kwargs):
+            if request.full_url.endswith("/result"):
+                raise TimeoutError
             requested.append(request.full_url)
             response = http.client.HTTPResponse(Socket(streams.pop(0)))
             response.begin()
@@ -838,7 +846,8 @@ EXPIRES = NOW + 300
 
 
 def _reports(config) -> dict[str, dict]:
-    return {path.stem: json.loads(path.read_text()) for path in (config.state_dir / "reports").glob("*")}
+    stored = {path.stem: json.loads(path.read_text()) for path in (config.state_dir / "reports").glob("*")}
+    return {name: {key: data[key] for key in ("state", "code", "expires_at")} for name, data in stored.items()}
 
 
 def _report(state: str, code: str) -> dict[str, dict]:
@@ -893,8 +902,8 @@ def test_only_a_valid_reply_for_this_lease_is_clear(config: WorkerConfig, return
 
 def test_a_lease_without_an_id_proves_nothing(config) -> None:
     class NoLeaseId(FakeBroker):
-        def request(self, method: str, path: str, payload: dict | None = None) -> dict:
-            reply = super().request(method, path, payload)
+        def request(self, method: str, path: str, payload: dict | None = None, **options) -> dict:
+            reply = super().request(method, path, payload, **options)
             reply.pop("lease_id", None)
             return reply
 

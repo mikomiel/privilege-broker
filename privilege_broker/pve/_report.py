@@ -16,7 +16,7 @@ NO_VALID_REPLY = {"state": "uncertain", "code": "NO_VALID_REPLY"}
 WORKER_STOPPED = {"state": "uncertain", "code": "WORKER_STOPPED"}
 WORKER_ERROR = {"state": "uncertain", "code": "WORKER_ERROR"}
 
-_REPORTS = (
+REPORTS = (
     SUCCEEDED,
     FAILED,
     DISPATCHER_REFUSED,
@@ -63,6 +63,6 @@ def stored_report(result: object) -> dict[str, str] | None:
     if isinstance(result, dict):
         if result.get("status") in ("denied", "cancelled"):
             return None
-        if result.get("report") in _REPORTS:
+        if result.get("report") in REPORTS:
             return result["report"]
     return WORKER_ERROR
