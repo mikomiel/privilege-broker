@@ -88,7 +88,10 @@ does not weaken these protections.
 
 [SECURITY.md](../SECURITY.md) owns private reporting and runtime boundaries.
 Dependabot groups uv, Go module and Actions updates with bounded PR counts. Dependency
-review rejects newly introduced high/critical vulnerabilities. CodeQL uses
+review rejects newly introduced high/critical vulnerabilities. The workflow
+`go-vulnerabilities.yml` runs `govulncheck` after a change of `mcp-server/` on
+`main`, once a week and on demand. It is not a pull request check: the merge policy
+refuses every red check, and the scan needs an external database. CodeQL uses
 GitHub's repository-managed default setup, not a private self-hosted runner.
 Gitleaks and the private-identifier scanner inspect trees, history and commit
 messages before public push and in CI.

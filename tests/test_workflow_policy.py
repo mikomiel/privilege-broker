@@ -575,11 +575,11 @@ def test_release_please_leaves_a_tagged_draft_for_the_release_workflow() -> None
 
 
 def test_the_go_jobs_use_the_toolchain_of_the_module_and_pinned_tools() -> None:
-    jobs = workflow("ci.yml")["jobs"]
     commands = {}
-    for name in ("go", "go-vulnerabilities"):
-        job = jobs[name]
+    for name, file in (("go", "ci.yml"), ("go-vulnerabilities", "go-vulnerabilities.yml")):
+        job = workflow(file)["jobs"][name]
         assert job["env"] == {"GOTOOLCHAIN": "local"}
+        assert "continue-on-error" not in job
         assert not any("if" in step or "continue-on-error" in step for step in job["steps"])
         setup = next(step for step in job["steps"] if "setup-go" in step.get("uses", ""))
         assert PINNED_ACTION.match(setup["uses"])
@@ -587,10 +587,23 @@ def test_the_go_jobs_use_the_toolchain_of_the_module_and_pinned_tools() -> None:
         commands[name] = "\n".join(step.get("run", "") for step in job["steps"])
     for check in ("gofmt -l .", "go mod tidy -diff", "go vet ./...", "go test -race ./..."):
         assert check in commands["go"]
-    # The go job can be a required check, so it must not need the external database.
-    assert "govulncheck" not in commands["go"]
     assert re.search(r"govulncheck@v\d+\.\d+\.\d+ \./\.\.\.", commands["go-vulnerabilities"])
     assert re.search(r"^toolchain go1\.\d+\.\d+$", (ROOT / "mcp-server/go.mod").read_text(), re.MULTILINE)
+
+
+def test_the_vulnerability_scan_is_never_a_pull_request_check() -> None:
+    """The merge policy refuses every red check, and the scan needs an external database."""
+    scans = [path.name for path in WORKFLOWS.glob("*.yml") if "govulncheck" in path.read_text(encoding="utf-8")]
+    assert scans == ["go-vulnerabilities.yml"]
+    document = workflow("go-vulnerabilities.yml")
+    declared = triggers(document)
+    assert sorted(declared) == ["push", "schedule", "workflow_dispatch"]
+    assert declared["push"] == {"branches": ["main"], "paths": ["mcp-server/**"]}
+    assert document["permissions"] == {"contents": "read"}
+    (job,) = document["jobs"].values()
+    assert "permissions" not in job
+    # A manual run on the branch of a pull request would add its result there.
+    assert job["if"] == "github.ref == 'refs/heads/main'"
 
 
 def test_dependabot_covers_every_package_ecosystem() -> None:

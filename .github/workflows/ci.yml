@@ -150,29 +150,6 @@ jobs:
       - name: Build without cgo
         run: CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/privilege-broker-mcp" .
 
-  # Not a required check: it reads an external database that can be unavailable.
-  go-vulnerabilities:
-    name: go-vulnerabilities
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    defaults:
-      run:
-        working-directory: mcp-server
-    env:
-      # Only the toolchain that go.mod names; never download another one.
-      GOTOOLCHAIN: local
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: mcp-server/go.mod
-          cache: false
-      - name: Known vulnerabilities
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
-
   public-content:
     name: public-content
     runs-on: ubuntu-24.04
