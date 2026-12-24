@@ -619,26 +619,37 @@ function updateCountdown() {
   }
 }
 
-const startPolling = () => {
+// After the pickup only a report of the worker can follow, so the page asks less often and not forever.
+const LATE_POLL_SECONDS = 15;
+const LATE_POLL_LIMIT_MS = 30 * 60 * 1000;
+const loadedAt = Date.now();
+
+const startPolling = lateSeconds => {
   if (pollTimer) clearInterval(pollTimer);
   pollTimer = setInterval(async () => {
+    if (lateSeconds && Date.now() - loadedAt > LATE_POLL_LIMIT_MS) {
+      clearInterval(pollTimer);
+      return;
+    }
+    if (lateSeconds && document.hidden) return;
     try {
       const r = await fetch(`__REQUEST_API_PREFIX__/${id}/status`);
       if (!r.ok) return;
       const data = await r.json();
-      if (data.status === view.status && (data.pickup_state ?? null) === view.pickup_state) {
+      if (data.status === view.status && (data.pickup_state ?? null) === view.pickup_state
+          && (data.report_state ?? null) === (view.worker_report?.state ?? null)) {
         if (unknownDecision) offerRetry(unknownDecision, stillPending[unknownDecision]);
         return;
       }
       // Other parts of the page changed too, so load all of it again. This text stays while the page is not available.
       setFinal('pending', 'The state of this request changed. Reload the page to see it.', data.status);
       countdownEl.textContent = '';
-      startPolling();
+      startPolling(data.pickup_state === 'picked_up' ? LATE_POLL_SECONDS : null);
       if (!(await fetch(window.location.href)).ok) return;
       clearInterval(pollTimer);
       window.location.reload();
     } catch (_) { /* ignore network errors */ }
-  }, 3000);
+  }, (lateSeconds || 3) * 1000);
 };
 
 const showStatus = () => {
@@ -652,6 +663,7 @@ const showStatus = () => {
     startPolling();
   } else if (view.status === 'approved') {
     setFinal('approved', pickupText || 'Approval recorded.', 'approved');
+    if (view.pickup_state === 'picked_up' && view.poll_after_seconds) startPolling(view.poll_after_seconds);
   } else if (view.status === 'denied') {
     setFinal('denied', 'Denied. No action will run.', 'denied');
   } else if (view.status === 'cancelled' || view.status === 'expired') {

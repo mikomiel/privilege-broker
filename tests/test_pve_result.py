@@ -230,9 +230,13 @@ def test_the_interval_for_an_expected_report_stays_below_the_status_limit(broker
     assert {reply.status_code for reply in calls} == {200}
 
 
+def _page_view(client, url: str) -> dict:
+    return json.loads(html.unescape(re.search(r'data-view="([^"]*)"', client.get(f"{url}/approval").text)[1]))
+
+
 def _shown(client, url: str) -> list[dict | None]:
     """Return the claim on the approval page and in the history."""
-    view = json.loads(html.unescape(re.search(r'data-view="([^"]*)"', client.get(f"{url}/approval").text)[1]))
+    view = _page_view(client, url)
     items = client.get("/v1/operator/requests").json()["items"]
     [item] = [item for item in items if item["request_id"] == view["request_id"]]
     return [view["worker_report"], item["worker_report"]]
@@ -253,3 +257,19 @@ def test_the_page_and_the_history_show_the_report(broker):
     assert _shown(client, url) == [conflict | note] * 2
     for query, total in (("conflicting_reports", 1), ("operation_succeeded", 0)):
         assert client.get(f"/v1/operator/requests?q={query}").json()["total"] == total
+
+
+def test_an_open_page_learns_when_to_ask_and_that_a_report_arrived(broker):
+    store, client = broker
+
+    def hints(url: str) -> tuple:
+        status = client.get(f"{url}/status").json()
+        # The page starts with the same interval that the status route gives.
+        assert _page_view(client, url)["poll_after_seconds"] == status["poll_after_seconds"]
+        return status["pickup_state"], status["report_state"], status["poll_after_seconds"]
+
+    url = _fetched(store, client)
+    assert hints(url) == ("picked_up", None, 15)
+    assert _report(client, url, DONE).status_code == 200
+    assert hints(url) == ("picked_up", "succeeded", None)
+    assert hints(_fetched(store, client, {})) == ("picked_up", None, None)
