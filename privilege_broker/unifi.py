@@ -1033,13 +1033,11 @@ def install_unifi_routes(
         try:
             with decision(store, Purpose.UNIFI_APPROVAL, str(request_id), body.credential) as ceremony:
                 row = _row(request_id)
-                if _state(row, int(time.time())) != "pending":
-                    raise CeremonyError("request is not awaiting approval")
                 ineligible = _pending_proposal_error(row)
                 if ineligible is not None:
                     raise CeremonyError(ineligible)
                 operator = ceremony.verify(store, body.credential, row["digest"], verifier).operator
-                # Verification can outlast the request.
+                # The request can expire during the verification.
                 now = int(time.time())
                 if _state(row, now) != "pending":
                     raise CeremonyError("request is not awaiting approval")
