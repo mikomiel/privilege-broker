@@ -7,8 +7,18 @@ from pathlib import Path
 
 ROOT = Path(__file__).parents[1]
 SERVER = ("fastapi", "pydantic", "slowapi", "starlette", "uvicorn", "webauthn")
-# A None entry makes the import system report the package as missing.
-BLOCK = f"import sys; sys.modules.update(dict.fromkeys({SERVER!r})); "
+# This finder comes first and reports the package as missing, as in a base installation.
+BLOCK = f"""
+import sys
+
+class Missing:
+    @staticmethod
+    def find_spec(name, path=None, target=None):
+        if name in {SERVER!r}:
+            raise ModuleNotFoundError(f"No module named {{name!r}}", name=name)
+
+sys.meta_path.insert(0, Missing)
+"""
 
 
 def _python(code: str) -> subprocess.CompletedProcess[str]:
