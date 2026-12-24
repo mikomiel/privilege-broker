@@ -20,11 +20,27 @@ dispatcher enforces retention against broker-owned snapshots.
 
 ## Approval service
 
-Install with Python 3.11+ and uv. After providing the explicit configuration
-below, the factory entrypoint is:
+The service needs the `server` extra. The base package does not include FastAPI,
+WebAuthn or `uvicorn`, because the worker, the bridge and the dispatcher do not
+use them. The container image includes the extra. Without the image, install the
+wheel file with the extra:
 
 ```sh
-uv sync --frozen
+uv build --wheel
+pip install "$(echo dist/*.whl)[server]"
+```
+
+The project does not publish to a package index. Always give pip the wheel file,
+not only the package name.
+
+If the `uvicorn` command is missing, the installation does not have the `server`
+extra.
+
+From a clone of this repository, with Python 3.11+ and uv, the factory entrypoint
+is the following. Provide the explicit configuration below first.
+
+```sh
+uv sync --frozen --extra server
 uv run uvicorn privilege_broker.pve.service:create_broker_app_from_env \
   --factory --host 127.0.0.1 --port 8000 --http h11 --no-proxy-headers
 ```
@@ -118,19 +134,54 @@ A UniFi proposal has a smaller limit of 32 KiB, measured in its canonical JSON
 form. Set the limit of the frontend to 256 KiB or more; a smaller one can refuse
 a valid proposal.
 
-A request that is not valid gets HTTP 422. The reply never repeats the input:
+A request that is not valid gets HTTP 422. This refusal also counts against the
+request limit of the route. The reply never repeats the input:
 
 ```json
-{"detail": "the request is not valid", "fields": [{"location": ["body", "ct_id"], "type": "int_type"}]}
+{"detail": "the request is not valid", "code": "invalid_request", "fields": [{"location": ["body", "ct_id"], "type": "int_type"}]}
 ```
 
 `detail` is text. `fields` has at most 20 entries. An entry also has a `message`
 when the service has its own fixed text for the reason, for example `reorder
 must change the current ordering`. When a request has a field that the service
 does not know, `location` names the object that contains it. Some refusals that
-need the stored request have only `detail`. `NaN`, infinite numbers and text
-with a lone surrogate are not valid in any JSON body. For these, `location` is
-`["body", 0]` and does not name the field.
+need the stored request have no `fields`. `NaN`, infinite numbers, numbers with
+thousands of digits, very deep nesting, and text with a lone surrogate or invalid
+UTF-8 are not valid in any JSON body. For these, `location` is `["body", 0]` and
+does not name the field.
+
+### Refusal codes
+
+Each JSON refusal has a text for a person in `detail` and a `code` for a program:
+
+| Code | Status | Reason |
+| --- | --- | --- |
+| `access_denied` | 403, 409 | The identity, its source, its role or the origin is not accepted |
+| `authentication_required` | 401 | The enrollment key is missing or wrong, or the operator is not signed in |
+| `body_too_large` | 413 | The request body or the proposal is above the size limit |
+| `capability_missing` | 409 | The UniFi executor does not report the capability for this operation |
+| `certificate_already_fetched` | 409 | The one certificate of this request is already issued |
+| `connection_closed` | 400 | The client closed the connection before the end of the body |
+| `digest_mismatch` | 409 | The stored proposal does not match its digest |
+| `internal_error` | 409 | An error in the broker. The operator of the broker must check it, not the agent |
+| `invalid_request` | 400, 409, 422 | A value is not valid; `fields` names it, if present |
+| `key_mismatch` | 409 | The SSH key is not the key of this request |
+| `method_not_allowed` | 405 | The path does not accept this method |
+| `no_passkey` | 409 | No passkey is registered |
+| `passkey_refused` | 409 | The passkey check failed; the code does not say why |
+| `pending_limit_reached` | 429 | The identity has too many pending requests |
+| `policy_refused` | 403, 409 | The policy does not permit this action or target |
+| `rate_limited` | 429 | The request limit of the route is reached |
+| `request_expired` | 409 | The time of this request or its lease is over |
+| `request_not_found` | 404, 409 | No request has this ID |
+| `request_state_conflict` | 409 | The state of the request or enrollment does not permit this call |
+| `result_conflict` | 409 | The caller has no claim for this result, or another result is stored |
+| `route_not_found` | 404 | The path does not exist or is not available |
+
+A code never gets another meaning, but a text can change. A client must decide
+from the HTTP status when `code` is missing or unknown. A `rate_limited` reply
+also has the text in `error`, as in earlier releases. An unhandled error (HTTP
+500) and a refusal by the TLS frontend do not use this format.
 
 ### Request limits
 
@@ -150,6 +201,19 @@ worker, which asks for the status of each request every 5 seconds:
 | Certificate, cancel and lease public key, each | 60 | - |
 | Work, claim, result and recovery, each | - | 120 |
 
+The approval routes for a browser have the same limits per minute for both
+providers. They count each address and each request ID on its own:
+
+| Browser route | Limit |
+| --- | --- |
+| Approval page, its options and its status, each | 30 |
+| Approval | 5 |
+| Denial | 3 |
+
+An open approval page asks for the status every 3 seconds, so it uses 20 of the
+30 status calls. A route without its own limit has the default limit: 60 per
+minute for each address and URL path.
+
 The PVE approval page, its options and status, the approval and the denial are
 for the browser of an operator. The broker refuses a caller with a configured
 mTLS identity, of either provider, on these five routes with HTTP 403. It does
@@ -162,17 +226,23 @@ as a browser, and an approval always needs a passkey.
 
 Calls that the broker refuses because of the role have their own count: 60 per
 minute for each identity, or for each address without a configured identity, for
-all these routes and the agent routes of both providers together. They do not use
-the limits of valid calls. The next refused call gets HTTP 429.
+all these routes and the agent routes of both providers together. A call to a
+UniFi browser route without the operator proxy authorization is in the same count.
+Refused calls do not use the limits of valid calls. The next refused call gets
+HTTP 429.
 
 The service reads the body before it checks the role. An agent that sends a body
-above the size limit to one of the five routes gets HTTP 413. This call counts
-against the limit of the route, but for the identity of the agent and not for the
-address of a browser. A body that is not valid JSON gets HTTP 422 first.
+above the size limit to one of the five routes gets HTTP 413. A body that is not
+valid JSON gets HTTP 422 on `POST /v1/broker/requests/{request_id}/approval`; the
+other four routes do not parse a body. These calls count against the limit of the
+route, but for the identity of the agent and not for the address of a browser.
 
-Other browser routes never count against an mTLS identity, also when the frontend
-sends one. Routes with a request ID count each ID on its own, because browsers
-can share one address: one caller must not stop the approval of all requests.
+The UniFi browser routes do not refuse a caller with an mTLS identity that also
+has the operator proxy authorization, but they count its calls for that identity.
+Enrollment and the operator console never count against an mTLS identity, also
+when the frontend sends one. Routes with a request ID count each ID on its own,
+because browsers can share one address: one caller must not stop the approval of
+all requests.
 
 By default browser routes count against the peer address. Behind a local
 frontend that is one address, so all browsers share each limit. To give each
@@ -425,6 +495,11 @@ input file. Only a complete, flushed JSON file is renamed to
 The method returns the `approval_url`; `bridge.read_status` returns the worker
 result, `pending` or `unknown`.
 
+Before it returns the link, the bridge compares `ssh_fingerprint` in the reply with
+the key that it made. If the fingerprint is different or missing, the bridge tries
+once to cancel the request and raises an error. It writes no input file, so the
+worker never uses this request.
+
 If creation or publication fails, cleanup removes the key and temporary input
 created by that attempt. An existing key is neither overwritten nor removed.
 Cleanup covers failures that return through Python; process termination or a
@@ -523,9 +598,13 @@ broker. The reply is one line with the same `version` and `id`, and an `outcome`
 | `unknown` | none | `request` only: the broker can have the request; do not repeat the call |
 
 A create call without a valid reply is also `unknown`, for example after a
-timeout or a lost connection. Details go only to stderr; do not give them to an
-agent. The exit status is `0` with a reply and `1` without one, when the frame
-has no valid `id`.
+timeout or a lost connection. The diagnostics of `unknown` and `failed` go only to
+stderr; do not give them to an agent. A `refused` reply has its reason in
+`message`.
+
+The exit status is `0` with a reply and `1` without one. There is no reply when
+the frame has no valid `id` or cannot be read: invalid JSON or UTF-8, duplicate
+names, trailing data, too much input, a timeout, or a device as stdin.
 
 | Environment variable | Requirement |
 | --- | --- |
@@ -557,6 +636,48 @@ The bridge and the worker share two files, both readable only by their owner.
 `key_id` has 32 hex digits. `input/{request_id}.json` is one object with
 `request_id`, `action`, `ct_id`, `reason`, `public_key`, `key_id` and
 `expires_at`. The key exists before the input file appears.
+
+### MCP server
+
+`privilege-broker-mcp` is a Go program in `mcp-server/`. It gives an MCP client
+the tools `pve_mutation_request` and `pve_mutation_status` over stdio. It has no
+network listener and reads no credential. For each call it starts the configured
+command once, sends one frame through stdin and reads one reply.
+
+| Environment variable | Requirement |
+| --- | --- |
+| `PVE_MCP_COMMAND` | Required JSON list of strings that starts `privilege-broker-bridge`, directly or through `sudo` or `ssh`, for example `["/usr/local/lib/privilege-broker/bin/privilege-broker-bridge"]`. The first item is an absolute path. No shell reads the list |
+| `PVE_BROKER_PUBLIC_URL` | Required `https://` base URL of the approval pages, the same value as for the bridge command. The server refuses a reply with another approval URL |
+
+The list selects one of three placements; the server itself does not change:
+
+| Placement | `PVE_MCP_COMMAND` | The agent account can |
+| --- | --- | --- |
+| Separate account, recommended | `["/usr/bin/sudo", "-n", "-u", "privilege-broker-agent", "/usr/local/libexec/privilege-broker-bridge"]` | Only request and read status |
+| Other host | `["/usr/bin/ssh", "-T", "-F", "/etc/privilege-broker/bridge-ssh.conf", "bridge"]` | Only request and read status |
+| Same account | `["/usr/local/lib/privilege-broker/bin/privilege-broker-bridge"]` | Also read the broker credential and the ephemeral keys |
+
+The [bridge command](#bridge-command) describes the wrapper, the sudo rule and
+the authorized key for the first two placements. In the example, the alias
+`bridge` and the SSH options are in the file that `-F` names.
+
+The command gets the environment of the server and the working directory `/`.
+The server runs one command at a time and stops it after 30 seconds or 1 MiB of
+output. It cannot stop a process of another account, for example after `sudo`.
+Then the call returns after about 34 seconds. The next call waits at most 30
+seconds for that process, and then reports that another call still runs.
+
+A create call without a valid reply is reported as unknown and is never repeated.
+The agent must not repeat it before the operator checks the pending requests. The
+stderr of the command goes only to the stderr of the server, at most 4 KiB for
+each call. Control and invisible characters in replies are shown as code points,
+for example `⟦U+200B⟧`; line feeds and tabs in `stdout` and `stderr` stay.
+
+An accepted tool call in the MCP client is not an approval. Only the passkey
+decision at the broker approves a request.
+
+The [agent skill](../skills/pve-approval/SKILL.md) tells an agent how to request,
+wait and verify. Copy its directory to the skill directory of the agent.
 
 ### Worker command
 
@@ -718,9 +839,9 @@ attestation and that both platforms pull anonymously. It records the digest in
 the job summary. The image also carries `org.opencontainers.image.source`,
 `.version` and `.revision` labels.
 
-Retention and digest deprecation have no owner yet: there is no garbage
-collection or deletion procedure, so a digest must be treated as permanent
-until that policy exists. Do not delete or overwrite a published tag.
+Released digests are kept. The
+[registry rules](releases.md#registry-retention-and-deprecation) say how a
+broken release is deprecated and when an image may be deleted.
 
 The image runs the approval service as a non-root user. It installs the project
 from the repository source and its runtime dependencies from `uv.lock`. It reads its configuration from the same

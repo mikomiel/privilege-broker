@@ -981,7 +981,7 @@ def read_request(
     A pipe is read through a selector so a caller that never closes stdin or
     streams forever cannot hold the dispatcher open or grow its memory. Text
     sources without a file descriptor are read with the same byte bound.
-    ``errors`` applies to invalid UTF-8 from a pipe.
+    ``errors`` applies to invalid UTF-8 from a pipe or a regular file.
     """
     try:
         descriptor = source.fileno()
@@ -998,11 +998,12 @@ def read_request(
         raise ValueError("request input must not be a device")
     if not stat.S_ISFIFO(mode) and not stat.S_ISSOCK(mode):
         # A regular file cannot be registered with epoll. Its size is known, so
-        # one bounded read needs no deadline.
-        document = source.read(limit + 1)
+        # one bounded read needs no deadline. The text layer would decode it
+        # with its own error handler, so read the bytes when they are available.
+        document = getattr(source, "buffer", source).read(limit + 1)
         if len(document) > limit:
             raise ValueError("request is too large") from None
-        return document
+        return document if isinstance(document, str) else document.decode("utf-8", errors)
 
     chunks: list[bytes] = []
     total = 0
