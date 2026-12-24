@@ -6,6 +6,7 @@ import copy
 import functools
 import json
 import operator
+from importlib.resources import files
 from pathlib import Path
 
 import pytest
@@ -1100,12 +1101,22 @@ def _pve_request(**overrides):
         "certificate_fetched": 0,
         "pickup_state": None,
         "pickup_deadline": None,
+        "result_state": None,
+        "result_code": None,
+        "reported_at": None,
+        "report_expected": None,
         "created_at": 1_800_000_000,
         "expires_at": 1_800_000_300,
         "request_id": "pve-1",
         "canonical": json.dumps({"action": "ct.start", "ct_id": 9001}),
         **overrides,
     }
+
+
+def _pve_item(row):
+    return build_pve_history_item(
+        row, PveDisplayLabels(), 1_800_000_010, grant_ttl_seconds=BROKER_GRANT_TTL_SECONDS
+    )
 
 
 def _pve_view(req):
@@ -1181,12 +1192,7 @@ def test_unifi_page_shows_special_characters_in_names_and_reason():
 
 
 def test_history_shows_special_characters_and_searches_the_stored_text():
-    item = build_pve_history_item(
-        _pve_request(reason="safe\u202etext"),
-        PveDisplayLabels(),
-        1_800_000_010,
-        grant_ttl_seconds=BROKER_GRANT_TTL_SECONDS,
-    )
+    item = _pve_item(_pve_request(reason="safe\u202etext"))
     assert item["reason"] == item["subtitle"] == "safe⟦U+202E⟧text"
     assert "safe\u202etext" in item["search_text"]
 
@@ -1476,6 +1482,41 @@ def test_page_shows_the_pickup_state_of_an_approval(state, pve_text, unifi_text)
         assert {key: view[key] for key in pickup} == pickup
         assert text in view["pickup_texts"][state]
         assert "succe" not in view["pickup_texts"][state]
+
+
+def _worker_reports(**columns):
+    """Return the claim on the approval page and in the history."""
+    row = _pve_request(status="approved", **columns)
+    return [_pve_view(row)[0]["worker_report"], _pve_item(row)["worker_report"]]
+
+
+@pytest.mark.parametrize(
+    ("state", "level"),
+    [("succeeded", "neutral"), ("refused", "warn"), ("failed", "danger"), ("uncertain", "danger"), ("x", "danger")],
+)
+def test_the_claim_of_a_worker_is_not_shown_as_proof(state, level):
+    claim = {"state": state, "code": "DEMO_CODE", "reported_at": 1_800_000_005}
+    shown = {**claim, "level": level, "note": "reported by the worker, not verified"}
+    columns = {"result_state": state, "result_code": "DEMO_CODE", "reported_at": 1_800_000_005}
+    assert _worker_reports(certificate_fetched=1, report_expected=1, **columns) == [shown, shown]
+
+
+@pytest.mark.parametrize(
+    ("expected", "note"),
+    # An old request and a worker that does not report have the same columns.
+    [(1, "no report yet"), (None, "no report, and the worker did not announce one")],
+)
+def test_a_missing_report_is_not_shown_as_a_result(expected, note):
+    shown = {"state": None, "code": None, "reported_at": None, "level": "neutral", "note": note}
+    assert _worker_reports(certificate_fetched=1, report_expected=expected) == [shown, shown]
+    assert _worker_reports(certificate_fetched=0, report_expected=None) == [None, None]
+
+
+@pytest.mark.parametrize("name", ["approval", "index"])
+def test_the_pages_take_the_colour_of_a_claim_from_the_view_model(name):
+    page = files("privilege_broker.ui").joinpath(f"templates/{name}.html").read_text(encoding="utf-8")
+    assert page.count("'pill ' + report.level, report.state") == 1
+    assert "report.note" in page
 
 
 def test_page_makes_no_claim_about_an_unknown_pickup():

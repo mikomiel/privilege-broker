@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import html
+import json
+import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 
 import pytest
-from test_operator_ui import PVE_REQ
+from test_operator_ui import PVE_REQ, _sign_in
 from test_pve_refusals import BASE, KEY, UNKNOWN, _app, _check, _request
 
 from privilege_broker.core.codes import Code
@@ -225,3 +228,28 @@ def test_the_interval_for_an_expected_report_stays_below_the_status_limit(broker
     interval = client.get(url, headers=PVE_REQ).json()["poll_after_seconds"]
     calls = [client.get(url, headers=PVE_REQ) for _ in range(10 * 60 // interval)]
     assert {reply.status_code for reply in calls} == {200}
+
+
+def _shown(client, url: str) -> list[dict | None]:
+    """Return the claim on the approval page and in the history."""
+    view = json.loads(html.unescape(re.search(r'data-view="([^"]*)"', client.get(f"{url}/approval").text)[1]))
+    items = client.get("/v1/operator/requests").json()["items"]
+    [item] = [item for item in items if item["request_id"] == view["request_id"]]
+    return [view["worker_report"], item["worker_report"]]
+
+
+def test_the_page_and_the_history_show_the_report(broker):
+    store, client = broker
+    url = _request(store, client, approved=True)
+    _sign_in(client)
+    assert _shown(client, url) == [None, None]
+    assert _certificate(client, url, PVE_REQ | EXPECTED).status_code == 200
+    assert [claim["note"] for claim in _shown(client, url)] == ["no report yet"] * 2
+    assert _report(client, url, DONE).status_code == 200
+    note = {"reported_at": NOW, "note": "reported by the worker, not verified"}
+    assert _shown(client, url) == [DONE | note | {"level": "neutral"}] * 2
+    assert _report(client, url, FAILED).status_code == 409
+    conflict = {"state": "uncertain", "code": "CONFLICTING_REPORTS", "level": "danger"}
+    assert _shown(client, url) == [conflict | note] * 2
+    for query, total in (("conflicting_reports", 1), ("operation_succeeded", 0)):
+        assert client.get(f"/v1/operator/requests?q={query}").json()["total"] == total

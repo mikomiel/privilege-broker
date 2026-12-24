@@ -83,6 +83,9 @@ _PVE_PICKUP_TEXTS = {
     "picked_up": "Approved. The worker fetched the certificate. The broker does not observe the execution.",
     "expired_unused": "The approval expired unused. The worker did not fetch the certificate in time.",
 }
+# The colour of each claim of a worker. None is the colour of success, because the broker does not verify a claim.
+_PVE_REPORT_LEVELS = {"succeeded": "neutral", "refused": "warn", "failed": "danger", "uncertain": "danger"}
+_PVE_REPORT_NOTE = "reported by the worker, not verified"
 _UNIFI_PICKUP_TEXTS = {
     "waiting": "Approved. Waiting for the executor to claim the request.",
     "picked_up": "Approved. The executor claimed the request. The Execution field shows the execution state.",
@@ -1453,6 +1456,23 @@ def build_unifi_approval_view(
     return *_visible_page(base_view, ordered_details, proposal), page_title, page_heading
 
 
+def _pve_worker_report(row: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Return what the worker claims about the operation, or ``None`` before it fetched the certificate."""
+    if not row["certificate_fetched"]:
+        return None
+    state = row["result_state"]
+    if state is None:
+        note = "no report yet" if row["report_expected"] else "no report, and the worker did not announce one"
+        return {"state": None, "code": None, "reported_at": None, "level": "neutral", "note": note}
+    return {
+        "state": state,
+        "code": row["result_code"],
+        "reported_at": row["reported_at"],
+        "level": _PVE_REPORT_LEVELS.get(state, "danger"),
+        "note": _PVE_REPORT_NOTE,
+    }
+
+
 def build_pve_approval_view(
     *,
     request_id: str,
@@ -1518,6 +1538,7 @@ def build_pve_approval_view(
         "execution_state": None,
         "result": None,
         "execution_note": _PVE_EXECUTION_NOTE,
+        "worker_report": _pve_worker_report(req),
         "pickup_state": req["pickup_state"],
         "pickup_deadline": req["pickup_deadline"],
         "pickup_texts": _PVE_PICKUP_TEXTS,
@@ -1585,6 +1606,7 @@ def build_pve_history_item(
         "approved_by": row["approved_by"],
         "execution_state": None,
         "execution_code": None,
+        "worker_report": _pve_worker_report(row),
         "certificate_fetched": cert_fetched,
         "created_at": created_at,
         "expires_at": expires_at,
@@ -1602,6 +1624,7 @@ def build_pve_history_item(
                 str(row["mtls_identity"]),
                 str(row["requester"]),
                 str(row["approved_by"] or ""),
+                str(row["result_code"] or ""),
             )
             if part
         ).lower(),
