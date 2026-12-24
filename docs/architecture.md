@@ -97,9 +97,9 @@ is not execution evidence. Only the PVE status for the agent also returns
 ## Supported interfaces
 
 The installed distribution is `privilege-broker` (import `privilege_broker`),
-Python 3.11 or newer. The approval service and the operator UI need the `server`
-extra; every other part needs only the base package. These are the supported
-surfaces at this stage:
+Python 3.11 or newer. The approval service, its UniFi provider and the operator UI
+need the `server` extra. The dispatcher, the worker, the bridge and the client need
+only the base package. These are the supported surfaces at this stage:
 
 | Interface | Entry point | Purpose |
 | --- | --- | --- |
