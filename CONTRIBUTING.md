@@ -34,6 +34,22 @@ uv run python scripts/check_estate_identifiers.py
 git diff --check
 ```
 
+For a change in `mcp-server/`, also run the Go checks there. `go.mod` names the
+toolchain. `go test -race` needs a C compiler:
+
+```sh
+cd mcp-server
+gofmt -l .
+go mod tidy -diff
+go vet ./...
+go test -race ./...
+CGO_ENABLED=0 go build -trimpath -o /dev/null .
+go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+```
+
+The last command reads the public Go vulnerability database, which can be
+unavailable. CI does not run it on pull requests.
+
 Ruff configuration has one owner, `ruff.toml`. The locked toolchain follows
 the other public Python projects: uv, Ruff, pytest and a wheel build.
 Tests use temporary state, synthetic identities and no private services.
