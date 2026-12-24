@@ -103,10 +103,12 @@ def _send(client: BrokerClient, path: Path, report: dict[str, Any], now: int, lo
         if exc.status == 429:
             first_wait = _FIRST_WAIT_AFTER_LIMIT
     except BrokerHTTPError as exc:
-        # An older broker has no such route, and then no report can be delivered.
-        report["blocks_all"] = exc.status == 404 and exc.code != "request_not_found"
+        server_error = exc.status is not None and exc.status >= 500
+        # An older broker has no such route. A refusal without a code comes from
+        # something in front of the broker, which did not see the report.
+        report["blocks_all"] = not server_error and exc.code in (None, "route_not_found")
         reason = f"HTTP {exc.status}"
-        if not report["blocks_all"] and (exc.status is None or exc.status < 500):
+        if not server_error and not report["blocks_all"]:
             if exc.code == "result_conflict":
                 reason = "the broker has a different report for this request"
             log.warning("request %s: report refused: %s; the local result stays", request_id, reason)

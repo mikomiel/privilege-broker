@@ -100,7 +100,6 @@ def test_an_operation_is_reported_in_the_same_poll_and_announced(config) -> None
         BrokerHTTPError(409, "synthetic detail", "access_denied"),
         BrokerHTTPError(422, "synthetic detail", "invalid_request"),
         BrokerHTTPError(404, "synthetic detail", "request_not_found"),
-        BrokerHTTPError(403, "synthetic detail"),
     ],
     ids=lambda refusal: f"{refusal.status}-{refusal.code}",
 )
@@ -128,11 +127,13 @@ def test_a_final_refusal_stops_the_delivery_and_keeps_the_result(config, caplog,
         (BrokerUnavailable("synthetic detail", 503), [5, 10, 20, 40, 80, 160, 300, 300]),
         (LIMITED, [60, 120, 240, 300, 300]),
         (OLD_BROKER, [5, 10, 20, 40, 80, 160, 300, 300]),
+        (BrokerHTTPError(400, "synthetic detail"), [5, 10, 20]),
+        (BrokerHTTPError(403, "synthetic detail"), [5, 10, 20]),
         (BrokerHTTPError(404, "synthetic detail"), [5, 10, 20]),
         (BrokerHTTPError(500, "synthetic detail", "internal_error"), [5, 10, 20]),
         (RuntimeError("synthetic detail"), [5, 10, 20]),
     ],
-    ids=["network", "503", "429", "old-broker", "404-without-code", "500", "unusable-reply"],
+    ids=["network", "503", "429", "old-broker", "400-proxy", "403-proxy", "404-proxy", "500", "unusable-reply"],
 )
 def test_a_temporary_failure_is_tried_again_after_a_growing_wait(config, caplog, failure, waits) -> None:
     _store(config, "req-1")
@@ -149,7 +150,11 @@ def test_a_temporary_failure_is_tried_again_after_a_growing_wait(config, caplog,
     assert "synthetic detail" not in caplog.text
 
 
-@pytest.mark.parametrize("failure", [DOWN, LIMITED, OLD_BROKER], ids=["network", "429", "old-broker"])
+@pytest.mark.parametrize(
+    "failure",
+    [DOWN, LIMITED, OLD_BROKER, BrokerHTTPError(403, "synthetic detail")],
+    ids=["network", "429", "old-broker", "403-proxy"],
+)
 def test_one_report_finds_out_when_the_broker_takes_reports_again(config, failure) -> None:
     _store(config, "req-1", "req-2", "req-3")
     broker = ResultBroker(failure, failure)

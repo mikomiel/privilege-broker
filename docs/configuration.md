@@ -567,9 +567,10 @@ the local result and never repeats an operation:
 | --- | --- |
 | 200 | Deletes the report file |
 | Network error, 429, 502, 503 or 504 | Keeps all reports and tries one of them again later |
-| 404 without the code `request_not_found`, from a broker without this route | The same |
+| 404 `route_not_found`, from a broker without this route | The same |
+| Any other refusal without a `code`, for example from a proxy | The same |
 | Other 5xx or an unusable reply | Tries this report again later and continues with the others |
-| 409 `result_conflict` or any other refusal | Logs it once and deletes the report file |
+| 409 `result_conflict` or any other refusal with a `code` | Logs it once and deletes the report file |
 
 The wait starts at 5 seconds, or at 60 seconds after 429, and doubles up to 5 minutes.
 It continues after a restart. The worker tries each report at least once. It stops one
