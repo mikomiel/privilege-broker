@@ -16,7 +16,11 @@ The broker MUST apply an identity change only after a passkey assertion with use
 
 #### Scenario: Change differs from the confirmed change
 - **WHEN** an assertion that was made for one change is submitted for another
-- **THEN** the broker refuses it, consumes the challenge and audits the refusal
+- **THEN** the broker refuses it and applies nothing, and the challenge of the first change stays usable
+
+#### Scenario: Verification fails
+- **WHEN** an assertion for the open challenge of a change does not verify
+- **THEN** the broker applies nothing, consumes the challenge and audits the refusal
 
 #### Scenario: State changed meanwhile
 - **WHEN** another identity change was applied after the summary was shown
@@ -82,7 +86,7 @@ Every admin MUST be able to list all sessions without their tokens, and revoke o
 - **THEN** every session is refused on its next request, including the session that made the change
 
 ### Requirement: Recovery works only from the broker host
-The broker MUST offer recovery only as a command on its host. No network route MUST start or finish it. The recovery link MUST be valid for at most 15 minutes and usable once, and its passkey MUST have no authority until the host command confirms its comparison code. Finished recovery MUST revoke the earlier passkeys and sessions of the recovered admin. Recovery MUST NOT reopen bootstrap enrolment and MUST NOT depend on the algorithm settings.
+The broker MUST offer recovery only as a command on its host. No network route MUST start or finish it. The recovery link MUST be valid for at most 15 minutes and usable once, and its passkey MUST have no authority until the host command confirms its comparison code. Finished recovery MUST revoke the earlier passkeys and sessions of the recovered admin. Recovery MUST NOT reopen bootstrap enrolment and MUST NOT depend on the algorithm settings. The host command MUST NOT migrate a database.
 
 #### Scenario: All authenticators are lost
 - **WHEN** a person on the broker host starts recovery, registers a passkey and confirms its code on the host
@@ -96,6 +100,10 @@ The broker MUST offer recovery only as a command on its host. No network route M
 - **WHEN** a person on the host revokes the only passkey and signs out all sessions
 - **THEN** nobody can sign in or approve until recovery finishes on the host
 
+#### Scenario: Restored database
+- **WHEN** a person on the host lists and revokes passkeys and ends the sessions in a database that only an earlier release opened
+- **THEN** the commands do this with the tables that exist, and the earlier release can still open the database
+
 #### Scenario: Admin is removed during recovery
 - **WHEN** another admin removes the admin whose recovery is open, and recovery then finishes
 - **THEN** the recovered admin is active with the new passkey
@@ -105,7 +113,7 @@ The broker MUST offer recovery only as a command on its host. No network route M
 - **THEN** all other admins, passkeys and sessions are removed in the same transaction
 
 ### Requirement: Identity changes are recorded
-Each applied change MUST commit together with one event that names the actor, target, digest and assertion evidence. Refusals MUST be audited. Audit data, logs and the interface MUST NOT contain tokens, credential identifiers or session identifiers that grant access.
+Each applied change MUST commit together with one event that names the actor, target, digest and assertion evidence. Refusals MUST be audited, except for a challenge that is unknown or belongs to another purpose or subject. Audit data, logs and the interface MUST NOT contain tokens, credential identifiers or session identifiers that grant access.
 
 #### Scenario: Audit write fails
 - **WHEN** the event cannot be stored
@@ -138,11 +146,15 @@ The broker MUST offer an explicit list for new passkeys with ML-DSA first. It MU
 - **THEN** the broker refuses it
 
 ### Requirement: Passkey algorithms are checked and shown
-The broker MUST record and show the algorithm of each passkey. It MUST refuse a new key whose type, curve or size does not match its algorithm. A date MUST NOT disable a passkey, a registration or recovery.
+The broker MUST show the algorithm of each passkey, derived from its public key. If it cannot derive the algorithm, it MUST show it as unknown, and the passkey MUST stay visible and revocable. It MUST refuse a new key whose type, curve or size does not match its algorithm. A date MUST NOT disable a passkey, a registration or recovery.
 
 #### Scenario: Key does not match its algorithm
 - **WHEN** a registration returns a P-256 key that is labelled as ES384
 - **THEN** the broker refuses it
+
+#### Scenario: Algorithm is unknown
+- **WHEN** the broker cannot derive the algorithm from a stored public key
+- **THEN** the page and the host command show the passkey with the algorithm "unknown", and it can be revoked
 
 #### Scenario: Existing ES256 passkey
 - **WHEN** an admin with an ES256 passkey opens the Security page
