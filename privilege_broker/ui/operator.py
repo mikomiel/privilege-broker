@@ -120,27 +120,6 @@ def install_operator_ui(
     providers = ["pve", "unifi"] if unifi_policy is not None else ["pve"]
     table = store.connection
 
-    with store.transaction():
-        table.execute(
-            """
-            CREATE TABLE IF NOT EXISTS broker_operator_challenges (
-                challenge_id TEXT PRIMARY KEY,
-                challenge BLOB NOT NULL,
-                expires_at INTEGER NOT NULL
-            )
-            """
-        )
-        table.execute(
-            """
-            CREATE TABLE IF NOT EXISTS broker_operator_sessions (
-                token_hash TEXT PRIMARY KEY,
-                operator TEXT NOT NULL,
-                created_at INTEGER NOT NULL,
-                expires_at INTEGER NOT NULL
-            )
-            """
-        )
-
     def _require_origin(request: Request) -> None:
         if request.headers.get("origin") != origin:
             raise HTTPException(status_code=403, detail="valid origin header is required")

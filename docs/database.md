@@ -1,0 +1,122 @@
+# Broker database
+
+The approval service keeps requests, decisions, passkeys, operator sessions and
+the audit log in one SQLite database. `PVE_BROKER_DATABASE` gives its path. This
+page is for a deployer who upgrades or restores that database, and for a
+contributor who changes its schema. The claim database of the
+[dispatcher](configuration.md#target-dispatcher) is a different file and is not
+part of this page.
+
+## Upgrade
+
+The database holds the number of its last schema step in `PRAGMA user_version`.
+At start, the service runs the missing steps and stores the new number in one
+transaction. If a step fails, the database keeps its earlier schema, data and
+number, and the service does not start. If another process holds the database,
+the service waits for at most 5 seconds for WAL mode and at most 5 seconds for
+the write transaction, and then does not start. A start with the last number
+runs no step and writes nothing to the schema.
+
+Release 0.7.0 and earlier did not store a number. The service accepts the
+database of each of these releases.
+
+Make a backup before each upgrade:
+
+1. Stop the service. A decision that it stores after the backup is not in the
+   backup.
+2. Run these commands as the service account. SQLite includes the changes that
+   are only in the `-wal` file, which a copy of the main file does not.
+
+   ```sh
+   umask 077
+   sqlite3 "$PVE_BROKER_DATABASE" ".backup 'broker-backup.sqlite3'"
+   sqlite3 broker-backup.sqlite3 "PRAGMA integrity_check; PRAGMA user_version;"
+   ```
+
+3. Write down the time of the backup and the release that made the database.
+4. Start the new release.
+
+Protect the backup in the same way as the database.
+
+## Return to an earlier release
+
+| Earlier release | Result on the upgraded database |
+| --- | --- |
+| 0.7.0 or earlier | It ignores the number and the tables that it does not know, and starts. |
+| A release that knows fewer steps than the number in the database | It reports both numbers, changes nothing and does not start. Restore the backup from before the upgrade, or start the newer release again. |
+
+Release 0.4.0 and earlier do not store the creation time of a request. If you
+use such a release and then upgrade again, the operator history estimates this
+time from the deadline and shows these requests last.
+
+## Restore a backup
+
+A restored database does not contain the decisions that were made after the
+backup:
+
+- A passkey that was removed is active again, and so is an ended operator
+  session.
+- A denied or cancelled request can be pending again.
+- A certificate or a UniFi grant that was already picked up can be available a
+  second time, so an operation can run twice.
+- If the backup is older than the first enrollment, the bootstrap enrollment is
+  open again.
+
+Follow these steps:
+
+1. Stop the service. Move the database and its `-wal` and `-shm` files together
+   to another directory. Keep them as evidence, because the backup does not
+   contain the later audit events. A `-wal` file that stays next to the restored
+   database can damage it.
+2. Copy the backup to the path of the database. The owner must be the service
+   account, and the mode must be `0600`.
+3. Wait until 5 minutes after the time of the backup. After that time, every
+   deadline of a request, a pickup, a lease and a grant in the backup is over.
+   The clock of the host must be correct.
+4. End all operator sessions, and compare the passkeys with those that must be
+   active:
+
+   ```sh
+   sqlite3 "$PVE_BROKER_DATABASE" "DELETE FROM broker_operator_sessions;"
+   sqlite3 "$PVE_BROKER_DATABASE" "SELECT operator, credential_id FROM broker_passkeys;"
+   ```
+
+   Remove each passkey that must not be active. Replace `CREDENTIAL_ID` with
+   the value from the list:
+
+   ```sh
+   sqlite3 "$PVE_BROKER_DATABASE" "DELETE FROM broker_passkeys WHERE credential_id = 'CREDENTIAL_ID';"
+   ```
+
+5. Keep `PVE_BROKER_ENROLLMENT_ENABLED` unset, unless a new first passkey is
+   necessary.
+6. Start the service. Before a new request repeats an operation, check the
+   result of the recent operations on the target.
+
+## Add a schema step
+
+`privilege_broker/core/migrations.py` is the only place that creates or changes
+a table or an index. Each step has a number, and the last number is the schema
+version. The maintainer of the service core gives the numbers, so tell that
+person before two pull requests add a step at the same time.
+
+1. Write a function that takes `execute` and runs one SQL statement for each
+   call. Append it to `STEPS`. Its position is its number.
+2. Do not change a step that is in a release. Correct it with a new step.
+3. Do not read a constant or call a function of another module. The step must
+   do the same after that code changes. Write the value in the SQL statement.
+4. Do not use `BEGIN`, `COMMIT` or `PRAGMA journal_mode`. All missing steps run
+   in one transaction.
+5. Add a nullable column or a table when you can. SQLite can change a `CHECK`
+   or a `NOT NULL` rule only with a new table.
+6. Create the table of an optional provider too. The schema does not depend on
+   the configuration.
+7. Work that can take long or that depends on the policy is not a step. Do it in
+   the provider, in small transactions, as the UniFi provider does for its scope
+   keys.
+8. Add `tests/schemas/step-N.sql` with the complete schema after the step, one
+   statement on each line. The tests in `tests/test_core_migrations.py` then
+   compare the step with this file, and upgrade a database of each earlier
+   release and of each earlier step.
+9. Add a test for the data that the step changes.
+10. Describe in this page what an earlier release does with the new schema.

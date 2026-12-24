@@ -37,7 +37,7 @@ SQLite connection at shutdown.
 
 | Environment variable | Requirement |
 | --- | --- |
-| `PVE_BROKER_DATABASE` | Required private SQLite state path; protect the database, WAL and shared-memory files together |
+| `PVE_BROKER_DATABASE` | Required private SQLite state path; protect the database, WAL and shared-memory files together. Before an upgrade, make a [backup](database.md#upgrade) |
 | `PVE_BROKER_LEASE_KEY_PATH` | Required persistent Ed25519 PKCS#8 PEM private-key file, readable only by its owner |
 | `PVE_BROKER_POLICY_FILE` | Required version-2 JSON policy path |
 | `PVE_BROKER_RP_ID` | Required WebAuthn relying-party hostname, without a scheme or path |

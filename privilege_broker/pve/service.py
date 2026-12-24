@@ -65,6 +65,7 @@ from ..core.limits import (
     bind_identity,
     client_address_key,
 )
+from ..core.migrations import migrate
 from ..core.passkeys import (
     CHALLENGE_TTL_SECONDS,
     BrokerPasskey,
@@ -351,102 +352,6 @@ class BrokerStore(PasskeyStore):
                 with suppress(ValueError):
                     self.get_broker_request(request_id, now)
                 raise
-
-    def _setup_schema(self) -> None:
-        self._connection.executescript(
-            """
-            PRAGMA journal_mode=WAL;
-            CREATE TABLE IF NOT EXISTS broker_passkeys (
-              credential_id TEXT PRIMARY KEY,
-              operator TEXT NOT NULL,
-              public_key BLOB NOT NULL,
-              sign_count INTEGER NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS broker_enrollments (
-              enrollment_id TEXT PRIMARY KEY,
-              operator TEXT NOT NULL,
-              challenge BLOB NOT NULL,
-              expires_at INTEGER NOT NULL,
-              status TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS broker_bootstrap_state (
-              state TEXT PRIMARY KEY,
-              consumed_at INTEGER NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS broker_requests (
-              request_id TEXT PRIMARY KEY,
-              action TEXT NOT NULL,
-              ct_id INTEGER NOT NULL,
-              reason TEXT NOT NULL,
-              requester TEXT NOT NULL,
-              self_reported_hostname TEXT NOT NULL,
-              mtls_identity TEXT NOT NULL,
-              observed_source_ip TEXT NOT NULL,
-              ssh_public_key TEXT NOT NULL,
-              ssh_fingerprint TEXT NOT NULL,
-              request_nonce TEXT NOT NULL,
-              canonical TEXT NOT NULL,
-              digest TEXT NOT NULL,
-              status TEXT NOT NULL,
-              expires_at INTEGER NOT NULL,
-              approved_by TEXT,
-              lease_id TEXT,
-              lease_json TEXT,
-              certificate_fetched INTEGER DEFAULT 0
-            );
-            CREATE TABLE IF NOT EXISTS broker_challenges (
-              request_id TEXT PRIMARY KEY,
-              challenge BLOB NOT NULL,
-              expires_at INTEGER NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS broker_audit_events (
-              event_id INTEGER PRIMARY KEY AUTOINCREMENT,
-              created_at INTEGER NOT NULL,
-              request_id TEXT NOT NULL,
-              event TEXT NOT NULL,
-              summary TEXT NOT NULL
-            );
-            """
-        )
-        # Added after deployment: every database, new or old, gains the column
-        # here so there is one schema path. The writer lock covers the check and
-        # the change, because two processes can open the same database together.
-        with self.transaction():
-            columns = {row["name"] for row in self._connection.execute("PRAGMA table_info(broker_requests)")}
-            if "certificate_serial" not in columns:
-                self._connection.execute("ALTER TABLE broker_requests ADD COLUMN certificate_serial INTEGER")
-            if "created_at" not in columns:
-                self._connection.execute("ALTER TABLE broker_requests ADD COLUMN created_at INTEGER")
-            if "pickup_deadline" not in columns:
-                self._connection.execute("ALTER TABLE broker_requests ADD COLUMN pickup_deadline INTEGER")
-            self._connection.execute(
-                """
-                UPDATE broker_requests
-                SET created_at = COALESCE(
-                    (
-                        SELECT MIN(e.created_at) FROM broker_audit_events e
-                        WHERE e.request_id = broker_requests.request_id
-                          AND e.event = 'request_created'
-                    ),
-                    MAX(0, expires_at - ?)
-                )
-                WHERE created_at IS NULL
-                """,
-                (BROKER_GRANT_TTL_SECONDS,),
-            )
-            self._connection.execute(
-                """
-                CREATE INDEX IF NOT EXISTS idx_broker_requests_created
-                    ON broker_requests (created_at DESC, request_id)
-                """
-            )
-            self._connection.execute(
-                """
-                CREATE INDEX IF NOT EXISTS idx_broker_requests_pending
-                    ON broker_requests (expires_at, request_id)
-                    WHERE status = 'pending'
-                """
-            )
 
     # -- Broker request lifecycle ------------------------------------------
 
@@ -989,7 +894,8 @@ def create_broker_app(
     ----------
     store:
         Explicit SQLite-backed store. The caller owns its lifetime unless
-        it transfers cleanup through the FastAPI lifespan.
+        it transfers cleanup through the FastAPI lifespan. This function
+        brings its schema up to date before anything else uses it.
     signer:
         Explicit Ed25519 lease signer; no implicit ephemeral production key.
     extractor:
@@ -1027,6 +933,7 @@ def create_broker_app(
     """
     if store is None or signer is None:
         raise ValueError("an explicit store and lease signer are required")
+    migrate(store)
     effective_pve_labels = pve_labels if pve_labels is not None else PveDisplayLabels()
     validate_session_ttl(operator_session_ttl_seconds)
     extractor = extractor or RejectingExtractor()

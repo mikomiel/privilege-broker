@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from privilege_broker.core.migrations import migrate
 from privilege_broker.pve.authorization import LeaseSigner, b64encode
 from privilege_broker.pve.common import Policy
 from privilege_broker.pve.service import BrokerPasskey, BrokerStore, create_broker_app, create_broker_app_from_env
@@ -52,6 +53,7 @@ def _ssh_pubkey() -> str:
 def _make_app(tmp_path: Path, *, with_unifi: bool = True, with_passkey: bool = True):
     db = tmp_path / "broker.sqlite3"
     store = BrokerStore(db)
+    migrate(store)
     if with_passkey:
         store.add_passkey(BrokerPasskey(PASSKEY_ID, "operator-alice", b"pk-bytes", 1))
     unifi_policy = (
@@ -321,6 +323,7 @@ def test_expired_session_is_rejected_and_legacy_created_at_migrates(tmp_path: Pa
     conn.close()
 
     store = BrokerStore(db)
+    migrate(store)
     try:
         row = store.connection.execute(
             "SELECT created_at FROM broker_requests WHERE request_id = 'legacy-1'"
@@ -392,6 +395,7 @@ def test_history_raw_uuid_search_and_pve_label_search(tmp_path: Path):
     list_id = "a0000000-0000-4000-8000-000000000008"
     db = tmp_path / "search.sqlite3"
     store = BrokerStore(db)
+    migrate(store)
     store.add_passkey(BrokerPasskey(PASSKEY_ID, "operator-alice", b"pk-bytes", 1))
     unifi_policy = UniFiPolicy(
         requesters={"unifi-req": "192.0.2.10"},

@@ -14,6 +14,7 @@ import pytest
 
 import privilege_broker.core
 from privilege_broker.core.audit import append_event, list_events
+from privilege_broker.core.migrations import migrate
 from privilege_broker.core.passkeys import BrokerPasskey
 from privilege_broker.core.signing import SigningKey, verify_signature
 from privilege_broker.pve.authorization import LeaseSigner
@@ -124,6 +125,7 @@ def test_other_modules_use_only_public_store_names(name: str) -> None:
 @pytest.fixture()
 def store(tmp_path):
     store = BrokerStore(tmp_path / "broker.sqlite")
+    migrate(store)
     store.add_passkey(BrokerPasskey("demo", "operator", b"key", 1))
     yield store
     store.close()

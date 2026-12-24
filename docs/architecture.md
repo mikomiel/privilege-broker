@@ -162,9 +162,10 @@ requirements in [configuration](configuration.md#unifi-firewall-approvals).
 
 The wire versions remain `pve-operate-v1`, `pve-approval-v1` and
 `pve-execution-v1`. Existing approval tables and PVE canonical payloads are
-retained. New columns are added at startup and are nullable, so the previous
-version can still use the database. See [configuration](configuration.md) for
-the exact service requirements.
+retained. The service changes the schema at startup in numbered steps;
+[broker database](database.md) owns the upgrade, the return to an earlier
+release and the restore. See [configuration](configuration.md) for the exact
+service requirements.
 
 Standalone adaptations remove the implicit shared temporary database,
 ephemeral default signer, import-time autostart and private certificate-source
