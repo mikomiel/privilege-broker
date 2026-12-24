@@ -2751,7 +2751,8 @@ class TestRequestExpiry:
         agent = client.get(f"/v1/broker/requests/{request_id}").json()
         assert {key: agent[key] for key in expected} == expected
         assert agent["expires_at"] == expected["pickup_deadline"]
-        assert client.get(f"/v1/broker/requests/{request_id}/status").json() == expected
+        page = expected | {"report_state": None, "poll_after_seconds": 5}
+        assert client.get(f"/v1/broker/requests/{request_id}/status").json() == page
 
     def test_status_endpoints_report_expired(self, client: TestClient, store: _BrokerStore) -> None:
         request_id = client.post("/v1/broker/requests", json=_body()).json()["request_id"]
@@ -2765,6 +2766,8 @@ class TestRequestExpiry:
             "status": "expired",
             "pickup_state": None,
             "pickup_deadline": None,
+            "report_state": None,
+            "poll_after_seconds": None,
         }
 
 
@@ -2902,6 +2905,25 @@ class TestFactoryFromEnv:
         assert client.get("/ready").status_code == 404
         reply = client.get("/ready", headers={"Authorization": "Bearer " + "t" * 32})
         assert reply.json()["checks"]["certificate_authority"] == "missing"
+
+    @pytest.mark.parametrize("content", [None, "", " \n"], ids=["missing", "empty", "blank"])
+    def test_unusable_webhook_file_refuses_to_start(self, complete_env, monkeypatch, content):
+        webhook_path = complete_env.with_name("webhook")
+        if content is not None:
+            webhook_path.write_text(content)
+        monkeypatch.setenv("PVE_BROKER_NOTIFY_WEBHOOK_FILE", str(webhook_path))
+        with pytest.raises(RuntimeError, match="PVE_BROKER_NOTIFY_WEBHOOK_FILE is invalid") as error:
+            svc.create_broker_app_from_env()
+        assert str(webhook_path) not in str(error.value)
+        assert not complete_env.with_name("broker.sqlite3").exists()
+
+    def test_usable_webhook_file_starts_without_a_log_line(self, complete_env, monkeypatch, client_factory, caplog):
+        webhook_path = complete_env.with_name("webhook")
+        webhook_path.write_text("https://notify.example.test/synthetic-only\n")
+        monkeypatch.setenv("PVE_BROKER_NOTIFY_WEBHOOK_FILE", str(webhook_path))
+        with caplog.at_level("INFO", logger="privilege_broker"):
+            assert client_factory(svc.create_broker_app_from_env()).get("/health").status_code == 200
+        assert "notif" not in caplog.text
 
     def test_missing_policy_file_setting_is_incomplete(
         self, complete_env: Path, monkeypatch: pytest.MonkeyPatch

@@ -65,7 +65,8 @@ def broker(tmp_path):
 
 
 def _passkey(store) -> None:
-    store.add_passkey(BrokerPasskey(PASSKEY_ID, "operator-demo", b"pk-bytes", 1))
+    if store.get_passkey(PASSKEY_ID) is None:
+        store.add_passkey(BrokerPasskey(PASSKEY_ID, "operator-demo", b"pk-bytes", 1))
 
 
 def _create(client, **changes):
