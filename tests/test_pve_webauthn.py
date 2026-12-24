@@ -11,6 +11,7 @@ from contextlib import closing
 
 import cbor2
 import pytest
+from callers import without_certificate_in_the_browser
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -78,6 +79,7 @@ class TestFrontend:
     """A test-only substitute for the independently verified TLS frontend."""
 
     def extract(self, request):
+        without_certificate_in_the_browser(request)
         return VerifiedClient(identity="agent-demo", source_ip="192.0.2.10")
 
 

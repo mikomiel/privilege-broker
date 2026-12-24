@@ -27,7 +27,7 @@ from .environment import (
     port_number,
     positive_seconds,
 )
-from .worker import WorkerConfig, run
+from .worker import STATE_DIRECTORIES, WorkerConfig, run
 
 _LOCK_NAME = "worker.lock"
 
@@ -102,6 +102,9 @@ def exclusive_state(state_dir: Path) -> Iterator[None]:
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise ConfigurationError("another worker already holds PVE_BROKER_STATE_DIR") from None
+        for name in STATE_DIRECTORIES:
+            with _usable(f"{name} in PVE_BROKER_STATE_DIR"):
+                (state_dir / name).mkdir(mode=0o700, exist_ok=True)
         yield
     finally:
         os.close(descriptor)

@@ -141,5 +141,5 @@ def test_reason_shows_special_characters_and_stays_inert():
 def test_long_reason_of_special_characters_keeps_the_approval_address():
     for message in _messages("\u200b" * 500):
         reason = message.split("Reason: ")[1].split("\n")[0]
-        assert reason.endswith("…") and len(reason) == notify.REASON_LIMIT
+        assert reason == "⟦U+200B⟧" * 37 + "…"
         assert message[:2000].endswith("https://broker.example.test/v1/requests/synthetic/approval")

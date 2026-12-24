@@ -84,6 +84,9 @@ Follow these steps:
    sqlite3 "$PVE_BROKER_DATABASE" "SELECT operator, credential_id FROM broker_passkeys;"
    ```
 
+   A backup from release 0.4.0 or earlier has no operator sessions, and the
+   first command reports `no such table`. Continue with the second command.
+
    Remove each passkey that must not be active. Replace `CREDENTIAL_ID` with
    the value from the list:
 
