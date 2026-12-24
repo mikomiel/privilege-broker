@@ -38,6 +38,14 @@ Make a backup before each upgrade:
 
 Protect the backup in the same way as the database.
 
+The first start of the release with admins also does the following:
+
+- It creates one admin for each operator name in `broker_passkeys`, and one
+  record for each passkey. The passkeys, their counters and the names do not
+  change, so each passkey signs in and approves as before.
+- It ends all operator sessions. Sign in again.
+- If a passkey exists, it closes the bootstrap enrollment.
+
 ## Return to an earlier release
 
 | Earlier release | Result on the upgraded database |
@@ -53,6 +61,9 @@ the use of such a release, a repeated call creates a second request.
 
 Release 0.7.0 and earlier have no route for the report of a PVE worker. They
 keep the stored reports but do not show them.
+
+Release 0.7.0 and earlier do not know admins. Each passkey in `broker_passkeys`
+signs in and approves there, and an approval stores only the operator name.
 
 Release 0.4.0 and earlier do not store the creation time of a request. If you
 use such a release and then upgrade again, the operator history estimates this
@@ -119,8 +130,9 @@ person before two pull requests add a step at the same time.
 1. Write a function that takes `execute` and runs one SQL statement for each
    call. Append it to `STEPS`. Its position is its number.
 2. Do not change a step that is in a release. Correct it with a new step.
-3. Do not read a constant or call a function of another module. The step must
-   do the same after that code changes. Write the value in the SQL statement.
+3. Do not read a constant or call a function of another module of the broker or
+   of a dependency. The step must do the same after that code changes. Write the
+   value in the step. The standard library is permitted.
 4. Do not use `BEGIN`, `COMMIT` or `PRAGMA journal_mode`. All missing steps run
    in one transaction.
 5. Add a nullable column or a table when you can. SQLite can change a `CHECK`
