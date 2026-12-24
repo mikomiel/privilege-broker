@@ -43,11 +43,11 @@ Without a retention setting, the broker MUST NOT delete a PVE request or an audi
 - **THEN** the broker deletes it, although it belongs to no request
 
 ### Requirement: Audit rows can be exported to a copy
-The product MUST supply a host command that writes new audit rows to a new file and gives the file its final name only when it is complete. The command MUST NOT write to the database. It MUST record and report rows that were deleted before they were exported. It MUST refuse to continue a copy with a database that has another history.
+The product MUST supply a host command that writes new audit rows to new files and gives each file its final name only when it is complete. The command MUST NOT write to the database. It MUST record and report rows that were deleted before they were exported. It MUST refuse to continue a copy with a database that has another history.
 
 #### Scenario: Export stops early
 - **WHEN** the export stops before it is complete
-- **THEN** no file has a final name, and the next run exports the same rows again
+- **THEN** no incomplete file has a final name, and the next run exports the rows after the last complete file
 
 #### Scenario: Rows were deleted before the export
 - **WHEN** rows between the last exported row and the oldest remaining row are missing

@@ -109,9 +109,10 @@ The task starts and stops with the application. It runs each 60 seconds, in a wo
 `export --database FILE --directory DIR`:
 
 - One directory belongs to one history of one database. The command takes a lock on the directory, finds the last complete file and continues after its last row. The first run starts at the oldest row that exists.
-- A run writes one new JSON Lines file with mode `0600`: a header with the format, the ID range and the missing IDs, one line for each audit row, and a last line with the number of rows and a SHA-256 of the lines before. It syncs the file and then renames it. A run that stops early leaves no file with a final name. Without new rows, it writes no file.
+- A run writes new JSON Lines files with mode `0600`. Each file has at most 10,000 rows from one short read, so a usual run writes one file, and no read stays open while a file is written. A file contains: a header with the format, the ID range and the missing IDs, one line for each audit row, and a last line with the number of rows and a SHA-256 of the lines before. It syncs the file and then renames it. A run that stops early leaves no incomplete file with a final name, and the next run continues after the last complete file. Without new rows, it writes no file.
+- The directory must exist, belong to the account that runs the command and have mode `0700`. The command does not create it.
 - If rows are missing, because retention deleted them before this export, the command exports the other rows, writes the missing ID ranges into the header and returns status 3. The next run continues after this file, so it reports them once.
-- Before it writes, the command compares the last file with the database. A different row, or a last ID above the last ID of the database, means that the database was replaced, for example by a backup. The command then writes nothing and returns status 1. The restore guide tells the deployer to keep the old directory as evidence and to start a new one.
+- Before it writes, the command compares the last file with the database. A different row among those that still exist, or a last ID above the highest ID that the database ever used, means that the database was replaced, for example by a backup. The command then writes nothing and returns status 1. The restore guide tells the deployer to keep the old directory as evidence and to start a new one.
 
 `verify --database FILE --directory DIR` compares a copy with a database, or with a backup of it. It returns status 3 and lists the row IDs for each of these:
 
@@ -119,6 +120,8 @@ The task starts and stops with the application. It runs each 60 seconds, in a wo
 - a row that differs
 - an identity event that is missing in the database
 - another row that is missing in the database although it is younger than the minimum audit retention.
+
+It also reports the missing IDs that a header records. An export that stops after it wrote such a file does not return status 3, and the next run does not report the gap again.
 
 Status 0 means complete, 1 means that the command could not do its work, and 3 means that it found something.
 

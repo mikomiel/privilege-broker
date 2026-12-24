@@ -194,6 +194,47 @@ once without a new event.
 
 An alert never changes a request. It does not approve, deny or repeat one.
 
+### Audit export
+
+`privilege-broker-audit export` copies new audit rows to files. It only reads the
+database, so the service can run at the same time. Run it regularly, for example
+from a timer, as the account of the service:
+
+```sh
+install -d -m 0700 /var/lib/privilege-broker-audit
+privilege-broker-audit export --database "$PVE_BROKER_DATABASE" --directory /var/lib/privilege-broker-audit
+```
+
+The directory must exist, belong to the account that runs the command and have
+mode `0700`. The command writes only there. In the container image, run it in the
+container of the service and mount a writable directory for the files.
+
+**The files contain the reasons of requests, names of operators, identities of
+agents, digests and key fingerprints. Protect them in the same way as the
+database.** A person who can change the database and the files can change both.
+Only a copy on a host that the broker host cannot change is evidence. Copy the
+files there and do not move them: the next run needs the newest file in the
+directory to continue. Use one directory for one database.
+
+Each file has mode `0600` and at most 10,000 rows, so a large first run writes
+more than one file. The name contains the first and the last row ID. The first
+line has the format, the ID range and the IDs that are missing. Then there is one
+JSON line for each row, and a last line with the number of rows and a SHA-256 of
+the lines before it. A run without new rows writes no file. `export.tmp` is an
+incomplete file, which the next run removes.
+
+| Status | Meaning | What to do |
+| --- | --- | --- |
+| 0 | All new rows are in the files | Nothing |
+| 1 | The command could not do its work, and the reason is on stderr | Correct the cause and run it again. If the database has another history, for example after a restore, keep the directory as evidence and start a new one. If the last file is damaged, get it from your other copy |
+| 2 | The arguments are wrong | Correct the command |
+| 3 | The new rows are in the files, but other rows were deleted before this export | Find out who deleted them. The first line of the file contains their IDs, and the next run does not report them again |
+
+While the service is stopped, SQLite creates an empty `-wal` and a `-shm` file next
+to the database, and the next start of the service uses them. The command
+therefore needs write access to the directory of the database at that time, and
+returns status 1 without it.
+
 ### Request bodies
 
 The service refuses a request body above 256 KiB (262,144 bytes) with HTTP 413,
