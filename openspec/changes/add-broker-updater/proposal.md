@@ -8,7 +8,7 @@ An update of the approval service is manual work with administrative access to t
 - `check` reads the approved version and digest from a file on the host, compares the version with the running one, verifies the attestation and reports. It changes nothing.
 - `apply` does the same and then exchanges the image: backup, trial while the service refuses all work, then acceptance or a return to the earlier image and database. A stop at any point is safe, and the next run completes or reverses the update.
 - Add a command in the image, `privilege-broker-state`, with `in-progress`, `backup` and `ready`. The updater thus knows no table of the database.
-- Add a closed state of the service: while a file with the name `closed` is next to the database, each call except `/ready` and `/metrics` gets 503. `/health` gets 503 too.
+- Add a closed state of the service: while a file with the name `closed` or `closed-by-updater` is next to the database, each call except `/ready` and `/metrics` gets 503. `/health` gets 503 too.
 
 The source of the consent is one replaceable part. Now it is the file. Later it is a passkey approval that the updater verifies itself ([issue #141](https://github.com/mikomiel/privilege-broker/issues/141), [issue #142](https://github.com/mikomiel/privilege-broker/issues/142)). The other parts stay.
 

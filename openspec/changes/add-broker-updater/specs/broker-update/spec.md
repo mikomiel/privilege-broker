@@ -42,7 +42,7 @@ The updater MUST have a mode that reads the consent, compares the version, verif
 - **THEN** it reports both versions with a special status, and the service does not change
 
 ### Requirement: Closed service takes no work
-While the closed file exists, the service MUST refuse every call except its authenticated monitoring pages. The state MUST stay after a restart. The updater MUST NOT open a service that it did not close, and MUST report a closed service as a failure.
+While a closed file exists, the service MUST refuse every call except its authenticated monitoring pages. The state MUST stay after a restart. The updater MUST NOT open a service that it did not close, and MUST report a closed service as a failure.
 
 #### Scenario: Decision on a closed service
 - **WHEN** an operator sends a passkey approval to a closed service
@@ -53,8 +53,8 @@ While the closed file exists, the service MUST refuse every call except its auth
 - **THEN** it still refuses the calls until the file is removed
 
 #### Scenario: Person closed the service
-- **WHEN** the closed file exists and no update is unfinished
-- **THEN** the updater changes nothing and reports a failure
+- **WHEN** a person closed the service before or during an update
+- **THEN** the updater does not open it, and reports a failure at the next run
 
 ### Requirement: Work in progress delays an update
 The updater MUST NOT exchange the image while a decision, a pickup or a grant is before its deadline. A case whose deadline is over MUST NOT delay an update.
@@ -73,6 +73,14 @@ The updater MUST close and stop the service before it makes a complete backup. I
 #### Scenario: Backup fails
 - **WHEN** the backup is not complete
 - **THEN** the updater starts the earlier version again and reports a failure
+
+#### Scenario: Too little space for the backup
+- **WHEN** the free space is less than the backup needs
+- **THEN** the updater does not stop the service and reports a failure
+
+#### Scenario: Disk is full during a return
+- **WHEN** the state of a return cannot be written
+- **THEN** the service stays closed, no data is lost, and the next run does the return again
 
 #### Scenario: New version is not ready
 - **WHEN** the new version does not become ready in time
@@ -94,8 +102,12 @@ After a stop of the updater or the host at any point, the next run MUST complete
 - **THEN** the next run opens the service and does not restore the backup
 
 #### Scenario: Somebody opened the service during the trial
-- **WHEN** a trial is unfinished and the closed file does not exist
-- **THEN** the updater changes nothing, does not restore the backup and reports a failure
+- **WHEN** a trial ends or was interrupted, and the closed file of the updater does not exist
+- **THEN** the updater does not restore the backup, keeps the version that ran and reports a failure
+
+#### Scenario: Image tag is lost
+- **WHEN** the image tag does not name the image of the recorded state after a loss of power
+- **THEN** the updater sets the tag again before it opens the service
 
 #### Scenario: Return is interrupted
 - **WHEN** the updater stops during a return

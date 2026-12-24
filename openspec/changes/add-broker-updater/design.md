@@ -34,11 +34,11 @@ There is no configuration file. The image name, the workflow, the token issuer a
 | --- | --- |
 | 0 | The approved version runs |
 | 3 | An approved update waits: `check` found one, or `apply` found work in progress |
-| 1 | Anything else, also a closed service or an unfinished update that `check` finds. The message names the step |
+| 1 | Anything else, for `apply` also a service that a person closed. The message names the step |
 
 A failed unit is the only alarm that the product gives. The sample unit accepts status 3 as success and has a time limit for the whole run, so a program that hangs also ends as a failure. The deployer connects its own alert to the unit.
 
-The sample timer starts the program 2 minutes after the start of the host and then every 15 minutes. To pause updates, a person or a deployment tool stops the timer. To limit updates to some hours, the deployer changes the timer. The program needs no setting for either.
+The sample timer starts the program 2 minutes after the start of the host and then every 15 minutes. To pause updates, a person or a deployment tool stops the timer. To limit updates to some hours, or to have time between the consent and the update, the deployer changes the timer, for example to one run each night. The program needs no setting for these.
 
 ### 2. Consent
 
@@ -54,7 +54,7 @@ ghcr.io/mikomiel/privilege-broker:X.Y.Z@sha256:DIGEST
 
 The program does not know how the line gets into the file. A person can write it, a deployment tool can install it, or an earlier command in the unit can fetch it. The program thus needs no forge, no token and no network protocol for the consent.
 
-**The account that can change this file gives the consent.** The guide says this first. If an automatic merge can change the source of the file, no person consents.
+**Everyone who can change this file, or the source from which it comes, gives the consent.** The guide says this first. Use `apply` only if only a person can change that source. If an automatic merge or an agent can change it, use only `check`.
 
 With issue #141, a second function returns the same two values from an approval that the updater verified with passkeys that are pinned on the host. The nonce, the claim and the expiry of that approval belong to that change. Until then there is no interface, no registry and no option for a source, because only one exists.
 
@@ -66,7 +66,7 @@ The program runs `cosign verify-attestation` with the type `slsaprovenance1` for
 https://github.com/mikomiel/privilege-broker/.github/workflows/release.yml@refs/tags/vX.Y.Z
 ```
 
-- There is no option that skips the check. If the registry or the trust root does not answer, the update does not start.
+- There is no option that skips the check. `cosign` gets only the home directory and the proxy settings from the environment, because it has variables that change its trust root. If the registry or the trust root does not answer, the update does not start.
 - The deployer installs `cosign` with a pinned version and checksum. The guide names the version that the tests use.
 - Podman then pulls the image by the same digest, and compares the content with it.
 
@@ -86,7 +86,7 @@ A deployment tool that writes the service definition again thus cannot bring bac
 | --- | --- |
 | `in-progress --database FILE` | Status 3 while something has a deadline that is not over, else 0 |
 | `backup --database FILE` | Makes a copy through SQLite, checks its integrity and writes it to the standard output. Status 0 only for a complete copy |
-| `ready` | Calls `/ready` on loopback with the token from the environment of the service. Status 0 only for a 200 |
+| `ready` | Calls `/ready` on loopback with the token from the file that the settings of the service name. Status 0 only for a 200. With `--closed`, a call of `/health` must also get the refusal of the closed state |
 
 - In progress is a pending request, an approval that nobody picked up yet, or a UniFi grant without a result, each only until its deadline. Each case ends within minutes without help. An old claim without a result does not count, because the update does not change it.
 - The first two commands run in a new container of the earlier image, with the user of the image. It has only the database directory, no network, no capabilities and a read-only root. The program removes it by name after the time limit.
@@ -97,7 +97,7 @@ The backup is in the product and not a script of the deployer. The image then ha
 
 ### 6. Closed state
 
-While a file with the name `closed` is in the directory of the database, the service answers every call with 503 and a refusal code. Only `/ready` and `/metrics`, with their token, answer as usual. The service looks for the file on each call. Every result except "no such file" counts as closed.
+While a file with the name `closed` or `closed-by-updater` is in the directory of the database, the service answers every call with 503 and a refusal code. Only `/ready` and `/metrics`, with their token, answer as usual. The service looks for the files on each call. Every result except "no such file" counts as closed.
 
 This replaces a stop of the TLS frontend:
 
@@ -105,55 +105,85 @@ This replaces a stop of the TLS frontend:
 - It stays after a restart of the host. A stopped frontend starts again by itself and would open a version on trial.
 - The service runs with its real unit, settings, files and network, so the trial tests what will run.
 
-A person can also create the file. If it exists and no update is unfinished, the updater changes nothing and returns status 1. A closed service is thus never silent, and the updater never opens a service that a person closed.
+`closed` is for a person. The updater never creates or removes it. If it exists at the start of a run, `apply` starts no update and returns status 1. A closed service is thus never silent where the timer runs `apply`. If a person creates it during an update, the service stays closed after the update.
+
+`closed-by-updater` is for the updater. Nobody else creates or removes it.
 
 ### 7. Exchange
 
-The program holds a lock on its state directory, `/var/lib/privilege-broker-updater`. The directory belongs to root and is not visible in the container. It has the state file, the last backup and the cache of `cosign`. Each write goes to a new file, which is synced and renamed.
+The program holds a lock on its state directory, `/var/lib/privilege-broker-updater`. The directory belongs to root and is not visible in the container. It has the state file and the cache of `cosign`. The backup is next to the database with the name `update-backup`, belongs to root and has the mode `0600`.
 
-Each change in the state directory or the database directory is on the disk, with its directory, before the next step starts. A loss of power thus cannot change the order of the steps.
+Each file is written with a fixed temporary name, synced and renamed. Each change in both directories is on the disk before the next step starts, so a loss of power cannot change the order of the steps. Podman does not promise this for a tag. The program therefore syncs the file system of the image storage after it moves a tag, with `sync -f`, and the state has the ID of the image that must run.
 
-The state has one phase: `idle`, `open` or `trial`. It also has the ID of the earlier image and the last digest that failed.
+The state has one phase: `idle`, `open` or `trial`. It also has the image that must run in the phase `open`, the earlier image, the SHA-256 of the backup, and the last digest that was tried without success. Without a state file, the phase is `idle`. A state file that cannot be read is status 1 without a change.
 
 | # | Step | If it fails |
 | --- | --- | --- |
-| 1 | Complete an unfinished update, see below. Without one, refuse to continue if `closed` exists | Status 1 |
-| 2 | Consent and attestation, as in `check`. Refuse the digest that failed last, unless the person gives `--retry` | No change |
-| 3 | Pull the image. Check that both images have `privilege-broker-state`, and that `ready` succeeds now | No change |
-| 4 | `in-progress` | No change, status 3 |
-| 5 | Phase `open`. Create `closed`, stop the service | Go to `open`, status 1 |
-| 6 | `backup`, while the unit is inactive | Go to `open`, status 1 |
-| 7 | Phase `trial`. Move the tags, start the service | Return |
-| 8 | Within 5 minutes, `ready` succeeds for 30 seconds without a break, in one container with the new image | Return |
-| 9 | Phase `open`, then go to `open` | The next run repeats it |
+| 1 | Remove the helper container and the temporary files of an earlier run. Then complete an unfinished update: phase `open` goes to Open, phase `trial` goes to Return. Without one, refuse to continue if `closed` or `closed-by-updater` exists | Status 1 |
+| 2 | Consent and attestation, as in `check`. Refuse the digest of the last attempt without success, unless the person gives `--retry` | No change, status 1 |
+| 3 | Pull the image. Check that both images have `privilege-broker-state`, and that `ready` succeeds now | No change, status 1 |
+| 4 | Check the free space for the backup. Then `in-progress` | No change; status 3 for work in progress, else 1 |
+| 5 | Phase `open` with the image that runs now, and the new digest as an attempt without success | No change, status 1 |
+| 6 | Create `closed-by-updater`. `ready --closed`: the running service refuses calls. Stop the service | Open |
+| 7 | When no container of the service exists: `backup` | Open |
+| 8 | Tag the earlier image as `previous`. Create `closed-by-updater` again if it is missing. Phase `trial` | Open |
+| 9 | Move the tag `current` to the new image, sync, start the service | Return |
+| 10 | Within 5 minutes, `ready --closed` succeeds for 30 seconds without a break, in one container with the new image | Return |
+| 11 | Phase `open` with the new image, and no attempt without success | Stop here. The next run returns |
+| 12 | Open | The next run repeats it |
 
-**Open:** remove `closed`, start the service, write `idle`.
+**Open** starts only when the phase `open` is on the disk. It gives access to the image that the state names:
 
-**Return:** if `closed` does not exist, change nothing and end with status 1. Else stop the service, remove the `-wal` and `-shm` files, put the backup in the place of the database, move the tag to the earlier image, write the failed digest and the phase `open`, then go to `open`. The run ends with status 1. Before the start, the program clears the start limit of the unit, because a version that fails fast can reach it.
+1. Move the tag `current` to this image, and sync. If the container has another image, stop the service.
+2. Clear the start limit of the unit, start the service, and check that a container with this image runs.
+3. Remove `closed-by-updater`.
+4. Write `idle`.
+5. Call `ready` for a limited time. Without a success, end with status 1, but change nothing.
 
-Step 1 thus has only two cases, and each can run again: `open` goes to `open`, and `trial` returns.
+If 1 or 2 fails, the service stays closed and the phase stays `open`. The run ends with status 1, and the next run repeats it.
+
+**Return** starts only when the phase `trial` is on the disk:
+
+1. Stop the service, and check that no container of it exists.
+2. If `closed-by-updater` is missing, somebody opened the service and it can have new decisions. Do not use the backup. Write the phase `open` with the image that `current` names now, go to Open and end with status 1. The message says that a person must decide about this version.
+3. Check that the earlier image exists. Move the tag `current` to it, and sync.
+4. Compare the backup with its SHA-256. Check again that no container of the service exists. Remove the `-wal`, `-shm` and `-journal` files, and sync the directory. Give the backup the owner of the database, sync it and rename it to the name of the database.
+5. Write the phase `open` with the earlier image, go to Open and end with status 1.
+
+If step 4 gets "no such file" for the backup, an earlier run already renamed it, and the return continues with step 5. The tag moves before the database, so the failed version cannot start on the restored database after a restart of the host.
+
+If 1, 3 or 4 fails, or the phase cannot be written, the phase stays `trial` and the service stays closed. The next run does the return again. If the backup is damaged or the earlier image is missing, only a person can continue. The guide has both ways: accept the present database, or restore another backup.
+
+Each digest gets one attempt. After an attempt without success, each run returns status 1 until the consent names another digest or a person gives `--retry`. The program writes this before it closes the service, so the timer cannot stop the service again and again, also when the attempt was interrupted.
+
+The unit has a time limit for the whole run. When a run hangs, systemd ends it, the unit fails, and the next run completes the update. Until then the service can stay closed, at most until the timer fires.
+
+**Full disk.** Step 4 of the table needs free space for a copy of the database with its `-wal` file, and 16 MiB more, in the directory of the database, and 16 MiB in the state directory. Without it, the service does not stop. If the disk becomes full in step 7 in spite of this, the incomplete copy is removed, and the earlier version opens with its unchanged database. A return copies no data. It only renames the backup, so it needs no more space than the files that exist, except for the small state file. If that cannot be written, the service stays closed, the unit fails, and a later run succeeds when there is space.
 
 | Stop or restart of the host | What runs until the next run of the program | Then |
 | --- | --- | --- |
 | In 1 to 4 | The earlier version, open | A new attempt |
-| In 5 or 6 | The earlier version, closed or open | Opened; no data was changed |
-| In 7, 8 or a return | The earlier or the new version, closed | Return |
-| In 9 | The new version, closed or open | Opened |
+| In 5 to 8 | The earlier version, open or closed | Open; no data was changed |
+| In 9, 10 or a return | The earlier or the new version, closed | Return |
+| In 11 or 12 | The earlier or the new version, closed or open | Return or Open, as the phase on the disk says |
 
 ### 8. Why no decision is lost
 
 - The service refuses calls before it stops, and the backup is made after it stopped. No call can thus write later than the backup.
-- From the backup until the phase `open`, the service is stopped or closed. It takes no decision, sign-in, pickup or report.
-- A return uses the backup only in the phase `trial` and only while `closed` exists. The phase becomes `open` before the service opens. If a person or another program opened the service in the trial, the updater does not put back the backup over new decisions.
+- From the backup until the phase `open`, the service is stopped or closed. It takes no decision, sign-in, pickup or report. `ready --closed` tests this for both versions, and also shows that the option `--database` names the directory that the service uses.
+- A return uses the backup only in the phase `trial`, after the service stopped, and only if `closed-by-updater` still exists. The phase becomes `open` before this file is removed. A later run thus never puts back a backup over new decisions.
 - Nothing can use an approval between the backup and the opening, so the restored database gives no authority a second time.
+- The database is never missing. At each moment, its name leads to the database of the trial or to the complete backup.
+
+One case remains. The service account can remove `closed-by-updater`, because it owns the directory. If it does this in the trial, the new version is open before the trial ends. The program then keeps the decisions and reports it. If the file is also created again before the program looks, a return loses the decisions from that time. Only the service itself or root can do this, and a compromised service can change its database without this too.
 
 The return always restores the database, also when the schema is the same. There is then only one path to test, and the updater needs no schema number. What is lost are rows that the maintenance of the new version wrote. The earlier version writes them again.
 
 The check for work in progress is a courtesy to the people who wait, not a part of this protection. A request that arrives after the check can expire while the service is closed. Nothing runs without approval, and the requester makes a new request.
 
-After the acceptance, the program never restores a backup. `docs/database.md` says why this is dangerous and how a person does it.
+After the acceptance, the program never restores a backup. The file `update-backup` stays until the next update for a person. `docs/database.md` says why its use is dangerous and how a person does it.
 
-The program writes to the database directory only `closed` and the restored file. It opens the directory once, does not follow links, creates files with new names, gives them the owner of the database and the mode `0600`, and renames them. It refuses a database that is not a regular file or belongs to root.
+The program opens the directory of the database once and does not follow links. Before step 1, it refuses a database that is missing, is not a regular file or belongs to root. The units of the service and of the updater name this directory in `RequiresMountsFor=`. Without this, a service whose disk is not mounted can start with a new and empty database, and without the file that closes it.
 
 ## Threat model
 
@@ -165,7 +195,7 @@ The container holds the lease key, the SSH certificate key and the UniFi token. 
 | The GitHub account or the release workflow | Publish a bad release with a correct attestation | Install it without a consent for its digest. But a person can take it for a normal release |
 | Both | Run its own code on the broker | - |
 | The registry or the network | Stop updates | Change an image |
-| The running service | Delay updates, or cause a return or a closed service, through `closed` and false answers. Give a false backup, which only a return would use. Leave its own passkeys and sessions in the database, which an update does not remove | Choose the image, change the updater, its state or the consent, or let root read a database |
+| The running service | Delay updates, or cause a return or a closed service, through `closed-by-updater` and false answers. Give a false backup, which only a return would use. Leave its own passkeys and sessions in the database, which an update does not remove | Choose the image, change the updater, its state or the consent, or let root read a database |
 | A program on an agent host | Delay updates with new requests | Start or approve an update, unless it can change the source of the consent |
 | Root on the broker host | Everything | - |
 
@@ -180,8 +210,9 @@ An attestation says which workflow built the image. It does not say that the cod
 ## Risks
 
 - **The service is not available during the exchange,** usually for less than 2 minutes, and until the next run after a stop. Requests are refused, not lost.
+- **Somebody starts the service during a return.** The program checks that no container exists, but a start in the moment between this check and the rename can damage the restored database. The guide says to stop the timer and to wait for its run before a manual start.
 - **A return fails too.** The service stays closed or stopped, and the unit fails. The guide has the manual steps, which need neither the broker nor the updater. They start with a stop of the timer and end with the removal of the state file.
-- **A new version does not respect `closed`.** Then a return could lose a decision. A test of the image checks the closed state before each release.
+- **A new version does not respect the closed state.** It is open for the seconds until `ready --closed` fails, and a return loses what it accepted in that time. A test of the image checks the closed state before each release.
 - **A version works in the trial and fails later.** The person decides. A newer release is the best answer. Before a manual return, the person stops the timer or removes the consent, because the next run would install the same version again.
 - **`cosign` is large,** about 148 MB, and its options can change. The version is pinned, and a test runs it against a real release.
 - **A busy broker never updates.** The status stays 3. The guide says how a person finds the cause.
@@ -204,10 +235,3 @@ An attestation says which workflow built the image. It does not say that the cod
 3. `apply`, which needs a running release that contains part 1.
 
 Without the timer, nothing of this runs, and the manual upgrade of `docs/database.md` stays valid. A deployer who stops using the program can name a digest in the service definition again.
-
-## Open decisions
-
-| No. | Decision | Recommendation |
-| --- | --- | --- |
-| 1 | Should `apply` be used before the passkey approval exists? | Yes, if only a person can change the source of the file. Else use only `check`. |
-| 2 | Should there be a waiting time between the consent and the update? | No setting. A deployer who wants it starts the timer once each night. |
