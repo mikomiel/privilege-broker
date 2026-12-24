@@ -326,11 +326,13 @@ def _store_report(config: WorkerConfig, request_id: str, expires_at: int, result
 
 def _finish_again(config: WorkerConfig, request_id: str, input_file: Path, key_id: object, expires_at: int) -> None:
     """Repeat the steps after the result, which a stop can have interrupted."""
-    try:
-        result = json.loads((config.state_dir / "results" / f"{request_id}.json").read_text(encoding="utf-8"))
-    except (ValueError, RecursionError):
-        result = None
-    _store_report(config, request_id, expires_at, result)
+    # An existing report has the progress of its delivery, so never write it again.
+    if not (config.state_dir / "reports" / f"{request_id}.json").exists():
+        try:
+            result = json.loads((config.state_dir / "results" / f"{request_id}.json").read_text(encoding="utf-8"))
+        except (ValueError, RecursionError):
+            result = None
+        _store_report(config, request_id, expires_at, result)
     _discard_request(config, input_file, key_id)
 
 

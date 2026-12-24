@@ -334,6 +334,65 @@ def test_a_report_file_that_cannot_be_deleted_does_not_stop_the_others(config, m
     assert _left(config) == ["req-1"]
 
 
+@pytest.fixture(params=["keys/key-1.key", "keys/key-1-cert.pub", "input/req-1.json"])
+def undeletable(request, config, monkeypatch):
+    """Finish an operation, but keep one of its files until the test ends the fault."""
+    unlink = Path.unlink
+    fault = [True]
+
+    def refuse_one(path, *args, **kwargs):
+        if fault and path == config.state_dir / request.param:
+            raise PermissionError("synthetic detail")
+        unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", refuse_one)
+    _write_input(config, expires_at=EXPIRES)
+    return fault
+
+
+def _operate(broker, config) -> None:
+    ssh = ScriptedSsh([(0, _reply())])
+    _poll(broker, config, ssh=ssh)
+    assert len(ssh.calls) == 1
+
+
+def _end_fault(broker, config, fault) -> None:
+    """The files go at the next poll, without another call or report."""
+    calls = list(broker.log)
+    fault.clear()
+    _poll(broker, config, NOW + 3 * DAY)
+    assert broker.log == calls
+    assert _left(config) == []
+    assert [path for name in ("input", "keys") for path in (config.state_dir / name).iterdir()] == []
+
+
+def test_a_failed_deletion_does_not_change_the_delivery_during_an_outage(config, undeletable) -> None:
+    broker = ResultBroker(*[DOWN] * 500, status="approved")
+    _operate(broker, config)
+    sent_at = [NOW]
+    for now in range(NOW + 1, NOW + 1000):
+        _poll(broker, config, now)
+        if len(broker.sent) > len(sent_at):
+            sent_at.append(now)
+    waits = [later - earlier for earlier, later in zip(sent_at, sent_at[1:], strict=False)]
+    assert waits == [5, 10, 20, 40, 80, 160, 300, 300]
+    tries = len(broker.sent)
+    for now in range(EXPIRES + DAY + 1, EXPIRES + DAY + 1000, 100):
+        _poll(broker, config, now)
+    assert len(broker.sent) == tries
+    _end_fault(broker, config, undeletable)
+
+
+@pytest.mark.parametrize("answer", [None, CONFLICT], ids=["accepted", "refused"])
+def test_a_failed_deletion_does_not_repeat_a_finished_report(config, undeletable, answer) -> None:
+    broker = ResultBroker(answer, status="approved")
+    _operate(broker, config)
+    for now in (NOW + 1, NOW + 600, NOW + 2 * DAY):
+        _poll(broker, config, now)
+    assert broker.sent == [("req-1", SUCCEEDED)]
+    _end_fault(broker, config, undeletable)
+
+
 @pytest.mark.parametrize("name", ["a b", "a?b", "a#b", "a%2Fb", "a.b", "a\nb", "\u0105", "\u0661"], ids=ascii)
 @pytest.mark.parametrize("directory", ["reports", "input"])
 def test_a_file_with_a_foreign_name_is_never_used_or_deleted(config, caplog, directory, name) -> None:
