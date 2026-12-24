@@ -337,9 +337,6 @@ class BrokerStore(PasskeyStore):
     per process.
     """
 
-    # Former private name, until every caller uses the public one.
-    _transaction = PasskeyStore.transaction
-
     @contextmanager
     def _decision(self, request_id: str, now: int | None):
         """Run one request decision in a write transaction."""

@@ -6,9 +6,10 @@ Notification delivery is separate and never an authorization decision.
 
 ## Implemented source boundary
 
-This list is the module map. The UniFi provider and the operator console import
-shared identity, store and passkey types from `privilege_broker.pve`.
+This list is the module map. The PVE service, the UniFi provider and the operator
+console import their shared parts from `privilege_broker.core`.
 
+- `privilege_broker.core`: the parts that do not depend on a provider. `ceremony` is the only passkey check for approvals and sign-in: it binds a challenge to one purpose, one subject and one document. The other modules are the SQLite store (`store`), its numbered schema steps (`migrations`), registered passkeys (`passkeys`), the audit log (`audit`), the verified identity of an agent (`identity`), request limits (`limits`) and body rules (`request_body`), the pickup deadline (`pickup`), canonical encoding (`canonical`) and the signing key (`signing`).
 - `privilege_broker.pve.common`: versioned target policy and canonical wire helpers.
 - `privilege_broker.pve.authorization`: immutable requests, proxy identity extraction, signed leases and restricted certificate argv.
 - `privilege_broker.pve.service`: SQLite approval state, real WebAuthn registration/authentication, and one-time certificate fetch.

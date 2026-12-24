@@ -6,7 +6,6 @@ import hashlib
 import json
 import secrets
 import time
-import uuid
 from importlib.resources import files
 from typing import TYPE_CHECKING, Annotated, Any
 
@@ -19,6 +18,7 @@ from webauthn.helpers.structs import PublicKeyCredentialDescriptor, UserVerifica
 
 from ..core.audit import append_event
 from ..core.canonical import b64decode
+from ..core.ceremony import CeremonyError, Purpose, begin, decision
 from ..core.pickup import pickup_view
 from ..core.request_body import JsonObject
 from .labels import PveDisplayLabels, UniFiDisplayLabels
@@ -40,6 +40,7 @@ MIN_OPERATOR_SESSION_TTL_SECONDS = 300
 MAX_OPERATOR_SESSION_TTL_SECONDS = 86_400
 OPERATOR_CHALLENGE_TTL_SECONDS = 120
 _MAX_ACTIVE_CHALLENGES = 100
+_SIGN_IN_SUBJECT = "operator-session"
 _VALID_PROVIDERS = frozenset({"all", "pve", "unifi"})
 _VALID_STATUSES = frozenset({"all", "pending", "approved", "denied", "expired", "cancelled"})
 _NO_STORE_HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
@@ -399,29 +400,18 @@ def install_operator_ui(
     def operator_session_options(request: Request) -> JSONResponse:
         _require_origin(request)
         now = int(time.time())
-        challenge = secrets.token_bytes(32)
-        challenge_id = str(uuid.uuid4())
         with store.transaction():
             passkeys = store.list_passkeys()
             if not passkeys:
                 raise HTTPException(status_code=409, detail="no registered passkeys")
-            table.execute("DELETE FROM broker_operator_challenges WHERE expires_at <= ?", (now,))
-            active = table.execute("SELECT COUNT(*) FROM broker_operator_challenges").fetchone()[0]
-            if active >= _MAX_ACTIVE_CHALLENGES:
-                overflow = active - _MAX_ACTIVE_CHALLENGES + 1
-                table.execute(
-                    """
-                    DELETE FROM broker_operator_challenges
-                    WHERE challenge_id IN (
-                        SELECT challenge_id FROM broker_operator_challenges
-                        ORDER BY expires_at ASC, challenge_id ASC LIMIT ?
-                    )
-                    """,
-                    (overflow,),
-                )
-            table.execute(
-                "INSERT INTO broker_operator_challenges (challenge_id, challenge, expires_at) VALUES (?, ?, ?)",
-                (challenge_id, challenge, now + OPERATOR_CHALLENGE_TTL_SECONDS),
+            challenge_id, challenge = begin(
+                store,
+                Purpose.SIGN_IN,
+                _SIGN_IN_SUBJECT,
+                "",
+                now=now,
+                expires_at=now + OPERATOR_CHALLENGE_TTL_SECONDS,
+                limit=_MAX_ACTIVE_CHALLENGES,
             )
         options = generate_authentication_options(
             rp_id=rp_id,
@@ -438,58 +428,31 @@ def install_operator_ui(
     @limiter.limit("10/minute")
     def operator_session_create(body: OperatorAssertion, request: Request) -> JSONResponse:
         _require_origin(request)
-        now = int(time.time())
-        credential_id = body.credential.get("id")
-        if not isinstance(credential_id, str):
-            raise HTTPException(status_code=409, detail="credential ID is invalid")
-
-        # Consume the challenge atomically in its own transaction so a failed
-        # verification or replay cannot retry the same challenge.
-        with store.transaction():
-            table.execute("DELETE FROM broker_operator_challenges WHERE expires_at <= ?", (now,))
-            row = table.execute(
-                "SELECT challenge, expires_at FROM broker_operator_challenges WHERE challenge_id = ?",
-                (body.challenge_id,),
-            ).fetchone()
-            if row is not None:
-                table.execute(
-                    "DELETE FROM broker_operator_challenges WHERE challenge_id = ?",
-                    (body.challenge_id,),
-                )
-        if row is None or row["expires_at"] < now:
-            raise HTTPException(status_code=409, detail="challenge is expired or missing")
-
         raw_token = secrets.token_urlsafe(32)
-        token_hash = _hash_token(raw_token)
-
-        with store.transaction():
-            passkey = next((key for key in store.list_passkeys() if key.credential_id == credential_id), None)
-            if passkey is None:
-                raise HTTPException(status_code=409, detail="credential is not registered")
-            try:
-                operator, new_sign_count = verifier.verify(body.credential, row["challenge"], passkey)
-            except ValueError:
-                raise HTTPException(status_code=409, detail="passkey verification failed") from None
-            if operator != passkey.operator:
-                raise HTTPException(status_code=409, detail="credential operator mismatch")
-            now = int(time.time())
-            expires_at = now + session_ttl
-            store.set_sign_count(passkey.credential_id, new_sign_count)
-            table.execute("DELETE FROM broker_operator_sessions WHERE expires_at <= ?", (now,))
-            table.execute(
-                """
-                INSERT INTO broker_operator_sessions (token_hash, operator, created_at, expires_at)
-                VALUES (?, ?, ?, ?)
-                """,
-                (token_hash, operator, now, expires_at),
-            )
-            append_event(
-                store,
-                "operator-session",
-                "operator_session_created",
-                f"operator {operator} signed in (read-only console)",
-                now,
-            )
+        try:
+            with decision(
+                store, Purpose.SIGN_IN, _SIGN_IN_SUBJECT, body.credential, ceremony_id=body.challenge_id
+            ) as ceremony:
+                operator = ceremony.verify(store, body.credential, "", verifier).operator
+                now = int(time.time())
+                expires_at = now + session_ttl
+                table.execute("DELETE FROM broker_operator_sessions WHERE expires_at <= ?", (now,))
+                table.execute(
+                    """
+                    INSERT INTO broker_operator_sessions (token_hash, operator, created_at, expires_at)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (_hash_token(raw_token), operator, now, expires_at),
+                )
+                append_event(
+                    store,
+                    _SIGN_IN_SUBJECT,
+                    "operator_session_created",
+                    f"operator {operator} signed in (read-only console)",
+                    now,
+                )
+        except CeremonyError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
 
         response = JSONResponse(
             {"authenticated": True, "operator": operator, "expires_at": expires_at},

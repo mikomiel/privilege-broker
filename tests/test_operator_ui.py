@@ -345,7 +345,7 @@ def test_expired_session_is_rejected_and_legacy_created_at_migrates(tmp_path: Pa
         client = TestClient(app, base_url=ORIGIN, client=("127.0.0.1", 40000))
         _sign_in(client)
         # Expire session in SQLite directly.
-        with store._lock, store._transaction():
+        with store.transaction():
             store.connection.execute("UPDATE broker_operator_sessions SET expires_at = ?", (now - 1,))
         assert client.get("/v1/operator/requests").status_code == 401
     finally:
@@ -543,7 +543,7 @@ def test_history_sql_pagination_bounds_row_decoding_and_uses_indexes(
     store, client = _make_app(tmp_path)
     try:
         now = int(time.time())
-        with store._lock, store._transaction():
+        with store.transaction():
             for idx in range(20):
                 ts = now - 1000 + idx * 2
                 store.connection.execute(

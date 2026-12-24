@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 from contextlib import closing
+from dataclasses import replace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -171,6 +172,33 @@ def test_unreadable_client_data_changes_nothing(approval, response) -> None:
     assert _approve(client, request_id, credential).status_code == 200
 
 
+def test_passkey_of_another_operator_cannot_approve(approval, monkeypatch) -> None:
+    client, store, authenticator, request_id, challenge = approval
+    monkeypatch.setattr(pve.WebAuthnAssertionVerifier, "verify", lambda *_: ("other-demo", 1))
+    refused = _approve(client, request_id, authenticator.credential(challenge))
+    assert (refused.status_code, refused.json()["detail"]) == (409, "credential operator mismatch")
+    assert _refusals(store, request_id) == ["pve-approval: credential operator mismatch"]
+    assert store.get_broker_request(request_id)["status"] == "pending"
+    assert store.list_passkeys()[0].sign_count == 0
+
+
+def test_lease_that_expires_before_the_decision_is_refused(approval, monkeypatch) -> None:
+    client, store, authenticator, request_id, challenge = approval
+    create_lease = pve.LeaseFactory.create_lease
+
+    def expired(*args, **kwargs):
+        lease = create_lease(*args, **kwargs)
+        return replace(lease, expires_at=lease.issued_at - 1)
+
+    monkeypatch.setattr(pve.LeaseFactory, "create_lease", expired)
+    refused = _approve(client, request_id, authenticator.credential(challenge))
+    assert (refused.status_code, refused.json()["detail"]) == (409, "lease has expired")
+    assert _refusals(store, request_id) == ["pve-approval: lease has expired"]
+    request = store.get_broker_request(request_id)
+    assert (request["status"], request["lease_json"]) == ("pending", None)
+    assert store.list_passkeys()[0].sign_count == 0
+
+
 def test_unexpected_error_leaves_an_event_without_its_text(approval, monkeypatch) -> None:
     client, store, authenticator, request_id, challenge = approval
     monkeypatch.setattr(pve, "pve_pickup_deadline", lambda *_: int("private text"))
@@ -200,10 +228,14 @@ def test_start_and_its_audit_event_commit_together(service, monkeypatch, start) 
 def test_page_tells_the_operator_to_click_again(approval) -> None:
     client, _, _, request_id, _ = approval
     page = client.get(f"/v1/broker/requests/{request_id}/approval").text
-    assert 'Click "Approve with passkey" to try again.' in page
+    assert "approval: ['Not approved', 'Approve with passkey'], denial: ['Not denied', 'Deny']" in page
+    assert 'Click "${button}" to try again.' in page
     assert "The result of this attempt is not known." in page
+    assert "approval: 'the request is still pending, and a new attempt needs a new challenge'" in page
+    assert "denial: 'the request is still pending'" in page
     assert "too many attempts, wait one minute" in page
     assert '<button id="approve">Approve with passkey</button>' in page
+    assert '<button id="deny">Deny</button>' in page
 
 
 # -- The core module -------------------------------------------------------

@@ -250,6 +250,7 @@ if (!sessionData.authenticated) {
   document.getElementById('signin-view').classList.remove('hidden');
   const btn = document.getElementById('signin-btn');
   const msg = document.getElementById('signin-msg');
+  const tooMany = 'Too many attempts, wait one minute.';
   if (!sessionData.has_passkey) {
     btn.disabled = true;
     msg.textContent = 'No passkey is enrolled yet. Complete bootstrap enrollment first.';
@@ -259,9 +260,9 @@ if (!sessionData.authenticated) {
     msg.textContent = 'Waiting for passkey confirmation...';
     try {
       const optResp = await fetch('/v1/operator/session/options', {method: 'POST'});
-      const optData = await optResp.json();
+      const optData = await optResp.json().catch(() => ({}));
       if (!optResp.ok) {
-        msg.textContent = typeof optData.detail === 'string' ? optData.detail : 'Unable to start passkey sign-in.';
+        msg.textContent = optResp.status === 429 ? tooMany : typeof optData.detail === 'string' ? optData.detail : 'Unable to start passkey sign-in.';
         btn.disabled = false;
         return;
       }
@@ -288,7 +289,7 @@ if (!sessionData.authenticated) {
       });
       if (!sessResp.ok) {
         const err = await sessResp.json().catch(() => ({}));
-        msg.textContent = typeof err.detail === 'string' ? err.detail : 'Passkey sign-in failed.';
+        msg.textContent = sessResp.status === 429 ? tooMany : typeof err.detail === 'string' ? err.detail : 'Passkey sign-in failed.';
         btn.disabled = false;
         return;
       }
