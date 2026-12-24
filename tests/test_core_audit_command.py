@@ -346,17 +346,18 @@ def test_verify_accepts_an_equal_copy_and_prints_a_recorded_gap(
 def test_verify_reports_changed_and_missing_rows(service: Store, database: Path, copy: Path, capsys) -> None:
     append_event(service, "synthetic-operator", "passkey_enrolled", "synthetic", 1_000)
     append_event(service, "synthetic-request", "request_created", "synthetic", int(time.time()))
+    append_event(service, "synthetic-operator", "passkey_enrolled", "synthetic", int(time.time()))
     assert _run(database, copy) == 0
     _delete(service, "event_id = 1")  # old enough for retention
     assert _verify(database, copy) == 0
-    service.connection.execute("UPDATE broker_audit_events SET summary = 'other' WHERE event_id = 2")
-    _delete(service, "event_id IN (4, 5)")
+    service.connection.execute("UPDATE broker_audit_events SET summary = 'other' WHERE event_id IN (2, 3)")
+    _delete(service, "event_id IN (4, 5, 6)")
     capsys.readouterr()
     assert _verify(database, copy) == 3
     found = [line.split(": ", 1)[1] for line in capsys.readouterr().out.splitlines() if line.startswith("FOUND")]
     assert found == [
-        "different in the database: 2",
-        "identity events that are missing in the database: 4",
+        "different in the database: 2-3",
+        "identity events that are missing in the database: 4, 6",
         "missing in the database, but too young for retention: 5",
     ]
 
@@ -378,9 +379,75 @@ def test_verify_reports_a_damaged_and_a_missing_file(service: Store, database: P
 def test_verify_reports_a_database_that_ends_before_the_copy(
     service: Store, database: Path, copy: Path, capsys
 ) -> None:
+    append_event(service, "synthetic-operator", "passkey_enrolled", "synthetic", 1_000)
     assert _run(database, copy) == 0
-    _delete(service, "event_id = 3")
-    service.connection.execute("UPDATE sqlite_sequence SET seq = 2 WHERE name = 'broker_audit_events'")
+    _delete(service, "event_id = 4")
+    service.connection.execute("UPDATE sqlite_sequence SET seq = 3 WHERE name = 'broker_audit_events'")
     capsys.readouterr()
     assert _verify(database, copy) == 3
-    assert "the database ends at ID 2, but the copy ends at ID 3" in capsys.readouterr().out
+    assert capsys.readouterr().out == (
+        "FOUND the database ends at ID 3, but the copy ends at ID 4\ncompared 3 rows of 1 files, IDs 1-4\n"
+    )
+
+
+def test_verify_accepts_a_database_without_rows(service: Store, database: Path, copy: Path) -> None:
+    assert _run(database, copy) == 0
+    _delete(service, "event_id > 0")  # old enough for retention
+    assert _verify(database, copy) == 0
+
+
+def test_verify_reports_files_with_the_same_ids(
+    service: Store, database: Path, copy: Path, tmp_path: Path, monkeypatch, capsys
+) -> None:
+    _append(service, 1)
+    assert _run(database, copy) == 0
+    other = tmp_path / "other"
+    other.mkdir(mode=0o700)
+    _delete(service, "event_id = 1")
+    monkeypatch.setattr(audit_command, "ROWS_PER_FILE", 2)
+    assert _run(database, other) == 0
+    name = _files(other)[0]
+    (copy / name).write_bytes((other / name).read_bytes())
+    capsys.readouterr()
+    assert _verify(database, copy) == 3
+    assert capsys.readouterr().out == (
+        f"FOUND {name} has IDs that another file has too\ncompared 6 rows of 2 files, IDs 1-4\n"
+    )
+
+
+def test_verify_reports_a_gap_that_the_header_does_not_record(
+    service: Store, database: Path, copy: Path, capsys
+) -> None:
+    _delete(service, "event_id = 2")
+    assert _run(database, copy) == 3
+    (name,) = _files(copy)
+    header, *rows, end = (copy / name).read_bytes().splitlines(keepends=True)
+    content = header.replace(b"[[2,2]]", b"[]") + b"".join(rows)
+    assert content != header + b"".join(rows)
+    digest = hashlib.sha256(content).hexdigest()
+    (copy / name).write_bytes(content + end.replace(json.loads(end)["sha256"].encode(), digest.encode()))
+    capsys.readouterr()
+    assert _verify(database, copy) == 3
+    assert f"FOUND {name} is damaged" in capsys.readouterr().out
+
+
+def test_verify_reports_a_missing_first_file(service: Store, database: Path, copy: Path, capsys) -> None:
+    assert _run(database, copy) == 0
+    _append(service, 1)
+    assert _run(database, copy) == 0
+    first, second = _files(copy)
+    (copy / first).unlink()
+    capsys.readouterr()
+    assert _verify(database, copy) == 3
+    assert f"FOUND a file is missing before {second}: the database has the older ID 1" in capsys.readouterr().out
+
+
+def test_verify_only_reads(service: Store, database: Path, copy: Path) -> None:
+    assert _run(database, copy) == 0
+    (copy / "export.tmp").write_bytes(b"the start of a file")
+    copy.chmod(0o755)  # a copy on another host can have another mode
+    before = {name: (copy / name).read_bytes() for name in _files(copy)}
+    changes = service.connection.execute("PRAGMA data_version").fetchone()[0]
+    assert _verify(database, copy) == 0
+    assert {name: (copy / name).read_bytes() for name in _files(copy)} == before
+    assert service.connection.execute("PRAGMA data_version").fetchone()[0] == changes

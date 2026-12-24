@@ -178,7 +178,7 @@ only the base package. These are the supported surfaces at this stage:
 | MCP server | `privilege-broker-mcp` (Go, `mcp-server/`) | Offer request and status to an MCP client through the bridge command |
 | Execution worker | `privilege_broker.pve.worker.WorkerConfig`, `process_pending_once`, `run` | Poll approvals, fetch the lease and certificate, dispatch, publish the result |
 | Worker command | `privilege-broker-worker` | Run the worker from environment variables with one lock per state directory |
-| Audit command | `privilege-broker-audit export` | Copy new audit rows to files; it only reads the database |
+| Audit command | `privilege-broker-audit export` or `verify` | Copy new audit rows to files, or compare the files with the database; it only reads the database |
 | Target dispatcher | `privilege-broker-dispatcher` or `python -m privilege_broker.pve.dispatcher` | Verify the lease, claim it durably, run one fixed argv or the policy-bounded prune |
 | Policy and lease helpers | `privilege_broker.pve.common`, `privilege_broker.pve.authorization` | Version 2 policy, canonical payloads, lease signing and verification, certificate argv |
 | Notifications | `privilege_broker.notifications` | Server-owned Discord delivery with credential-safe errors |

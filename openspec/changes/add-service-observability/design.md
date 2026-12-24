@@ -116,10 +116,11 @@ The task starts and stops with the application. It runs each 60 seconds, in a wo
 
 `verify --database FILE --directory DIR` compares a copy with a database, or with a backup of it. It returns status 3 and lists the row IDs for each of these:
 
-- a file that is damaged, incomplete or missing from the sequence
+- a file that is damaged, incomplete or missing from the sequence. A row in the database that is older than the first file shows that the first file is missing. The command cannot see that the newest file is missing, so it prints the range that it compared
+- a database that ends before the files, for example an older backup
 - a row that differs
 - an identity event that is missing in the database
-- another row that is missing in the database although it is younger than the minimum audit retention.
+- another row that is missing in the database although it is younger than the minimum audit retention. This is a constant of 90 days, and the audit retention uses the same constant.
 
 It also always prints the missing IDs that a header records, but does not return status 3 for them alone. Status 3 stays for a difference between the files and the database. An export that stops after it wrote such a file does not return status 3, and the next run does not report the gap again.
 

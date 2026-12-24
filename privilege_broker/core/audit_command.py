@@ -236,6 +236,10 @@ def verify(database: Path, directory: Path) -> bool:
             if not files:
                 raise AuditCommandError("the directory has no exported file")
             expected, compared, used = files[0][0], 0, _highest_used_id(connection)
+            # The first export starts at the oldest row, so an older row was in a file that is gone.
+            oldest = connection.execute("SELECT MIN(event_id) FROM broker_audit_events").fetchone()[0]
+            if oldest is not None and oldest < expected:
+                report(f"a file is missing before {files[0][2]}: the database has the older ID {oldest}")
             for first, last, name in files:
                 if first > expected:
                     report(f"a file is missing before {name}: IDs {expected}-{first - 1}")
@@ -251,9 +255,9 @@ def verify(database: Path, directory: Path) -> bool:
                     print(f"{name}: rows {start}-{end} were deleted before the export")
                 # Rows after the end of the database are one finding below, not one for each row.
                 known = {key: row for key, row in exported.items() if key <= used}
-                for finding in _compare(known, _stored_rows(connection, first, min(last, used)), time.time()):
+                for finding in _compare(known, _stored_rows(connection, first, last), time.time()):
                     report(f"{name}: {finding}")
-                compared += len(exported)
+                compared += len(known)
             if used < expected - 1:
                 report(f"the database ends at ID {used}, but the copy ends at ID {expected - 1}")
     finally:

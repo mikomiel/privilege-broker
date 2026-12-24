@@ -80,7 +80,9 @@ Follow these steps:
 1. Stop the service. Move the database and its `-wal` and `-shm` files together
    to another directory. Keep them as evidence, because the backup does not
    contain the later audit events. A `-wal` file that stays next to the restored
-   database can damage it.
+   database can damage it. If you use the
+   [audit export](configuration.md#audit-export), rename its directory and keep it
+   as evidence too. Its files can contain events that the backup does not have.
 2. Copy the backup to the path of the database. The owner must be the service
    account, and the mode must be `0600`.
 3. Wait until 5 minutes after the time of the backup. After that time, every
@@ -104,9 +106,22 @@ Follow these steps:
    sqlite3 "$PVE_BROKER_DATABASE" "DELETE FROM broker_passkeys WHERE credential_id = 'CREDENTIAL_ID';"
    ```
 
+   If you have exported audit files, compare them with the restored database.
+   Replace `OLD_DIRECTORY` with the renamed directory:
+
+   ```sh
+   privilege-broker-audit verify --database "$PVE_BROKER_DATABASE" --directory OLD_DIRECTORY
+   ```
+
+   If the files are newer than the backup, the command returns status 3 and prints
+   the last ID in the database. The rows with a higher ID in the files show what
+   happened after the backup, for example a new passkey.
 5. Keep `PVE_BROKER_ENROLLMENT_ENABLED` unset, unless a new first passkey is
    necessary.
-6. Start the service. Before a new request repeats an operation, check the
+6. If you use the audit export, create a new empty directory for it, with the
+   owner and the mode of the first one. The new events use IDs that the old files
+   can already have, so do not continue in the old directory.
+7. Start the service. Before a new request repeats an operation, check the
    result of the recent operations on the target.
 
 ## Add a schema step
