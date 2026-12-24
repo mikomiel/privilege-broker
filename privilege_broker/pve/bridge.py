@@ -21,10 +21,26 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat, PublicFormat
 
 from ._state import write_state_json
+from .authorization import _public_key_fingerprint
 from .client import BrokerClient
 from .common import TYPED_ACTIONS
 
 _UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
+
+def validate_mutation(action: object, ct_id: object, reason: object) -> None:
+    """Refuse arguments that no broker request may contain."""
+    if not isinstance(action, str) or action not in TYPED_ACTIONS:
+        raise ValueError(f"action must be one of {sorted(TYPED_ACTIONS)}")
+    if type(ct_id) is not int or ct_id < 1:
+        raise ValueError("ct_id must be a positive integer")
+    if not isinstance(reason, str) or not reason.strip() or len(reason) > 500:
+        raise ValueError("reason must be 1-500 characters")
+
+
+def validate_request_id(request_id: object) -> None:
+    if not isinstance(request_id, str) or not _UUID_RE.fullmatch(request_id):
+        raise ValueError("request_id must be a canonical UUID")
 
 
 @dataclass(frozen=True)
@@ -69,13 +85,24 @@ class ApprovalBridge:
     def _keys_dir(self) -> Path:
         return self._config.state_dir / "keys"
 
-    def _validated_create_response(self, response: object) -> tuple[str, int]:
-        """Validate the broker create response before any filesystem publication."""
+    def _validated_create_response(self, response: object, fingerprint: str, client: BrokerClient) -> tuple[str, int]:
+        """Validate the broker create response before any filesystem publication.
+
+        A request with another key must not get an approval, so cancel it.
+        """
         if not isinstance(response, dict):
             raise ValueError("broker create response must be an object")
         request_id = response.get("request_id")
         if not isinstance(request_id, str) or not _UUID_RE.fullmatch(request_id):
             raise ValueError("broker create response request_id must be a canonical UUID")
+        if response.get("ssh_fingerprint") != fingerprint:
+            try:
+                client.request("POST", f"/v1/broker/requests/{request_id}/cancel")
+            except Exception as exc:
+                cancelled = f"could not be cancelled ({type(exc).__name__})"
+            else:
+                cancelled = "was cancelled"
+            raise ValueError(f"broker create response does not name the key of this call; {request_id} {cancelled}")
         if response.get("status") != "pending":
             raise ValueError("broker create response status must be pending")
         expires_at = response.get("expires_at")
@@ -90,13 +117,7 @@ class ApprovalBridge:
         ``approval_url`` to hand to the operator. On failure, remove the key
         and temporary input created by this attempt. Publish complete JSON only.
         """
-        if action not in TYPED_ACTIONS:
-            raise ValueError(f"action must be one of {sorted(TYPED_ACTIONS)}")
-        if type(ct_id) is not int or ct_id < 1:
-            raise ValueError("ct_id must be a positive integer")
-        if not isinstance(reason, str) or not reason.strip() or len(reason) > 500:
-            raise ValueError("reason must be 1-500 characters")
-
+        validate_mutation(action, ct_id, reason)
         private_key = Ed25519PrivateKey.generate()
         key_id = uuid.uuid4().hex
         key_path = self._keys_dir / f"{key_id}.key"
@@ -122,7 +143,8 @@ class ApprovalBridge:
                     "ssh_public_key": public_key,
                 },
             )
-            request_id, expires_at = self._validated_create_response(response)
+            fingerprint = _public_key_fingerprint(public_key)
+            request_id, expires_at = self._validated_create_response(response, fingerprint, client)
             self._input_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
             input_data = {
                 "request_id": request_id,
@@ -147,8 +169,7 @@ class ApprovalBridge:
 
     def read_status(self, request_id: str) -> dict[str, Any]:
         """Return the worker's terminal result, ``pending``, or ``unknown``."""
-        if not isinstance(request_id, str) or not _UUID_RE.fullmatch(request_id):
-            raise ValueError("request_id must be a canonical UUID")
+        validate_request_id(request_id)
         # A worker publishes its result before removing the input. Observe
         # the input first so that handoff cannot look like a missing request.
         pending = (self._input_dir / f"{request_id}.json").exists()

@@ -68,6 +68,13 @@ cd /tmp
 The second interpreter invocation runs outside the checkout with `-I`, so the
 source tree cannot shadow the installed wheel.
 
+This installs the worker, the bridge and the dispatcher. To run the approval
+service without the container image, install the wheel with its `server` extra:
+
+```sh
+uv pip install --python /tmp/privilege-broker-venv/bin/python "$(echo dist/*.whl)[server]"
+```
+
 The wheel is self-contained Python with explicit configuration: no private
 path, host name, credential or service is required to install it or to read the
 dispatcher help. See [supported interfaces](docs/architecture.md#supported-interfaces)
@@ -95,13 +102,13 @@ It is a library demonstration, not an authorization service.
 ## Documentation
 
 Read [architecture and extraction status](docs/architecture.md),
-[configuration](docs/configuration.md), [repository tooling](docs/repository-standards.md)
+[configuration](docs/configuration.md), [broker database](docs/database.md),
+[repository tooling](docs/repository-standards.md)
 and [the release process](docs/releases.md).
 The [GitHub issue backlog](https://github.com/mikomiel/privilege-broker/issues)
-tracks remaining repository work. The active
-[archived OpenSpec change](openspec/changes/archive/2026-11-15-extract-pve-foundation/proposal.md) recorded the
-technical design and acceptance criteria for the agent interfaces, execution
-components and end-to-end acceptance.
+tracks remaining repository work. The specifications under `openspec/specs/`
+state the current requirements, and the archived changes under
+`openspec/changes/archive/` record the designs that led to them.
 See [configuration](docs/configuration.md#approval-service) for the explicit
 service factory and its TLS-frontend requirements. This is not a production-ready
 executor; local tests do not establish live deployment acceptance.

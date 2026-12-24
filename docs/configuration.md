@@ -20,16 +20,34 @@ dispatcher enforces retention against broker-owned snapshots.
 
 ## Approval service
 
-Install with Python 3.11+ and uv. After providing the explicit configuration
-below, the factory entrypoint is:
+The service needs the `server` extra. The base package does not include FastAPI,
+WebAuthn or `uvicorn`, because the worker, the bridge and the dispatcher do not
+use them. The container image includes the extra. Without the image, install the
+wheel file with the extra:
 
 ```sh
-uv sync --frozen
+uv build --wheel
+pip install "$(echo dist/*.whl)[server]"
+```
+
+The project does not publish to a package index. Always give pip the wheel file,
+not only the package name.
+
+If the `uvicorn` command is missing, the installation does not have the `server`
+extra.
+
+From a clone of this repository, with Python 3.11+ and uv, the factory entrypoint
+is the following. Provide the explicit configuration below first.
+
+```sh
+uv sync --frozen --extra server
 uv run uvicorn privilege_broker.pve.service:create_broker_app_from_env \
-  --factory --host 127.0.0.1 --port 8000 --no-proxy-headers
+  --factory --host 127.0.0.1 --port 8000 --http h11 --no-proxy-headers
 ```
 
 This command is a deployment reference, not authorization to start a service.
+`--http h11` selects the tested HTTP parser; without it, uvicorn uses another
+parser when one is installed.
 Use one worker and one store per process. Importing the module does not start
 an app, open a database or load private keys. The legacy autostart environment
 flag is not an entrypoint. A normal ASGI lifespan closes the factory-owned
@@ -37,7 +55,7 @@ SQLite connection at shutdown.
 
 | Environment variable | Requirement |
 | --- | --- |
-| `PVE_BROKER_DATABASE` | Required private SQLite state path; protect the database, WAL and shared-memory files together |
+| `PVE_BROKER_DATABASE` | Required private SQLite state path; protect the database, WAL and shared-memory files together. Before an upgrade, make a [backup](database.md#upgrade) |
 | `PVE_BROKER_LEASE_KEY_PATH` | Required persistent Ed25519 PKCS#8 PEM private-key file, readable only by its owner |
 | `PVE_BROKER_POLICY_FILE` | Required version-2 JSON policy path |
 | `PVE_BROKER_RP_ID` | Required WebAuthn relying-party hostname, without a scheme or path |
@@ -50,6 +68,7 @@ SQLite connection at shutdown.
 | `PVE_BROKER_NOTIFY_WEBHOOK_FILE` | Optional private file containing the server-owned Discord webhook URL |
 | `PVE_BROKER_LABELS_FILE` | Optional version-1 JSON file mapping positive container ID strings to deployer-owned display labels (never grants authority; PVE `policy.json` remains unchanged) |
 | `PVE_BROKER_OPERATOR_SESSION_TTL_SECONDS` | Optional integer lifetime for read-only operator console sessions on `/` (default `28800` / 8 hours, bounds `300` to `86400`) |
+| `PVE_BROKER_TRUST_CLIENT_ADDRESS_HEADER` | Defaults to disabled; only the value `true` makes the broker read `X-Broker-Client-Address` (see [request limits](#request-limits)) |
 
 The factory does not create keys, install a TLS frontend, populate a target
 policy or provision credentials. Protect secret files and process access with
@@ -70,6 +89,133 @@ rewriting as shown above so the peer remains the actual local frontend, not an
 address from `X-Forwarded-For`. Deployers also own TLS, browser origin, request
 size limits and isolation. The Python app cannot establish these host facts.
 
+### Request bodies
+
+The service refuses a request body above 256 KiB (262,144 bytes) with HTTP 413,
+on every route of the broker and before it reads a passkey, a session or the
+database. The refusal counts against the request limit of the route. The schema
+route `GET /openapi.json` does not read a body, so it has no such limit.
+
+A UniFi proposal has a smaller limit of 32 KiB, measured in its canonical JSON
+form. Set the limit of the frontend to 256 KiB or more; a smaller one can refuse
+a valid proposal.
+
+A request that is not valid gets HTTP 422. This refusal also counts against the
+request limit of the route. The reply never repeats the input:
+
+```json
+{"detail": "the request is not valid", "fields": [{"location": ["body", "ct_id"], "type": "int_type"}]}
+```
+
+`detail` is text. `fields` has at most 20 entries. An entry also has a `message`
+when the service has its own fixed text for the reason, for example `reorder
+must change the current ordering`. When a request has a field that the service
+does not know, `location` names the object that contains it. Some refusals that
+need the stored request have only `detail`. `NaN`, infinite numbers, numbers with
+thousands of digits, very deep nesting, and text with a lone surrogate or invalid
+UTF-8 are not valid in any JSON body. For these, `location` is `["body", 0]` and
+does not name the field.
+
+### Request limits
+
+Agent routes check the caller's mTLS role first and then count the call against
+its verified identity. One identity can have 10 pending requests per provider;
+the next one gets HTTP 429 until a decision or expiry releases a place.
+
+Each identity has one count per agent route, for all request IDs together. The
+limits per minute leave room for 10 pending requests and the packaged PVE
+worker, which asks for the status of each request every 5 seconds:
+
+| Route | PVE | UniFi |
+| --- | --- | --- |
+| Create a request | 10 | 60 |
+| Read the status of a request | 300 | 300 |
+| Lease | 120 | - |
+| Certificate, cancel and lease public key, each | 60 | - |
+| Work, claim, result and recovery, each | - | 120 |
+
+The approval routes for a browser have the same limits per minute for both
+providers. They count each address and each request ID on its own:
+
+| Browser route | Limit |
+| --- | --- |
+| Approval page, its options and its status, each | 30 |
+| Approval | 5 |
+| Denial | 3 |
+
+An open approval page asks for the status every 3 seconds, so it uses 20 of the
+30 status calls. A route without its own limit has the default limit: 60 per
+minute for each address and URL path.
+
+The PVE approval page, its options and status, the approval and the denial are
+for the browser of an operator. The broker refuses a caller with a configured
+mTLS identity, of either provider, on these five routes with HTTP 403. It does
+this before it reads the request. An agent reads
+`GET /v1/broker/requests/{request_id}` and withdraws its own pending request with
+`POST /v1/broker/requests/{request_id}/cancel`. An operator must thus not use a
+browser with a client certificate of an agent. This rule separates roles; it is
+not a barrier. A caller without a certificate that can reach these routes counts
+as a browser, and an approval always needs a passkey.
+
+Calls that the broker refuses because of the role have their own count: 60 per
+minute for each identity, or for each address without a configured identity, for
+all these routes and the agent routes of both providers together. A call to a
+UniFi browser route without the operator proxy authorization is in the same count.
+Refused calls do not use the limits of valid calls. The next refused call gets
+HTTP 429.
+
+The service reads the body before it checks the role. An agent that sends a body
+above the size limit to one of the five routes gets HTTP 413. A body that is not
+valid JSON gets HTTP 422 on `POST /v1/broker/requests/{request_id}/approval`; the
+other four routes do not parse a body. These calls count against the limit of the
+route, but for the identity of the agent and not for the address of a browser.
+
+The UniFi browser routes do not refuse a caller with an mTLS identity that also
+has the operator proxy authorization, but they count its calls for that identity.
+Enrollment and the operator console never count against an mTLS identity, also
+when the frontend sends one. Routes with a request ID count each ID on its own,
+because browsers can share one address: one caller must not stop the approval of
+all requests.
+
+By default browser routes count against the peer address. Behind a local
+frontend that is one address, so all browsers share each limit. To give each
+browser its own limit, the frontend must do all of these:
+
+1. Set `X-Broker-Client-Address` on every request that it forwards to the broker,
+   from the address of the connection that it accepted. Behind another proxy, see
+   the next paragraph.
+2. Overwrite a value that the caller sent. Do not append to it.
+3. Send exactly one IPv4 or IPv6 address, without a port or a list.
+4. Do this on every listener and in every location, also on the mTLS listener,
+   because the approval pages can be reachable there too.
+
+With two or more proxies, the connection comes from the proxy in front, so all
+browsers still share each limit. The local frontend must then take the browser
+address from that proxy, but only when the connection comes from the address of
+that proxy. The proxy in front must overwrite its own address header. Example for
+nginx with the [real IP module](https://nginx.org/en/docs/http/ngx_http_realip_module.html),
+where `192.0.2.10` is the proxy in front:
+
+```nginx
+# In the server block that receives the browser connections.
+set_real_ip_from 192.0.2.10;
+real_ip_header X-Real-IP;
+
+# In each location that forwards to the broker.
+proxy_set_header X-Broker-Client-Address $remote_addr;
+```
+
+- nginx inherits `proxy_set_header` only into a block that has no
+  `proxy_set_header` of its own. Repeat the line in each block that has one.
+- `set_real_ip_from` changes `$remote_addr`. If `X-Pve-Broker-Mtls-Source-Ip`
+  also uses `$remote_addr`, do not set `set_real_ip_from` on the mTLS listener.
+
+Then set `PVE_BROKER_TRUST_CLIENT_ADDRESS_HEADER=true`. Do not set it before the
+frontend meets these conditions, because a caller could then choose its own
+limit. The broker reads the header only from a loopback peer. A missing,
+repeated or invalid value counts against the peer address. IPv6 addresses count
+per `/64` network. The header affects only request limits, never authorization.
+
 ### Enrollment and approval
 
 The initial enrollment endpoint requires the configured bootstrap header and
@@ -80,6 +226,15 @@ restarts or key rotation do not create another initial-enrollment entitlement.
 Disable enrollment after provisioning. General passkey administration and
 recovery are not implemented.
 
+Each click on an approval page starts a new challenge. It is valid for at most
+5 minutes, and only for that request with its content at that time. A request
+has at most 20 open challenges, so two operators can open the same page. A
+challenge for the sign-in to the console is valid for 2 minutes. It cannot
+approve a request, and a challenge for an approval cannot start a session. The
+first attempt with a challenge uses it up, also if the broker refuses the
+attempt. The operator then clicks again. The audit log keeps an event
+`passkey_ceremony_refused` with a fixed reason, and no data of the passkey.
+
 Agent requests use `POST /v1/broker/requests`; identity is not taken from its
 body. Browser approval returns only `{"status":"approved"}`, never a lease
 or certificate. The same authenticated agent can fetch its lease and make one
@@ -89,9 +244,22 @@ the operator's WebAuthn key algorithm.
 
 The browser status endpoint reports request authorization, not execution.
 Recipients of an opaque approval URL can deny a pending request without a
-passkey; denial grants no authority. Protect these URLs against unwanted
-cancellation and metadata disclosure. There is no authenticated generic
-execution-outcome API yet.
+passkey; denial grants no authority. Approval, denial and the completion of an
+enrollment require an `Origin` header that matches the configured origin. A
+browser sends it, and a proxy must not remove it. Protect these
+URLs against unwanted cancellation and metadata disclosure. There is no
+authenticated generic execution-outcome API yet.
+
+### Browser security headers
+
+Every HTML page has a `Content-Security-Policy` with a new nonce for each
+response. The browser runs only the script and style of the page itself, and no
+site can put the page in a frame. The pages also send `X-Frame-Options: DENY`,
+`X-Content-Type-Options: nosniff`, `Cross-Origin-Opener-Policy: same-origin`,
+`Referrer-Policy: no-referrer`, `Cache-Control: no-store` and a
+`Permissions-Policy` that limits passkey creation and use to the origin of the
+broker. Do not replace these headers in the TLS frontend, and do not let it add
+scripts to the pages.
 
 ### Operator history console (`/`)
 
@@ -164,8 +332,8 @@ least 32 characters. The frontend authenticates the operator before routing a
 UniFi approval page, status poll, or passkey request. It strips incoming
 `x-unifi-broker-operator` values and supplies its own header from the shared
 secret on those authenticated routes. Serve the pages on the configured
-WebAuthn origin. Apply an inbound body size limit; the provider accepts an
-encoded proposal up to 32 KiB.
+WebAuthn origin. The provider accepts an encoded proposal up to 32 KiB; see
+[request bodies](#request-bodies) for the limit of the complete request.
 
 Requester routes start at `/v1/unifi/requests`. An executor can list approved
 IDs at `/v1/unifi/work`, then claim a request once through
@@ -178,8 +346,8 @@ consume a `reorder` or `traffic_list_*` approval during a mixed-version
 rollout; sending an empty, unknown, or repeated capability header fails closed
 with `400`. The
 claim response contains the proposal, its signed Ed25519 grant, and a
-base64url signature. The grant expires after 90 seconds or at the request
-deadline, whichever comes first. The claimed executor reports an outcome at
+base64url signature. An approved request can be claimed for 90 seconds after
+approval, and the grant expires 90 seconds after the claim. The claimed executor reports an outcome at
 `/v1/unifi/requests/{id}/result`; repeating the same outcome is idempotent. A
 claimed request with an expired grant and no result reports uncertainty to its
 original requester. The executor can retrieve such a proposal through the
@@ -201,9 +369,10 @@ rows are preserved, and each non-empty prune pass appends one
 ## Agent bridge and worker
 
 The bridge and worker are libraries with explicit configuration only. They read
-no environment variable and carry no built-in address, path or identity;
-deployment adapters map their own environment onto these required arguments,
-and a missing value fails closed.
+no environment variable and carry no built-in address, path or identity, and a
+missing value fails closed. The [worker command](#worker-command) maps the
+environment onto the worker; other deployment adapters can supply their own
+mapping.
 
 ```python
 from pathlib import Path
@@ -259,6 +428,11 @@ input file. Only a complete, flushed JSON file is renamed to
 The method returns the `approval_url`; `bridge.read_status` returns the worker
 result, `pending` or `unknown`.
 
+Before it returns the link, the bridge compares `ssh_fingerprint` in the reply with
+the key that it made. If the fingerprint is different or missing, the bridge tries
+once to cancel the request and raises an error. It writes no input file, so the
+worker never uses this request.
+
 If creation or publication fails, cleanup removes the key and temporary input
 created by that attempt. An existing key is neither overwritten nor removed.
 Cleanup covers failures that return through Python; process termination or a
@@ -269,11 +443,18 @@ is implemented. Deployers own state-directory protection and recovery.
 options disable global known-host files as well as SSH configuration files.
 
 Run exactly one poller per state directory, including calls to
-`process_pending_once`. No singleton lock or multi-poller coordination is
-implemented. The worker polls `input/` once per
+`process_pending_once`. The library has no singleton lock or multi-poller
+coordination; the worker command locks its state directory. The worker polls `input/` once per
 `process_pending_once(client, worker_config)` call (or forever via `run`).
 A request past its deadline plus `expiry_grace` is
-expired locally without asking the broker, which bounds all retries. Transient
+expired locally without asking the broker, which bounds all retries. Do not set
+`expiry_grace` below the 60-second minimum pickup time, or the worker can drop a
+request that was approved close to its decision deadline. The library accepts a
+smaller value; the worker command refuses it. An input
+file that is not a JSON object ends as `error` when it is older than
+`expiry_grace`, counted from its modification time. Such a file names no key, so
+an ephemeral key that belonged to it stays in `keys/`. A file that cannot be
+read because of an I/O error stays for the next poll. Transient
 broker failures (network, timeout, HTTP 429/502/503/504) before dispatch keep
 the request for the next poll. Final status-poll refusals, including HTTP
 401/403/404, finish as `error` and remove the pending input and key rather than
@@ -327,6 +508,99 @@ intact and removes its temporary file; it does not publish partial JSON.
 The target dispatcher and its claim store are included. Policy-bounded snapshot
 pruning is included with the dispatcher; the generic outcome API remains OpenSpec task 5.1.
 
+### Bridge command
+
+`privilege-broker-bridge` answers one call and ends. It lets a program use the
+bridge without the broker credential, the ephemeral keys or the state directory.
+It reads one JSON frame from stdin, at most 64 KiB in 10 seconds:
+
+```json
+{"version": 1, "id": "0123456789abcdef0123456789abcdef", "operation": "request", "arguments": {"action": "ct.start", "ct_id": 7001, "reason": "Start after maintenance"}}
+```
+
+`id` is a new random value of 32 lowercase hex digits. The operation `status`
+has the one argument `request_id`. The command refuses every other member,
+duplicate names and trailing data before it reads a credential or contacts the
+broker. The reply is one line with the same `version` and `id`, and an `outcome`:
+
+| `outcome` | Other member | Meaning |
+| --- | --- | --- |
+| `ok` | `result` | The return value of `request_mutation` or `read_status` |
+| `refused` | `message` | Certain: this call created no request |
+| `failed` | none | `status` only: the state cannot be read; the caller can ask again |
+| `unknown` | none | `request` only: the broker can have the request; do not repeat the call |
+
+A create call without a valid reply is also `unknown`, for example after a
+timeout or a lost connection. Details go only to stderr; do not give them to an
+agent. The exit status is `0` with a reply and `1` without one, when the frame
+has no valid `id`.
+
+| Environment variable | Requirement |
+| --- | --- |
+| `PVE_BROKER_URL`, `PVE_BROKER_MTLS_CERT_PATH`, `PVE_BROKER_MTLS_KEY_PATH`, `PVE_BROKER_TLS_CA_PATH`, `PVE_BROKER_STATE_DIR` | The same values as for the [worker command](#worker-command) |
+| `PVE_BROKER_PUBLIC_URL` | Required `https://` base URL of the approval pages |
+| `PVE_BRIDGE_REQUESTER` | Required requester name, 1-100 characters |
+
+The command must use the worker's account. Start it from that account, or let
+another account start only the root-owned
+[wrapper](../examples/bridge/privilege-broker-bridge), which holds the
+configuration and ignores everything except stdin:
+
+- On the same host, the [sudo rule](../examples/bridge/sudoers) permits this
+  wrapper without arguments. The caller runs
+  `sudo -n -u privilege-broker-agent /usr/local/libexec/privilege-broker-bridge`.
+- From another host, the [authorized key](../examples/bridge/authorized_keys)
+  permits only the wrapper, from one address, without a terminal or forwarding.
+  Use a separate SSH key, `ssh -T`, `BatchMode=yes`, `StrictHostKeyChecking=yes`
+  and a pinned known-hosts file. The worker account needs a login shell such as
+  `/bin/sh`, because `sshd` starts a forced command through it. It also needs the
+  password value `*` (`usermod --password '*'`): it permits no password login,
+  but `sshd` without PAM refuses an account that is locked with `!`.
+
+All callers of one wrapper share its broker identity, requester name and request
+limit, and each caller can read the result of a request whose ID it knows.
+
+The bridge and the worker share two files, both readable only by their owner.
+`keys/{key_id}.key` is an unencrypted Ed25519 private key in OpenSSH format, and
+`key_id` has 32 hex digits. `input/{request_id}.json` is one object with
+`request_id`, `action`, `ct_id`, `reason`, `public_key`, `key_id` and
+`expires_at`. The key exists before the input file appears.
+
+### Worker command
+
+`privilege-broker-worker` runs the worker from environment variables. It takes
+no option other than `--help`. It exits with status 2 and names every missing or
+invalid variable when the configuration is incomplete. It exits with status 1 and
+names the variable when it cannot use a certificate, key, CA or known-hosts file
+or the state directory. The sample unit then starts it again.
+
+| Environment variable | Requirement |
+| --- | --- |
+| `PVE_BROKER_URL` | Required `https://` URL of the TLS frontend |
+| `PVE_BROKER_MTLS_CERT_PATH`, `PVE_BROKER_MTLS_KEY_PATH` | Required absolute paths of the mTLS client certificate and key |
+| `PVE_BROKER_TLS_CA_PATH` | Optional absolute path of the CA bundle that signed the broker certificate; unset uses the system trust store |
+| `PVE_BROKER_STATE_DIR` | Required absolute path, shared with the bridge |
+| `PVE_WORKER_SSH_TARGETS` | Required comma-separated `user@host` list, tried in order |
+| `PVE_WORKER_SSH_PORT` | Required SSH port of the targets |
+| `PVE_WORKER_KNOWN_HOSTS` | Required absolute path of the pinned host keys |
+| `PVE_WORKER_POLL_INTERVAL`, `PVE_WORKER_SSH_TIMEOUT` | Optional positive seconds; defaults `5` and `240` |
+| `PVE_WORKER_EXPIRY_GRACE` | Optional seconds, at least `60`, the minimum pickup time; default `60` |
+
+The command holds a lock on `worker.lock` in the state directory. A second
+worker command for the same directory exits with status 2. The lock does not
+cover library callers or a network filesystem.
+
+The [sample unit](../examples/worker/privilege-broker-worker.service) and
+[environment file](../examples/worker/worker.env) run the worker as a
+dedicated account. The bridge must use the same account, because request inputs
+and ephemeral keys are readable only by their owner.
+
+The worker writes the certificate file just before the first SSH connection. After
+a stop with that file present, the next start ends the request as `unknown` and
+never repeats the operation. After an earlier stop, no operation ran. The next
+start continues with the request, or ends it as `error` if the broker already
+issued the certificate.
+
 ## Target dispatcher
 
 The target-side dispatcher runs on the PVE node and is reached only through the
@@ -348,12 +622,17 @@ request = parse_request(stdin_document)
 exit_code, output = dispatch(request, config, public_key=key, now=int(time.time()))
 ```
 
-As a command, `python -m privilege_broker.pve.dispatcher` requires `--policy`,
+[Install the dispatcher on a PVE node](node-installation.md) has sample SSH, sudo
+and forced-command files.
+
+The command `privilege-broker-dispatcher` (also
+`python -m privilege_broker.pve.dispatcher`) requires `--policy`,
 `--lease-public-key`, `--claim-db` and `--lxc-conf-dir`; `--sudo-path` and
 `--pct-path` override the fixed helper paths and `--command-timeout` overrides
 the operation budget. It reads one request
 from stdin. That read is bounded to 64 KiB and 10 seconds, so a caller cannot
-stream input, withhold EOF or grow the process before authorization runs. It prints one JSON document and exits with the operation's exit code,
+stream input, withhold EOF or grow the process before authorization runs. A terminal or another
+character device as stdin is refused before the first read. It prints one JSON document and exits with the operation's exit code,
 `1` for a refusal or `3` for `not_on_this_node`.
 
 The dispatcher enforces, in order: request shape, lease structure, audience,
@@ -434,8 +713,10 @@ The [release workflow](releases.md) publishes
 Publication happens only from a `v*` release tag, the one release-please creates
 from a human-merged release PR; a feature merge never publishes. The image tag
 is the version without `v`, and `latest` moves only to the highest release of
-`main`. Pull requests build one platform, load it and smoke-import the service
-module as a non-root user.
+`main`. Pull requests build one platform and load it. They import the service
+module as a non-root user, sign a certificate on a read-only root filesystem,
+and start the image with its own entrypoint and synthetic configuration until
+`/health` answers.
 
 Pin the digest, never a tag: `latest` moves, and a digest identifies the exact
 bytes an estate runs. A published version tag is never rebuilt. `sha-*` tags

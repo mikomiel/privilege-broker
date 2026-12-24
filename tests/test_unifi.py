@@ -7,12 +7,15 @@ import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from privilege_broker import unifi as unifi_mod
+from privilege_broker.core.ceremony import Purpose, begin
+from privilege_broker.core.migrations import migrate
 from privilege_broker.pve.authorization import LeaseSigner, b64decode, b64encode
 from privilege_broker.pve.common import Policy
 from privilege_broker.pve.service import BrokerPasskey, BrokerStore, create_broker_app
@@ -143,6 +146,7 @@ def app_at(
     traffic_list_sites: list[str] | None = None,
 ):
     store = BrokerStore(db)
+    migrate(store)
     if not store.has_passkey():
         store.add_passkey(BrokerPasskey(PASSKEY_ID, "operator-example", b"example", 0))
     policy = UniFiPolicy(
@@ -167,7 +171,13 @@ def app_at(
 def approve(client, url: str) -> dict:
     options = client.get(f"{url}/approval/options", headers=OPERATOR)
     assert options.status_code == 200, options.text
-    return {"credential": {"id": PASSKEY_ID, "challenge": options.json()["challenge"]}}
+    return assertion(options.json()["challenge"])
+
+
+def assertion(challenge: str) -> dict:
+    """Return the body with a fake assertion and the client data of a browser."""
+    client_data = b64encode(json.dumps({"challenge": challenge}).encode())
+    return {"credential": {"id": PASSKEY_ID, "challenge": challenge, "response": {"clientDataJSON": client_data}}}
 
 
 def test_optional_routes_are_absent_by_default(tmp_path):
@@ -239,6 +249,69 @@ def test_rejects_protected_rules_and_cross_request_assertions(tmp_path):
         approve(client, f"{API_PREFIX}/{second}")
         response = client.post(f"{API_PREFIX}/{second}/approval", json=credential, headers=OPERATOR)
         assert response.status_code == 409
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize(("remaining", "lifetime"), [(30, 30), (GRANT_TTL + 30, GRANT_TTL)])
+def test_grant_of_an_approval_from_an_earlier_version_keeps_its_end(tmp_path, monkeypatch, remaining, lifetime):
+    clock = [1_000_000]
+    monkeypatch.setattr(unifi_mod.time, "time", lambda: clock[0])
+    store, client = app_at(tmp_path / "broker.sqlite", LeaseSigner.generate())
+    try:
+        url = f"{API_PREFIX}/{client.post(API_PREFIX, json=proposal(), headers=REQUESTER).json()['request_id']}"
+        assert client.post(f"{url}/approval", json=approve(client, url), headers=OPERATOR).status_code == 200
+        deadline = clock[0] + unifi_mod.REQUEST_TTL
+        store.connection.execute(
+            "UPDATE unifi_broker_requests SET expires_at = ?, pickup_deadline = NULL", (deadline,)
+        )
+
+        clock[0] = deadline - remaining
+        grant = client.post(f"{url}/claim", headers=WORKER).json()["grant"]
+        assert grant["expires_at"] - grant["issued_at"] == lifetime
+    finally:
+        store.close()
+
+
+def test_pickup_window_starts_at_approval_and_the_grant_at_claim(tmp_path, monkeypatch):
+    clock = [1_000_000]
+    monkeypatch.setattr(unifi_mod.time, "time", lambda: clock[0])
+    store, client = app_at(tmp_path / "broker.sqlite", LeaseSigner.generate())
+    try:
+        urls = []
+        for _ in range(2):
+            request_id = client.post(API_PREFIX, json=proposal(), headers=REQUESTER).json()["request_id"]
+            urls.append(f"{API_PREFIX}/{request_id}")
+        used, unused = urls
+        pending = client.get(used, headers=REQUESTER).json()
+        assert (pending["pickup_state"], pending["pickup_deadline"]) == (None, None)
+
+        clock[0] += unifi_mod.REQUEST_TTL - 1
+        for url in urls:
+            assert client.post(f"{url}/approval", json=approve(client, url), headers=OPERATOR).status_code == 200
+        pickup_deadline = clock[0] + unifi_mod.UNIFI_PICKUP_WINDOW_SECONDS
+        clock[0] = pickup_deadline - 1
+        browser = client.get(f"{used}/status", headers=OPERATOR).json()
+        assert browser == {"status": "approved", "pickup_state": "waiting", "pickup_deadline": pickup_deadline}
+        assert len(client.get("/v1/unifi/work", headers=WORKER).json()["request_ids"]) == 2
+
+        grant = client.post(f"{used}/claim", headers=WORKER).json()["grant"]
+        assert grant["expires_at"] - grant["issued_at"] == GRANT_TTL
+        claimed = client.get(used, headers=REQUESTER).json()
+        assert (claimed["pickup_state"], claimed["execution_state"]) == ("picked_up", "executing")
+
+        clock[0] = pickup_deadline
+        assert client.post(f"{unused}/claim", headers=WORKER).status_code == 409
+        assert client.get("/v1/unifi/work", headers=WORKER).json() == {"request_ids": [], "recover_ids": []}
+        expired = client.get(unused, headers=REQUESTER).json()
+        assert (expired["status"], expired["pickup_state"]) == ("expired", "expired_unused")
+
+        clock[0] = grant["expires_at"] - 1
+        assert client.get(f"{used}/recovery", headers=WORKER).status_code == 409
+        clock[0] = grant["expires_at"]
+        assert client.get(f"{used}/recovery", headers=WORKER).status_code == 200
+        uncertain = client.get(used, headers=REQUESTER).json()
+        assert (uncertain["status"], uncertain["execution_state"]) == ("approved", "uncertain")
     finally:
         store.close()
 
@@ -318,7 +391,7 @@ def test_work_filters_revoked_targets_in_sqlite_before_limit(tmp_path):
         assert client.post(f"{url}/claim", headers=WORKER).status_code == 200
 
         # Deterministic sort keys: every revoked recovery row sorts strictly before the allowed row.
-        with store._lock, store._transaction():
+        with store.transaction():
             for req_id in revoked_recover_ids:
                 store.connection.execute(
                     "UPDATE unifi_broker_requests SET claimed_at = 100, expires_at = 100 WHERE request_id = ?",
@@ -346,7 +419,7 @@ def test_work_filters_revoked_targets_in_sqlite_before_limit(tmp_path):
         assert client.post(f"{url}/approval", json=cred, headers=OPERATOR).status_code == 200
 
         # Deterministic sort keys: every revoked unclaimed row expires strictly before the allowed row.
-        with store._lock, store._transaction():
+        with store.transaction():
             for req_id in revoked_claim_ids:
                 store.connection.execute(
                     "UPDATE unifi_broker_requests SET expires_at = ? WHERE request_id = ?",
@@ -384,7 +457,7 @@ def test_legacy_table_without_scope_key_is_migrated_and_backfilled(tmp_path, mon
     corrupt_id = "b0000000-0000-4000-8000-000000000003"
     tampered_id = "b0000000-0000-4000-8000-000000000004"
     try:
-        with store._lock, store._transaction():
+        with store.transaction():
             store.connection.execute(
                 """
                 CREATE TABLE unifi_broker_requests (
@@ -509,7 +582,7 @@ def test_recovery_rejects_tampered_proposal_digest(tmp_path):
         altered = proposal("update")
         altered["reason"] = "Altered after approval"
         encoded = json.dumps(altered, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
-        with store._lock, store._transaction():
+        with store.transaction():
             store.connection.execute(
                 "UPDATE unifi_broker_requests SET expires_at = 0, proposal = ? WHERE request_id = ?",
                 (encoded, request_id),
@@ -530,7 +603,7 @@ def test_interrupted_backfill_resumes_and_creates_missing_index(tmp_path, monkey
     remaining_id = "c0000000-0000-4000-8000-000000000002"
     scope = f"zone:{SITE}:{SOURCE}:{DESTINATION}"
     try:
-        with store._lock, store._transaction():
+        with store.transaction():
             store.connection.execute(
                 """
                 CREATE TABLE unifi_broker_requests (
@@ -608,7 +681,7 @@ def test_work_multi_scope_global_order_and_limit_cap(tmp_path):
             assert client.post(f"{url}/approval", json=cred, headers=OPERATOR).status_code == 200
             expires_at = future + idx
             expected_claims.append((expires_at, req_id))
-            with store._lock, store._transaction():
+            with store.transaction():
                 store.connection.execute(
                     "UPDATE unifi_broker_requests SET expires_at = ? WHERE request_id = ?",
                     (expires_at, req_id),
@@ -626,7 +699,7 @@ def test_work_multi_scope_global_order_and_limit_cap(tmp_path):
             assert client.post(f"{url}/claim", headers=WORKER).status_code == 200
             claimed_at = 100 + idx
             expected_recovers.append((claimed_at, req_id))
-            with store._lock, store._transaction():
+            with store.transaction():
                 store.connection.execute(
                     "UPDATE unifi_broker_requests SET claimed_at = ?, expires_at = ? WHERE request_id = ?",
                     (claimed_at, claimed_at, req_id),
@@ -955,7 +1028,7 @@ def test_legacy_v030_row_allows_recovery_but_not_new_claim(tmp_path):
     unclaimed_id = "d0000000-0000-4000-8000-000000000002"
     future = int(time.time()) + 300
     try:
-        with store._lock, store._transaction():
+        with store.transaction():
             store.connection.execute(
                 """
                 CREATE TABLE unifi_broker_requests (
@@ -1031,7 +1104,7 @@ def test_already_indexed_upgrade_revalidates_populated_scope_keys(tmp_path, monk
     bad_recover_id = "e0000000-0000-4000-8000-000000000003"
     future = int(time.time()) + 300
     try:
-        with store._lock, store._transaction():
+        with store.transaction():
             store.connection.execute(
                 """
                 CREATE TABLE unifi_broker_requests (
@@ -1182,7 +1255,7 @@ def test_mixed_version_executor_cannot_discover_or_consume_unsupported_operation
         assert client.post(f"{API_PREFIX}/{t_id}/claim", headers=WORKER_V2).status_code == 200
 
         # After claim expiry, legacy executor cannot discover or fetch reorder/traffic-list recovery.
-        with store._lock, store._transaction():
+        with store.transaction():
             store.connection.execute(
                 "UPDATE unifi_broker_requests SET expires_at = 0 WHERE request_id IN (?, ?)",
                 (r_id, t_id),
@@ -1209,7 +1282,7 @@ def test_ineligible_pending_legacy_request_refused_before_passkey(tmp_path):
     pending_id = "f0000000-0000-4000-8000-000000000001"
     future = int(time.time()) + 300
     try:
-        with store._lock, store._transaction():
+        with store.transaction():
             store.connection.execute(
                 """
                 CREATE TABLE unifi_broker_requests (
@@ -1250,17 +1323,14 @@ def test_ineligible_pending_legacy_request_refused_before_passkey(tmp_path):
         options = client.get(f"{url}/approval/options", headers=OPERATOR)
         assert options.status_code == 409
         assert "request a fresh proposal" in options.json()["detail"]
-        row = reopened.connection.execute(
-            "SELECT challenge FROM unifi_broker_requests WHERE request_id = ?", (pending_id,)
-        ).fetchone()
-        assert row["challenge"] is None
-        with reopened._lock, reopened._transaction():
-            reopened.connection.execute(
-                "UPDATE unifi_broker_requests SET challenge = ?, challenge_expires = ? WHERE request_id = ?",
-                (b"x" * 32, future, pending_id),
+        # A challenge from before the change does not help.
+        with reopened.transaction():
+            _, challenge = begin(
+                reopened, Purpose.UNIFI_APPROVAL, pending_id, digest, now=int(time.time()), expires_at=future
             )
-        cred = {"credential": {"id": PASSKEY_ID, "challenge": b64encode(b"x" * 32)}}
-        assert client.post(f"{url}/approval", json=cred, headers=OPERATOR).status_code == 409
+        refused = client.post(f"{url}/approval", json=assertion(b64encode(challenge)), headers=OPERATOR)
+        assert refused.status_code == 409
+        assert "request a fresh proposal" in refused.json()["detail"]
     finally:
         reopened.close()
 
@@ -1335,7 +1405,7 @@ def test_upgrade_rollback_reupgrade_preserves_policy_discovery_and_filters_legac
             cred = approve(client, url)
             assert client.post(f"{url}/approval", json=cred, headers=OPERATOR).status_code == 200
         assert client.post(f"{API_PREFIX}/{in_flight_id}/claim", headers=WORKER).status_code == 200
-        with store._lock, store._transaction():
+        with store.transaction():
             store.connection.execute(
                 "UPDATE unifi_broker_requests SET claimed_at = 100, expires_at = 100 WHERE request_id = ?",
                 (in_flight_id,),
@@ -1371,7 +1441,7 @@ def test_upgrade_rollback_reupgrade_preserves_policy_discovery_and_filters_legac
         legacy_json = json.dumps(legacy_prop, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
         legacy_digest = hashlib.sha256(legacy_json.encode()).hexdigest()
 
-        with rolled_back._lock, rolled_back._transaction():
+        with rolled_back.transaction():
             for req_id, raw, digest in (
                 (rollback_valid_id, valid_json, valid_digest),
                 (rollback_invalid_id, legacy_json, legacy_digest),
@@ -1463,7 +1533,7 @@ def test_retention_prunes_only_expired_and_completed_rows_and_preserves_audit(tm
         for name in ("old_denied", "recent_denied"):
             assert client.post(f"{API_PREFIX}/{ids[name]}/denial", headers=OPERATOR).status_code == 200
 
-        with store._lock, store._transaction():
+        with store.transaction():
             store.connection.execute(
                 "UPDATE unifi_broker_requests SET expires_at = ? WHERE request_id IN (?, ?, ?)",
                 (cutoff, ids["old_pending"], ids["old_approved"], ids["old_denied"]),
@@ -1489,7 +1559,7 @@ def test_retention_prunes_only_expired_and_completed_rows_and_preserves_audit(tm
                 (cutoff - GRANT_TTL + 1, cutoff - 10, ids["grant_not_past_cutoff"]),
             )
 
-        with store._lock, store._transaction():
+        with store.transaction():
             deleted = _prune_terminal_requests(store, now, retention)
         assert deleted == 4
 
@@ -1526,19 +1596,19 @@ def test_retention_respects_batch_cap_and_runs_with_indexes(tmp_path):
             client.post(API_PREFIX, json=proposal("create"), headers=REQUESTER).json()["request_id"]
             for _ in range(3)
         ]
-        with store._lock, store._transaction():
+        with store.transaction():
             for idx, req_id in enumerate(created):
                 store.connection.execute(
                     "UPDATE unifi_broker_requests SET expires_at = ? WHERE request_id = ?",
                     (cutoff - idx, req_id),
                 )
 
-        with store._lock, store._transaction():
+        with store.transaction():
             assert _prune_terminal_requests(store, now, 3600, batch_size=2) == 2
         left = store.connection.execute("SELECT COUNT(*) FROM unifi_broker_requests").fetchone()[0]
         assert left == 1
 
-        with store._lock, store._transaction():
+        with store.transaction():
             assert _prune_terminal_requests(store, now, 3600, batch_size=2) == 1
         assert store.connection.execute("SELECT COUNT(*) FROM unifi_broker_requests").fetchone()[0] == 0
 
@@ -1569,7 +1639,7 @@ def test_retention_runs_on_startup_and_throttles_work_and_create(tmp_path, monke
     store, client = app_at(db, LeaseSigner.generate())
     try:
         old_id = client.post(API_PREFIX, json=proposal("create"), headers=REQUESTER).json()["request_id"]
-        with store._lock, store._transaction():
+        with store.transaction():
             store.connection.execute(
                 "UPDATE unifi_broker_requests SET expires_at = ? WHERE request_id = ?",
                 (clock[0] - 31 * 86400, old_id),
@@ -1588,7 +1658,7 @@ def test_retention_runs_on_startup_and_throttles_work_and_create(tmp_path, monke
 
         def _insert_expired() -> str:
             req_id = client.post(API_PREFIX, json=proposal("create"), headers=REQUESTER).json()["request_id"]
-            with reopened._lock, reopened._transaction():
+            with reopened.transaction():
                 reopened.connection.execute(
                     "UPDATE unifi_broker_requests SET expires_at = ? WHERE request_id = ?",
                     (clock[0] - 31 * 86400, req_id),
@@ -1650,6 +1720,7 @@ def test_unifi_policy_labels_validation_and_approval_page_view(tmp_path):
 
     sent: list[tuple[str, str]] = []
     store = BrokerStore(tmp_path / "labels.sqlite")
+    migrate(store)
     store.add_passkey(BrokerPasskey(PASSKEY_ID, "operator-example", b"example", 0))
     from privilege_broker.notifications import DiscordNotifier
 
@@ -1679,7 +1750,7 @@ def test_unifi_policy_labels_validation_and_approval_page_view(tmp_path):
         url = f"{API_PREFIX}/{req_id}"
         assert len(sent) == 1
         assert r"Zone A \-\> Zone B" in sent[0][1]
-        assert r"enabled false \-\> true" in sent[0][1]
+        assert r"enabled is now true \(was false\)" in sent[0][1]
         assert "UTC" in sent[0][1]
 
         page = client.get(f"{url}/approval", headers=OPERATOR)
@@ -1702,5 +1773,50 @@ def test_unifi_policy_labels_validation_and_approval_page_view(tmp_path):
         terminal_page = client.get(f"{url}/approval", headers=OPERATOR)
         t_view = json.loads(html.unescape(re.search(r'data-view="([^"]+)"', terminal_page.text).group(1)))
         assert t_view["status"] == "denied"
+    finally:
+        store.close()
+
+
+def test_proposal_that_changed_after_the_challenge_is_refused(tmp_path):
+    store, client = app_at(tmp_path / "broker.sqlite", LeaseSigner.generate())
+    try:
+        url, other = (
+            f"{API_PREFIX}/{client.post(API_PREFIX, json=proposal(operation), headers=REQUESTER).json()['request_id']}"
+            for operation in ("create", "delete")
+        )
+        credential = approve(client, url)
+        with store.transaction():
+            store.connection.execute(
+                """
+                UPDATE unifi_broker_requests SET (proposal, digest) =
+                    (SELECT proposal, digest FROM unifi_broker_requests WHERE request_id = ?)
+                WHERE request_id = ?
+                """,
+                (other.rsplit("/", 1)[1], url.rsplit("/", 1)[1]),
+            )
+        refused = client.post(f"{url}/approval", json=credential, headers=OPERATOR)
+        assert (refused.status_code, refused.json()["detail"]) == (409, "passkey assertion verification failed")
+        assert client.get(f"{url}/status", headers=OPERATOR).json()["status"] == "pending"
+    finally:
+        store.close()
+
+
+def test_request_that_expires_during_verification_is_refused(tmp_path, monkeypatch):
+    store, client = app_at(tmp_path / "broker.sqlite", LeaseSigner.generate())
+    try:
+        url = f"{API_PREFIX}/{client.post(API_PREFIX, json=proposal(), headers=REQUESTER).json()['request_id']}"
+        credential = approve(client, url)
+        deadline = store.connection.execute("SELECT expires_at FROM unifi_broker_requests").fetchone()[0]
+        verify = TestVerifier.verify
+
+        def slow(*arguments):
+            monkeypatch.setattr(time, "time", lambda: deadline)
+            return verify(*arguments)
+
+        monkeypatch.setattr(TestVerifier, "verify", slow)
+        refused = client.post(f"{url}/approval", json=credential, headers=OPERATOR)
+        assert (refused.status_code, refused.json()["detail"]) == (409, "request is not awaiting approval")
+        assert store.list_passkeys()[0].sign_count == 0
+        assert client.post(f"{API_PREFIX}/{uuid4()}/approval", json=credential, headers=OPERATOR).status_code == 404
     finally:
         store.close()

@@ -43,8 +43,8 @@ Exactly one of the two runs:
 Only the maintainer changes the variable. Both policies have the same ordinary
 paths. With `true`, every approval, also one from a maintainer, must end with the
 line `Reviewed-Head: <full head SHA>` and must not be edited later. A new head
-needs a new approval. When the policy changes, change both files until the
-previous automation is removed.
+needs a new approval, and so does a change of the base branch. When the policy
+changes, change both files until the previous automation is removed.
 
 With `true`, an automated merge writes the squash commit from the title and the
 description of the pull request. Messages of the branch commits do not go into
@@ -87,8 +87,11 @@ does not weaken these protections.
 ## Security and supply chain
 
 [SECURITY.md](../SECURITY.md) owns private reporting and runtime boundaries.
-Dependabot groups uv and Actions updates with bounded PR counts. Dependency
-review rejects newly introduced high/critical vulnerabilities. CodeQL uses
+Dependabot groups uv, Go module and Actions updates with bounded PR counts. Dependency
+review rejects newly introduced high/critical vulnerabilities. The workflow
+`go-vulnerabilities.yml` runs `govulncheck` after a change of `mcp-server/` on
+`main`, once a week and on demand. It is not a pull request check: the merge policy
+refuses every red check, and the scan needs an external database. CodeQL uses
 GitHub's repository-managed default setup, not a private self-hosted runner.
 Gitleaks and the private-identifier scanner inspect trees, history and commit
 messages before public push and in CI.

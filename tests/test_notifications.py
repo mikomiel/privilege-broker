@@ -120,3 +120,26 @@ def test_unifi_approval_message_neutralises_dynamic_fields():
     assert "[link]" not in message
     assert "UTC" in message
     assert message.endswith(url)
+
+
+def _messages(reason):
+    url = "https://broker.example.test/v1/requests/synthetic/approval"
+    common = {"reason": reason, "expires_at": 1_800_000_000, "approval_url": url}
+    return [
+        notify.approval_message(action="ct.start", ct_id=9001, **common),
+        notify.unifi_approval_message(operation="update", target_summary="Zone A", change_summary="Rule", **common),
+    ]
+
+
+def test_reason_shows_special_characters_and_stays_inert():
+    for message in _messages("one\ntwo\u00a0three\u202e @\u200beveryone @everyone https:\u200b//a.example.test"):
+        assert "Reason: one two three⟦U+202E⟧ @\u200b⟦U+200B⟧everyone @\u200beveryone" in message
+        assert "https:⟦U+200B⟧//a.example.test" in message
+        assert "@everyone" not in message and "https://a.example.test" not in message
+
+
+def test_long_reason_of_special_characters_keeps_the_approval_address():
+    for message in _messages("\u200b" * 500):
+        reason = message.split("Reason: ")[1].split("\n")[0]
+        assert reason == "⟦U+200B⟧" * 37 + "…"
+        assert message[:2000].endswith("https://broker.example.test/v1/requests/synthetic/approval")

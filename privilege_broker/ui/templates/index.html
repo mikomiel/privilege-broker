@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Privilege Broker · Requests</title>
-<style>
+<style nonce="__CSP_NONCE__">
 :root {
   color-scheme: dark;
   --bg: #0b1120;
@@ -41,6 +41,8 @@ body {
 }
 .signin-card h1 { font-size: 1.35rem; color: #f8fafc; margin-bottom: .5rem; }
 .signin-card p { font-size: .9rem; color: var(--muted); margin-bottom: 1.15rem; }
+.signin-badge { margin-bottom: .75rem; }
+.refresh-note { font-size: .75rem; color: var(--dim); }
 .signin-note { font-size: .78rem; color: var(--dim); margin-top: 1rem; }
 .primary-btn {
   width: 100%; padding: .75rem 1.1rem; border: none; border-radius: 9px;
@@ -113,6 +115,7 @@ th {
 td { padding: .65rem .55rem; border-bottom: 1px solid rgba(42,58,92,.45); vertical-align: top; }
 tr.req-row { cursor: pointer; transition: background .1s; }
 tr.req-row:hover { background: rgba(27,39,64,.65); }
+.pending-title, .pending-sub, .row-title, .row-sub { white-space: pre-wrap; }
 .row-title { font-weight: 600; color: #f1f5f9; word-break: break-word; }
 .row-sub { font-size: .78rem; color: var(--muted); margin-top: .15rem; word-break: break-word; }
 .row-meta { font-size: .73rem; color: var(--dim); margin-top: .15rem; font-family: var(--mono); }
@@ -134,7 +137,7 @@ tr.req-row:hover { background: rgba(27,39,64,.65); }
 <body data-session="__SESSION__">
 <div id="signin-view" class="signin-wrap hidden">
   <div class="signin-card">
-    <div style="margin-bottom:.75rem;"><span class="pill info">Read-only console</span></div>
+    <div class="signin-badge"><span class="pill info">Read-only console</span></div>
     <h1>Privilege Broker</h1>
     <p>Sign in with an enrolled passkey to view pending and historical requests.</p>
     <button id="signin-btn" class="primary-btn">Sign in with passkey</button>
@@ -157,7 +160,7 @@ tr.req-row:hover { background: rgba(27,39,64,.65); }
   <section class="card">
     <div class="section-head">
       <span class="section-title" id="pending-heading">Pending approval</span>
-      <span style="font-size:.75rem;color:var(--dim);">Auto-refresh &middot; 10s</span>
+      <span class="refresh-note">Auto-refresh &middot; 10s</span>
     </div>
     <div id="pending-list" class="pending-list"></div>
   </section>
@@ -204,10 +207,12 @@ tr.req-row:hover { background: rgba(27,39,64,.65); }
   </section>
 </div>
 
-<script>
+<script nonce="__CSP_NONCE__">
 const sessionData = JSON.parse(document.body.dataset.session);
 const bytes = value => Uint8Array.from(atob(value.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
 const b64 = value => btoa(String.fromCharCode(...new Uint8Array(value))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+// The subtitle of a PVE request is the text that the requester wrote.
+const subtitleText = item => (item.provider === 'pve' ? 'Claimed reason: ' : '') + item.subtitle;
 const el = (tag, cls, text) => {
   const node = document.createElement(tag);
   if (cls) node.className = cls;
@@ -227,10 +232,11 @@ const approvalBadge = status => {
   return el('span', 'pill ' + (map[status] || 'neutral'), status);
 };
 const execBadge = item => {
-  if (item.provider === 'pve') {
-    if (item.status !== 'approved') return el('span', 'row-meta', '—');
-    return el('span', 'pill ' + (item.certificate_fetched ? 'ok' : 'neutral'), item.certificate_fetched ? 'Cert issued' : 'Awaiting worker');
-  }
+  const executor = item.provider === 'pve' ? 'worker' : 'executor';
+  if (item.pickup_state === 'waiting') return el('span', 'pill info', 'Waiting for ' + executor);
+  if (item.pickup_state === 'expired_unused') return el('span', 'pill warn', 'Approval unused');
+  // The broker does not observe a PVE execution, so the certificate is the last known state.
+  if (item.provider === 'pve' && item.pickup_state === 'picked_up') return el('span', 'pill neutral', 'Certificate fetched');
   const st = item.execution_state || 'not_executed';
   if (st === 'not_executed') return el('span', 'row-meta', '—');
   const map = {succeeded: 'ok', executing: 'info', refused: 'warn', failed: 'danger', uncertain: 'danger'};
@@ -244,6 +250,7 @@ if (!sessionData.authenticated) {
   document.getElementById('signin-view').classList.remove('hidden');
   const btn = document.getElementById('signin-btn');
   const msg = document.getElementById('signin-msg');
+  const tooMany = 'Too many attempts, wait one minute.';
   if (!sessionData.has_passkey) {
     btn.disabled = true;
     msg.textContent = 'No passkey is enrolled yet. Complete bootstrap enrollment first.';
@@ -253,9 +260,9 @@ if (!sessionData.authenticated) {
     msg.textContent = 'Waiting for passkey confirmation...';
     try {
       const optResp = await fetch('/v1/operator/session/options', {method: 'POST'});
-      const optData = await optResp.json();
+      const optData = await optResp.json().catch(() => ({}));
       if (!optResp.ok) {
-        msg.textContent = typeof optData.detail === 'string' ? optData.detail : 'Unable to start passkey sign-in.';
+        msg.textContent = optResp.status === 429 ? tooMany : typeof optData.detail === 'string' ? optData.detail : 'Unable to start passkey sign-in.';
         btn.disabled = false;
         return;
       }
@@ -282,7 +289,7 @@ if (!sessionData.authenticated) {
       });
       if (!sessResp.ok) {
         const err = await sessResp.json().catch(() => ({}));
-        msg.textContent = typeof err.detail === 'string' ? err.detail : 'Passkey sign-in failed.';
+        msg.textContent = sessResp.status === 429 ? tooMany : typeof err.detail === 'string' ? err.detail : 'Passkey sign-in failed.';
         btn.disabled = false;
         return;
       }
@@ -341,7 +348,7 @@ if (!sessionData.authenticated) {
         badges.append(cd);
         main.append(badges);
         main.append(el('div', 'pending-title', item.title));
-        main.append(el('div', 'pending-sub', item.subtitle));
+        main.append(el('div', 'pending-sub', subtitleText(item)));
         main.append(el('div', 'row-meta', `${item.requester} · ${formatTs(item.created_at)}`));
         const link = el('a', 'review-link', 'Review →');
         link.href = item.approval_url;
@@ -363,8 +370,8 @@ if (!sessionData.authenticated) {
       const tdOp = el('td');
       const titleLine = el('div', 'row-title', `${item.operation} · ${item.title}`);
       tdOp.append(titleLine);
-      tdOp.append(el('div', 'row-sub', item.subtitle));
-      if (item.provider === 'unifi' && item.reason) tdOp.append(el('div', 'row-sub', 'Reason: ' + item.reason));
+      tdOp.append(el('div', 'row-sub', subtitleText(item)));
+      if (item.provider === 'unifi' && item.reason) tdOp.append(el('div', 'row-sub', 'Claimed reason: ' + item.reason));
       tdOp.append(el('div', 'row-meta', item.requester));
       const tdAppr = el('td');
       tdAppr.append(approvalBadge(item.status));

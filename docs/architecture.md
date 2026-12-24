@@ -6,15 +6,30 @@ Notification delivery is separate and never an authorization decision.
 
 ## Implemented source boundary
 
-- `privilege_broker.pve.common`: versioned target policy and canonical wire helpers.
-- `privilege_broker.pve.authorization`: immutable requests, proxy identity extraction, signed leases and restricted certificate argv.
-- `privilege_broker.pve.service`: SQLite approval state, real WebAuthn registration/authentication, and one-time certificate fetch.
-- `privilege_broker.ui`: optional deployer-owned display labels (`labels`), pure semantic diff and history view models (`view_models`), passkey-gated read-only operator console at `/` (`operator`), and self-contained HTML templates (`templates/approval.html`, `templates/index.html`).
+This list is the module map. The PVE service, the UniFi provider and the operator
+console import their shared parts from `privilege_broker.core`.
+
+- `privilege_broker.core`: the parts that do not depend on a provider. `ceremony` controls every approval and sign-in with a passkey: it binds a challenge to one purpose, one subject and one document, and uses it once. The other modules are the SQLite store (`store`), its numbered schema steps (`migrations`), registered passkeys (`passkeys`), the audit log (`audit`), the verified identity of an agent (`identity`), request limits (`limits`) and body rules (`request_body`), the pickup deadline (`pickup`), canonical encoding (`canonical`) and the signing key (`signing`).
+- `privilege_broker.text`: makes hidden characters in requester text visible, for pages and notifications.
+- `privilege_broker.pve.common`: versioned target policy and the digest of the execution arguments.
+- `privilege_broker.pve.authorization`: immutable requests, signed leases and restricted certificate argv.
+- `privilege_broker.pve.service`: the application factory, PVE approval state in SQLite, one-time certificate fetch, and the WebAuthn verifiers, which the factory also gives to the UniFi provider and the operator console.
+- `privilege_broker.ui`: optional deployer-owned display labels (`labels`), pure semantic diff and history view models (`view_models`), passkey-gated read-only operator console at `/` (`operator`), page rendering with browser security headers (`pages`), and self-contained HTML templates (`templates/approval.html`, `templates/index.html`).
 - `privilege_broker.notifications`: server-owned Discord delivery with credential-safe errors and inert agent text.
 - `privilege_broker.pve.client`: mTLS broker HTTP client; the endpoint and trust material are explicit constructor input and transient failures classify separately from final refusals.
 - `privilege_broker.pve.bridge`: agent-side request creation with an ephemeral Ed25519 key, strict response validation and pending-input publication.
+- `privilege_broker.pve.bridge_command`: the `privilege-broker-bridge` command; checks one frame from an untrusted sender, runs one bridge operation and answers with one frame.
 - `privilege_broker.pve.worker`: poll-and-dispatch worker that fetches the lease and the one-time certificate, tries the configured nodes in order and writes terminal result files.
+- `privilege_broker.pve.worker_command`: the `privilege-broker-worker` command; checks the configured files, holds one lock per state directory and runs the worker.
+- `privilege_broker.pve.environment`: maps environment variables to explicit configuration for the installed commands and names every missing or invalid variable. The libraries do not use it.
 - `privilege_broker.pve.dispatcher`: target-side typed dispatcher that re-verifies the lease and target policy, atomically claims it in a durable SQLite store and runs one fixed argv or the policy-bounded snapshot prune.
+- `privilege_broker.pve._ssh_capture` and `privilege_broker.pve._state`: internal helpers for bounded SSH output capture and private atomic JSON publication.
+- `privilege_broker.unifi`: optional UniFi firewall provider with its models, policy, SQLite state, HTTP routes and execution grants. It has no executor.
+
+A module in `core` imports only other `core` modules, and a test checks this rule.
+Providers call `core` with normal function calls. There is no provider registry and
+no plugin loader. Names that moved to `core` stay importable from their earlier
+module; new code imports them from `core`.
 
 The approval service requires explicitly supplied store, signer and target
 policy. Its environment factory requires private deployment configuration;
@@ -66,10 +81,31 @@ certificate issuance are authorization events, never execution evidence, and
 no agent-supplied execution evidence is accepted. An uncertain outcome is
 never reported as success.
 
+A PVE or UniFi request has two separate time limits. The operator must decide
+within 300 seconds of creation. After approval, the executor must pick up the
+request before a second deadline, or the approval ends unused:
+
+- PVE: the worker must fetch the certificate before the decision deadline, or
+  within 60 seconds of the approval if that is later. The worker runs one
+  operation at a time, so an early approval can wait for another operation. The
+  lease (at most 300 seconds) and the certificate (120 seconds) keep their own
+  limits.
+- UniFi: the executor must claim the request within 90 seconds of the approval.
+  The grant then starts at the claim and lasts 90 seconds. An approval can thus
+  give authority for up to 180 seconds, also after the decision deadline.
+
+`pickup_deadline` in a status response is this second deadline. It is `null`
+without an approval, and also for a request that an earlier version approved.
+`pickup_state` is `waiting`, `picked_up`, `expired_unused` or `null`; `picked_up`
+is not execution evidence. Only the PVE status for the agent also returns
+`expires_at`: the decision deadline, and after approval the pickup deadline.
+
 ## Supported interfaces
 
 The installed distribution is `privilege-broker` (import `privilege_broker`),
-Python 3.11 or newer. These are the supported surfaces at this stage:
+Python 3.11 or newer. The approval service, its UniFi provider and the operator UI
+need the `server` extra. The dispatcher, the worker, the bridge and the client need
+only the base package. These are the supported surfaces at this stage:
 
 | Interface | Entry point | Purpose |
 | --- | --- | --- |
@@ -78,8 +114,10 @@ Python 3.11 or newer. These are the supported surfaces at this stage:
 | Operator UI | `privilege_broker.ui.labels`, `privilege_broker.ui.view_models`, `privilege_broker.ui.operator` | Deployer-owned display labels, semantic diffs and history rows, passkey-gated read-only console routes and packaged HTML templates |
 | Agent bridge | `privilege_broker.pve.bridge.ApprovalBridge` with `BridgeConfig` | Create a typed request, publish pending input atomically, read the worker status |
 | Broker client | `privilege_broker.pve.client.BrokerClient` with `BrokerClientConfig` | mTLS HTTPS calls with explicit trust material; redirects refused |
+| Bridge command | `privilege-broker-bridge` | Answer one request or status frame for a program in another account or on another host |
 | Execution worker | `privilege_broker.pve.worker.WorkerConfig`, `process_pending_once`, `run` | Poll approvals, fetch the lease and certificate, dispatch, publish the result |
-| Target dispatcher | `python -m privilege_broker.pve.dispatcher` | Verify the lease, claim it durably, run one fixed argv or the policy-bounded prune |
+| Worker command | `privilege-broker-worker` | Run the worker from environment variables with one lock per state directory |
+| Target dispatcher | `privilege-broker-dispatcher` or `python -m privilege_broker.pve.dispatcher` | Verify the lease, claim it durably, run one fixed argv or the policy-bounded prune |
 | Policy and lease helpers | `privilege_broker.pve.common`, `privilege_broker.pve.authorization` | Version 2 policy, canonical payloads, lease signing and verification, certificate argv |
 | Notifications | `privilege_broker.notifications` | Server-owned Discord delivery with credential-safe errors |
 
@@ -98,13 +136,14 @@ source tree cannot shadow the installed wheel.
 
 The dispatcher CLI takes `--policy`, `--lease-public-key`, `--claim-db` and
 `--lxc-conf-dir`, with optional `--sudo-path`, `--pct-path` and
-`--command-timeout`. Every other interface is a library call whose configuration
-is explicit constructor input.
+`--command-timeout`. The worker command reads the environment variables in
+[Configuration](configuration.md#worker-command). Every other interface is a
+library call whose configuration is explicit constructor input.
 
 ### Known limits
 
 - Follow-up: the generic execution-outcome API (task 5.1's follow-on) is not
-  designed yet, and no consumer has been cut over.
+  designed yet.
 - At-most-once dispatch is bound to one host and one claim database; a
   migration-capable target needs broker-side executor binding first.
 - The default dispatcher capture adapter requires POSIX pipes, and `pct`,
@@ -134,8 +173,10 @@ requirements in [configuration](configuration.md#unifi-firewall-approvals).
 
 The wire versions remain `pve-operate-v1`, `pve-approval-v1` and
 `pve-execution-v1`. Existing approval tables and PVE canonical payloads are
-retained. There is no database migration or consumer source-owner cutover.
-See [configuration](configuration.md) for the exact service requirements.
+retained. The service changes the schema at startup in numbered steps;
+[broker database](database.md) owns the upgrade, the return to an earlier
+release and the restore. See [configuration](configuration.md) for the exact
+service requirements.
 
 Standalone adaptations remove the implicit shared temporary database,
 ephemeral default signer, import-time autostart and private certificate-source
@@ -189,10 +230,11 @@ the stored result with `replayed`; a claim left `CLAIMED` by a dead process
 becomes `UNKNOWN` and is never re-executed. `ct.snapshot_prune` deletes only broker-owned snapshots older than the policy
 retention and reports what it deleted, kept, failed or deferred.
 
-The archived [OpenSpec change](../openspec/changes/archive/2026-11-15-extract-pve-foundation/proposal.md)
-owns the outcome interfaces and
-end-to-end acceptance. Consumer pinning, deployment and live
-PVE acceptance are separate gates. No current consumer has switched.
+The specifications under `openspec/specs/` state the current requirements. The
+archived [PVE extraction change](../openspec/changes/archive/2026-11-15-extract-pve-foundation/proposal.md)
+and [service core split](../openspec/changes/archive/2026-12-24-split-service-core/proposal.md)
+record how they were reached. Consumer pinning, deployment and live PVE
+acceptance belong to the deployer, and this repository is not evidence of them.
 
 PVE is the default provider. The UniFi firewall provider is enabled by
 configuration and uses a separate executor. Each provider keeps notification,
@@ -215,5 +257,5 @@ The extraction uses the owned ai-agents snapshot
 | `MCPs/tests/test_pve_broker_mcp.py`, `MCPs/tests/test_pve_broker_worker.py` | Ported synthetic bridge and worker tests |
 
 Private source history, deployment configuration, trust roots, credentials
-and runbooks are not copied. Existing consumers retain their current source
-until separately authorized parity, pinning and cutover gates hold.
+and runbooks are not copied. The deployer decides when a consumer uses this
+package; this repository is not evidence of it.

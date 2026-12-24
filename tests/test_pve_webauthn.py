@@ -11,6 +11,7 @@ from contextlib import closing
 
 import cbor2
 import pytest
+from callers import without_certificate_in_the_browser
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -27,8 +28,9 @@ BOOTSTRAP = "test-enrollment-only"
 
 
 class SoftwareAuthenticator:
-    def __init__(self):
-        self.key = ec.generate_private_key(ec.SECP256R1())
+    def __init__(self, *, es384=False):
+        self.es384 = es384
+        self.key = ec.generate_private_key(ec.SECP384R1() if es384 else ec.SECP256R1())
         self.credential_id = secrets.token_bytes(32)
 
     def credential(self, challenge, *, registration=False, origin=ORIGIN, rp_id=RP_ID, uv=True, up=True, count=1):
@@ -46,8 +48,15 @@ class SoftwareAuthenticator:
         response = {"clientDataJSON": b64encode(client_data)}
         if registration:
             numbers = self.key.public_key().public_numbers()
+            algorithm, curve, size = (-35, 2, 48) if self.es384 else (-7, 1, 32)
             cose_key = cbor2.dumps(
-                {1: 2, 3: -7, -1: 1, -2: numbers.x.to_bytes(32, "big"), -3: numbers.y.to_bytes(32, "big")}
+                {
+                    1: 2,
+                    3: algorithm,
+                    -1: curve,
+                    -2: numbers.x.to_bytes(size, "big"),
+                    -3: numbers.y.to_bytes(size, "big"),
+                }
             )
             auth_data += bytes(16) + len(self.credential_id).to_bytes(2, "big") + self.credential_id + cose_key
             response["attestationObject"] = b64encode(
@@ -70,6 +79,7 @@ class TestFrontend:
     """A test-only substitute for the independently verified TLS frontend."""
 
     def extract(self, request):
+        without_certificate_in_the_browser(request)
         return VerifiedClient(identity="agent-demo", source_ip="192.0.2.10")
 
 
@@ -86,7 +96,7 @@ def service(tmp_path):
             enrollment_enabled=True,
             enrollment_key=BOOTSTRAP,
         )
-        with TestClient(app) as client:
+        with TestClient(app, headers={"Origin": ORIGIN}) as client:
             yield client, store
 
 
@@ -184,6 +194,18 @@ def test_registration_rejects_a_validly_encoded_but_wrong_ceremony(service, chan
     assert valid.json() == {"status": "enrolled", "operator": "operator-demo"}
 
 
+def test_registration_refuses_an_algorithm_that_was_not_offered(service):
+    client, store = service
+    enrollment_id, challenge = begin_enrollment(client)
+    url = f"/v1/broker/enrollments/{enrollment_id}/complete"
+    credential = SoftwareAuthenticator(es384=True).credential(challenge, registration=True, count=0)
+    response = client.post(url, json={"credential": credential})
+    assert (response.status_code, response.json()["detail"]) == (409, "passkey registration verification failed")
+    assert not store.has_passkey()
+    offered = SoftwareAuthenticator().credential(challenge, registration=True, count=0)
+    assert client.post(url, json={"credential": offered}).json()["status"] == "enrolled"
+
+
 @pytest.mark.parametrize(
     "changes",
     [
@@ -227,6 +249,8 @@ def test_counter_rollback_and_wrong_signing_key_are_refused(service):
         ).status_code
         == 409
     )
+    # The refused attempt used up the challenge, so the page asks for a new one.
+    challenge = client.get(f"/v1/broker/requests/{request_id}/approval/options").json()["challenge"]
     other = SoftwareAuthenticator()
     other.credential_id = authenticator.credential_id
     assert (

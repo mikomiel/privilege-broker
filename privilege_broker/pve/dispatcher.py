@@ -969,12 +969,19 @@ def dispatch(
             claim_store.close()
 
 
-def read_request(source: Any, *, limit: int = MAX_REQUEST_BYTES, timeout: float = REQUEST_READ_TIMEOUT) -> str:
+def read_request(
+    source: Any,
+    *,
+    limit: int = MAX_REQUEST_BYTES,
+    timeout: float = REQUEST_READ_TIMEOUT,
+    errors: str = "replace",
+) -> str:
     """Read at most *limit* request bytes, within *timeout* seconds.
 
     A pipe is read through a selector so a caller that never closes stdin or
     streams forever cannot hold the dispatcher open or grow its memory. Text
     sources without a file descriptor are read with the same byte bound.
+    ``errors`` applies to invalid UTF-8 from a pipe.
     """
     try:
         descriptor = source.fileno()
@@ -985,10 +992,13 @@ def read_request(source: Any, *, limit: int = MAX_REQUEST_BYTES, timeout: float 
         return document
 
     mode = os.fstat(descriptor).st_mode
+    if stat.S_ISCHR(mode):
+        # A terminal has no known size and a plain read of it has no deadline.
+        # No supported caller sends a request from a device.
+        raise ValueError("request input must not be a device")
     if not stat.S_ISFIFO(mode) and not stat.S_ISSOCK(mode):
-        # A regular file or a character device such as /dev/null cannot be
-        # registered with epoll. Their size is known, so one bounded read needs
-        # no deadline.
+        # A regular file cannot be registered with epoll. Its size is known, so
+        # one bounded read needs no deadline.
         document = source.read(limit + 1)
         if len(document) > limit:
             raise ValueError("request is too large") from None
@@ -1021,7 +1031,7 @@ def read_request(source: Any, *, limit: int = MAX_REQUEST_BYTES, timeout: float 
         # A descriptor that cannot be registered or read is still a refusal,
         # never a traceback with empty stdout.
         raise ValueError("request could not be read") from None
-    return b"".join(chunks).decode("utf-8", errors="replace")
+    return b"".join(chunks).decode("utf-8", errors=errors)
 
 
 def main(

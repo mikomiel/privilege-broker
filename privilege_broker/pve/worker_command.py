@@ -1,0 +1,136 @@
+"""Command that runs the execution worker from environment configuration.
+
+It adds three things to the library: the environment mapping, logging to
+stderr and one lock per state directory. ``docs/configuration.md`` lists the
+variables.
+"""
+
+from __future__ import annotations
+
+import argparse
+import fcntl
+import logging
+import os
+import ssl
+import sys
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from pathlib import Path
+
+from ..core.pickup import PVE_PICKUP_WINDOW_SECONDS
+from .client import BrokerClient, BrokerClientConfig
+from .environment import (
+    ConfigurationError,
+    Environment,
+    absolute_path,
+    client_config,
+    port_number,
+    positive_seconds,
+)
+from .worker import STATE_DIRECTORIES, WorkerConfig, run
+
+_LOCK_NAME = "worker.lock"
+
+
+class StartupError(RuntimeError):
+    """A configured file or directory cannot be used now; a later start can work."""
+
+
+@contextmanager
+def _usable(name: str) -> Iterator[None]:
+    """Name the variable whose path failed. An ``SSLError`` is an ``OSError`` too."""
+    try:
+        yield
+    except OSError as exc:
+        raise StartupError(f"{name} cannot be used: {exc.strerror or type(exc).__name__}") from exc
+
+
+def _open_client(config: BrokerClientConfig) -> BrokerClient:
+    with _usable("PVE_BROKER_TLS_CA_PATH"):
+        ssl.create_default_context(cafile=config.ca_path)
+    # The ssl module does not say which file of the pair is missing.
+    for name, path in (("CERT", config.cert_path), ("KEY", config.key_path)):
+        with _usable(f"PVE_BROKER_MTLS_{name}_PATH"):
+            open(path, "rb").close()
+    with _usable("PVE_BROKER_MTLS_CERT_PATH or PVE_BROKER_MTLS_KEY_PATH"):
+        return BrokerClient(config)
+
+
+def _targets(value: str) -> tuple[str, ...]:
+    targets = tuple(part.strip() for part in value.split(","))
+    # ssh reads a leading dash as an option, never as a destination.
+    if any(not target or target.startswith("-") or len(target.split()) != 1 for target in targets):
+        raise ValueError
+    return targets
+
+
+def _expiry_grace(value: str) -> float:
+    seconds = positive_seconds(value)
+    # A shorter grace can drop a request that was approved close to its deadline.
+    if seconds < PVE_PICKUP_WINDOW_SECONDS:
+        raise ValueError
+    return seconds
+
+
+def load_configuration(environ: Mapping[str, str]) -> tuple[BrokerClientConfig, WorkerConfig]:
+    """Read both configurations, or raise one error that names every problem."""
+    env = Environment(environ)
+    build_client = client_config(env)
+    worker = {
+        "state_dir": env.read("PVE_BROKER_STATE_DIR", absolute_path, "an absolute path"),
+        "targets": env.read("PVE_WORKER_SSH_TARGETS", _targets, "a comma-separated list of user@host targets"),
+        "ssh_port": env.read("PVE_WORKER_SSH_PORT", port_number, "an integer in 1-65535"),
+        "known_hosts_path": env.read("PVE_WORKER_KNOWN_HOSTS", absolute_path, "an absolute path"),
+    }
+    seconds = (positive_seconds, "a positive number of seconds")
+    grace = (_expiry_grace, f"a number of seconds, at least {PVE_PICKUP_WINDOW_SECONDS}")
+    for field, rule in (("poll_interval", seconds), ("ssh_timeout", seconds), ("expiry_grace", grace)):
+        default = getattr(WorkerConfig, field)
+        worker[field] = env.read(f"PVE_WORKER_{field.upper()}", *rule, default=default)
+    env.check()
+    return build_client(), WorkerConfig(**worker)
+
+
+@contextmanager
+def exclusive_state(state_dir: Path) -> Iterator[None]:
+    """Hold the state directory; a second worker command must not poll it."""
+    with _usable("PVE_BROKER_STATE_DIR"):
+        state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        descriptor = os.open(state_dir / _LOCK_NAME, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+    try:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ConfigurationError("another worker already holds PVE_BROKER_STATE_DIR") from None
+        for name in STATE_DIRECTORIES:
+            with _usable(f"{name} in PVE_BROKER_STATE_DIR"):
+                (state_dir / name).mkdir(mode=0o700, exist_ok=True)
+        yield
+    finally:
+        os.close(descriptor)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run until the process is stopped; return 2 for a wrong configuration, 1 for an unusable path."""
+    argparse.ArgumentParser(
+        prog="privilege-broker-worker",
+        description="Dispatch approved requests. Configuration comes from the environment only.",
+    ).parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    try:
+        client, worker = load_configuration(os.environ)
+        with exclusive_state(worker.state_dir):
+            # ssh reads this file only after the one-time certificate is used.
+            with _usable("PVE_WORKER_KNOWN_HOSTS"):
+                open(worker.known_hosts_path, "rb").close()
+            run(_open_client(client), worker)
+    except (ConfigurationError, StartupError) as exc:
+        print(f"privilege-broker-worker: {exc}", file=sys.stderr)
+        return 2 if isinstance(exc, ConfigurationError) else 1
+    except KeyboardInterrupt:
+        return 130
+    return 0
+
+
+if __name__ == "__main__":  # pragma: no cover - exercised through main()
+    sys.exit(main())

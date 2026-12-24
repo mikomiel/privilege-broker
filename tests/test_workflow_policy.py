@@ -254,19 +254,30 @@ def test_the_merge_guard_release_call_needs_a_landed_merge() -> None:
     }
 
 
-def test_the_review_relay_holds_no_permission_and_reads_nothing() -> None:
+def test_the_review_relay_holds_no_permission_and_wakes_on_a_new_base() -> None:
     document = workflow("review-relay.yml")
     assert document["name"] == "review relay"
     assert triggers(document) == {
         "pull_request": {
             "branches": ["main"],
-            "types": ["opened", "reopened", "synchronize", "ready_for_review", "converted_to_draft", "closed"],
+            "types": [
+                "opened",
+                "reopened",
+                "synchronize",
+                "ready_for_review",
+                "converted_to_draft",
+                "closed",
+                "edited",
+            ],
         },
         "pull_request_review": {"types": ["submitted", "edited", "dismissed"]},
     }
     assert document["permissions"] == {}
     (job,) = document["jobs"].values()
     assert "permissions" not in job
+    assert job["if"] == (
+        "github.event_name != 'pull_request' || github.event.action != 'edited' || github.event.changes.base"
+    )
     assert job["steps"] == [{"run": 'echo "Pull request or review event received"'}]
 
 
@@ -561,3 +572,66 @@ def test_release_please_leaves_a_tagged_draft_for_the_release_workflow() -> None
     assert config["draft"] is True
     assert config["force-tag-creation"] is True
     assert config["include-component-in-tag"] is False
+
+
+def test_the_go_jobs_use_the_toolchain_of_the_module_and_pinned_tools() -> None:
+    commands = {}
+    for name, file in (("go", "ci.yml"), ("go-vulnerabilities", "go-vulnerabilities.yml")):
+        job = workflow(file)["jobs"][name]
+        assert job["env"] == {"GOTOOLCHAIN": "local"}
+        assert "continue-on-error" not in job
+        assert not any("if" in step or "continue-on-error" in step for step in job["steps"])
+        setup = next(step for step in job["steps"] if "setup-go" in step.get("uses", ""))
+        assert PINNED_ACTION.match(setup["uses"])
+        assert setup["with"] == {"go-version-file": "mcp-server/go.mod", "cache": False}
+        commands[name] = "\n".join(step.get("run", "") for step in job["steps"])
+    for check in ("gofmt -l .", "go mod tidy -diff", "go vet ./...", "go test -race ./..."):
+        assert check in commands["go"]
+    assert re.search(r"govulncheck@v\d+\.\d+\.\d+ \./\.\.\.", commands["go-vulnerabilities"])
+    assert re.search(r"^toolchain go1\.\d+\.\d+$", (ROOT / "mcp-server/go.mod").read_text(), re.MULTILINE)
+
+
+def test_the_vulnerability_scan_is_never_a_pull_request_check() -> None:
+    """The merge policy refuses every red check, and the scan needs an external database."""
+    scans = [path.name for path in WORKFLOWS.glob("*.yml") if "govulncheck" in path.read_text(encoding="utf-8")]
+    assert scans == ["go-vulnerabilities.yml"]
+    document = workflow("go-vulnerabilities.yml")
+    declared = triggers(document)
+    assert sorted(declared) == ["push", "schedule", "workflow_dispatch"]
+    assert declared["push"] == {"branches": ["main"], "paths": ["mcp-server/**"]}
+    assert document["permissions"] == {"contents": "read"}
+    (job,) = document["jobs"].values()
+    assert "permissions" not in job
+    # A manual run on the branch of a pull request would add its result there.
+    assert job["if"] == "github.ref == 'refs/heads/main'"
+
+
+def test_dependabot_covers_every_package_ecosystem() -> None:
+    updates = yaml.safe_load((ROOT / ".github" / "dependabot.yml").read_text())["updates"]
+    assert {(entry["package-ecosystem"], entry["directory"]) for entry in updates} == {
+        ("github-actions", "/"),
+        ("uv", "/"),
+        ("gomod", "/mcp-server"),
+    }
+
+
+def test_the_scanner_exception_admits_only_one_go_checksum_line() -> None:
+    config = tomllib.loads((ROOT / ".gitleaks.toml").read_text(encoding="utf-8"))
+    (exception,) = config["allowlists"]
+    assert set(exception) == {"description", "targetRules", "regexTarget", "regexes"}
+    assert (exception["targetRules"], exception["regexTarget"]) == (["generic-api-key"], "line")
+    (expression,) = exception["regexes"]
+    checksum = "h1:" + "aB3+/" * 8 + "xyz="
+    line = f"golang.org/x/oauth2 v0.35.0 {checksum}"
+    assert re.search(expression, line)
+    assert re.search(expression, line.replace(" h1:", "/go.mod h1:"))
+    for other in (
+        f"{line} api_key = {checksum}",
+        f"api_key = {checksum} {line}",
+        line.replace("oauth2", "oauth3"),
+        line.replace("golang.org", "golang-org"),
+        line.replace("golang.org", "example.test/golang.org"),
+        line.replace("xyz=", "xyzw="),
+        line.replace("v0.35.0", "token"),
+    ):
+        assert not re.search(expression, other), other

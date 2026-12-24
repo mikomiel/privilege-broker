@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>__TITLE__</title>
-<style>
+<style nonce="__CSP_NONCE__">
 :root {
   color-scheme: dark;
   --bg: #0b1120;
@@ -38,6 +38,9 @@ body {
   line-height: 1.45;
 }
 .container { max-width: 840px; margin: 0 auto; display: flex; flex-direction: column; gap: 1rem; }
+.section-stack { display: flex; flex-direction: column; gap: 1rem; }
+#callouts { gap: .55rem; }
+#ordering-content { margin-top: .65rem; }
 .topbar {
   display: flex; align-items: center; justify-content: space-between;
   gap: .75rem; flex-wrap: wrap; font-size: .875rem;
@@ -59,6 +62,7 @@ body {
 .pill.warn { background: var(--warn-bg); color: var(--warn-fg); border-color: var(--warn-bd); }
 .pill.danger { background: var(--err-bg); color: var(--err-fg); border-color: var(--err-bd); }
 .pill.neutral { background: var(--surface-2); color: var(--muted); border-color: var(--border); }
+.pill.exact { text-transform: none; white-space: pre-wrap; overflow-wrap: anywhere; }
 .countdown { font-variant-numeric: tabular-nums; font-size: .82rem; color: var(--muted); font-weight: 600; }
 .countdown.warn { color: var(--warn-fg); }
 .countdown.danger { color: var(--err-fg); }
@@ -79,6 +83,7 @@ h1 { font-size: 1.25rem; color: #f8fafc; font-weight: 700; }
   padding: .75rem .95rem; border-radius: 9px; font-size: .87rem;
   border: 1px solid var(--border); display: flex; gap: .55rem; align-items: flex-start;
 }
+.callout span { overflow-wrap: anywhere; }
 .callout.info { background: rgba(23,37,84,.65); border-color: var(--info-bd); color: var(--info-fg); }
 .callout.warning { background: rgba(69,26,3,.75); border-color: var(--warn-bd); color: var(--warn-fg); }
 .callout.danger { background: rgba(69,10,10,.78); border-color: var(--err-bd); color: var(--err-fg); }
@@ -89,13 +94,15 @@ h1 { font-size: 1.25rem; color: #f8fafc; font-weight: 700; }
 }
 .diff-table td { padding: .5rem; border-bottom: 1px solid rgba(42,58,92,.45); vertical-align: top; word-break: break-word; }
 .diff-table tr:last-child td { border-bottom: none; }
-.diff-field { font-weight: 600; color: var(--text); white-space: nowrap; }
+.diff-field { font-weight: 600; color: var(--text); overflow-wrap: anywhere; min-width: 5.5rem; }
 .diff-before { color: #fca5a5; font-family: var(--mono); font-size: .82rem; background: rgba(127,29,29,.22); border-radius: 4px; padding: .12rem .35rem; display: inline-block; }
 .diff-after { color: #86efac; font-family: var(--mono); font-size: .82rem; background: rgba(20,83,45,.28); border-radius: 4px; padding: .12rem .35rem; display: inline-block; }
 .diff-after.warn { color: #fcd34d; background: rgba(180,83,9,.28); }
 .diff-note { margin-top: .6rem; font-size: .78rem; color: var(--dim); }
 .kv { display: grid; grid-template-columns: 140px 1fr; gap: .5rem .9rem; font-size: .875rem; }
 .kv dt { color: var(--muted); font-size: .78rem; text-transform: uppercase; letter-spacing: .04em; padding-top: .1rem; }
+.kv dd, .hero-title, .hero-sub, .diff-field, .diff-before, .diff-after, .callout span, .raw-keys dt { white-space: pre-wrap; }
+.raw-keys dt { font-family: var(--mono); text-transform: none; letter-spacing: 0; overflow-wrap: anywhere; }
 .kv dd { color: var(--text); word-break: break-word; min-width: 0; }
 .mono { font-family: var(--mono); font-size: .82rem; }
 .context-card {
@@ -110,6 +117,9 @@ h1 { font-size: 1.25rem; color: #f8fafc; font-weight: 700; }
   background: var(--surface-2); border: 1px solid var(--border); color: var(--text);
   padding: .15rem .5rem; border-radius: 6px; font-size: .78rem;
 }
+.entry-list { max-height: 60vh; overflow-y: auto; }
+.entry-list .chip { max-width: 100%; overflow-wrap: anywhere; }
+.entry-note { font-size: .78rem; color: var(--muted); margin-bottom: .35rem; }
 .chip.add { background: rgba(20,83,45,.38); border-color: var(--ok-bd); color: var(--ok-fg); font-family: var(--mono); }
 .chip.rem { background: rgba(127,29,29,.38); border-color: var(--err-bd); color: var(--err-fg); font-family: var(--mono); }
 .copy-row { display: flex; align-items: center; gap: .45rem; flex-wrap: wrap; min-width: 0; }
@@ -204,11 +214,11 @@ pre.json-view {
     <div class="hero-sub" id="hero-sub"></div>
   </section>
 
-  <div id="callouts" class="container" style="padding:0;max-width:none;gap:.55rem;"></div>
-  <div id="primary-sections" class="container" style="padding:0;max-width:none;gap:1rem;"></div>
+  <div id="callouts" class="section-stack"></div>
+  <div id="primary-sections" class="section-stack"></div>
 
   <section class="context-card">
-    <div class="card-title">Requester-stated context (not enforced)</div>
+    <div class="card-title">Claimed by the requester (not verified)</div>
     <dl class="kv" id="context-kv"></dl>
   </section>
 
@@ -217,7 +227,7 @@ pre.json-view {
     <dl class="kv" id="audit-kv"></dl>
     <details id="ordering-drawer" class="hidden">
       <summary id="ordering-summary">Ordering context</summary>
-      <div id="ordering-content" style="margin-top:.65rem;"></div>
+      <div id="ordering-content"></div>
     </details>
     <details>
       <summary>Raw canonical JSON &amp; bound fields</summary>
@@ -237,14 +247,14 @@ pre.json-view {
   </div>
 </div>
 
-<script>
+<script nonce="__CSP_NONCE__">
 const id = JSON.parse(document.body.dataset.requestId);
 const details = JSON.parse(document.body.dataset.details);
 const view = JSON.parse(document.body.dataset.view);
 const expiresAt = JSON.parse(document.body.dataset.expiresAt);
 const bytes = value => Uint8Array.from(atob(value.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
 const b64 = value => btoa(String.fromCharCode(...new Uint8Array(value))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-const labels = {action: 'Action', ct_id: 'CT', reason: 'Reason', requester: 'Requester (self-declared)', self_reported_hostname: 'Self-reported hostname', mtls_identity: 'mTLS identity (verified)', observed_source_ip: 'Source IP', ssh_fingerprint: 'SSH public key fingerprint', digest: 'Request digest', expires_at: 'Expires', effect: 'Effect', target: 'Site and zones', policy_id: 'Policy ID', site_id: 'Site ID', list_id: 'Traffic list ID', before: 'Before', after: 'After', ordering: 'Current ordering', after_ordering: 'Proposed ordering'};
+const labels = {action: 'Action', ct_id: 'CT', reason: 'Reason (claimed)', requester: 'Requester (claimed)', self_reported_hostname: 'Hostname (claimed)', mtls_identity: 'mTLS identity (verified)', observed_source_ip: 'Source IP', ssh_fingerprint: 'SSH public key fingerprint', digest: 'Request digest', expires_at: 'Expires', effect: 'Effect', target: 'Site and zones', policy_id: 'Policy ID', site_id: 'Site ID', list_id: 'Traffic list ID', before: 'Before', after: 'After', ordering: 'Current ordering', after_ordering: 'Proposed ordering'};
 
 const el = (tag, cls, text) => {
   const node = document.createElement(tag);
@@ -389,8 +399,8 @@ if (view.kind === 'unifi_policy') {
     addKvRow(dl, 'Flow', flow);
     const act = el('span', 'chips');
     const aType = rule.action.type;
-    act.append(el('span', 'pill ' + (aType === 'ALLOW' ? 'ok' : 'danger'), rule.action.summary));
-    act.append(el('span', 'pill ' + (rule.enabled ? 'warn' : 'neutral'), rule.enabled ? 'ENABLED' : 'DISABLED'));
+    act.append(el('span', 'pill exact ' + (aType === 'ALLOW' ? 'ok' : 'danger'), rule.action.summary));
+    act.append(el('span', 'pill ' + (rule.enabled ? 'warn' : 'neutral'), rule.enabled ? 'ENABLED' : (rule.enabled === false ? 'DISABLED' : 'ENABLED STATE UNKNOWN')));
     addKvRow(dl, 'Action', act);
     const protoNode = el('span', 'copy-row');
     protoNode.append(el('span', '', rule.protocol_text));
@@ -418,18 +428,19 @@ if (view.kind === 'unifi_policy') {
     opts.append(el('span', 'chip', 'Logging: ' + (rule.logging_enabled ? 'ON' : (rule.logging_enabled === false ? 'OFF' : '—'))));
     opts.append(el('span', 'chip', 'Flow report: ' + (rule.report_flow_enabled ? 'ON' : (rule.report_flow_enabled === false ? 'OFF' : '—'))));
     opts.append(el('span', 'chip', 'Schedule: ' + rule.schedule_text));
-    if (rule.connection_states && rule.connection_states.length) opts.append(el('span', 'chip', 'States: ' + rule.connection_states.join(', ')));
+    if (rule.connection_states) opts.append(el('span', 'chip', 'States: ' + rule.connection_states));
     if (rule.ipsec_filter) opts.append(el('span', 'chip', 'IPsec: ' + rule.ipsec_filter));
     addKvRow(dl, 'Options', opts);
     if (rule.description) addKvRow(dl, 'Description', rule.description);
+    else if (rule.description_note) addKvRow(dl, 'Description', el('span', 'chip', rule.description_note));
     ruleCard.append(dl);
 
     const extras = rule.extra_fields || {};
     const extraKeys = Object.keys(extras);
     if (extraKeys.length) {
-      const exTitle = el('div', 'card-title', 'Other fields (unrecognized by structured view)');
+      const exTitle = el('div', 'card-title', 'Other fields (raw values that the summary does not decode)');
       exTitle.style.marginTop = '1rem';
-      const exDl = el('dl', 'kv');
+      const exDl = el('dl', 'kv raw-keys');
       extraKeys.forEach(k => addKvRow(exDl, k, el('span', 'mono', extras[k])));
       ruleCard.append(exTitle, exDl);
     }
@@ -477,25 +488,22 @@ if (view.kind === 'unifi_policy') {
   else addKvRow(dl, 'Name', t.after_name || t.before_name);
   addKvRow(dl, 'Type', el('span', 'pill info', t.list_type));
   addKvRow(dl, 'Item count', `${t.before_count} → ${t.after_count}`);
+  const entryList = (items, cls, prefix) => {
+    if (!items.length) return el('span', 'diff-note', 'None');
+    const wrap = el('div');
+    wrap.append(el('div', 'entry-note', items.length === 1 ? '1 entry' : `${items.length} entries, widest first`));
+    const box = el('div', 'chips entry-list');
+    box.tabIndex = 0;
+    items.forEach(item => box.append(el('span', cls, prefix + item)));
+    wrap.append(box);
+    return wrap;
+  };
   if (view.operation === 'traffic_list_update') {
-    const addBox = el('div', 'chips');
-    t.added.forEach(item => addBox.append(el('span', 'chip add', '+ ' + item)));
-    if (t.added_truncated) addBox.append(el('span', 'chip', `… +${t.added_truncated} more`));
-    if (!t.added.length) addBox.append(el('span', 'diff-note', 'None'));
-    addKvRow(dl, 'Added', addBox);
-
-    const remBox = el('div', 'chips');
-    t.removed.forEach(item => remBox.append(el('span', 'chip rem', '- ' + item)));
-    if (t.removed_truncated) remBox.append(el('span', 'chip', `… +${t.removed_truncated} more`));
-    if (!t.removed.length) remBox.append(el('span', 'diff-note', 'None'));
-    addKvRow(dl, 'Removed', remBox);
-    addKvRow(dl, 'Unchanged', `${t.unchanged_count} ${t.unchanged_count === 1 ? 'item' : 'items'}`);
+    addKvRow(dl, 'Added', entryList(t.added, 'chip add', '+ '));
+    addKvRow(dl, 'Removed', entryList(t.removed, 'chip rem', '- '));
+    addKvRow(dl, 'Unchanged', entryList(t.unchanged, 'chip mono', ''));
   } else {
-    const box = el('div', 'chips');
-    const cls = view.operation === 'traffic_list_delete' ? 'chip rem' : 'chip add';
-    t.items.forEach(item => box.append(el('span', cls, item)));
-    if (t.items_truncated) box.append(el('span', 'chip', `… +${t.items_truncated} more`));
-    addKvRow(dl, 'Items', box);
+    addKvRow(dl, 'Items', entryList(t.items, view.operation === 'traffic_list_delete' ? 'chip rem' : 'chip add', ''));
   }
   card.append(dl);
   primary.append(card);
@@ -516,9 +524,9 @@ if (view.kind === 'unifi_policy') {
 const ctxDl = document.getElementById('context-kv');
 const ctx = view.requester_context || {};
 const reasonNode = el('div', 'context-text', ctx.reason || '—');
-addKvRow(ctxDl, 'Reason', reasonNode);
-if (ctx.requester) addKvRow(ctxDl, 'Requester (self)', ctx.requester);
-if (ctx.self_reported_hostname) addKvRow(ctxDl, 'Hostname (self)', ctx.self_reported_hostname);
+addKvRow(ctxDl, 'Reason (claimed)', reasonNode);
+if (ctx.requester) addKvRow(ctxDl, 'Requester (claimed)', ctx.requester);
+if (ctx.self_reported_hostname) addKvRow(ctxDl, 'Hostname (claimed)', ctx.self_reported_hostname);
 
 const auditDl = document.getElementById('audit-kv');
 const ver = view.verification || {};
@@ -532,6 +540,7 @@ addKvRow(auditDl, 'Request ID', copyable(view.request_id));
 addKvRow(auditDl, 'Request digest', copyable(view.digest));
 addKvRow(auditDl, 'Created', formatTs(view.created_at));
 addKvRow(auditDl, 'Expires', formatTs(view.expires_at));
+if (view.pickup_deadline) addKvRow(auditDl, 'Pickup deadline', formatTs(view.pickup_deadline));
 if (view.approved_by) addKvRow(auditDl, 'Approved by', view.approved_by);
 if (view.execution_state && view.provider === 'unifi') {
   const resText = view.result && view.result.code ? `${view.execution_state} (${view.result.code})` : view.execution_state;
@@ -573,6 +582,9 @@ const denyBtn = document.getElementById('deny');
 const countdownEl = document.getElementById('countdown');
 let pollTimer = null;
 let countdownTimer = null;
+let unknownDecision = null;
+let deadline = expiresAt;
+let deadlineText = ['Expires in', 'Expired'];
 
 function setFinal(className, text, statusName) {
   if (pollTimer) clearInterval(pollTimer);
@@ -585,10 +597,10 @@ function setFinal(className, text, statusName) {
 }
 
 function updateCountdown() {
-  const remaining = Math.max(0, Math.floor((expiresAt * 1000 - Date.now()) / 1000));
+  const remaining = Math.max(0, Math.floor((deadline * 1000 - Date.now()) / 1000));
   const min = Math.floor(remaining / 60);
   const sec = remaining % 60;
-  countdownEl.textContent = remaining > 0 ? `Expires in ${min}:${String(sec).padStart(2, '0')}` : 'Expired';
+  countdownEl.textContent = remaining > 0 ? `${deadlineText[0]} ${min}:${String(sec).padStart(2, '0')}` : deadlineText[1];
   countdownEl.className = 'countdown' + (remaining === 0 ? ' danger' : (remaining < 60 ? ' warn' : ''));
   if (remaining <= 0) {
     if (countdownTimer) clearInterval(countdownTimer);
@@ -597,58 +609,122 @@ function updateCountdown() {
   }
 }
 
+const startPolling = () => {
+  if (pollTimer) clearInterval(pollTimer);
+  pollTimer = setInterval(async () => {
+    try {
+      const r = await fetch(`__REQUEST_API_PREFIX__/${id}/status`);
+      if (!r.ok) return;
+      const data = await r.json();
+      if (data.status === view.status && (data.pickup_state ?? null) === view.pickup_state) {
+        if (unknownDecision) offerRetry(unknownDecision, stillPending[unknownDecision]);
+        return;
+      }
+      // Other parts of the page changed too, so load all of it again. This text stays while the page is not available.
+      setFinal('pending', 'The state of this request changed. Reload the page to see it.', data.status);
+      countdownEl.textContent = '';
+      startPolling();
+      if (!(await fetch(window.location.href)).ok) return;
+      clearInterval(pollTimer);
+      window.location.reload();
+    } catch (_) { /* ignore network errors */ }
+  }, 3000);
+};
+
+const showStatus = () => {
+  const pickupText = view.pickup_texts[view.pickup_state];
+  if (view.pickup_state === 'waiting') {
+    setFinal('approved', pickupText, 'approved');
+    deadline = view.pickup_deadline;
+    deadlineText = ['Pickup ends in', 'Pickup time ended'];
+    updateCountdown();
+    countdownTimer = setInterval(updateCountdown, 1000);
+    startPolling();
+  } else if (view.status === 'approved') {
+    setFinal('approved', pickupText || 'Approval recorded.', 'approved');
+  } else if (view.status === 'denied') {
+    setFinal('denied', 'Denied. No action will run.', 'denied');
+  } else if (view.status === 'cancelled' || view.status === 'expired') {
+    const name = view.status.charAt(0).toUpperCase() + view.status.slice(1);
+    setFinal('denied', (pickupText || name + '.') + ' No action will run.', view.status);
+  }
+};
+
+const watchPending = () => {
+  if (countdownTimer) clearInterval(countdownTimer);
+  updateCountdown();
+  countdownTimer = setInterval(updateCountdown, 1000);
+  startPolling();
+};
+
+const retryTexts = {approval: ['Not approved', 'Approve with passkey'], denial: ['Not denied', 'Deny']};
+// The broker can have refused the attempt whose answer was lost, so say only what the status shows.
+const stillPending = {
+  approval: 'the request is still pending, and a new attempt needs a new challenge',
+  denial: 'the request is still pending'
+};
+
+// Each approval starts with a new challenge, so the operator can repeat a refused attempt.
+const offerRetry = (decision, detail) => {
+  unknownDecision = null;
+  const [result, button] = retryTexts[decision];
+  const reason = typeof detail === 'string' ? detail : 'the broker gave no reason';
+  stateEl.className = 'error';
+  stateEl.textContent = `${result}: ${reason}. Click "${button}" to try again.`;
+  approveBtn.disabled = Boolean(view.ineligible_reason);
+  denyBtn.disabled = false;
+  watchPending();
+};
+
+// The broker can have stored the decision. Only a status answer permits another attempt.
+const readResult = decision => {
+  unknownDecision = decision;
+  stateEl.className = 'pending';
+  stateEl.textContent = 'The result of this attempt is not known. This page now reads the state of the request.';
+  watchPending();
+};
+
+const refusal = async response =>
+  response.status === 429 ? 'too many attempts, wait one minute' : (await response.json()).detail;
+
 setStatusBadge(view.status);
 
-if (view.status === 'approved') {
-  setFinal('approved', 'Approval recorded.', 'approved');
-} else if (view.status === 'denied') {
-  setFinal('denied', 'Denied. No action will run.', 'denied');
-} else if (view.status === 'cancelled' || view.status === 'expired') {
-  setFinal('denied', (view.status.charAt(0).toUpperCase() + view.status.slice(1)) + '. No action will run.', view.status);
+if (view.status !== 'pending') {
+  showStatus();
 } else {
   if (view.ineligible_reason) {
     stateEl.className = 'error';
     stateEl.textContent = view.ineligible_reason;
     approveBtn.disabled = true;
   }
-  updateCountdown();
-  countdownTimer = setInterval(updateCountdown, 1000);
-  pollTimer = setInterval(async () => {
-    try {
-      const r = await fetch(`__REQUEST_API_PREFIX__/${id}/status`);
-      if (!r.ok) return;
-      const data = await r.json();
-      if (data.status === 'approved') setFinal('approved', 'Approval recorded.', 'approved');
-      else if (data.status === 'denied') setFinal('denied', 'Denied. No action will run.', 'denied');
-      else if (data.status === 'cancelled' || data.status === 'expired') {
-        setFinal('denied', (data.status.charAt(0).toUpperCase() + data.status.slice(1)) + '. No action will run.', data.status);
-      }
-    } catch (_) { /* ignore network errors */ }
-  }, 3000);
+  watchPending();
 }
 
 const decide = async decision => {
   if (pollTimer) clearInterval(pollTimer);
   if (countdownTimer) clearInterval(countdownTimer);
-  if (decision === 'denial') {
-    try {
-      const result = await fetch(`__REQUEST_API_PREFIX__/${id}/denial`, {method: 'POST'});
-      if (!result.ok) throw new Error('denial failed');
-      setFinal('denied', 'Denied. No action will run.', 'denied');
-    } catch (_) { setFinal('error', 'Denial failed.'); }
-    return;
-  }
   stateEl.className = 'pending';
-  stateEl.textContent = 'Waiting for passkey confirmation...';
   approveBtn.disabled = true;
   denyBtn.disabled = true;
+  if (decision === 'denial') {
+    stateEl.textContent = 'Sending the denial...';
+    try {
+      const result = await fetch(`__REQUEST_API_PREFIX__/${id}/denial`, {method: 'POST'});
+      if (result.status >= 500) throw new Error('no answer from the broker');
+      if (result.ok) setFinal('denied', 'Denied. No action will run.', 'denied');
+      else offerRetry(decision, await refusal(result));
+    } catch (_) { readResult(decision); }
+    return;
+  }
+  stateEl.textContent = 'Waiting for passkey confirmation...';
+  let sent = false;
   try {
     const optionsResp = await fetch(`__REQUEST_API_PREFIX__/${id}/approval/options`);
-    const options = await optionsResp.json();
     if (!optionsResp.ok) {
-      setFinal('error', typeof options.detail === 'string' ? options.detail : 'Passkey challenge was not completed.');
+      offerRetry(decision, await refusal(optionsResp));
       return;
     }
+    const options = await optionsResp.json();
     options.challenge = bytes(options.challenge);
     options.allowCredentials.forEach(c => c.id = bytes(c.id));
     const credential = await navigator.credentials.get({publicKey: options});
@@ -658,12 +734,21 @@ const decide = async decision => {
       signature: b64(credential.response.signature),
       userHandle: credential.response.userHandle ? b64(credential.response.userHandle) : null
     }};
+    sent = true;
     const result = await fetch(`__REQUEST_API_PREFIX__/${id}/${decision}`, {
       method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({credential: payload})
     });
-    if (!result.ok) throw new Error('decision rejected');
+    if (result.status >= 500) throw new Error('no answer from the broker');
+    if (!result.ok) {
+      offerRetry(decision, await refusal(result));
+      return;
+    }
     setFinal('approved', 'Approval recorded.', 'approved');
-  } catch (_) { setFinal('error', 'Passkey challenge was not completed.'); }
+    startPolling();
+  } catch (_) {
+    if (sent) readResult(decision);
+    else offerRetry(decision, 'passkey confirmation was not completed');
+  }
 };
 approveBtn.onclick = () => decide('approval');
 denyBtn.onclick = () => decide('denial');

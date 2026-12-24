@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import html
 import json
+import re
 import sqlite3
 import time
 from pathlib import Path
@@ -10,6 +12,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from privilege_broker.core.migrations import migrate
 from privilege_broker.pve.authorization import LeaseSigner, b64encode
 from privilege_broker.pve.common import Policy
 from privilege_broker.pve.service import BrokerPasskey, BrokerStore, create_broker_app, create_broker_app_from_env
@@ -52,6 +55,7 @@ def _ssh_pubkey() -> str:
 def _make_app(tmp_path: Path, *, with_unifi: bool = True, with_passkey: bool = True):
     db = tmp_path / "broker.sqlite3"
     store = BrokerStore(db)
+    migrate(store)
     if with_passkey:
         store.add_passkey(BrokerPasskey(PASSKEY_ID, "operator-alice", b"pk-bytes", 1))
     unifi_policy = (
@@ -228,6 +232,8 @@ def test_unified_history_filters_pagination_xss_and_honest_states(tmp_path: Path
         assert by_id[pve_id]["title"] == "CT 9001 (app-example)"
         assert by_id[pve_id]["execution_state"] is None
         assert by_id[pve_id]["certificate_fetched"] is False
+        for item in by_id.values():
+            assert (item["pickup_state"], item["pickup_deadline"]) == (None, None)
         assert by_id[unifi_id]["provider"] == "unifi"
         assert by_id[unifi_id]["execution_state"] == "not_executed"
         assert "Zone A" in by_id[unifi_id]["subtitle"]
@@ -250,6 +256,7 @@ def test_unified_history_filters_pagination_xss_and_honest_states(tmp_path: Path
         # Active operator session cookie NEVER authorizes approval without per-request passkey.
         bad_approve = client.post(
             f"/v1/broker/requests/{pve_id}/approval",
+            headers={"origin": ORIGIN},
             json={"credential": {"id": PASSKEY_ID, "challenge": "not-valid"}},
         )
         assert bad_approve.status_code == 409
@@ -319,6 +326,7 @@ def test_expired_session_is_rejected_and_legacy_created_at_migrates(tmp_path: Pa
     conn.close()
 
     store = BrokerStore(db)
+    migrate(store)
     try:
         row = store.connection.execute(
             "SELECT created_at FROM broker_requests WHERE request_id = 'legacy-1'"
@@ -337,7 +345,7 @@ def test_expired_session_is_rejected_and_legacy_created_at_migrates(tmp_path: Pa
         client = TestClient(app, base_url=ORIGIN, client=("127.0.0.1", 40000))
         _sign_in(client)
         # Expire session in SQLite directly.
-        with store._lock, store._transaction():
+        with store.transaction():
             store.connection.execute("UPDATE broker_operator_sessions SET expires_at = ?", (now - 1,))
         assert client.get("/v1/operator/requests").status_code == 401
     finally:
@@ -363,6 +371,13 @@ def test_env_factory_reads_labels_file_and_session_ttl(monkeypatch: pytest.Monke
     monkeypatch.delenv("UNIFI_BROKER_POLICY_FILE", raising=False)
 
     app = create_broker_app_from_env()
+    assert app.state.trust_client_address is False
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert client.get("/").status_code == 200
+
+    monkeypatch.setenv("PVE_BROKER_TRUST_CLIENT_ADDRESS_HEADER", "true")
+    app = create_broker_app_from_env()
+    assert app.state.trust_client_address is True
     with TestClient(app, base_url=ORIGIN) as client:
         assert client.get("/").status_code == 200
 
@@ -383,6 +398,7 @@ def test_history_raw_uuid_search_and_pve_label_search(tmp_path: Path):
     list_id = "a0000000-0000-4000-8000-000000000008"
     db = tmp_path / "search.sqlite3"
     store = BrokerStore(db)
+    migrate(store)
     store.add_passkey(BrokerPasskey(PASSKEY_ID, "operator-alice", b"pk-bytes", 1))
     unifi_policy = UniFiPolicy(
         requesters={"unifi-req": "192.0.2.10"},
@@ -527,7 +543,7 @@ def test_history_sql_pagination_bounds_row_decoding_and_uses_indexes(
     store, client = _make_app(tmp_path)
     try:
         now = int(time.time())
-        with store._lock, store._transaction():
+        with store.transaction():
             for idx in range(20):
                 ts = now - 1000 + idx * 2
                 store.connection.execute(
@@ -608,5 +624,54 @@ def test_history_sql_pagination_bounds_row_decoding_and_uses_indexes(
         )
         assert "idx_unifi_requests_created" in unifi_plan
         assert "TEMP B-TREE" not in unifi_plan.upper()
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("provider", ["pve", "unifi"])
+def test_approval_page_and_status_response_agree_in_every_state(provider, tmp_path: Path, monkeypatch):
+    """The page loads again when the two differ, so a lasting difference would make it load without end."""
+    clock = [int(time.time())]
+    monkeypatch.setattr(time, "time", lambda: clock[0])
+    store, client = _make_app(tmp_path)
+
+    def create() -> str:
+        if provider == "unifi":
+            return f"{API_PREFIX}/{_create_unifi_create(client)}"
+        body = {"action": "ct.start", "ct_id": 9001, "reason": "r", "requester": "demo"}
+        body["ssh_public_key"] = _ssh_pubkey()
+        created = client.post("/v1/broker/requests", headers=PVE_REQ, json=body)
+        return f"/v1/broker/requests/{created.json()['request_id']}"
+
+    def approve(url: str) -> None:
+        challenge = client.get(f"{url}/approval/options", headers=UNIFI_OP).json()["challenge"]
+        client_data = b64encode(json.dumps({"challenge": challenge}).encode())
+        body = {"credential": {"id": PASSKEY_ID, "challenge": challenge, "response": {"clientDataJSON": client_data}}}
+        assert client.post(f"{url}/approval", json=body, headers=UNIFI_OP).status_code == 200
+
+    def state(url: str) -> tuple[str, str | None]:
+        page = client.get(f"{url}/approval", headers=UNIFI_OP).text
+        view = json.loads(html.unescape(re.search(r'data-view="([^"]*)"', page)[1]))
+        status = client.get(f"{url}/status", headers=UNIFI_OP).json()
+        assert {key: view[key] for key in status} == status
+        return status["status"], status["pickup_state"]
+
+    try:
+        used, unused, denied, undecided = (create() for _ in range(4))
+        assert state(used) == ("pending", None)
+        approve(used)
+        approve(unused)
+        assert state(used) == ("approved", "waiting")
+        pickup = {
+            "pve": "UPDATE broker_requests SET certificate_fetched = 1 WHERE request_id = ?",
+            "unifi": "UPDATE unifi_broker_requests SET claimed_at = 1 WHERE request_id = ?",
+        }
+        store.connection.execute(pickup[provider], (used.rsplit("/", 1)[1],))
+        assert state(used) == ("approved", "picked_up")
+        assert client.post(f"{denied}/denial", headers=UNIFI_OP).status_code == 200
+        assert state(denied) == ("denied", None)
+        clock[0] += 3600
+        assert state(unused) == ("expired", "expired_unused")
+        assert state(undecided) == ("expired", None)
     finally:
         store.close()

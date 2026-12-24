@@ -15,11 +15,11 @@ RUN python -m pip install --no-cache-dir --disable-pip-version-check uv==0.13.7
 WORKDIR /src
 # Dependencies first: this layer changes only when the manifest or the lock does.
 COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen --no-dev --no-install-project
+RUN uv sync --frozen --no-dev --extra server --no-install-project
 COPY README.md LICENSE ./
 COPY privilege_broker ./privilege_broker
 # Not editable: the runtime stage has no source tree.
-RUN uv sync --frozen --no-dev --no-editable
+RUN uv sync --frozen --no-dev --extra server --no-editable
 
 FROM python:3.12-slim AS runtime
 
@@ -53,4 +53,4 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
 # host's TLS-terminating proxy, exactly as the unit it replaces did.
 # --no-proxy-headers keeps the real loopback peer address: the mTLS extractor
 # requires the connecting frontend to be loopback and rewrites would break it.
-ENTRYPOINT ["uvicorn", "privilege_broker.pve.service:create_broker_app_from_env", "--factory", "--host", "127.0.0.1", "--port", "8940", "--no-proxy-headers"]
+ENTRYPOINT ["uvicorn", "privilege_broker.pve.service:create_broker_app_from_env", "--factory", "--host", "127.0.0.1", "--port", "8940", "--http", "h11", "--no-proxy-headers"]

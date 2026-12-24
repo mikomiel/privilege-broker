@@ -1,0 +1,93 @@
+## ADDED Requirements
+
+### Requirement: The server only requests and reports
+The MCP server MUST offer exactly the tools `pve_mutation_request` and `pve_mutation_status`. It MUST NOT offer a tool that approves, denies, dispatches, or returns a lease, a certificate or a key. The requester name and the broker identity MUST come from the configuration of the bridge command, not from the client or the frame.
+
+#### Scenario: Agent requests an operation
+- **WHEN** an agent calls `pve_mutation_request` with a supported action, a container and a reason
+- **THEN** the tool returns the request ID, the `pending` status, the expiry time and the approval URL, and no operation runs
+
+#### Scenario: Client sends an identity
+- **WHEN** a client reports a name or adds an identity argument
+- **THEN** the broker request does not contain that value
+
+### Requirement: Client consent is not approval
+Only a passkey assertion at the broker MUST approve a request. The server MUST NOT ask the client for approval, and it MUST NOT treat a client dialog, an accepted tool call or a chat reply as approval.
+
+#### Scenario: Client accepts the tool call
+- **WHEN** a user or an automatic rule in the MCP client accepts the tool call
+- **THEN** the request stays pending until the operator approves it with a passkey or it ends
+
+### Requirement: The server is local and holds no broker credential
+The server MUST use only stdio for MCP and MUST NOT open a network listener. It MUST NOT read a broker credential, an ephemeral key or the worker state.
+
+#### Scenario: Agent account is separate
+- **WHEN** the configured command runs under the worker account
+- **THEN** both tools work, and the agent account cannot read the broker credential, the ephemeral keys or the state files
+
+### Requirement: The command is fixed
+The server MUST start only the argument list from its configuration, with an absolute path as the first item and without a shell. Data from the client MUST go to the command only in the frame on stdin. The sample wrapper MUST ignore arguments, the original SSH command and the caller's environment.
+
+#### Scenario: Reason contains shell text
+- **WHEN** a reason contains quotes, a command substitution or an option
+- **THEN** the argument list does not change, and the reason arrives as frame data
+
+#### Scenario: Caller asks the remote host for another command
+- **WHEN** a holder of the SSH key asks for a shell, another command or forwarding
+- **THEN** only the bridge command starts, and it refuses input that is not a valid frame
+
+### Requirement: Both sides check the frame
+The server and the bridge command MUST accept only one JSON object with the known version and exactly the known members and types. They MUST refuse duplicate names, names with different letter case, trailing data and data over the size limit. The bridge command MUST validate the frame and its arguments before it reads a credential or contacts the broker. Both implementations MUST pass the same test vectors.
+
+#### Scenario: Untrusted sender
+- **WHEN** a frame over SSH has an unknown argument, a wrong type or a requester name
+- **THEN** the command refuses it, and the broker receives no request
+
+#### Scenario: Reply belongs to another call
+- **WHEN** a reply has a different ID
+- **THEN** the server does not use its content
+
+#### Scenario: Reply names another approval page
+- **WHEN** the approval URL in a create reply is not the configured public URL with the path for the request ID
+- **THEN** the server does not return that URL, and it reports an unknown outcome
+
+### Requirement: Text from the command is visible data
+The server MUST replace each control or invisible character in text from the command with its code point before the text reaches the client. It MUST show a refusal message as one line with a label that names it as the reason from the broker side. In the `stdout` and `stderr` members of a status result, the line feed and the tab MUST stay unchanged.
+
+#### Scenario: Refusal contains hidden text
+- **WHEN** a refusal message contains a line break, an escape sequence or a zero-width character
+- **THEN** the tool returns one labelled line that shows the code point of each such character
+
+#### Scenario: Result contains command output
+- **WHEN** a status result contains `stdout` with several lines and an escape sequence
+- **THEN** the lines stay, and the escape character is replaced with its code point
+
+### Requirement: A command call is bounded
+The server MUST limit the run time and the output of the command. It MUST NOT return stderr, the exit status or a local path to the client.
+
+#### Scenario: Command writes an error with a path
+- **WHEN** the command fails and writes a local path to stderr
+- **THEN** the tool result contains only a fixed text
+
+### Requirement: Failures do not invite a blind retry
+A broker refusal MUST be reported with its reason. After the command starts for a create call, every result other than a valid success or refusal MUST be reported as unknown, never as failed. The text MUST say that the request may exist and that the call must not be repeated before the operator checks the pending requests. The server and the bridge command MUST NOT repeat a create call. Any other failure MUST give a general message without local paths, key material or upstream details.
+
+#### Scenario: Broker does not answer a create call
+- **WHEN** the connection fails after the bridge command sent a create request
+- **THEN** the tool reports an unknown outcome, and the request is not sent again
+
+#### Scenario: Command stops during a create call
+- **WHEN** the command reaches the time limit, is killed, or loses the SSH connection
+- **THEN** the tool reports an unknown outcome, and the server does not start the command again
+
+#### Scenario: Client cancels a create call
+- **WHEN** the client cancels the tool call after the command started
+- **THEN** the server lets the command end or reach its time limit
+
+#### Scenario: Status cannot be read
+- **WHEN** the command fails during a status call
+- **THEN** the tool says that the status could not be read and that the agent can ask again
+
+#### Scenario: Policy refuses the container
+- **WHEN** the broker refuses the action for the container
+- **THEN** the tool returns the refusal, and no local request state remains

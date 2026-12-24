@@ -18,7 +18,9 @@ Terminal result statuses written to ``results/{request_id}.json``::
     denied | cancelled | expired   decided at the broker, never dispatched
 
 A request past its deadline plus a grace period is expired locally, without
-asking the broker, so a forgotten request cannot be polled forever. When the
+asking the broker, so a forgotten request cannot be polled forever. An input
+file that is not a JSON object ends as ``error`` after the same grace period,
+counted from its modification time. When the
 lease or certificate call finds the broker unavailable (network failure,
 timeout, HTTP 429/502/503/504) the request is kept and retried on the next
 poll, bounded by that local expiry; any other refusal is final. The
@@ -66,6 +68,8 @@ _REPORT_ENTRIES = 256
 #: SSH connect timeout; the overall dispatch timeout is ``WorkerConfig.ssh_timeout``.
 _CONNECT_TIMEOUT = 10
 
+#: Subdirectories of the state directory that the bridge and the worker share.
+STATE_DIRECTORIES: tuple[str, ...] = ("input", "results", "keys")
 #: Broker statuses that end a request without any dispatch.
 TERMINAL_BROKER_STATUSES: frozenset[str] = frozenset({"denied", "cancelled", "expired"})
 
@@ -337,12 +341,23 @@ def process_pending_once(
             continue
         request_id = input_file.stem
         try:
+            modified_at = input_file.stat().st_mtime
             input_data = json.loads(input_file.read_text(encoding="utf-8"))
-        except (ValueError, OSError):
-            log.warning("request %s: unreadable input file", request_id)
+        except OSError:
+            log.warning("request %s: input file cannot be read", request_id)
             continue
+        except (ValueError, RecursionError):
+            input_data = None
         if not isinstance(input_data, dict):
-            log.warning("request %s: input file is not an object", request_id)
+            log.warning("request %s: input file is not a JSON object", request_id)
+            # A writer other than the bridge may still be busy, so only an old
+            # file is final. Its content names no key that could be deleted.
+            if now > modified_at + config.expiry_grace:
+                if (results_dir / f"{request_id}.json").exists():
+                    _discard_request(config, input_file, None)
+                else:
+                    unreadable = {"status": "error", "error": "request input is unreadable"}
+                    _finish(config, request_id, input_file, None, unreadable, log)
             continue
         key_id = input_data.get("key_id")
         if (results_dir / f"{request_id}.json").exists():
@@ -404,10 +419,11 @@ def run(
 ) -> None:
     """Poll forever; the deployer must run only one poller per state directory.
 
-    Importing the module never starts a poller. No singleton lock is installed.
+    Importing the module never starts a poller. No singleton lock is installed
+    here; the ``privilege-broker-worker`` command holds one.
     """
     log = logger or _LOG
-    for name in ("input", "results", "keys"):
+    for name in STATE_DIRECTORIES:
         (config.state_dir / name).mkdir(mode=0o700, parents=True, exist_ok=True)
     log.info("polling every %ss; targets %s", config.poll_interval, ", ".join(config.targets))
     while True:
