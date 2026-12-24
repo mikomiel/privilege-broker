@@ -69,6 +69,7 @@ SQLite connection at shutdown.
 | `PVE_BROKER_LABELS_FILE` | Optional version-1 JSON file mapping positive container ID strings to deployer-owned display labels (never grants authority; PVE `policy.json` remains unchanged) |
 | `PVE_BROKER_OPERATOR_SESSION_TTL_SECONDS` | Optional integer lifetime for read-only operator console sessions on `/` (default `28800` / 8 hours, bounds `300` to `86400`) |
 | `PVE_BROKER_TRUST_CLIENT_ADDRESS_HEADER` | Defaults to disabled; only the value `true` makes the broker read `X-Broker-Client-Address` (see [request limits](#request-limits)) |
+| `PVE_BROKER_MONITORING_TOKEN_FILE` | Optional private file with the bearer token for [`GET /ready`](#readiness) and [`GET /metrics`](#metrics): at least 32 printable ASCII characters without spaces. The service does not start when it cannot use the file |
 
 The factory does not create keys, install a TLS frontend, populate a target
 policy or provision credentials. Protect secret files and process access with
@@ -88,6 +89,102 @@ alone does not authenticate a local caller. Disable Uvicorn proxy-header
 rewriting as shown above so the peer remains the actual local frontend, not an
 address from `X-Forwarded-For`. Deployers also own TLS, browser origin, request
 size limits and isolation. The Python app cannot establish these host facts.
+
+### Readiness
+
+`GET /health` only shows that the process replies. `GET /ready` shows if the
+broker can store a decision and issue a certificate. It needs the token from
+`PVE_BROKER_MONITORING_TOKEN_FILE` as `Authorization: Bearer TOKEN`. Without
+the setting, or with a wrong token, the reply is the same as for a path that
+does not exist. The service reads the file only at start, so a new token needs a
+restart. An empty setting counts as no setting.
+
+The reply has status 200, or 503 when a check fails, with one code for each
+check:
+
+| Check | Passes when | Codes of a failure |
+| --- | --- | --- |
+| `database` | A small write commits in the broker database | `busy`, `read_only`, `full`, `error` |
+| `storage` | The file system of the database has at least 16 MiB free | `low`, `error` |
+| `certificate_authority` | `ssh-keygen` can load the key in `PVE_BROKER_CA_KEY_PATH` | `missing`, `unusable` |
+| `temporary_directory` | A file can be written in the temporary directory | `unusable` |
+
+The last two checks have the code `not_required` when the policy grants no PVE
+operation. The check signs nothing, issues no certificate and sends no
+notification. It ends in less than 10 seconds, and a result stays valid for 5
+seconds.
+
+Do not use `/ready` as a restart signal. A restart does not repair a full disk
+or a missing key. Use a reply of 503 for several minutes as an alert, because
+another process or a certificate that is being signed can hold the database for a
+short time. The check does not show that a notification or an executor works.
+
+Refuse `/ready` and `/metrics` in the TLS frontend, on the listeners for
+browsers and for agents. The monitoring system must reach the loopback port on
+the broker host, or a separate listener that you protect.
+
+### Metrics
+
+`GET /metrics` gives the state of the broker in the Prometheus text format. It
+needs the same token as `/ready`, and hides itself in the same way.
+
+| Metric | Type | Meaning |
+| --- | --- | --- |
+| `privilege_broker_ready` | Gauge | 1 for each readiness `check` that passes or is not required, or 0 |
+| `privilege_broker_database_free_bytes` | Gauge | Free bytes on the file system of the database |
+| `privilege_broker_http_replies_total` | Counter | HTTP replies for each `route`, `method` and `status` |
+| `privilege_broker_audit_events_total` | Counter | Audit events for each `event` name |
+
+A request for the metrics also runs the readiness check, so the monitoring
+system does not need to call `/ready`. If the database does not answer, the
+reply has no event totals, but it still shows the failed check.
+
+The HTTP replies start at zero with each start of the service. `route` is the
+template of the route, such as `/v1/broker/requests/{request_id}`. All paths
+that match no route count together as `unmatched`, which includes `/ready` and
+`/metrics` without the correct token. A method that HTTP seldom uses counts as
+`other`. The status 500 is always present for each route.
+
+The event totals are in the database and stay after a restart. Each name is
+always present, also with the value 0. The name `other` counts events that this
+release does not know. A restored backup also restores its earlier totals. No
+label contains a request ID, reason, target, identity or address.
+
+### Alerts
+
+The [sample rules](../examples/monitoring/alerts.yaml) are for Prometheus. They
+expect a scrape job with this name on the broker host:
+
+```yaml
+scrape_configs:
+  - job_name: privilege-broker
+    scrape_interval: 1m
+    authorization:
+      credentials_file: /etc/prometheus/privilege-broker-token
+    static_configs:
+      - targets: ["127.0.0.1:8000"]
+```
+
+Use the port of your service. The file contains the token of
+`PVE_BROKER_MONITORING_TOKEN_FILE`, and only the monitoring system needs to read
+this copy.
+
+| Alert | First response |
+| --- | --- |
+| `PrivilegeBrokerDoesNotAnswer` | Check the service and its log. A wrong token has the same effect, because the broker then replies 404. |
+| `PrivilegeBrokerNotReady` | Call `/ready` and read the code of the failed check in [Readiness](#readiness). A restart does not repair a full disk or a missing key. |
+| `PrivilegeBrokerNotificationFailed` | Open the operator console, because a request can wait there. Then check the webhook file and the egress of the service. |
+| `PrivilegeBrokerServerErrors` | Read the service log at the time of the error. |
+| `PrivilegeBrokerManyRefusedPasskeys` | Check the origin in the browser and the clock of the broker. If you find no cause, treat it as an attack and close the access to the frontend. |
+
+The rules have no severity and no receiver. Add the labels that your alert
+manager uses, and send one test alert to a person before you depend on them.
+
+After you restore a backup, the event totals are lower than before. Prometheus
+reads this as a new start of the counter, so the two alerts for events can fire
+once without a new event.
+
+An alert never changes a request. It does not approve, deny or repeat one.
 
 ### Request bodies
 
@@ -129,7 +226,8 @@ Each JSON refusal has a text for a person in `detail` and a `code` for a program
 | `certificate_already_fetched` | 409 | The one certificate of this request is already issued |
 | `connection_closed` | 400 | The client closed the connection before the end of the body |
 | `digest_mismatch` | 409 | The stored proposal does not match its digest |
-| `internal_error` | 409 | An error in the broker. The operator of the broker must check it, not the agent |
+| `idempotency_conflict` | 409 | The `Idempotency-Key` belongs to a request with different input |
+| `internal_error` | 409 | An error in the broker. The operator of the broker must check it, not the agent. Only the log of the broker has the reason |
 | `invalid_request` | 400, 409, 422 | A value is not valid; `fields` names it, if present |
 | `key_mismatch` | 409 | The SSH key is not the key of this request |
 | `method_not_allowed` | 405 | The path does not accept this method |
@@ -171,6 +269,13 @@ worker, which asks for the status of each request every 5 seconds:
 | Lease | 120 | - |
 | Certificate, cancel and lease public key, each | 60 | - |
 | Work, claim, result and recovery, each | - | 120 |
+
+The status limit is enough for 10 active requests of one identity, if the client
+waits for `poll_after_seconds` between two status calls of a request. A PVE
+worker with the same identity is included. An active request waits for a decision
+or for its pickup. The limit of 10 pending requests does not count an approved
+one, so an identity can have more active requests. A client then needs a longer
+interval, or some calls can get 429.
 
 The approval routes for a browser have the same limits per minute for both
 providers. They count each address and each request ID on its own:
@@ -542,14 +647,26 @@ The default SSH adapter requires POSIX nonblocking pipes and retains at most
 64 KiB combined stdout/stderr bytes. It reads at most one additional byte to
 detect overflow, multiplexes stdin and both output streams, and applies
 `ssh_timeout` to I/O and the wait for exit. Timeout, overflow and capture faults
-terminate the owned local process group and reap its leader before returning
-an unknown outcome. This is bounded capture and cleanup, not an overall heap
-limit or a sandbox against deliberately escaping subprocesses.
+terminate the owned local process group and reap its leader before returning an
+unknown outcome. The dispatcher runs `sudo pct` through the same adapter. It
+cannot stop a process that runs as root, so after a command timeout, an overflow
+or a capture fault the operation can continue, and the outcome is unknown. This is
+bounded capture and cleanup, not an overall heap limit or a sandbox against
+deliberately escaping subprocesses.
 
-Stored stdout/stderr excerpts and lifted `dispatcher_lease_id` and
-`dispatcher_error` strings are limited to 4096 characters each; they are
-excerpts, not new authorization evidence. Only string lease/error fields and
-a boolean `dispatcher_replayed` are lifted from dispatcher JSON. Custom
+Stored stdout/stderr excerpts are limited to 4096 characters each. The worker
+copies only these fields from the dispatcher JSON, and only with the given type:
+
+| Result field | Value |
+| --- | --- |
+| `dispatcher_lease_id`, `dispatcher_error` | String, at most 4096 characters |
+| `dispatcher_replayed` | Boolean |
+| `dispatcher_outcome` | Only the value `unknown` |
+| `dispatcher_deleted`, `dispatcher_kept`, `dispatcher_failed`, `dispatcher_kept_over_limit` | Snapshot names of a prune: at most 256 strings, each at most 4096 characters |
+| `dispatcher_deleted_omitted`, `dispatcher_kept_omitted`, `dispatcher_failed_omitted`, `dispatcher_kept_over_limit_omitted` | Number of names that are missing from that list |
+| `dispatcher_report_truncated` | Only `true`: at least one list is not complete |
+
+They are excerpts, not new authorization evidence. Custom
 `ssh_runner` implementations retain the existing callable shape but own the
 same bounds and ambiguity contract; after starting SSH they must report
 ambiguous aborts with `subprocess.TimeoutExpired` or the worker's
@@ -631,6 +748,7 @@ The bridge and the worker share two files, both readable only by their owner.
 the tools `pve_mutation_request` and `pve_mutation_status` over stdio. It has no
 network listener and reads no credential. For each call it starts the configured
 command once, sends one frame through stdin and reads one reply.
+[The release process](releases.md) describes the files with the program.
 
 | Environment variable | Requirement |
 | --- | --- |

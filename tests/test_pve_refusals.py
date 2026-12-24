@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import binascii
 import json
 import time
 from contextlib import closing
@@ -24,6 +25,7 @@ BOOTSTRAP = "test-enrollment-only"
 UNKNOWN = "a0000000-0000-4000-8000-0000000000ff"
 NOT_WAITING = "request is not awaiting approval"
 NOT_PENDING = "enrollment is not pending"
+REGISTRATION_FAILED = "passkey registration verification failed"
 OTHER_CLIENT = "only the original requester identity and source can access this request"
 MISSING = "challenge is expired or missing"
 
@@ -47,12 +49,11 @@ def _app(store, **options) -> TestClient:
         extractor=_PveExtractor(),
         rp_id="broker.example.test",
         origin=ORIGIN,
-        policy=Policy({"ct.reboot": frozenset({9001})}, 7),
         verifier=_Verifier(),
         registration_verifier=_Registration(),
         cert_signer=_Signer(),
         enrollment_key=BOOTSTRAP,
-        **{"enrollment_enabled": True, **options},
+        **{"enrollment_enabled": True, "policy": Policy({"ct.reboot": frozenset({9001})}, 7), **options},
     )
     return TestClient(app, base_url=ORIGIN, headers={"origin": ORIGIN}, client=("127.0.0.1", 40000))
 
@@ -224,14 +225,27 @@ def test_a_deadline_that_passes_during_signing(broker, monkeypatch, limit, detai
     _check(client.post(f"{url}/certificate", headers=PVE_REQ, **CERTIFICATE), 409, detail, Code.REQUEST_EXPIRED)
 
 
-def test_an_error_inside_the_service_is_not_a_refusal(broker, monkeypatch):
+@pytest.mark.parametrize(
+    ("error", "logged"),
+    [
+        (ValueError("two\nlines"), "ValueError: 'two\\nlines'"),
+        # The repr of this error contains the complete text.
+        (UnicodeEncodeError("ascii", "private text \u00e9", 13, 14, "x"), "position 13: x"),
+    ],
+)
+def test_an_error_inside_the_service_is_not_a_refusal(broker, monkeypatch, caplog, error, logged):
     def fail(*_):
-        raise ValueError("certificate source restriction is required")
+        raise error
 
     url = _request(*broker, approved=True)
     monkeypatch.setattr(_Signer, "sign", fail)
     response = broker[1].post(f"{url}/certificate", headers=PVE_REQ, **CERTIFICATE)
-    _check(response, 409, "certificate source restriction is required", Code.INTERNAL_ERROR)
+    detail = "the broker has an internal error; contact the operator of the broker"
+    _check(response, 409, detail, Code.INTERNAL_ERROR)
+    [record] = [record for record in caplog.records if record.name == "privilege_broker.pve.service"]
+    assert record.levelname == "ERROR"
+    assert logged in record.getMessage()
+    assert "private text" not in caplog.text
 
 
 def test_a_decision_on_a_request_that_does_not_wait(broker):
@@ -317,11 +331,32 @@ def test_enrollment_completion_refusals(broker):
     _check(client.get(f"{unknown}/options"), 409, NOT_PENDING, Code.REQUEST_STATE_CONFLICT)
     _check(complete(unknown), 409, NOT_PENDING, Code.REQUEST_STATE_CONFLICT)
     first, second = (f"{ENROLLMENTS}/{_enroll(client).json()['enrollment_id']}" for _ in range(2))
-    _check(complete(first, "bad"), 409, "passkey registration verification failed", Code.PASSKEY_REFUSED)
+    _check(complete(first, "bad"), 409, REGISTRATION_FAILED, Code.PASSKEY_REFUSED)
     _passkey(store)
     _check(complete(first), 409, "passkey is already registered", Code.PASSKEY_REFUSED)
     store.connection.execute("UPDATE broker_passkeys SET credential_id = 'other'")
     _check(complete(second), 409, "enrollment bootstrap is unavailable", Code.REQUEST_STATE_CONFLICT)
+
+
+@pytest.mark.parametrize(
+    ("error", "detail", "logged"),
+    [
+        (binascii.Error("Incorrect padding"), REGISTRATION_FAILED, "Error: 'Incorrect padding'"),
+        (UnicodeEncodeError("ascii", "private text \u00e9", 13, 14, "x"), REGISTRATION_FAILED, "position 13: x"),
+        (RefusedError("a text of the broker", Code.PASSKEY_REFUSED), "a text of the broker", None),
+    ],
+)
+def test_an_enrollment_reply_has_no_text_of_a_library(broker, monkeypatch, caplog, error, detail, logged):
+    def fail(*_):
+        raise error
+
+    _, client = broker
+    url = f"{ENROLLMENTS}/{_enroll(client).json()['enrollment_id']}/complete"
+    monkeypatch.setattr(_Registration, "verify", fail)
+    _check(client.post(url, json={"credential": {}}), 409, detail, Code.PASSKEY_REFUSED)
+    messages = [record.getMessage() for record in caplog.records if record.name == "privilege_broker.core.passkeys"]
+    assert [logged in message for message in messages] == ([True] if logged else [])
+    assert "private text" not in caplog.text
 
 
 def test_a_library_caller_still_gets_a_value_error(broker):

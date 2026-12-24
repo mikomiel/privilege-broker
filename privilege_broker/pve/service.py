@@ -56,10 +56,12 @@ except ModuleNotFoundError as exc:
         name=exc.name,
     ) from exc
 
+from ..core import monitoring
 from ..core.audit import append_event, list_events
 from ..core.canonical import b64decode, b64encode
 from ..core.ceremony import AssertionVerifier, CeremonyError, Purpose, begin, decision
 from ..core.codes import Code, RefusedError
+from ..core.idempotency import idempotency_key
 from ..core.identity import (
     MtlsIdentityExtractor,
     RejectingExtractor,
@@ -76,6 +78,7 @@ from ..core.limits import (
     identity_key,
     refusal,
 )
+from ..core.metrics import metrics_reply
 from ..core.migrations import migrate
 from ..core.passkeys import (
     CHALLENGE_TTL_SECONDS,
@@ -84,8 +87,9 @@ from ..core.passkeys import (
     RegistrationResult,
     RegistrationVerifier,
 )
-from ..core.pickup import pickup_view, pve_pickup_deadline
+from ..core.pickup import pickup_view, poll_after_seconds, pve_pickup_deadline
 from ..core.refusals import Refusal, install_refusal_format
+from ..core.replies import HttpReplies, ReplyCounterLayer
 from ..core.request_body import JsonObject, install_request_body_rules
 from ..notifications import DiscordNotifier, approval_message, describe_error
 from ..ui.labels import PveDisplayLabels, load_pve_labels
@@ -260,6 +264,25 @@ class CaCertificateSigner:
         self._ca_key_path = ca_key_path
         self._builder = builder
 
+    def check_key(self) -> str:
+        """Return a readiness code for the CA key. ``ssh-keygen -y`` loads the key and signs nothing."""
+        import os
+        import subprocess
+
+        if not os.path.isfile(self._ca_key_path):
+            return "missing"
+        try:
+            result = subprocess.run(
+                ["ssh-keygen", "-y", "-P", "", "-f", self._ca_key_path],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=3,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return "unusable"
+        return monitoring.OK if result.returncode == 0 else "unusable"
+
     def sign(self, public_key_pem: str, serial: str) -> str:
         """Sign *public_key_pem* with the CA key and return the SSH certificate.
 
@@ -346,6 +369,28 @@ def _request_key(public_key: str) -> str:
         raise RefusedError(str(exc), Code.INVALID_REQUEST) from exc
 
 
+#: The input of a create call that must be the same when a client repeats it.
+_CREATE_INPUT = (
+    "action",
+    "ct_id",
+    "reason",
+    "requester",
+    "self_reported_hostname",
+    "ssh_public_key",
+    "observed_source_ip",
+)
+
+
+def _policy_refusal(action: str, ct_id: int, policy: Policy) -> RefusedError | None:
+    if action in EXCLUDED_ACTIONS:
+        return RefusedError(f"action '{action}' is excluded", Code.POLICY_REFUSED)
+    if not policy.allows(action, ct_id):
+        return RefusedError(
+            f"action '{action}' on CT {ct_id} is not permitted by the operate policy", Code.POLICY_REFUSED
+        )
+    return None
+
+
 class BrokerStore(PasskeyStore):
     """Persists the broker request lifecycle next to passkeys and audit.
 
@@ -398,12 +443,34 @@ class BrokerStore(PasskeyStore):
         Returns:
             (canonical_request, request_id, expires_at).
         """
-        if action in EXCLUDED_ACTIONS:
-            raise RefusedError(f"action '{action}' is excluded", Code.POLICY_REFUSED)
-        if not policy.allows(action, ct_id):
-            raise RefusedError(
-                f"action '{action}' on CT {ct_id} is not permitted by the operate policy", Code.POLICY_REFUSED
-            )
+        row, _ = self.submit_broker_request(
+            action, ct_id, reason, requester, self_reported_hostname, client, ssh_public_key, policy=policy, now=now
+        )
+        return self._reconstruct_canonical(row), row["request_id"], row["expires_at"]
+
+    def submit_broker_request(
+        self,
+        action: str,
+        ct_id: int,
+        reason: str,
+        requester: str,
+        self_reported_hostname: str,
+        client: VerifiedClient,
+        ssh_public_key: str,
+        *,
+        policy: Policy,
+        key: str | None = None,
+        now: int | None = None,
+    ) -> tuple[dict[str, Any], bool]:
+        """Create a request, or find the one that *client* created with the same *key*.
+
+        Returns the row as :meth:`get_broker_request` does, and whether it is new.
+        A request that was found keeps its deadline. It is also found when the
+        policy or the number of pending requests does not permit a new one.
+        """
+        refusal = _policy_refusal(action, ct_id, policy)
+        if refusal is not None and key is None:
+            raise refusal
 
         normalized_reason = reason.strip()
         if not 1 <= len(normalized_reason) <= 500:
@@ -428,6 +495,19 @@ class BrokerStore(PasskeyStore):
         expires_at = now + BROKER_GRANT_TTL_SECONDS
 
         with self.transaction():
+            if key is not None:
+                first = self._connection.execute(
+                    "SELECT * FROM broker_requests WHERE mtls_identity = ? AND idempotency_key = ?",
+                    (client.identity, key),
+                ).fetchone()
+                if first is not None:
+                    if any(first[name] != getattr(canonical, name) for name in _CREATE_INPUT):
+                        raise RefusedError(
+                            "the idempotency key belongs to a request with different input", Code.IDEMPOTENCY_CONFLICT
+                        )
+                    return self.get_broker_request(first["request_id"], now), False
+                if refusal is not None:
+                    raise refusal
             pending = self._connection.execute(
                 """SELECT COUNT(*) FROM broker_requests
                 WHERE status = 'pending' AND expires_at >= ? AND mtls_identity = ?""",
@@ -441,8 +521,9 @@ class BrokerStore(PasskeyStore):
                     self_reported_hostname, mtls_identity, observed_source_ip,
                     ssh_public_key, ssh_fingerprint, request_nonce,
                     canonical, digest, status, expires_at,
-                    approved_by, lease_id, lease_json, certificate_fetched, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, NULL, NULL, NULL, 0, ?)""",
+                    approved_by, lease_id, lease_json, certificate_fetched, created_at,
+                    idempotency_key
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, NULL, NULL, NULL, 0, ?, ?)""",
                 (
                     request_id,
                     canonical.action,
@@ -459,6 +540,7 @@ class BrokerStore(PasskeyStore):
                     canonical.digest(),
                     expires_at,
                     now,
+                    key,
                 ),
             )
             append_event(
@@ -468,8 +550,7 @@ class BrokerStore(PasskeyStore):
                 f"{action} on CT{ct_id} by {client.identity} fingerprint {canonical.ssh_fingerprint}",
                 now,
             )
-
-        return canonical, request_id, expires_at
+            return self.get_broker_request(request_id, now), True
 
     def get_broker_request(self, request_id: str, now: int | None = None) -> dict[str, Any]:
         """Return the full broker request row as a dict, with its ``pickup_state``.
@@ -799,13 +880,21 @@ class BrokerStore(PasskeyStore):
 # ---------------------------------------------------------------------------
 
 
+_LOG = logging.getLogger(__name__)
+
+#: The only text that a client gets about an error inside the service.
+INTERNAL_ERROR_TEXT = "the broker has an internal error; contact the operator of the broker"
+
+
 def _http_error(exc: ValueError) -> Refusal:
     if isinstance(exc, PendingLimitError):
         return Refusal(429, exc.code, str(exc))
     if isinstance(exc, RefusedError):
         return Refusal(409, exc.code, str(exc))
     # Not a refusal: an error inside the service, for example in the certificate policy.
-    return Refusal(409, Code.INTERNAL_ERROR, str(exc))
+    # Do not log the repr of the exception: a codec error has the complete text in it.
+    _LOG.error("internal error in a broker request: %s: %r", type(exc).__name__, str(exc))
+    return Refusal(409, Code.INTERNAL_ERROR, INTERNAL_ERROR_TEXT)
 
 
 def _agent_status_view(row: dict[str, Any]) -> dict[str, Any]:
@@ -836,15 +925,15 @@ def _agent_status_view(row: dict[str, Any]) -> dict[str, Any]:
         "certificate_fetched": bool(row["certificate_fetched"]),
         "pickup_state": row["pickup_state"],
         "pickup_deadline": row["pickup_deadline"],
+        "poll_after_seconds": poll_after_seconds(
+            status, execution_state, picked_up=bool(row["certificate_fetched"])
+        ),
     }
 
 
 # ---------------------------------------------------------------------------
 # App factory
 # ---------------------------------------------------------------------------
-
-
-_LOG = logging.getLogger(__name__)
 
 
 def _notify(notifier: DiscordNotifier, store: BrokerStore, request_id: str, content: str) -> None:
@@ -879,6 +968,7 @@ def create_broker_app(
     pve_labels: PveDisplayLabels | None = None,
     operator_session_ttl_seconds: int = DEFAULT_OPERATOR_SESSION_TTL_SECONDS,
     trust_client_address: bool = False,
+    monitoring_token: str = "",
 ) -> FastAPI:
     """Create the broker FastAPI application.
 
@@ -922,6 +1012,9 @@ def create_broker_app(
     trust_client_address:
         Count browser routes per ``X-Broker-Client-Address``. Enable it only
         when the frontend overwrites that header on every request.
+    monitoring_token:
+        Bearer token for ``GET /ready`` and ``GET /metrics``. Without it, the
+        paths do not exist.
     """
     if store is None or signer is None:
         raise ValueError("an explicit store and lease signer are required")
@@ -1001,8 +1094,9 @@ def create_broker_app(
         background_tasks: BackgroundTasks,
         client: VerifiedClient = mtls_client,
     ) -> dict[str, Any]:
+        key = idempotency_key(request)
         try:
-            canonical, request_id, expires_at = store.create_broker_request(
+            row, created = store.submit_broker_request(
                 action=body.action,
                 ct_id=body.ct_id,
                 reason=body.reason,
@@ -1011,25 +1105,33 @@ def create_broker_app(
                 client=client,
                 ssh_public_key=body.ssh_public_key,
                 policy=policy,
+                key=key,
             )
+            view = _agent_status_view(row)
         except ValueError as exc:
             raise _http_error(exc) from exc
-        if notifier is not None:
+        request_id = row["request_id"]
+        approval_url = f"{origin}/v1/broker/requests/{request_id}/approval"
+        if not created:
+            response.status_code = 200
+        elif notifier is not None:
             content = approval_message(
-                action=canonical.action,
-                ct_id=canonical.ct_id,
-                reason=canonical.reason,
-                expires_at=expires_at,
-                approval_url=f"{origin}/v1/broker/requests/{request_id}/approval",
-                ct_label=effective_pve_labels.ct_label(canonical.ct_id),
+                action=row["action"],
+                ct_id=row["ct_id"],
+                reason=row["reason"],
+                expires_at=row["expires_at"],
+                approval_url=approval_url,
+                ct_label=effective_pve_labels.ct_label(row["ct_id"]),
             )
             background_tasks.add_task(_notify, notifier, store, request_id, content)
         return {
             "request_id": request_id,
-            "status": "pending",
-            "expires_at": expires_at,
-            "digest": canonical.digest(),
-            "ssh_fingerprint": canonical.ssh_fingerprint,
+            "status": view["status"],
+            "expires_at": view["expires_at"],
+            "digest": view["digest"],
+            "ssh_fingerprint": view["ssh_fingerprint"],
+            "approval_url": approval_url,
+            "poll_after_seconds": view["poll_after_seconds"],
         }
 
     @app.get("/v1/broker/requests/{request_id}")
@@ -1293,7 +1395,38 @@ def create_broker_app(
         unifi_request_ttl_seconds=UNIFI_REQUEST_TTL,
         unifi_grant_ttl_seconds=UNIFI_GRANT_TTL,
     )
+    if monitoring_token:
+        readiness = _readiness(store, cert_signer, policy)
+        replies = HttpReplies(app.routes)
+        # The last layer that is added runs first, before the limits and the identity checks.
+        app.add_middleware(
+            monitoring.MonitoringLayer,
+            token=monitoring_token,
+            pages={"/ready": readiness.reply, "/metrics": lambda: metrics_reply(store, readiness, replies)},
+        )
+        app.add_middleware(ReplyCounterLayer, replies=replies)
     return app
+
+
+def _readiness(store: BrokerStore, cert_signer: CaCertificateSigner | None, policy: Policy) -> monitoring.Readiness:
+    """Check the certificate key only when the policy permits an operation that needs it."""
+    signs = any(policy.grants.values())
+
+    def certificate_authority() -> str:
+        if not signs:
+            return monitoring.NOT_REQUIRED
+        return cert_signer.check_key() if cert_signer is not None else "missing"
+
+    return monitoring.Readiness(
+        {
+            "database": lambda: monitoring.check_database(store),
+            "storage": lambda: monitoring.check_storage(store.directory),
+            "certificate_authority": certificate_authority,
+            "temporary_directory": lambda: (
+                monitoring.check_temporary_directory() if signs else monitoring.NOT_REQUIRED
+            ),
+        }
+    )
 
 
 def create_broker_app_from_env() -> FastAPI:
@@ -1392,6 +1525,14 @@ def create_broker_app_from_env() -> FastAPI:
         except ValueError as exc:
             raise RuntimeError(f"PVE_BROKER_OPERATOR_SESSION_TTL_SECONDS is invalid: {exc}") from exc
 
+    monitoring_token = ""
+    monitoring_token_path = os.environ.get("PVE_BROKER_MONITORING_TOKEN_FILE", "")
+    if monitoring_token_path:
+        try:
+            monitoring_token = monitoring.load_token(Path(monitoring_token_path))
+        except ValueError as exc:
+            raise RuntimeError(f"PVE_BROKER_MONITORING_TOKEN_FILE is invalid: {exc}") from None
+
     trust_client_address = os.environ.get("PVE_BROKER_TRUST_CLIENT_ADDRESS_HEADER", "false").lower() == "true"
     signer = LeaseSigner.from_pem_file(key_path)
     store = BrokerStore(Path(database_path), enrollment_key)
@@ -1421,6 +1562,7 @@ def create_broker_app_from_env() -> FastAPI:
             pve_labels=pve_labels,
             operator_session_ttl_seconds=operator_session_ttl,
             trust_client_address=trust_client_address,
+            monitoring_token=monitoring_token,
         )
     except Exception:
         store.close()

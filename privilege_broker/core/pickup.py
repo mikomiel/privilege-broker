@@ -1,4 +1,4 @@
-"""Deadline for the executor to pick up an approved request.
+"""Deadline for the executor to pick up an approved request, and when to ask again.
 
 The decision deadline limits how long an operator can decide. The pickup
 deadline limits how long the approval stays usable. ``expires_at`` of a
@@ -16,6 +16,11 @@ from typing import Any
 PVE_PICKUP_WINDOW_SECONDS = 60
 #: Longer than the slowest supported UniFi executor poll interval, 60 seconds.
 UNIFI_PICKUP_WINDOW_SECONDS = 90
+#: Time between two status calls of one request that waits for a decision or a
+#: pickup. The status limit of an identity leaves room for this interval.
+POLL_WAITING_SECONDS = 5
+#: The same time while the operation runs.
+POLL_EXECUTING_SECONDS = 15
 
 
 def pve_pickup_deadline(decision_deadline: int, now: int, lease_expires_at: int) -> int:
@@ -41,3 +46,16 @@ def pickup_view(status: str, deadline: int | None, *, picked_up: bool) -> dict[s
     elif deadline is not None:
         state = {"approved": "waiting", "expired": "expired_unused"}.get(status)
     return {"pickup_state": state, "pickup_deadline": deadline}
+
+
+def poll_after_seconds(status: str, execution_state: str, *, picked_up: bool) -> int | None:
+    """Return the advised time until the next status call, or ``None`` to stop.
+
+    *status* is the effective status. The value is advice for a client. It
+    changes no deadline and no request limit.
+    """
+    if execution_state == "executing":
+        return POLL_EXECUTING_SECONDS
+    if status == "pending" or (status == "approved" and not picked_up):
+        return POLL_WAITING_SECONDS
+    return None
