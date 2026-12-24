@@ -150,6 +150,42 @@ always present, also with the value 0. The name `other` counts events that this
 release does not know. A restored backup also restores its earlier totals. No
 label contains a request ID, reason, target, identity or address.
 
+### Alerts
+
+The [sample rules](../examples/monitoring/alerts.yaml) are for Prometheus. They
+expect a scrape job with this name on the broker host:
+
+```yaml
+scrape_configs:
+  - job_name: privilege-broker
+    scrape_interval: 1m
+    authorization:
+      credentials_file: /etc/prometheus/privilege-broker-token
+    static_configs:
+      - targets: ["127.0.0.1:8000"]
+```
+
+Use the port of your service. The file contains the token of
+`PVE_BROKER_MONITORING_TOKEN_FILE`, and only the monitoring system needs to read
+this copy.
+
+| Alert | First response |
+| --- | --- |
+| `PrivilegeBrokerDoesNotAnswer` | Check the service and its log. A wrong token has the same effect, because the broker then replies 404. |
+| `PrivilegeBrokerNotReady` | Call `/ready` and read the code of the failed check in [Readiness](#readiness). A restart does not repair a full disk or a missing key. |
+| `PrivilegeBrokerNotificationFailed` | Open the operator console, because a request can wait there. Then check the webhook file and the egress of the service. |
+| `PrivilegeBrokerServerErrors` | Read the service log at the time of the error. |
+| `PrivilegeBrokerManyRefusedPasskeys` | Check the origin in the browser and the clock of the broker. If you find no cause, treat it as an attack and close the access to the frontend. |
+
+The rules have no severity and no receiver. Add the labels that your alert
+manager uses, and send one test alert to a person before you depend on them.
+
+After you restore a backup, the event totals are lower than before. Prometheus
+reads this as a new start of the counter, so the two alerts for events can fire
+once without a new event.
+
+An alert never changes a request. It does not approve, deny or repeat one.
+
 ### Request bodies
 
 The service refuses a request body above 256 KiB (262,144 bytes) with HTTP 413,
