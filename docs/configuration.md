@@ -100,7 +100,8 @@ A UniFi proposal has a smaller limit of 32 KiB, measured in its canonical JSON
 form. Set the limit of the frontend to 256 KiB or more; a smaller one can refuse
 a valid proposal.
 
-A request that is not valid gets HTTP 422. The reply never repeats the input:
+A request that is not valid gets HTTP 422. This refusal also counts against the
+request limit of the route. The reply never repeats the input:
 
 ```json
 {"detail": "the request is not valid", "fields": [{"location": ["body", "ct_id"], "type": "int_type"}]}
@@ -110,9 +111,10 @@ A request that is not valid gets HTTP 422. The reply never repeats the input:
 when the service has its own fixed text for the reason, for example `reorder
 must change the current ordering`. When a request has a field that the service
 does not know, `location` names the object that contains it. Some refusals that
-need the stored request have only `detail`. `NaN`, infinite numbers and text
-with a lone surrogate are not valid in any JSON body. For these, `location` is
-`["body", 0]` and does not name the field.
+need the stored request have only `detail`. `NaN`, infinite numbers, numbers with
+thousands of digits, very deep nesting, and text with a lone surrogate or invalid
+UTF-8 are not valid in any JSON body. For these, `location` is `["body", 0]` and
+does not name the field.
 
 ### Request limits
 
@@ -148,9 +150,10 @@ all these routes and the agent routes of both providers together. They do not us
 the limits of valid calls. The next refused call gets HTTP 429.
 
 The service reads the body before it checks the role. An agent that sends a body
-above the size limit to one of the five routes gets HTTP 413. This call counts
-against the limit of the route, but for the identity of the agent and not for the
-address of a browser. A body that is not valid JSON gets HTTP 422 first.
+above the size limit to one of the five routes gets HTTP 413. A body that is not
+valid JSON gets HTTP 422 on `POST /v1/broker/requests/{request_id}/approval`; the
+other four routes do not parse a body. These calls count against the limit of the
+route, but for the identity of the agent and not for the address of a browser.
 
 Other browser routes never count against an mTLS identity, also when the frontend
 sends one. Routes with a request ID count each ID on its own, because browsers
