@@ -93,7 +93,8 @@ def test_former_name_is_the_same_object(new: str, old: str, name: str) -> None:
 def test_shared_helpers_load_without_the_web_framework() -> None:
     # The worker, the bridge and the dispatcher run on hosts without the service.
     script = (
-        "import sys, privilege_broker.core.canonical, privilege_broker.core.identity, privilege_broker.core.signing;"
+        "import sys, privilege_broker.core.canonical, privilege_broker.core.codes,"
+        "privilege_broker.core.identity, privilege_broker.core.signing;"
         "print(sorted({'fastapi', 'pydantic', 'slowapi', 'webauthn'} & set(sys.modules)))"
     )
     result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=True)

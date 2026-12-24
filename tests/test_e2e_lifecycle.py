@@ -331,7 +331,9 @@ def test_allowed_request_is_approved_dispatched_and_reported(environment) -> Non
     assert leftovers == []
     status = environment["client"].get(f"/v1/broker/requests/{request_id}")
     assert status.json()["status"] == "approved"
-    assert status.json()["execution_state"] == "not_executed"
+    # This worker does not say that it reports, so the client does not have to wait.
+    assert status.json()["execution_state"] == "awaiting_report"
+    assert status.json()["poll_after_seconds"] is None
 
 
 @pytest.mark.parametrize(("approved_after", "busy_seconds"), [(10, 65), (10, 180), (290, 45)])

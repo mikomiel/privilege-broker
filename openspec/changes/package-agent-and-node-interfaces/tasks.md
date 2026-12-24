@@ -9,9 +9,9 @@
 - [x] 2.1 Add the `privilege-broker-bridge` command, the shared frame vectors, the wrapper, and the sudo and SSH examples. Test the frame refusals, the outcome of each bridge failure and the key and input files. [Issue #102](https://github.com/mikomiel/privilege-broker/issues/102)
 - [x] 2.2 In a separate pull request that the operator merges, add the Go checks and Dependabot for Go modules. [Issue #102](https://github.com/mikomiel/privilege-broker/issues/102)
 - [x] 2.3 Add the Go server with both tools. Test it with the shared vectors and with commands that stop, wait, print too much or give an invalid reply. [Issue #102](https://github.com/mikomiel/privilege-broker/issues/102)
-- [ ] 2.4 Test the server against the real bridge command and a synthetic broker, measure the memory of the finished server, and document the three placements. [Issue #102](https://github.com/mikomiel/privilege-broker/issues/102)
-- [ ] 2.5 In a separate pull request that the operator merges, build the binaries and attach them to the release with checksums and attestations. [Issue #102](https://github.com/mikomiel/privilege-broker/issues/102)
-- [ ] 2.6 Add the agent skill for request, wait and verification. [Issue #102](https://github.com/mikomiel/privilege-broker/issues/102)
+- [x] 2.4 Test the server against the real bridge command and a synthetic broker, measure the memory of the finished server, and document the three placements. [Issue #102](https://github.com/mikomiel/privilege-broker/issues/102)
+- [x] 2.5 In a separate pull request that the operator merges, build the binaries and attach them to the release with checksums and attestations. [Issue #102](https://github.com/mikomiel/privilege-broker/issues/102)
+- [x] 2.6 Add the agent skill for request, wait and verification. [Issue #102](https://github.com/mikomiel/privilege-broker/issues/102)
 - [ ] 2.7 After task 2.2 is merged, the maintainer makes `go` a required check and adds Go to the CodeQL default setup. [Issue #102](https://github.com/mikomiel/privilege-broker/issues/102)
 
 ## 3. Acceptance

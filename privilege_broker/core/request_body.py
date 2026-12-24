@@ -7,12 +7,15 @@ import math
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from typing import Annotated, Any
 
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from pydantic import JsonValue, ValidationError, ValidatorFunctionWrapHandler, WrapValidator
 from starlette.requests import ClientDisconnect
+
+from .codes import Code
+from .refusals import Refusal
 
 #: A UniFi proposal has at most 32 KiB in canonical JSON. The same proposal is at
 #: most six times as long when a client escapes each character as ``\\uXXXX``.
@@ -81,9 +84,9 @@ class _BoundedBodyRoute(APIRoute):
                 await request.body()
             except _BodyTooLarge:
                 _count(request, self.endpoint)
-                raise HTTPException(413, "the request body is too large") from None
+                raise Refusal(413, Code.BODY_TOO_LARGE, "the request body is too large") from None
             except ClientDisconnect:
-                raise HTTPException(400, "the client closed the connection") from None
+                raise Refusal(400, Code.CONNECTION_CLOSED, "the client closed the connection") from None
             try:
                 return await handle(request)
             except RequestValidationError:
@@ -106,7 +109,9 @@ async def _refuse_invalid(request: Request, exc: Exception) -> JSONResponse:
         if isinstance(reason, InputError):
             field["message"] = str(reason)
         fields.append(field)
-    return JSONResponse({"detail": "the request is not valid", "fields": fields}, status_code=422)
+    return JSONResponse(
+        {"detail": "the request is not valid", "code": Code.INVALID_REQUEST, "fields": fields}, status_code=422
+    )
 
 
 def install_request_body_rules(app: FastAPI) -> None:

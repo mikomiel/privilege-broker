@@ -37,6 +37,8 @@ def run_ssh(
     stdin with both output streams; no reader thread or temporary file exists.
     An abort kills the owned process group before reaping its leader. This is
     process cleanup, not a sandbox against deliberately escaping descendants.
+    A command of another account cannot be killed; then the call only returns.
+    An ``OSError`` means that the command did not start.
     """
     if os.name != "posix":
         raise RuntimeError("the default SSH runner requires POSIX pipes")
@@ -103,8 +105,14 @@ def run_ssh(
             try:
                 os.killpg(process.pid, signal.SIGKILL)
             except ProcessLookupError:
+                process.wait()
+            except PermissionError:
+                # sudo can replace itself with a command of another account.
+                # That command continues, so do not wait for it, and keep the
+                # first error: an OSError from here would mean "not started".
                 pass
-            process.wait()
+            else:
+                process.wait()
             if isinstance(exc, (subprocess.TimeoutExpired, SshCaptureError)) or not isinstance(exc, Exception):
                 raise
             raise SshCaptureError("SSH output capture failed") from exc

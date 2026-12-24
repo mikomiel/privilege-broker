@@ -244,6 +244,26 @@ func TestACanceledCreateCallEndsAndIsNotRepeated(t *testing.T) {
 	}
 }
 
+func TestACallThatIsAlreadyCanceledStartsNothing(t *testing.T) {
+	program, _ := os.Executable()
+	file := filepath.Join(t.TempDir(), "starts")
+	c := newCommand([]string{program, "helper", "created", file}, callTimeout)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	// The slot is free, so a select alone takes it in about half of the calls.
+	for range 64 {
+		if _, started, err := c.call(ctx, nil); started || err != errBusy {
+			t.Fatalf("started %v, error %v", started, err)
+		}
+	}
+	if _, err := os.Stat(file); err == nil {
+		t.Error("the command started")
+	}
+	if len(c.slot) != 0 {
+		t.Error("the slot is not free")
+	}
+}
+
 func TestTheServerOffersOnlyTwoTools(t *testing.T) {
 	f := connect(t, "created", callTimeout)
 	tools, err := f.session.ListTools(t.Context(), nil)

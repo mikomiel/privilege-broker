@@ -2,13 +2,13 @@ Each task is one pull request of at most about 400 net lines, with its tests and
 
 ## 1. Readiness
 
-- [ ] 1.1 Add the token file, the access layer and `GET /ready` with its four checks, and the schema step for its one-row table. Test each code: a read-only database, a full database, low storage, a busy lock, a second SQLite writer, a missing and an unusable key, and an unusable temporary directory. Test that a wrong token, another method and a path with a final slash get exactly the reply of an unknown path, that `/openapi.json` does not list the paths, that the check issues no certificate, and that a wrong token file stops the start. [Issue #156](https://github.com/mikomiel/privilege-broker/issues/156)
+- [x] 1.1 Add the token file, the access layer and `GET /ready` with its four checks, and the schema step for its one-row table. Test each code: a read-only database, a full database, low storage, a busy lock, a second SQLite writer, a missing and an unusable key, and an unusable temporary directory. Test that a wrong token, another method and a path with a final slash get exactly the reply of an unknown path, that `/openapi.json` does not list the paths, that the check issues no certificate, and that a wrong token file stops the start. [Issue #156](https://github.com/mikomiel/privilege-broker/issues/156)
 
 ## 2. Metrics and alerts
 
-- [ ] 2.1 Add the list of event names, the event totals with their schema step, and `GET /metrics` with the readiness and event values. Test that the list equals the names in the source, that a total commits and rolls back with its row, that the step counts the present rows, and that a database that does not answer still gives a reply. [Issue #156](https://github.com/mikomiel/privilege-broker/issues/156)
-- [ ] 2.2 Add the counter of HTTP replies. Test a refusal by the limiter, a body that is too large, an unhandled error, an unknown path and an unknown method. Test that marker text in a reason, identity, target and address does not appear in the metrics. [Issue #156](https://github.com/mikomiel/privilege-broker/issues/156)
-- [ ] 2.3 Add the sample alert rules and the first response for each one. Test that each metric and label value in the rules exists. [Issue #156](https://github.com/mikomiel/privilege-broker/issues/156)
+- [x] 2.1 Add the list of event names, the event totals with their schema step, and `GET /metrics` with the readiness and event values. Test that the list equals the names in the source, that a total commits and rolls back with its row, that the step counts the present rows, and that a database that does not answer still gives a reply. [Issue #156](https://github.com/mikomiel/privilege-broker/issues/156)
+- [x] 2.2 Add the counter of HTTP replies. Test a refusal by the limiter, a body that is too large, an unhandled error, an unknown path and an unknown method. Test that marker text in a reason, identity, target and address does not appear in the metrics. [Issue #156](https://github.com/mikomiel/privilege-broker/issues/156)
+- [x] 2.3 Add the sample alert rules and the first response for each one. Test that each metric and label value in the rules exists. [Issue #156](https://github.com/mikomiel/privilege-broker/issues/156)
 
 ## 3. Maintenance
 

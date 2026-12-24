@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal, NoReturn
 from uuid import UUID, uuid4
 
-from fastapi import BackgroundTasks, Depends, HTTPException, Request, Response
+from fastapi import BackgroundTasks, Depends, Request, Response
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, model_validator
 from webauthn import generate_authentication_options
@@ -21,6 +21,8 @@ from webauthn.helpers.structs import PublicKeyCredentialDescriptor, UserVerifica
 from .core.audit import append_event
 from .core.canonical import b64decode, b64encode
 from .core.ceremony import CeremonyError, Purpose, begin, decision
+from .core.codes import Code, RefusedError
+from .core.idempotency import IDEMPOTENCY_CONFLICT, idempotency_key
 from .core.identity import TrustedProxyMtlsExtractor, VerifiedClient
 from .core.limits import (
     MAX_PENDING_REQUESTS_PER_IDENTITY,
@@ -29,7 +31,8 @@ from .core.limits import (
     bind_identity,
     identity_key,
 )
-from .core.pickup import UNIFI_PICKUP_WINDOW_SECONDS, pickup_view
+from .core.pickup import UNIFI_PICKUP_WINDOW_SECONDS, pickup_view, poll_after_seconds
+from .core.refusals import Refusal
 from .core.request_body import InputError, JsonObject
 from .core.signing import SigningKey
 from .notifications import unifi_approval_message
@@ -509,10 +512,10 @@ def _scope_in_policy(capability: ExecutorCapability, scope: UniFiTarget | UUID, 
 def _authorize_scope(capability: ExecutorCapability, scope: UniFiTarget | UUID, policy: UniFiPolicy) -> None:
     if not _scope_in_policy(capability, scope, policy):
         if capability == "reorder" and not policy.allow_reorder:
-            raise HTTPException(403, "firewall policy reordering is not enabled in the broker policy")
+            raise Refusal(403, Code.POLICY_REFUSED, "firewall policy reordering is not enabled in the broker policy")
         if isinstance(scope, UniFiTarget):
-            raise HTTPException(403, "firewall zone pair is outside the broker policy")
-        raise HTTPException(403, "traffic matching list site is outside the broker policy")
+            raise Refusal(403, Code.POLICY_REFUSED, "firewall zone pair is outside the broker policy")
+        raise Refusal(403, Code.POLICY_REFUSED, "traffic matching list site is outside the broker policy")
 
 
 def _authorize_proposal(proposal: UniFiProposal, policy: UniFiPolicy) -> None:
@@ -548,10 +551,10 @@ def _executor_capabilities(request: Request) -> frozenset[str]:
     if not values:
         return _DEFAULT_EXECUTOR_CAPABILITIES
     if len(values) > 1:
-        raise HTTPException(400, "repeated UniFi executor capabilities header is not allowed")
+        raise Refusal(400, Code.INVALID_REQUEST, "repeated UniFi executor capabilities header is not allowed")
     tokens = [item.strip() for item in values[0].split(",")]
     if not tokens or any(token not in _ALL_CAPABILITIES for token in tokens):
-        raise HTTPException(400, "invalid UniFi executor capabilities header")
+        raise Refusal(400, Code.INVALID_REQUEST, "invalid UniFi executor capabilities header")
     return frozenset(tokens)
 
 
@@ -844,7 +847,7 @@ def install_unifi_routes(
     def _row(request_id: UUID) -> dict[str, Any]:
         row = table.execute("SELECT * FROM unifi_broker_requests WHERE request_id = ?", (str(request_id),)).fetchone()
         if row is None:
-            raise HTTPException(404, "request not found")
+            raise Refusal(404, Code.REQUEST_NOT_FOUND, "request not found")
         return dict(row)
 
     def _state(row: dict[str, Any], now: int) -> str:
@@ -871,15 +874,41 @@ def install_unifi_routes(
             **_pickup(row, now),
         }
 
-    def _pending_proposal_error(row: dict[str, Any]) -> str | None:
+    def _status_reply(row: dict[str, Any], now: int) -> dict[str, Any]:
+        view = _view(row, now)
+        return view | {
+            "expires_at": row["expires_at"],
+            "poll_after_seconds": poll_after_seconds(
+                view["status"], view["execution_state"], picked_up=row["claimed_at"] is not None
+            ),
+        }
+
+    def _create_reply(row: dict[str, Any], now: int) -> dict[str, Any]:
+        reply = _status_reply(row, now)
+        return {
+            "request_id": reply["request_id"],
+            "status": reply["status"],
+            "approval_url": f"{origin}{API_PREFIX}/{reply['request_id']}/approval",
+            "expires_at": reply["expires_at"],
+            "poll_after_seconds": reply["poll_after_seconds"],
+        }
+
+    def _pending_proposal_error(row: dict[str, Any]) -> RefusedError | None:
         if hashlib.sha256(row["proposal"].encode()).hexdigest() != row["digest"]:
-            return "stored proposal digest is invalid; request a fresh proposal"
+            return RefusedError(
+                "stored proposal digest is invalid; request a fresh proposal", Code.DIGEST_MISMATCH
+            )
         try:
             proposal = _PROPOSAL_ADAPTER.validate_json(row["proposal"])
         except ValueError:
-            return "stored proposal is no longer eligible for approval; request a fresh proposal"
+            return RefusedError(
+                "stored proposal is no longer eligible for approval; request a fresh proposal",
+                Code.REQUEST_STATE_CONFLICT,
+            )
         if not _scope_in_policy(_proposal_capability(proposal), _scope_ref(proposal), policy):
-            return "stored proposal is outside the current broker policy; request a fresh proposal"
+            return RefusedError(
+                "stored proposal is outside the current broker policy; request a fresh proposal", Code.POLICY_REFUSED
+            )
         return None
 
     @app.post(API_PREFIX, status_code=201)
@@ -892,16 +921,29 @@ def install_unifi_routes(
         client: VerifiedClient = requester,
     ) -> dict[str, Any]:
         nonlocal last_prune_at
-        _authorize_proposal(body, policy)
+        key = idempotency_key(request)
+        if key is None:
+            _authorize_proposal(body, policy)
         proposal = _canonical(body.model_dump(mode="json"))
         if len(proposal.encode()) > MAX_PROPOSAL_BYTES:
-            raise HTTPException(413, "firewall proposal exceeds the broker limit")
+            raise Refusal(413, Code.BODY_TOO_LARGE, "firewall proposal exceeds the broker limit")
         digest = hashlib.sha256(proposal.encode()).hexdigest()
         request_id = str(uuid4())
         now = int(time.time())
         scope_key = _scope_key(_proposal_capability(body), _scope_ref(body))
         with store.lock:
             with store.transaction():
+                if key is not None:
+                    first = table.execute(
+                        "SELECT * FROM unifi_broker_requests WHERE requester = ? AND idempotency_key = ?",
+                        (client.identity, key),
+                    ).fetchone()
+                    if first is not None:
+                        if (first["digest"], first["source"]) != (digest, client.source_ip):
+                            raise Refusal(409, Code.IDEMPOTENCY_CONFLICT, IDEMPOTENCY_CONFLICT)
+                        response.status_code = 200
+                        return _create_reply(dict(first), now)
+                    _authorize_proposal(body, policy)
                 did_prune = _prune_due(now)
                 if did_prune:
                     _prune_terminal_requests(store, now, policy.request_retention_seconds)
@@ -913,12 +955,13 @@ def install_unifi_routes(
                     (now, client.identity),
                 ).fetchone()[0]
                 if pending >= MAX_PENDING_REQUESTS_PER_IDENTITY:
-                    raise HTTPException(429, str(PendingLimitError()))
+                    raise Refusal(429, Code.PENDING_LIMIT_REACHED, str(PendingLimitError()))
                 table.execute(
                     """
                     INSERT INTO unifi_broker_requests
-                        (request_id, proposal, digest, requester, source, status, expires_at, scope_key, created_at)
-                    VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?)
+                        (request_id, proposal, digest, requester, source, status, expires_at, scope_key, created_at,
+                         idempotency_key)
+                    VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)
                     """,
                     (
                         request_id,
@@ -929,6 +972,7 @@ def install_unifi_routes(
                         now + REQUEST_TTL,
                         scope_key,
                         now,
+                        key,
                     ),
                 )
                 append_event(
@@ -940,7 +984,7 @@ def install_unifi_routes(
                 )
             if did_prune:
                 last_prune_at = now
-        url = f"{origin}{API_PREFIX}/{request_id}/approval"
+            reply = _create_reply(_row(UUID(request_id)), now)
         if notify is not None:
             target_summary, change_summary = summarize_unifi_notification(
                 body.model_dump(mode="json"), policy.labels
@@ -950,11 +994,11 @@ def install_unifi_routes(
                 target_summary=target_summary,
                 change_summary=change_summary,
                 reason=body.reason,
-                expires_at=now + REQUEST_TTL,
-                approval_url=url,
+                expires_at=reply["expires_at"],
+                approval_url=reply["approval_url"],
             )
             background_tasks.add_task(notify, request_id, content)
-        return {"request_id": request_id, "status": "pending", "approval_url": url}
+        return reply
 
     @app.get(API_PREFIX + "/{request_id}")
     @agent_limit(limiter, "300/minute")
@@ -967,8 +1011,8 @@ def install_unifi_routes(
         with store.lock:
             row = _row(request_id)
             if (row["requester"], row["source"]) != (client.identity, client.source_ip):
-                raise HTTPException(404, "request not found")
-            return _view(row, int(time.time()))
+                raise Refusal(404, Code.REQUEST_NOT_FOUND, "request not found")
+            return _status_reply(row, int(time.time()))
 
     @app.get(API_PREFIX + "/{request_id}/approval", response_class=HTMLResponse, dependencies=operator_only)
     @limiter.limit("30/minute", key_func=identity_key)
@@ -987,7 +1031,7 @@ def install_unifi_routes(
             status=status_value,
             execution_state=view_data["execution_state"],
             result=view_data["result"],
-            ineligible_reason=ineligible,
+            ineligible_reason=None if ineligible is None else str(ineligible),
             labels=policy.labels,
             now=now,
             request_ttl_seconds=REQUEST_TTL,
@@ -1020,13 +1064,13 @@ def install_unifi_routes(
             row = _row(request_id)
             now = int(time.time())
             if _state(row, now) != "pending":
-                raise HTTPException(409, "request is not awaiting approval")
+                raise Refusal(409, Code.REQUEST_STATE_CONFLICT, "request is not awaiting approval")
             ineligible = _pending_proposal_error(row)
             if ineligible is not None:
-                raise HTTPException(409, ineligible)
+                raise Refusal(409, ineligible.code, str(ineligible))
             passkeys = store.list_passkeys()
             if not passkeys:
-                raise HTTPException(409, "no registered passkeys")
+                raise Refusal(409, Code.NO_PASSKEY, "no registered passkeys")
             _, challenge = begin(
                 store,
                 Purpose.UNIFI_APPROVAL,
@@ -1053,12 +1097,12 @@ def install_unifi_routes(
                 row = _row(request_id)
                 ineligible = _pending_proposal_error(row)
                 if ineligible is not None:
-                    raise CeremonyError(ineligible)
+                    raise CeremonyError(str(ineligible), ineligible.code)
                 operator = ceremony.verify(store, body.credential, row["digest"], verifier).operator
                 # The request can expire during the verification.
                 now = int(time.time())
                 if _state(row, now) != "pending":
-                    raise CeremonyError("request is not awaiting approval")
+                    raise CeremonyError("request is not awaiting approval", Code.REQUEST_STATE_CONFLICT)
                 pickup_deadline = now + UNIFI_PICKUP_WINDOW_SECONDS
                 table.execute(
                     """
@@ -1076,7 +1120,7 @@ def install_unifi_routes(
                     now,
                 )
         except CeremonyError as exc:
-            raise HTTPException(409, str(exc)) from None
+            raise Refusal(409, exc.code, str(exc)) from None
         return {"status": "approved"}
 
     @app.post(API_PREFIX + "/{request_id}/denial", dependencies=decision_only)
@@ -1085,7 +1129,7 @@ def install_unifi_routes(
         with store.transaction():
             now = int(time.time())
             if _state(_row(request_id), now) != "pending":
-                raise HTTPException(409, "request is not awaiting a decision")
+                raise Refusal(409, Code.REQUEST_STATE_CONFLICT, "request is not awaiting a decision")
             table.execute(
                 "UPDATE unifi_broker_requests SET status = 'denied' WHERE request_id = ?",
                 (str(request_id),),
@@ -1130,18 +1174,18 @@ def install_unifi_routes(
         with store.lock:
             row = _row(request_id)
             if row["claimed_by"] != worker.identity or row["result"] is not None:
-                raise HTTPException(409, "reconciliation is unavailable")
+                raise Refusal(409, Code.REQUEST_STATE_CONFLICT, "reconciliation is unavailable")
             if int(time.time()) < min(row["expires_at"], row["claimed_at"] + GRANT_TTL):
-                raise HTTPException(409, "claim is still within its execution window")
+                raise Refusal(409, Code.REQUEST_STATE_CONFLICT, "claim is still within its execution window")
             if hashlib.sha256(row["proposal"].encode()).hexdigest() != row["digest"]:
-                raise HTTPException(409, "approval digest does not match")
+                raise Refusal(409, Code.DIGEST_MISMATCH, "approval digest does not match")
             try:
                 proposal_dict, capability, scope = _parse_recovery_proposal(row["proposal"])
             except ValueError:
-                raise HTTPException(409, "stored proposal cannot be reconciled") from None
+                raise Refusal(409, Code.REQUEST_STATE_CONFLICT, "stored proposal cannot be reconciled") from None
             _authorize_scope(capability, scope, policy)
             if capability not in caps:
-                raise HTTPException(409, "executor does not advertise required capability")
+                raise Refusal(409, Code.CAPABILITY_MISSING, "executor does not advertise required capability")
             return {"proposal": proposal_dict}
 
     @app.post(API_PREFIX + "/{request_id}/claim")
@@ -1157,16 +1201,18 @@ def install_unifi_routes(
             row = _row(request_id)
             now = int(time.time())
             if _state(row, now) != "approved" or row["claimed_at"] is not None:
-                raise HTTPException(409, "execution authorization is unavailable")
+                raise Refusal(409, Code.REQUEST_STATE_CONFLICT, "execution authorization is unavailable")
             try:
                 proposal = _PROPOSAL_ADAPTER.validate_json(row["proposal"])
             except ValueError:
-                raise HTTPException(409, "stored proposal is no longer eligible for execution") from None
+                raise Refusal(
+                    409, Code.REQUEST_STATE_CONFLICT, "stored proposal is no longer eligible for execution"
+                ) from None
             _authorize_proposal(proposal, policy)
             if hashlib.sha256(row["proposal"].encode()).hexdigest() != row["digest"]:
-                raise HTTPException(409, "approval digest does not match")
+                raise Refusal(409, Code.DIGEST_MISMATCH, "approval digest does not match")
             if _proposal_capability(proposal) not in caps:
-                raise HTTPException(409, "executor does not advertise required capability")
+                raise Refusal(409, Code.CAPABILITY_MISSING, "executor does not advertise required capability")
             grant_expires_at = now + GRANT_TTL
             if row["pickup_deadline"] is None:
                 # Approved by an earlier version: its deadline also ends the grant.
@@ -1206,19 +1252,23 @@ def install_unifi_routes(
         with store.transaction():
             row = _row(request_id)
             if row["claimed_by"] != client.identity:
-                raise HTTPException(409, "result has no claim or conflicts with a stored result")
+                raise Refusal(409, Code.RESULT_CONFLICT, "result has no claim or conflicts with a stored result")
             operation = json.loads(row["proposal"]).get("operation")
             if operation in ("create", "update", "delete") and body.observed_list_id is not None:
-                raise HTTPException(422, "policy operation cannot report observed_list_id")
+                raise Refusal(422, Code.INVALID_REQUEST, "policy operation cannot report observed_list_id")
             if operation == "reorder" and (body.observed_policy_id is not None or body.observed_list_id is not None):
-                raise HTTPException(422, "reorder operation cannot report observed_policy_id or observed_list_id")
+                raise Refusal(
+                    422,
+                    Code.INVALID_REQUEST,
+                    "reorder operation cannot report observed_policy_id or observed_list_id",
+                )
             if (
                 operation in ("traffic_list_create", "traffic_list_update", "traffic_list_delete")
                 and body.observed_policy_id is not None
             ):
-                raise HTTPException(422, "traffic-list operation cannot report observed_policy_id")
+                raise Refusal(422, Code.INVALID_REQUEST, "traffic-list operation cannot report observed_policy_id")
             if row["result"] not in (None, encoded):
-                raise HTTPException(409, "result has no claim or conflicts with a stored result")
+                raise Refusal(409, Code.RESULT_CONFLICT, "result has no claim or conflicts with a stored result")
             now = int(time.time())
             if row["result"] is None:
                 table.execute(

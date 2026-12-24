@@ -152,11 +152,13 @@ def _counts(client: TestClient) -> list[int]:
         ("GET", "/v1/broker/requests/{}/lease"),
         ("POST", "/v1/broker/requests/{}/certificate"),
         ("POST", "/v1/broker/requests/{}/cancel"),
+        ("POST", "/v1/broker/requests/{}/result"),
     ],
 )
 def test_pve_agent_routes_count_all_request_ids_together(console, method, path):
     _, client = console
-    body = {"ssh_public_key": "ssh-ed25519 demo"} if path.endswith("certificate") else None
+    bodies = {"certificate": {"ssh_public_key": "ssh-ed25519 demo"}, "result": {"state": "failed", "code": "DEMO"}}
+    body = bodies.get(path.rsplit("/", 1)[1])
     for _ in range(3):
         assert client.request(method, path.format(uuid4()), headers=PVE_REQ, json=body).status_code == 409
     assert _counts(client) == [3]
@@ -206,7 +208,7 @@ def test_every_agent_route_has_one_count_per_identity(console):
         # The public key route has no mTLS dependency, but agents read it.
         and (_checks(route) - OPERATOR_CHECKS or route.path == "/v1/broker/lease-public-key")
     }
-    assert len(agent_routes) == 12
+    assert len(agent_routes) == 13
     for name in agent_routes:
         scopes = {(limit.key_func, limit.scope) for limit in limiter._route_limits[name]}
         assert scopes == {(limits.identity_key, name)}
@@ -266,7 +268,7 @@ def test_an_agent_is_refused_on_a_browser_route_and_a_browser_keeps_its_limit(co
     store.connection.set_trace_callback(statements.append)
     refused = [call(request_id, agent) for request_id in (known, "unknown") * 30]
     assert {(r.status_code, r.text) for r in refused} == {
-        (403, '{"detail":"an agent identity cannot use the operator routes"}')
+        (403, '{"detail":"an agent identity cannot use the operator routes","code":"access_denied"}')
     }
     limited = call(known, agent)
     assert limited.status_code == 429
@@ -331,7 +333,7 @@ def test_each_unifi_browser_route_has_its_own_limit(unifi, method, path, limit):
     store.connection.set_trace_callback(statements.append)
     refused = [_unifi_call(client, method, path, first, {"origin": ORIGIN}) for _ in range(61)]
     assert [response.status_code for response in refused] == [403] * 60 + [429]
-    assert refused[0].json() == {"detail": "operator proxy authorization is required"}
+    assert refused[0].json() == {"detail": "operator proxy authorization is required", "code": "access_denied"}
     assert statements == []
 
     statuses = [_unifi_call(client, method, path, first, OPERATOR).status_code for _ in range(limit + 1)]
