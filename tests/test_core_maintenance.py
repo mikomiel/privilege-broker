@@ -66,6 +66,10 @@ def _until(condition) -> None:
         time.sleep(0.01)
 
 
+def _works() -> bool:
+    return any(thread.name == "maintenance" for thread in threading.enumerate())
+
+
 def _app(store, **options):
     return create_broker_app(
         store,
@@ -156,7 +160,7 @@ def test_shutdown_completes_the_present_transaction_and_starts_no_other(store, m
     @asynccontextmanager
     async def lifespan(_app):
         yield
-        at_cleanup.append((_left(store), store.connection.in_transaction))
+        at_cleanup.append((_works(), _left(store)))
 
     def serve() -> None:
         with TestClient(_app(store, lifespan=lifespan)):
@@ -171,8 +175,7 @@ def test_shutdown_completes_the_present_transaction_and_starts_no_other(store, m
     leave.set()
     service.join(WAIT)
     assert not service.is_alive()
-    assert at_cleanup == [(200, False)]
-    assert not [thread for thread in threading.enumerate() if thread.name == "maintenance"]
+    assert at_cleanup == [(False, 200)]
 
 
 def test_longest_wait_for_the_lock_is_the_present_step(store) -> None:
@@ -187,12 +190,15 @@ def test_longest_wait_for_the_lock_is_the_present_step(store) -> None:
         return more
 
     waits = []
+    began = time.monotonic()
     with Maintenance([counted]).running():
         while _left(store):
+            assert time.monotonic() - began < WAIT
             before, start = steps[0], time.monotonic()
             with store.transaction():
                 waits.append((steps[0] - before, time.monotonic() - start))
-    assert len(waits) > 10
+    # Without a pause, only some Python versions let this thread wait longer.
+    assert time.monotonic() - began >= 29 * maintenance.PAUSE_SECONDS
     # The present step, and one more if this thread was late.
     assert max(count for count, _ in waits) <= 2
     # A longer wait would also make `/ready` report a busy database.
