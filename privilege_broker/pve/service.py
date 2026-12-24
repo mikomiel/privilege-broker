@@ -64,6 +64,9 @@ from ..core.limits import (
     agent_limit,
     bind_identity,
     client_address_key,
+    has_identity,
+    identity_key,
+    refusal,
 )
 from ..core.migrations import migrate
 from ..core.passkeys import (
@@ -74,6 +77,7 @@ from ..core.passkeys import (
     RegistrationVerifier,
 )
 from ..core.pickup import pickup_view, pve_pickup_deadline
+from ..core.request_body import JsonObject, install_request_body_rules
 from ..notifications import DiscordNotifier, approval_message, describe_error
 from ..ui.labels import PveDisplayLabels, load_pve_labels
 from ..ui.operator import (
@@ -158,8 +162,14 @@ class CreateBrokerRequest(BaseModel):
     self_reported_hostname: str = Field(default="", max_length=255)
 
 
+class CertificateRequest(BaseModel):
+    """Other fields, such as a "serial", are ignored: the broker assigns the serial."""
+
+    ssh_public_key: str = ""
+
+
 class CompleteAssertion(BaseModel):
-    credential: dict[str, Any]
+    credential: JsonObject
 
 
 class BeginEnrollment(BaseModel):
@@ -167,7 +177,7 @@ class BeginEnrollment(BaseModel):
 
 
 class CompleteRegistration(BaseModel):
-    credential: dict[str, Any]
+    credential: JsonObject
 
 
 # ---------------------------------------------------------------------------
@@ -763,19 +773,6 @@ class BrokerStore(PasskeyStore):
 
 
 # ---------------------------------------------------------------------------
-# mTLS integration helpers
-# ---------------------------------------------------------------------------
-
-
-def _require_mtls(extractor: MtlsIdentityExtractor, http_request: Request) -> VerifiedClient:
-    """Extract verified mTLS identity or raise 403."""
-    try:
-        return extractor.extract(http_request)
-    except PermissionError as exc:
-        raise HTTPException(status_code=403, detail=str(exc)) from exc
-
-
-# ---------------------------------------------------------------------------
 # HTTP error helper
 # ---------------------------------------------------------------------------
 
@@ -911,6 +908,7 @@ def create_broker_app(
     registration_verifier = registration_verifier or WebAuthnRegistrationVerifier(rp_id, origin)
 
     app = FastAPI(title="PVE approval service", docs_url=None, redoc_url=None, lifespan=lifespan)
+    install_request_body_rules(app)
     limiter = Limiter(
         key_func=client_address_key,
         default_limits=["60/minute"],
@@ -924,22 +922,34 @@ def create_broker_app(
     app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)  # type: ignore[arg-type]
     app.add_middleware(SlowAPIASGIMiddleware)
 
+    refuse = refusal(limiter)
+    agent_extractors = [extractor]
+
     @app.middleware("http")
     async def attach_mtls_identity(request: Request, call_next: Any) -> Any:
-        """Expose an already-verified mTLS subject to the rate-limit key function."""
-        try:
-            client = extractor.extract(request)
-        except PermissionError:
-            pass
-        else:
-            bind_identity(request, client)
+        """Expose the verified identity of an agent, of any provider, to the checks and limits."""
+        for known in agent_extractors:
+            try:
+                bind_identity(request, known.extract(request))
+            except PermissionError:
+                continue
+            break
         return await call_next(request)
 
     async def verified_client(request: Request) -> VerifiedClient:
         """Refuse an unverified caller before the route limit counts the call."""
-        return _require_mtls(extractor, request)
+        try:
+            return extractor.extract(request)
+        except PermissionError as exc:
+            refuse(request, str(exc))
+
+    async def operator_browser(request: Request) -> None:
+        """Refuse an agent before the route reads the request, so 403 does not show if it exists."""
+        if has_identity(request):
+            refuse(request, "an agent identity cannot use the operator routes")
 
     mtls_client = Depends(verified_client)
+    operator_only = [Depends(operator_browser)]
 
     def require_origin(request: Request) -> None:
         """Refuse a browser decision that another site could have sent."""
@@ -1038,18 +1048,16 @@ def create_broker_app(
         request_id: str,
         request: Request,
         response: Response,
-        body: dict[str, str],
+        body: CertificateRequest,
         client: VerifiedClient = mtls_client,
     ) -> dict[str, Any]:
-        ssh_public_key = body.get("ssh_public_key", "")
-        if not ssh_public_key:
+        if not body.ssh_public_key:
             raise HTTPException(status_code=400, detail="ssh_public_key is required")
-        # A "serial" in the body is ignored: the broker assigns it.
         try:
             certificate = store.fetch_certificate_gate(
                 request_id,
                 client,
-                ssh_public_key,
+                body.ssh_public_key,
                 cert_signer=cert_signer,
             )
         except ValueError as exc:
@@ -1161,8 +1169,8 @@ def create_broker_app(
 
     # -- Approval ---------------------------------------------------------
 
-    @app.get("/v1/broker/requests/{request_id}/approval/options")
-    @limiter.limit("30/minute")
+    @app.get("/v1/broker/requests/{request_id}/approval/options", dependencies=operator_only)
+    @limiter.limit("30/minute", key_func=identity_key)
     def broker_approval_options(request_id: str, request: Request, response: Response) -> dict[str, Any]:
         try:
             challenge, passkeys = store.begin_authentication(request_id)
@@ -1176,8 +1184,8 @@ def create_broker_app(
         )
         return json.loads(options_to_json(options))
 
-    @app.post("/v1/broker/requests/{request_id}/approval")
-    @limiter.limit("5/minute")
+    @app.post("/v1/broker/requests/{request_id}/approval", dependencies=operator_only)
+    @limiter.limit("5/minute", key_func=identity_key)
     def broker_approve(
         request_id: str, body: CompleteAssertion, request: Request, response: Response
     ) -> dict[str, str]:
@@ -1189,8 +1197,8 @@ def create_broker_app(
         # Browser receives status only — never the lease or certificate data.
         return {"status": "approved"}
 
-    @app.post("/v1/broker/requests/{request_id}/denial")
-    @limiter.limit("3/minute")
+    @app.post("/v1/broker/requests/{request_id}/denial", dependencies=operator_only)
+    @limiter.limit("3/minute", key_func=identity_key)
     def broker_deny(request_id: str, request: Request, response: Response) -> dict[str, str]:
         require_origin(request)
         try:
@@ -1199,8 +1207,8 @@ def create_broker_app(
             raise _http_error(exc) from exc
         return {"status": "denied"}
 
-    @app.get("/v1/broker/requests/{request_id}/approval", response_class=HTMLResponse)
-    @limiter.limit("30/minute")
+    @app.get("/v1/broker/requests/{request_id}/approval", response_class=HTMLResponse, dependencies=operator_only)
+    @limiter.limit("30/minute", key_func=identity_key)
     def broker_approval_page(request_id: str, request: Request, response: Response) -> HTMLResponse:
         try:
             req = store.get_broker_request(request_id)
@@ -1230,8 +1238,8 @@ def create_broker_app(
 
     # -- Browser status poll -----------------------------------------------
 
-    @app.get("/v1/broker/requests/{request_id}/status")
-    @limiter.limit("30/minute")
+    @app.get("/v1/broker/requests/{request_id}/status", dependencies=operator_only)
+    @limiter.limit("30/minute", key_func=identity_key)
     def broker_request_status_browser(request_id: str, request: Request, response: Response) -> dict[str, Any]:
         try:
             req = store.get_broker_request(request_id)
@@ -1244,8 +1252,8 @@ def create_broker_app(
             if notifier is not None:
                 _notify(notifier, store, request_id, message)
 
-        install_unifi_routes(
-            app, store, signer, verifier, limiter, unifi_policy, unifi_operator_token,
+        agent_extractors += install_unifi_routes(
+            app, store, signer, verifier, limiter, refuse, unifi_policy, unifi_operator_token,
             rp_id, origin, APPROVAL_HTML_TEMPLATE, notify_unifi,
         )
     install_operator_ui(

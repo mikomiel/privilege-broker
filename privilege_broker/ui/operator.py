@@ -20,6 +20,7 @@ from webauthn.helpers.structs import PublicKeyCredentialDescriptor, UserVerifica
 from ..core.audit import append_event
 from ..core.canonical import b64decode
 from ..core.pickup import pickup_view
+from ..core.request_body import JsonObject
 from .labels import PveDisplayLabels, UniFiDisplayLabels
 from .pages import html_page
 from .view_models import (
@@ -73,7 +74,7 @@ class OperatorAssertion(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     challenge_id: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)]
-    credential: dict[str, Any]
+    credential: JsonObject
 
 
 def _hash_token(token: str) -> str:

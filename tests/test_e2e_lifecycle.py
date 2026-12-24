@@ -27,6 +27,7 @@ from typing import Any
 
 import cbor2
 import pytest
+from callers import without_certificate_in_the_browser
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -67,7 +68,8 @@ class Extractor:
     def __init__(self, identity: str = "agent-demo", source: str = SOURCE) -> None:
         self._client = broker.VerifiedClient(identity=identity, source_ip=source)
 
-    def extract(self, request: object = None):  # noqa: ARG002
+    def extract(self, request: object = None):
+        without_certificate_in_the_browser(request)
         return self._client
 
 

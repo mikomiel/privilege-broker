@@ -53,4 +53,4 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
 # host's TLS-terminating proxy, exactly as the unit it replaces did.
 # --no-proxy-headers keeps the real loopback peer address: the mTLS extractor
 # requires the connecting frontend to be loopback and rewrites would break it.
-ENTRYPOINT ["uvicorn", "privilege_broker.pve.service:create_broker_app_from_env", "--factory", "--host", "127.0.0.1", "--port", "8940", "--no-proxy-headers"]
+ENTRYPOINT ["uvicorn", "privilege_broker.pve.service:create_broker_app_from_env", "--factory", "--host", "127.0.0.1", "--port", "8940", "--http", "h11", "--no-proxy-headers"]

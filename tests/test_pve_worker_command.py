@@ -14,7 +14,7 @@ import pytest
 
 from privilege_broker.pve import worker_command
 from privilege_broker.pve.environment import ConfigurationError
-from privilege_broker.pve.worker_command import exclusive_state, load_configuration, main
+from privilege_broker.pve.worker_command import StartupError, exclusive_state, load_configuration, main
 
 EXAMPLES = Path(__file__).parent.parent / "examples" / "worker"
 REQUIRED = (
@@ -133,6 +133,15 @@ def test_an_unusable_path_is_named_and_can_be_retried(changed, named, tmp_path: 
     assert error.startswith(f"privilege-broker-worker: {named} cannot be used: ")
     assert error.count("\n") == 1
     assert "synthetic-content" not in error
+
+
+@pytest.mark.parametrize("name", ["input", "results", "keys"])
+def test_a_state_subdirectory_that_is_a_file_is_named(name: str, tmp_path: Path) -> None:
+    (tmp_path / name).write_text("synthetic-content")
+    with pytest.raises(StartupError, match=f"^{name} in PVE_BROKER_STATE_DIR cannot be used: "):
+        with exclusive_state(tmp_path):
+            pytest.fail("the worker started")
+    assert (tmp_path / name).read_text() == "synthetic-content"
 
 
 def test_the_command_reports_configuration_errors_and_exits_2(tmp_path: Path) -> None:
