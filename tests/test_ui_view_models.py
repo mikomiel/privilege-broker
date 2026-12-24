@@ -43,6 +43,8 @@ def _row(**overrides):
         "expires_at": 1_800_000_300,
         "claimed_at": None,
         "result": None,
+        "pickup_state": None,
+        "pickup_deadline": None,
     }
     base.update(overrides)
     return base
@@ -370,6 +372,8 @@ def test_pve_approval_view_separates_verified_and_self_declared_fields():
         "status": "pending",
         "approved_by": None,
         "certificate_fetched": 0,
+        "pickup_state": None,
+        "pickup_deadline": None,
         "created_at": 1_800_000_000,
         "expires_at": 1_800_000_300,
         "canonical": json.dumps({"action": "ct.snapshot_prune", "ct_id": 9001}),
@@ -460,11 +464,11 @@ def test_unifi_history_search_text_includes_raw_ids():
         assert raw_id.lower() in tlist_item["search_text"]
 
 
-def _view(proposal):
+def _view(proposal, **row):
     view, _, _, _ = build_unifi_approval_view(
         request_id="req-1",
         proposal=proposal,
-        row=_row(),
+        row=_row(**row),
         status="pending",
         execution_state="not_executed",
         result=None,
@@ -973,6 +977,8 @@ def _pve_request(**overrides):
         "status": "pending",
         "approved_by": None,
         "certificate_fetched": 0,
+        "pickup_state": None,
+        "pickup_deadline": None,
         "created_at": 1_800_000_000,
         "expires_at": 1_800_000_300,
         "request_id": "pve-1",
@@ -1307,3 +1313,28 @@ def test_an_unusual_key_is_shown_in_quotes():
     text = _policy_change(before, _rule(selector="ip"))
     assert text.startswith('removes source "x; enabled"; ')
     assert any('Removes from the source: "x; enabled".' in d for d in _dangers(_policy_update(before, _rule("ip"))))
+
+
+@pytest.mark.parametrize(
+    ("state", "pve_text", "unifi_text"),
+    [
+        ("waiting", "Waiting for the worker", "Waiting for the executor"),
+        ("picked_up", "does not observe the execution", "claimed the request"),
+        ("expired_unused", "expired unused", "expired unused"),
+    ],
+)
+def test_page_shows_the_pickup_state_of_an_approval(state, pve_text, unifi_text):
+    pickup = {"pickup_state": state, "pickup_deadline": 1_800_000_090}
+    pve, _ = _pve_view(_pve_request(**pickup))
+    order = {"beforeSystemDefined": [RULE_1], "afterSystemDefined": []}
+    proposal = {**_policy_proposal(_rule(), _rule()), "order": order, "reason": "Synthetic change"}
+    for view, text in ((pve, pve_text), (_view(proposal, **pickup), unifi_text)):
+        assert {key: view[key] for key in pickup} == pickup
+        assert text in view["pickup_texts"][state]
+        assert "succe" not in view["pickup_texts"][state]
+
+
+def test_page_makes_no_claim_about_an_unknown_pickup():
+    view, _ = _pve_view(_pve_request(status="approved"))
+    assert view["pickup_state"] is None
+    assert None not in view["pickup_texts"]
