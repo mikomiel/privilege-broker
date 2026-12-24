@@ -10,13 +10,13 @@ Each task is one pull request of at most about 400 net lines, with its tests and
 ## 2. Link, interval and key check
 
 - [x] 2.1 Add `approval_url` to the PVE create reply, `expires_at` to the UniFi replies and `poll_after_seconds` to both providers. Test each state that exists before the result route, and that the link equals the link in the notification. The two `awaiting_report` values come with 4.1. [Issue #155](https://github.com/mikomiel/privilege-broker/issues/155)
-- [ ] 2.2 Compare the fingerprint in the bridge. Test a different and a missing fingerprint, a failed cancellation, and that no link, input or key stays. [Issue #155](https://github.com/mikomiel/privilege-broker/issues/155)
+- [x] 2.2 Compare the fingerprint in the bridge. Test a different and a missing fingerprint, a failed cancellation, and that no link, input or key stays. [Issue #155](https://github.com/mikomiel/privilege-broker/issues/155)
 
 ## 3. Idempotent creation
 
 - [x] 3.1 Add the key to the PVE create route with its schema step. Test a lost reply, each different input value, another identity, two stores with the same key, a final first request, a full pending limit, a changed policy, one notification, an unchanged deadline and an old client. Needs 1.2. [Issue #155](https://github.com/mikomiel/privilege-broker/issues/155)
 - [x] 3.2 Do the same for UniFi, and test a key whose request was deleted by the retention. Needs 1.3 and 3.1. [Issue #155](https://github.com/mikomiel/privilege-broker/issues/155)
-- [ ] 3.3 Let the client send the header and the bridge repeat a lost create call once. Test a lost first reply, two lost replies, a refusal of the second call, a request that was approved between the calls, the total time and an old broker. Needs 1.4, 2.2 and 3.1. [Issue #155](https://github.com/mikomiel/privilege-broker/issues/155)
+- [x] 3.3 Let the client send the header and the bridge repeat a lost create call once. Test a lost first reply, two lost replies, a refusal of the second call, a request that was approved between the calls, the total time and an old broker. Needs 1.4, 2.2 and 3.1. [Issue #155](https://github.com/mikomiel/privilege-broker/issues/155)
 
 ## 4. PVE result
 
