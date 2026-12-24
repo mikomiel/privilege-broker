@@ -23,7 +23,13 @@ from .core.canonical import b64decode, b64encode
 from .core.ceremony import CeremonyError, Purpose, begin, decision
 from .core.codes import Code, RefusedError
 from .core.identity import TrustedProxyMtlsExtractor, VerifiedClient
-from .core.limits import MAX_PENDING_REQUESTS_PER_IDENTITY, PendingLimitError, agent_limit, bind_identity
+from .core.limits import (
+    MAX_PENDING_REQUESTS_PER_IDENTITY,
+    PendingLimitError,
+    agent_limit,
+    bind_identity,
+    identity_key,
+)
 from .core.pickup import UNIFI_PICKUP_WINDOW_SECONDS, pickup_view
 from .core.refusals import Refusal
 from .core.request_body import InputError, JsonObject
@@ -825,7 +831,17 @@ def install_unifi_routes(
                 request.headers.get("x-unifi-broker-operator", "").encode(), operator_token.encode()
             )
         ):
-            raise Refusal(403, Code.ACCESS_DENIED, "operator proxy authorization is required")
+            refuse(request, "operator proxy authorization is required")
+
+    async def operator_page(request: Request) -> None:
+        """Refuse other callers before the route limit counts the call."""
+        _operator(request)
+
+    async def operator_decision(request: Request) -> None:
+        _operator(request, changing=True)
+
+    operator_only = [Depends(operator_page)]
+    decision_only = [Depends(operator_decision)]
 
     def _row(request_id: UUID) -> dict[str, Any]:
         row = table.execute("SELECT * FROM unifi_broker_requests WHERE request_id = ?", (str(request_id),)).fetchone()
@@ -963,9 +979,9 @@ def install_unifi_routes(
                 raise Refusal(404, Code.REQUEST_NOT_FOUND, "request not found")
             return _view(row, int(time.time()))
 
-    @app.get(API_PREFIX + "/{request_id}/approval", response_class=HTMLResponse)
-    def approval_page(request_id: UUID, request: Request) -> HTMLResponse:
-        _operator(request)
+    @app.get(API_PREFIX + "/{request_id}/approval", response_class=HTMLResponse, dependencies=operator_only)
+    @limiter.limit("30/minute", key_func=identity_key)
+    def approval_page(request_id: UUID, request: Request, response: Response) -> HTMLResponse:
         with store.lock:
             row = _row(request_id)
         now = int(time.time())
@@ -998,17 +1014,17 @@ def install_unifi_routes(
             },
         )
 
-    @app.get(API_PREFIX + "/{request_id}/status")
-    def browser_status(request_id: UUID, request: Request) -> dict[str, Any]:
-        _operator(request)
+    @app.get(API_PREFIX + "/{request_id}/status", dependencies=operator_only)
+    @limiter.limit("30/minute", key_func=identity_key)
+    def browser_status(request_id: UUID, request: Request, response: Response) -> dict[str, Any]:
         with store.lock:
             row = _row(request_id)
             now = int(time.time())
             return {"status": _state(row, now), **_pickup(row, now)}
 
-    @app.get(API_PREFIX + "/{request_id}/approval/options")
-    def approval_options(request_id: UUID, request: Request) -> dict[str, Any]:
-        _operator(request)
+    @app.get(API_PREFIX + "/{request_id}/approval/options", dependencies=operator_only)
+    @limiter.limit("30/minute", key_func=identity_key)
+    def approval_options(request_id: UUID, request: Request, response: Response) -> dict[str, Any]:
         with store.transaction():
             row = _row(request_id)
             now = int(time.time())
@@ -1036,9 +1052,9 @@ def install_unifi_routes(
         )
         return json.loads(options_to_json(options))
 
-    @app.post(API_PREFIX + "/{request_id}/approval")
-    def approve(request_id: UUID, body: Assertion, request: Request) -> dict[str, str]:
-        _operator(request, changing=True)
+    @app.post(API_PREFIX + "/{request_id}/approval", dependencies=decision_only)
+    @limiter.limit("5/minute", key_func=identity_key)
+    def approve(request_id: UUID, body: Assertion, request: Request, response: Response) -> dict[str, str]:
         with store.lock:
             _row(request_id)
         try:
@@ -1072,9 +1088,9 @@ def install_unifi_routes(
             raise Refusal(409, exc.code, str(exc)) from None
         return {"status": "approved"}
 
-    @app.post(API_PREFIX + "/{request_id}/denial")
-    def deny(request_id: UUID, request: Request) -> dict[str, str]:
-        _operator(request, changing=True)
+    @app.post(API_PREFIX + "/{request_id}/denial", dependencies=decision_only)
+    @limiter.limit("3/minute", key_func=identity_key)
+    def deny(request_id: UUID, request: Request, response: Response) -> dict[str, str]:
         with store.transaction():
             now = int(time.time())
             if _state(_row(request_id), now) != "pending":
