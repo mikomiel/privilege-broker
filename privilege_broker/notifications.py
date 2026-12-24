@@ -68,7 +68,11 @@ def neutralise(text: str, limit: int = REASON_LIMIT) -> str:
 
 def _reason(text: str) -> str:
     # Line breaks and other white space become one space, so only the remaining characters need a code point.
-    return neutralise(visible_text(" ".join(text.split())))
+    shown = visible_text(" ".join(text.split()))
+    if len(shown) > REASON_LIMIT:
+        # Do not cut a code point in the middle.
+        shown = re.sub("⟦[^⟧]*$", "", shown[: REASON_LIMIT - 1]) + "…"
+    return neutralise(shown)
 
 
 def approval_message(
