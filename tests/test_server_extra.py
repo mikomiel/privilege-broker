@@ -43,3 +43,11 @@ def test_service_without_the_extra_names_the_extra_and_the_guide() -> None:
     assert "docs/configuration.md" in last
     # The project does not publish to a package index, so no message may install by name.
     assert "pip install" not in last
+
+
+def test_admin_command_without_the_extra_names_the_extra_and_the_guide() -> None:
+    result = _python("import privilege_broker.pve.admin_command")
+    assert result.returncode == 1
+    last = result.stderr.strip().splitlines()[-1]
+    assert last.startswith("ModuleNotFoundError: privilege-broker-admin needs the server extra")
+    assert "docs/configuration.md" in last

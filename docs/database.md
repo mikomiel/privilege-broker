@@ -83,6 +83,45 @@ Release 0.7.0 and earlier do not count audit events. If you use such a release
 and then upgrade again, the event totals in the [metrics](configuration.md#metrics)
 do not contain the events from that time.
 
+## Show the admins
+
+`privilege-broker-admin list` shows the admins, their passkeys with the
+algorithm, and their sessions. It reads the path from `PVE_BROKER_DATABASE`,
+changes no data and never migrates the database, so it can also read the
+database of an earlier release. It can run while the service runs.
+
+The command must run as the account that owns the database. Each other account
+is refused, also `root`, because it could leave `-wal` and `-shm` files that the
+service cannot open.
+
+The image runs the command as the account of the service. Replace `BROKER` with
+the name of the container:
+
+```sh
+docker exec BROKER privilege-broker-admin list
+```
+
+If the service is stopped, use a temporary container with the same image, user
+and state directory. Replace `/STATE` with the state directory on the host, and
+`IMAGE` with the image and its digest:
+
+```sh
+docker run --rm --network none -v /STATE:/state \
+  -e PVE_BROKER_DATABASE=/state/broker.sqlite3 \
+  --entrypoint privilege-broker-admin IMAGE list
+```
+
+Without the image, replace `SERVICE_ACCOUNT`:
+
+```sh
+sudo -u SERVICE_ACCOUNT env PVE_BROKER_DATABASE="$PVE_BROKER_DATABASE" privilege-broker-admin list
+```
+
+The reference of a passkey is a hash of its credential ID. The records of an
+approval use the same reference. The algorithm is `unknown` if this release does
+not know it. A passkey with the status "no active admin has this passkey" gives
+no authority in this release, but an earlier release accepts it.
+
 ## Restore a backup
 
 A restored database does not contain the decisions that were made after the
