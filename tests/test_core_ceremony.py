@@ -159,7 +159,7 @@ def test_passkey_that_is_removed_during_the_ceremony_cannot_approve(approval, tm
 
 @pytest.mark.parametrize(
     "response",
-    [None, "text", {}, {"clientDataJSON": 1}, {"clientDataJSON": "ä"}, {"clientDataJSON": b64encode(b"[" * 200_000)}]
+    [None, "text", {}, {"clientDataJSON": 1}, {"clientDataJSON": "ä"}, {"clientDataJSON": b64encode(b"[" * 150_000)}]
     + [{"clientDataJSON": b64encode(data)} for data in (b"\xff", b"[]", b'{"challenge": 1}', b"{}")],
 )
 def test_unreadable_client_data_changes_nothing(approval, response) -> None:
