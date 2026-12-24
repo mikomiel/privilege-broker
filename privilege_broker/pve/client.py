@@ -30,7 +30,8 @@ class BrokerUnavailable(RuntimeError):
     """The broker was not reached, or asked the caller to come back later.
 
     A network or timeout failure, or HTTP 429, 502, 503 or 504. The same call
-    may be repeated later. ``status`` is ``None`` without an HTTP answer.
+    may be repeated later. ``status`` is ``None`` without a complete HTTP
+    answer, which includes a truncated body after HTTP 200.
     """
 
     def __init__(self, message: str, status: int | None = None) -> None:
