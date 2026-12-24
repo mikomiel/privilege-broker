@@ -552,9 +552,13 @@ broker. The reply is one line with the same `version` and `id`, and an `outcome`
 | `unknown` | none | `request` only: the broker can have the request; do not repeat the call |
 
 A create call without a valid reply is also `unknown`, for example after a
-timeout or a lost connection. Details go only to stderr; do not give them to an
-agent. The exit status is `0` with a reply and `1` without one, when the frame
-has no valid `id`.
+timeout or a lost connection. The diagnostics of `unknown` and `failed` go only to
+stderr; do not give them to an agent. A `refused` reply has its reason in
+`message`.
+
+The exit status is `0` with a reply and `1` without one. There is no reply when
+the frame has no valid `id` or cannot be read: invalid JSON or UTF-8, duplicate
+names, trailing data, too much input, a timeout, or a device as stdin.
 
 | Environment variable | Requirement |
 | --- | --- |
@@ -586,6 +590,32 @@ The bridge and the worker share two files, both readable only by their owner.
 `key_id` has 32 hex digits. `input/{request_id}.json` is one object with
 `request_id`, `action`, `ct_id`, `reason`, `public_key`, `key_id` and
 `expires_at`. The key exists before the input file appears.
+
+### MCP server
+
+`privilege-broker-mcp` is a Go program in `mcp-server/`. It gives an MCP client
+the tools `pve_mutation_request` and `pve_mutation_status` over stdio. It has no
+network listener and reads no credential. For each call it starts the configured
+command once, sends one frame through stdin and reads one reply.
+
+| Environment variable | Requirement |
+| --- | --- |
+| `PVE_MCP_COMMAND` | Required JSON list of strings that starts `privilege-broker-bridge`, for example `["/usr/local/lib/privilege-broker/bin/privilege-broker-bridge"]`. The first item is an absolute path. No shell reads the list |
+| `PVE_BROKER_PUBLIC_URL` | Required `https://` base URL of the approval pages, the same value as for the bridge command. The server refuses a reply with another approval URL |
+
+The command gets the environment of the server and the working directory `/`.
+The server runs one command at a time and stops it after 30 seconds or 1 MiB of
+output. It cannot stop a process of another account, for example after `sudo`.
+Then the call returns, and the next call waits until that process ends.
+
+A create call without a valid reply is reported as unknown and is never repeated.
+The agent must not repeat it before the operator checks the pending requests. The
+stderr of the command goes only to the stderr of the server, at most 4 KiB for
+each call. Control and invisible characters in replies are shown as code points,
+for example `⟦U+200B⟧`; line feeds and tabs in `stdout` and `stderr` stay.
+
+An accepted tool call in the MCP client is not an approval. Only the passkey
+decision at the broker approves a request.
 
 ### Worker command
 
