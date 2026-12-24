@@ -432,10 +432,16 @@ The session grants **read-only history access only**. Approving any request
 still requires a fresh per-request, digest-bound passkey assertion, and direct
 approval URLs remain reachable without signing in first. A PVE row shows the
 state and the code that the worker reported, with the words `reported by the
-worker, not verified`. Without a report, it shows only that the certificate was
-fetched. The approval page shows the same. A report never has the colour of
-success, because the broker does not observe a PVE execution. UniFi rows report
-approval status separately from executor-reported execution outcomes.
+worker, not verified`. Without a report, it shows `no report yet` when the worker
+announced one, or `no report, and the worker did not announce one`. The approval
+page shows the same. A report never has the colour of success, because the broker
+does not observe a PVE execution. UniFi rows report approval status separately
+from executor-reported execution outcomes.
+
+An open approval page shows a report that arrives after the pickup, when the
+worker announced it. The page asks every 15 seconds while it is visible, until
+the first report or until 30 minutes after the page was loaded. Load the page
+again to see a later change, for example two reports that differ.
 
 `PVE_BROKER_LABELS_FILE` uses the shape
 `{"version": 1, "containers": {"9001": "app-example"}}`. Unreadable files,

@@ -2751,7 +2751,8 @@ class TestRequestExpiry:
         agent = client.get(f"/v1/broker/requests/{request_id}").json()
         assert {key: agent[key] for key in expected} == expected
         assert agent["expires_at"] == expected["pickup_deadline"]
-        assert client.get(f"/v1/broker/requests/{request_id}/status").json() == expected
+        page = expected | {"report_state": None, "poll_after_seconds": 5}
+        assert client.get(f"/v1/broker/requests/{request_id}/status").json() == page
 
     def test_status_endpoints_report_expired(self, client: TestClient, store: _BrokerStore) -> None:
         request_id = client.post("/v1/broker/requests", json=_body()).json()["request_id"]
@@ -2765,6 +2766,8 @@ class TestRequestExpiry:
             "status": "expired",
             "pickup_state": None,
             "pickup_deadline": None,
+            "report_state": None,
+            "poll_after_seconds": None,
         }
 
 
