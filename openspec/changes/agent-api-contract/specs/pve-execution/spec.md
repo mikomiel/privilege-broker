@@ -1,11 +1,11 @@
 ## ADDED Requirements
 
 ### Requirement: A PVE result is a claim of the worker
-The broker MUST accept a result only from the original identity and source, and only after the certificate was fetched. The result MUST contain only a state from a closed list and a short code. Each reply and page that shows it MUST say that the worker reported it and that it is not verified. The broker MUST NOT use a result to give, renew, repeat or refuse authority. No MCP tool MUST be able to send a result.
+The broker MUST accept a result only from the original identity and source, and only after the certificate was fetched. The result MUST contain only a state from a closed list and a short code. A status reply MUST mark it with `verified: false`. A page MUST say in words that the worker reported it and that it is not verified. The broker MUST NOT use a result to give, renew, repeat or refuse authority. No MCP tool MUST be able to send a result.
 
 #### Scenario: Worker reports success
 - **WHEN** the worker reports `succeeded` after it fetched the certificate
-- **THEN** the status shows the state as reported by the worker and not verified
+- **THEN** the status reply has this state and `execution_report` with `verified: false`, and the page says that the worker reported it and that it is not verified
 
 #### Scenario: Certificate was not fetched
 - **WHEN** a caller reports a result for a request whose certificate was not fetched

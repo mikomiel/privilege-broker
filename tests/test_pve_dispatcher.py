@@ -11,6 +11,7 @@ import base64
 import io
 import json
 import os
+import signal
 import sqlite3
 import threading
 import time
@@ -31,6 +32,7 @@ from privilege_broker.pve.dispatcher import (
     CapabilityLease,
     ClaimStore,
     DispatchConfig,
+    _bounded_runner,
     dispatch,
     main,
     parse_request,
@@ -360,6 +362,35 @@ def test_spawn_failure_is_stored_as_failed(config, private_key) -> None:
     with ClaimStore(config.claim_db_path) as store:
         stored = store.get(LEASE_ID)
     assert stored is not None and stored["state"] == "FAILED"
+
+
+def test_a_running_command_that_cannot_be_stopped_is_unknown(config, private_key, tmp_path, monkeypatch) -> None:
+    """sudo can replace itself with the command, and then this account cannot stop it."""
+    started = tmp_path / "started"
+    script = tmp_path / "pct"
+    script.write_text(f"echo $$ > {started}; exec sleep 30\n", encoding="utf-8")
+
+    def refuse(*args):
+        raise PermissionError
+
+    monkeypatch.setattr(os, "killpg", refuse)
+    config = replace(config, sudo_path="/bin/sh", pct_path=str(script), command_timeout=1)
+    text = _request_json(private_key)
+    try:
+        exit_code, output = _run(config, private_key, text, _bounded_runner)
+        assert (exit_code, output["outcome"]) == (1, "unknown")
+        assert "timed out" in output["error"]
+        with ClaimStore(config.claim_db_path) as store:
+            stored = store.get(LEASE_ID)
+        assert stored is not None and stored["state"] == "UNKNOWN"
+    finally:
+        os.kill(int(started.read_text()), signal.SIGKILL)
+
+
+def test_a_missing_program_is_still_a_refusal(config, private_key, tmp_path) -> None:
+    config = replace(config, sudo_path=str(tmp_path / "missing"))
+    exit_code, output = _run(config, private_key, _request_json(private_key), _bounded_runner)
+    assert (exit_code, output) == (1, {"error": "operation could not be started", "exit_code": 1})
 
 
 def test_stored_output_is_truncated(config, private_key) -> None:

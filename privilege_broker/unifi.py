@@ -22,6 +22,7 @@ from .core.audit import append_event
 from .core.canonical import b64decode, b64encode
 from .core.ceremony import CeremonyError, Purpose, begin, decision
 from .core.codes import Code, RefusedError
+from .core.idempotency import IDEMPOTENCY_CONFLICT, idempotency_key
 from .core.identity import TrustedProxyMtlsExtractor, VerifiedClient
 from .core.limits import (
     MAX_PENDING_REQUESTS_PER_IDENTITY,
@@ -30,7 +31,7 @@ from .core.limits import (
     bind_identity,
     identity_key,
 )
-from .core.pickup import UNIFI_PICKUP_WINDOW_SECONDS, pickup_view
+from .core.pickup import UNIFI_PICKUP_WINDOW_SECONDS, pickup_view, poll_after_seconds
 from .core.refusals import Refusal
 from .core.request_body import InputError, JsonObject
 from .core.signing import SigningKey
@@ -873,6 +874,25 @@ def install_unifi_routes(
             **_pickup(row, now),
         }
 
+    def _status_reply(row: dict[str, Any], now: int) -> dict[str, Any]:
+        view = _view(row, now)
+        return view | {
+            "expires_at": row["expires_at"],
+            "poll_after_seconds": poll_after_seconds(
+                view["status"], view["execution_state"], picked_up=row["claimed_at"] is not None
+            ),
+        }
+
+    def _create_reply(row: dict[str, Any], now: int) -> dict[str, Any]:
+        reply = _status_reply(row, now)
+        return {
+            "request_id": reply["request_id"],
+            "status": reply["status"],
+            "approval_url": f"{origin}{API_PREFIX}/{reply['request_id']}/approval",
+            "expires_at": reply["expires_at"],
+            "poll_after_seconds": reply["poll_after_seconds"],
+        }
+
     def _pending_proposal_error(row: dict[str, Any]) -> RefusedError | None:
         if hashlib.sha256(row["proposal"].encode()).hexdigest() != row["digest"]:
             return RefusedError(
@@ -901,7 +921,9 @@ def install_unifi_routes(
         client: VerifiedClient = requester,
     ) -> dict[str, Any]:
         nonlocal last_prune_at
-        _authorize_proposal(body, policy)
+        key = idempotency_key(request)
+        if key is None:
+            _authorize_proposal(body, policy)
         proposal = _canonical(body.model_dump(mode="json"))
         if len(proposal.encode()) > MAX_PROPOSAL_BYTES:
             raise Refusal(413, Code.BODY_TOO_LARGE, "firewall proposal exceeds the broker limit")
@@ -911,6 +933,17 @@ def install_unifi_routes(
         scope_key = _scope_key(_proposal_capability(body), _scope_ref(body))
         with store.lock:
             with store.transaction():
+                if key is not None:
+                    first = table.execute(
+                        "SELECT * FROM unifi_broker_requests WHERE requester = ? AND idempotency_key = ?",
+                        (client.identity, key),
+                    ).fetchone()
+                    if first is not None:
+                        if (first["digest"], first["source"]) != (digest, client.source_ip):
+                            raise Refusal(409, Code.IDEMPOTENCY_CONFLICT, IDEMPOTENCY_CONFLICT)
+                        response.status_code = 200
+                        return _create_reply(dict(first), now)
+                    _authorize_proposal(body, policy)
                 did_prune = _prune_due(now)
                 if did_prune:
                     _prune_terminal_requests(store, now, policy.request_retention_seconds)
@@ -926,8 +959,9 @@ def install_unifi_routes(
                 table.execute(
                     """
                     INSERT INTO unifi_broker_requests
-                        (request_id, proposal, digest, requester, source, status, expires_at, scope_key, created_at)
-                    VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?)
+                        (request_id, proposal, digest, requester, source, status, expires_at, scope_key, created_at,
+                         idempotency_key)
+                    VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)
                     """,
                     (
                         request_id,
@@ -938,6 +972,7 @@ def install_unifi_routes(
                         now + REQUEST_TTL,
                         scope_key,
                         now,
+                        key,
                     ),
                 )
                 append_event(
@@ -949,7 +984,7 @@ def install_unifi_routes(
                 )
             if did_prune:
                 last_prune_at = now
-        url = f"{origin}{API_PREFIX}/{request_id}/approval"
+            reply = _create_reply(_row(UUID(request_id)), now)
         if notify is not None:
             target_summary, change_summary = summarize_unifi_notification(
                 body.model_dump(mode="json"), policy.labels
@@ -959,11 +994,11 @@ def install_unifi_routes(
                 target_summary=target_summary,
                 change_summary=change_summary,
                 reason=body.reason,
-                expires_at=now + REQUEST_TTL,
-                approval_url=url,
+                expires_at=reply["expires_at"],
+                approval_url=reply["approval_url"],
             )
             background_tasks.add_task(notify, request_id, content)
-        return {"request_id": request_id, "status": "pending", "approval_url": url}
+        return reply
 
     @app.get(API_PREFIX + "/{request_id}")
     @agent_limit(limiter, "300/minute")
@@ -977,7 +1012,7 @@ def install_unifi_routes(
             row = _row(request_id)
             if (row["requester"], row["source"]) != (client.identity, client.source_ip):
                 raise Refusal(404, Code.REQUEST_NOT_FOUND, "request not found")
-            return _view(row, int(time.time()))
+            return _status_reply(row, int(time.time()))
 
     @app.get(API_PREFIX + "/{request_id}/approval", response_class=HTMLResponse, dependencies=operator_only)
     @limiter.limit("30/minute", key_func=identity_key)

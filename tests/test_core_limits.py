@@ -152,11 +152,13 @@ def _counts(client: TestClient) -> list[int]:
         ("GET", "/v1/broker/requests/{}/lease"),
         ("POST", "/v1/broker/requests/{}/certificate"),
         ("POST", "/v1/broker/requests/{}/cancel"),
+        ("POST", "/v1/broker/requests/{}/result"),
     ],
 )
 def test_pve_agent_routes_count_all_request_ids_together(console, method, path):
     _, client = console
-    body = {"ssh_public_key": "ssh-ed25519 demo"} if path.endswith("certificate") else None
+    bodies = {"certificate": {"ssh_public_key": "ssh-ed25519 demo"}, "result": {"state": "failed", "code": "DEMO"}}
+    body = bodies.get(path.rsplit("/", 1)[1])
     for _ in range(3):
         assert client.request(method, path.format(uuid4()), headers=PVE_REQ, json=body).status_code == 409
     assert _counts(client) == [3]
@@ -206,7 +208,7 @@ def test_every_agent_route_has_one_count_per_identity(console):
         # The public key route has no mTLS dependency, but agents read it.
         and (_checks(route) - OPERATOR_CHECKS or route.path == "/v1/broker/lease-public-key")
     }
-    assert len(agent_routes) == 12
+    assert len(agent_routes) == 13
     for name in agent_routes:
         scopes = {(limit.key_func, limit.scope) for limit in limiter._route_limits[name]}
         assert scopes == {(limits.identity_key, name)}

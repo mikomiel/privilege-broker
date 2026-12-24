@@ -3,7 +3,7 @@
 These facts were checked in the source at `c0507897`:
 
 - Most refusals have only `detail`. A reply of the request limiter has `error` instead, and the 422 reply also has `fields`.
-- On the PVE agent routes, `_http_error` turns each `ValueError` into 409. An unknown request, a policy refusal and an expired request thus have the same status. UniFi replies 404 to an unknown request and 403 to a policy refusal.
+- On the PVE agent routes, `_http_error` turns the refusal for too many pending requests into 429 and each other `ValueError` into 409. An unknown request, a policy refusal and an expired request thus have the same status. UniFi replies 404 to an unknown request and 403 to a policy refusal.
 - The PVE create reply has no `approval_url`. The bridge builds the link from its own setting. The UniFi create and status replies have no `expires_at`.
 - The bridge makes a new SSH key for each call and does not compare the returned `ssh_fingerprint`.
 - The PVE digest contains a random nonce, so it cannot show that two create calls have the same input. The UniFi digest covers only the proposal.
@@ -68,7 +68,7 @@ The provider methods raise a subclass of `ValueError` that carries the code. A l
 | `executing`, or `awaiting_report` when a report is expected | 15 |
 | Every other state, also `awaiting_report` without an expected report | `null` |
 
-The value is advice. The route limits do not change. A client without the field uses its own interval.
+The two `awaiting_report` values need the statement of decision 6, so they come with the result route. The value is advice. The route limits do not change. A client without the field uses its own interval.
 
 ### 3. Idempotent creation
 
@@ -78,9 +78,9 @@ The value is advice. The route limits do not change. A client without the field 
 - With the same input, the reply contains the first request with its present status. The HTTP status is 200 instead of 201.
 - With different input, the reply is 409 `idempotency_conflict`. The source address is part of the input, because only the original source can use the request.
 - PVE compares the stored action, target, reason, requester, hostname, SSH key and source. UniFi compares the proposal digest and the source. No extra digest is stored. A client must thus send the same SSH key again.
-- The broker looks for the key after the validation of the body, but before the policy check and the pending limit. A repeated call then succeeds also with ten pending requests.
+- The broker looks for the key after the validation of the body, but before the policy check and the pending limit. A repeated call then succeeds also with ten pending requests. With a key, a call that has an invalid value and is also outside the policy thus gets the refusal for the invalid value.
 - The lookup and the insert are in one write transaction. A partial unique index on identity and key protects two processes.
-- A replay writes no row and no audit event, sends no notification and changes no deadline. It counts against the route limit.
+- A replay creates no row, sends no notification, extends no deadline and gives no authority. It can only store that the deadline is over, with the one audit event for this, as a status call does. It counts against the route limit.
 - A key lives as long as its request. The UniFi retention can be as short as 3600 seconds. The contract is thus: do not repeat a key more than one hour after the first call.
 
 A client without the header gets the behaviour of today.
@@ -91,7 +91,7 @@ A client without the header gets the behaviour of today.
 - The bridge sends a new key with each create call. If the reply is lost, it repeats the call once with the same key and the same SSH key. It does not repeat after a clear refusal, such as 429.
 - If the second call is refused, the outcome is `unknown` and not `refused`, because the first call can have created a request.
 - Both calls together stay within the time that the MCP server gives the command.
-- An older broker ignores the header. The repeated call can then create a second request. That request has no input file, so the worker never uses it, and it expires. The upgrade order avoids this.
+- An older broker ignores the header. The repeated call can then create a second request, and the bridge continues with that one. The first request has no input file, so the worker never uses it, and it expires. The upgrade order avoids this.
 
 ### 5. The PVE result is a claim
 
@@ -102,7 +102,7 @@ The worker sends `POST /v1/broker/requests/{request_id}/result` with a state and
 ```
 
 - `state` is `succeeded`, `failed`, `refused` or `uncertain`. `code` has the pattern of the UniFi result. The route accepts no output, node name or other text.
-- Only the original identity and source can send it, and only after the certificate was fetched. The bridge and the worker use the same identity, so this does not prove who sent it. The reply and the page therefore say `reported by the worker, not verified`.
+- Only the original identity and source can send it, and only after the certificate was fetched. The bridge and the worker use the same identity, so this does not prove who sent it. The status reply therefore has `verified: false` in `execution_report`, and the page says `reported by the worker, not verified`.
 - The broker never uses a result to give, renew, repeat or refuse authority.
 - The broker accepts a late report as long as the request exists.
 - The same report again gets 200 and changes nothing. A different report changes the state to `uncertain` with the code `CONFLICTING_REPORTS`. The broker commits this with an audit event before it replies 409 `result_conflict`. Each later report also gets 409 and changes nothing. A worker cannot send this reserved code.

@@ -792,12 +792,14 @@ class TestAgentStatusContract:
             "reason",
             "status",
             "execution_state",
+            "execution_report",
             "expires_at",
             "ssh_fingerprint",
             "digest",
             "certificate_fetched",
             "pickup_state",
             "pickup_deadline",
+            "poll_after_seconds",
         }
         assert data["status"] in svc.APPROVAL_STATES
         assert data["execution_state"] == "not_executed"
@@ -807,7 +809,9 @@ class TestAgentStatusContract:
         # Approval states and execution states never overlap, so an approved
         # request can never be relabelled as an execution outcome.
         assert svc.APPROVAL_STATES == frozenset({"pending", "approved", "denied", "expired", "cancelled"})
-        assert svc.EXECUTION_STATES == frozenset({"not_executed", "executing", "succeeded", "failed", "uncertain"})
+        assert svc.EXECUTION_STATES == frozenset(
+            {"not_executed", "awaiting_report", "executing", "succeeded", "failed", "refused", "uncertain"}
+        )
         assert not svc.APPROVAL_STATES & svc.EXECUTION_STATES
 
     def test_approved_is_authorized_but_not_executed(self, client: TestClient) -> None:
@@ -907,7 +911,7 @@ class TestAgentStatusContract:
         row["certificate_fetched"] = 1
         view = svc._agent_status_view(row)
         assert view["status"] == "approved"
-        assert view["execution_state"] == "not_executed"
+        assert (view["execution_state"], view["execution_report"]) == ("awaiting_report", None)
 
 
 # ===================================================================
@@ -2573,11 +2577,15 @@ class TestRequestExpiry:
         self._approve(store, signer, request_id, now)
         deadline = now + svc.BROKER_GRANT_TTL_SECONDS
         store.connection.execute("UPDATE broker_requests SET expires_at = ?", (deadline,))
-        store.connection.execute("ALTER TABLE broker_requests DROP COLUMN pickup_deadline")
-        store.connection.execute("DROP TABLE broker_ceremonies")
-        store.connection.execute("PRAGMA user_version = 0")
+        earlier = tmp_path / "earlier.sqlite3"
+        with closing(sqlite3.connect(earlier, isolation_level=None)) as connection:
+            connection.executescript((Path(__file__).parent / "schemas" / "step-1.sql").read_text(encoding="utf-8"))
+            connection.execute("ALTER TABLE broker_requests DROP COLUMN pickup_deadline")
+            names = ", ".join(row[1] for row in connection.execute("PRAGMA table_info(broker_requests)"))
+            connection.execute("ATTACH ? AS present", (str(tmp_path / "broker.sqlite3"),))
+            connection.execute(f"INSERT INTO broker_requests ({names}) SELECT {names} FROM present.broker_requests")
 
-        upgraded = svc.BrokerStore(tmp_path / "broker.sqlite3", _ENROLLMENT_KEY)
+        upgraded = svc.BrokerStore(earlier, _ENROLLMENT_KEY)
         resources.callback(upgraded.close)
         migrate(upgraded)
         row = upgraded.get_broker_request(request_id, now=deadline)
@@ -2881,6 +2889,19 @@ class TestFactoryFromEnv:
         monkeypatch.setenv("PVE_BROKER_CA_KEY_PATH", str(complete_env.with_name("unused-ca")))
         with pytest.raises(RuntimeError, match="PVE_BROKER_CERT_SOURCE is required"):
             svc.create_broker_app_from_env()
+
+    def test_monitoring_token_file(self, complete_env, monkeypatch, client_factory):
+        token_path = complete_env.with_name("monitoring-token")
+        monkeypatch.setenv("PVE_BROKER_MONITORING_TOKEN_FILE", str(token_path))
+        with pytest.raises(RuntimeError, match="PVE_BROKER_MONITORING_TOKEN_FILE is invalid") as error:
+            svc.create_broker_app_from_env()
+        assert str(token_path) not in str(error.value)
+        assert not complete_env.with_name("broker.sqlite3").exists()
+        token_path.write_text("t" * 32 + "\n")
+        client = client_factory(svc.create_broker_app_from_env())
+        assert client.get("/ready").status_code == 404
+        reply = client.get("/ready", headers={"Authorization": "Bearer " + "t" * 32})
+        assert reply.json()["checks"]["certificate_authority"] == "missing"
 
     def test_missing_policy_file_setting_is_incomplete(
         self, complete_env: Path, monkeypatch: pytest.MonkeyPatch

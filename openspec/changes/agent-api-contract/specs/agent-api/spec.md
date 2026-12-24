@@ -35,7 +35,7 @@ The create reply of each provider MUST contain the approval link, the deadline a
 - **THEN** the time until the next call is `null`
 
 ### Requirement: A repeated create call makes no second request
-Each provider MUST accept an optional idempotency key for a create call. The key MUST belong to one provider and one authenticated identity. With the same key and input, the broker MUST return the first request with its present status. It MUST NOT write a row, send a notification, extend a deadline or give authority. With the same key and different input, it MUST refuse the call. A call without a key MUST work as before.
+Each provider MUST accept an optional idempotency key for a create call. The key MUST belong to one provider and one authenticated identity. With the same key and input, the broker MUST return the first request with its present status. This call MUST NOT create a row, send a notification, extend a deadline or give authority; it MAY only store that the deadline is over, as a status call does. With the same key and different input, it MUST refuse the call. A call without a key MUST work as before.
 
 #### Scenario: Create reply is lost
 - **WHEN** a client repeats a create call with the same key and input

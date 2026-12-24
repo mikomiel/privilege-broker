@@ -9,7 +9,7 @@ Notification delivery is separate and never an authorization decision.
 This list is the module map. The PVE service, the UniFi provider and the operator
 console import their shared parts from `privilege_broker.core`.
 
-- `privilege_broker.core`: the parts that do not depend on a provider. `ceremony` controls every approval and sign-in with a passkey: it binds a challenge to one purpose, one subject and one document, and uses it once. The other modules are the SQLite store (`store`), its numbered schema steps (`migrations`), registered passkeys (`passkeys`), the audit log (`audit`), the verified identity of an agent (`identity`), request limits (`limits`) and body rules (`request_body`), refusal codes (`codes`) and their HTTP format (`refusals`), the pickup deadline (`pickup`), canonical encoding (`canonical`) and the signing key (`signing`).
+- `privilege_broker.core`: the parts that do not depend on a provider. `ceremony` controls every approval and sign-in with a passkey: it binds a challenge to one purpose, one subject and one document, and uses it once. The other modules are the SQLite store (`store`), its numbered schema steps (`migrations`), registered passkeys (`passkeys`), the audit log (`audit`), the verified identity of an agent (`identity`), request limits (`limits`) and body rules (`request_body`), refusal codes (`codes`) and their HTTP format (`refusals`), the pickup deadline (`pickup`), canonical encoding (`canonical`), the signing key (`signing`), the readiness report (`monitoring`), the metrics (`metrics`) and their counter of HTTP replies (`replies`).
 - `privilege_broker.text`: makes hidden characters in requester text visible, for pages and notifications.
 - `privilege_broker.pve.common`: versioned target policy and the digest of the execution arguments.
 - `privilege_broker.pve.authorization`: immutable requests, signed leases and restricted certificate argv.
@@ -75,11 +75,71 @@ observed source address may read it, and a cross-identity read is refused
 without disclosing any request field. The response carries the approval
 lifecycle as `status` (`pending`, `approved`, `denied`, `expired` or
 `cancelled`; `approved` means authorized) plus a separate `execution_state`
-from a closed vocabulary (`not_executed`, `executing`, `succeeded`, `failed`,
-`uncertain`). The broker reports only `not_executed`: approval, lease fetch and
-certificate issuance are authorization events, never execution evidence, and
-no agent-supplied execution evidence is accepted. An uncertain outcome is
-never reported as success.
+from a closed vocabulary. Approval, lease fetch and certificate issuance are
+authorization events, never execution evidence:
+
+| Certificate | Report of the worker | `execution_state` |
+| --- | --- | --- |
+| Not fetched | - | `not_executed` |
+| Fetched | None | `awaiting_report` |
+| Fetched | One | The reported state: `succeeded`, `failed`, `refused` or `uncertain` |
+| Fetched | Two different ones | `uncertain` |
+
+`awaiting_report` does not say that the operation runs, ran or did not run. PVE
+does not use the state `executing`.
+
+A worker reports with `POST /v1/broker/requests/{request_id}/result` and a body
+such as `{"state": "succeeded", "code": "OPERATION_SUCCEEDED"}`. The broker
+accepts a report only from the original mTLS identity and source address, and
+only after the certificate was fetched. A late report is accepted as long as the
+request exists.
+
+A report is a claim and not proof. The bridge uses the same identity as the
+worker, so the broker cannot know which of them sent it. The status reply thus
+has `execution_report` with the code, the time and `verified: false`. The broker
+never uses a report to give, renew, repeat or refuse authority. Check the target
+before you request the same operation again.
+
+The same report again changes nothing. A different report makes the outcome
+`uncertain` with the code `CONFLICTING_REPORTS`, and the reply is 409
+`result_conflict`. No later report changes this. `reported_at` is then the time
+of the conflict. The audit log keeps both reports with their times.
+
+A worker that will report sends the header `Execution-Report: expected` with its
+certificate request. The header has no effect on the certificate. Without it, a
+missing report is normal for that worker.
+
+The create reply of both providers contains `approval_url`, the same link as in
+the notification. The create and status replies contain `expires_at`, the
+deadline of the present phase, and `poll_after_seconds`, the advised time until
+the next status call:
+
+- 5 while the request waits for a decision or for its pickup.
+- 15 while a UniFi operation runs, or while a PVE worker that said that it will
+  report has not reported yet.
+- `null` in every other state, because the client does not have to wait. A late
+  UniFi result can still replace `uncertain`, and a late PVE report can still
+  replace `awaiting_report`.
+
+A client that loses the reply to a create call of either provider can repeat the
+call without a second request. For that, it sends an `Idempotency-Key` header
+with a new UUID for each operation, and the same UUID with the same body when it
+repeats the call:
+
+- The reply to a repeated call has the status 200 instead of 201. It contains
+  the first request with its present status and deadline. The repeated call does
+  not change the deadline, and the operator gets no second notification.
+- A repeated call also finds the first request when the policy has changed or
+  when the identity has too many pending requests. It counts against the
+  request limit of the route.
+- A different body or source address gets 409 with the code
+  `idempotency_conflict`.
+- A key belongs to one provider and one mTLS identity. Another identity with the
+  same key gets its own request.
+- A client must not repeat a key more than one hour after the first call. After
+  that time, the broker can have deleted the request.
+
+Without the header, each call creates a request.
 
 A PVE or UniFi request has two separate time limits. The operator must decide
 within 300 seconds of creation. After approval, the executor must pick up the
@@ -97,8 +157,8 @@ request before a second deadline, or the approval ends unused:
 `pickup_deadline` in a status response is this second deadline. It is `null`
 without an approval, and also for a request that an earlier version approved.
 `pickup_state` is `waiting`, `picked_up`, `expired_unused` or `null`; `picked_up`
-is not execution evidence. Only the PVE status for the agent also returns
-`expires_at`: the decision deadline, and after approval the pickup deadline.
+is not execution evidence. The status reply of both providers for the agent also
+has `expires_at`: the decision deadline, and after approval the pickup deadline.
 
 ## Supported interfaces
 
