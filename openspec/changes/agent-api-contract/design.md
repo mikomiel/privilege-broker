@@ -145,11 +145,12 @@ The report comes only from the stored local result. No unclear result becomes `s
 
 ### 8. Delivery of the report
 
-- The worker writes the local result, then `reports/{request_id}.json`, then deletes the keys and the input. After a stop between these steps, it makes the same report again from the stored result.
+- The worker writes the local result, then `reports/{request_id}.json`, then deletes the keys and the input. After a stop between these steps, it makes a missing report from the stored result. It does not write an existing report again, because that file has the progress of the delivery.
 - `reports/` is a new directory. An older worker does not read it and cannot mistake a report for a request.
 - The worker sends reports after the pending requests of each poll, at most ten for each poll. The wait between tries grows to five minutes. The timeout of a call is 5 seconds, and no call starts later than 5 seconds after the first one.
 - It tries at least once and stops 86400 seconds after `expires_at` of the input. This is always before the minimum retention of 172800 seconds ends.
 - It deletes the report after 200 and after a final refusal, which is a 4xx with a code, except 403, 404 `route_not_found` and 429. It tries again after a network error, 429 or 5xx. A 404 `route_not_found` comes from an older broker, a 4xx without a code does not come from the broker, and a 403 means that the broker got no identity. It thus also tries again after each of them. Another identity gets 409, which is final.
+- While the input of the request cannot be deleted, a finished report stays and is marked as `done`. The worker then does not make or send it again.
 - When the broker cannot take any report (a network error, 429, 502, 503, 504, an older broker, a 403 or a 4xx without a code), only one report is tried again, and all others wait for it. After any other 5xx, with or without a code, only that report waits. After 429 the wait starts at 60 seconds, because the broker counts its limit for each minute.
 - A failed report changes neither the local result nor the operation. The worker never repeats an operation because of it.
 
