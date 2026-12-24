@@ -351,7 +351,9 @@ def test_approval_survives_while_the_worker_runs_another_operation(
 
     def slow_ssh(argv, **kwargs):
         clock[0] += busy_seconds
-        return subprocess.CompletedProcess(argv, 0, "{}", "")
+        lease_id = json.loads(kwargs["input"])["lease"]["lease_id"]
+        reply = {"exit_code": 0, "stdout": "", "stderr": "", "lease_id": lease_id}
+        return subprocess.CompletedProcess(argv, 0, json.dumps(reply), "")
 
     process_pending_once(transport, environment["worker"], ssh_runner=slow_ssh)
 

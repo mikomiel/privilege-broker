@@ -390,7 +390,7 @@ client = BrokerClient(
 )
 bridge = ApprovalBridge(
     BridgeConfig(
-        state_dir=Path("/var/lib/example-broker"),  # holds input/ results/ keys/
+        state_dir=Path("/var/lib/example-broker"),  # holds input/ results/ keys/ reports/
         public_url="https://broker.example.test",  # approval-page base URL
         requester="example-agent",  # 1-100 characters
     )
@@ -465,13 +465,14 @@ and never requests a second certificate. Dispatch uses fixed non-interactive SSH
 sends `{"action", "ct_id", "lease", "signature"}` on stdin, preserving the
 dispatcher wire contract. A node that does not host the target answers exit 3
 with `not_on_this_node` and the next configured node is tried with the same
-certificate. A transport timeout, capture-limit abort, capture I/O failure or a
-non-zero exit without a dispatcher JSON answer is `unknown`: the remote
+certificate. A transport timeout, capture-limit abort, capture I/O failure, a
+non-zero exit without a dispatcher JSON answer or exit status 0 without a valid
+dispatcher reply for this lease is `unknown`: the remote
 operation may have run, so no failover or redispatch is attempted. A request
 whose certificate file exists without a result, because the worker stopped
 during dispatch, also ends as `unknown` without a broker call. After the result
-is published, the worker deletes the keys and then the input; the next poll
-finishes a cleanup that was interrupted. Stopping the local SSH process does not prove remote cancellation.
+is published, the worker stores the report, then deletes the keys and then the
+input; the next poll finishes these steps after a stop. Stopping the local SSH process does not prove remote cancellation.
 Results in `results/{request_id}.json` are
 `succeeded`, `failed`, `unknown`, `error`,
 `denied`, `cancelled` or `expired`. Worker-generated diagnostics use fixed
@@ -482,6 +483,27 @@ HTTP refusal is reported as `broker status HTTP <code>` or
 `dispatch failed`. These summaries do not contain key or certificate material.
 Captured executor output remains operational data, not a general secret
 scrubber: the trusted executor must not emit credentials.
+
+The worker also makes a report for the broker from each stored result, except for
+`denied` and `cancelled`. `reports/{request_id}.json` has a fixed `state` and `code`
+and the deadline of the request. This version does not send or delete it.
+
+| Local result | `state` | `code` |
+| --- | --- | --- |
+| Exit status 0 with a valid dispatcher reply for this lease | `succeeded` | `OPERATION_SUCCEEDED` |
+| Other exit status with a valid dispatcher reply for this lease | `failed` | `OPERATION_FAILED` |
+| Refusal by the dispatcher before it started the operation | `refused` | `DISPATCHER_REFUSED` |
+| Each configured node said that it does not have the container | `refused` | `TARGET_NOT_FOUND` |
+| The dispatcher marked the outcome as unknown | `uncertain` | `DISPATCHER_UNKNOWN` |
+| Timeout, lost connection or no valid dispatcher reply | `uncertain` | `NO_VALID_REPLY` |
+| The worker stopped during the dispatch | `uncertain` | `WORKER_STOPPED` |
+| Any other error or an expiry | `uncertain` | `WORKER_ERROR` |
+
+A valid reply is one complete JSON object with the lease ID, the exit status and both
+outputs. Another exit status with an incomplete reply or the reply of another lease
+stays `failed` in the result, but its report is `uncertain`. A refusal is also
+`failed` in the result. For a result from the dispatch, the member `report` has the
+same state and code.
 
 The default SSH adapter requires POSIX nonblocking pipes and retains at most
 64 KiB combined stdout/stderr bytes. It reads at most one additional byte to
