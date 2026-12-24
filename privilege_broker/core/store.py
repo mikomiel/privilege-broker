@@ -21,6 +21,7 @@ class Store:
 
     def __init__(self, database: Path) -> None:
         database.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self._directory = database.parent
         self._lock = threading.RLock()
         self._connection = sqlite3.connect(database, check_same_thread=False, isolation_level=None)
         try:
@@ -35,6 +36,11 @@ class Store:
     def lock(self) -> threading.RLock:
         """The re-entrant lock for a group of reads on the shared connection."""
         return self._lock
+
+    @property
+    def directory(self) -> Path:
+        """The directory of the database, its WAL and its shared-memory file."""
+        return self._directory
 
     @property
     def connection(self) -> sqlite3.Connection:

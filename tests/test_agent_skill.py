@@ -1,5 +1,6 @@
 """The agent skill names the same tools, actions and states as the programs."""
 
+import json
 import re
 from pathlib import Path
 
@@ -22,8 +23,14 @@ def test_the_skill_covers_every_action_state_and_tool() -> None:
     states = re.search(r"states += \[\]string{(.+)}", server)
     assert states
     # pending has its own section, because it is not a result.
-    assert named == set(TYPED_ACTIONS) | set(re.findall(r'"(\w+)"', states[1])) - {"pending"}
+    assert named | {"pending"} == set(TYPED_ACTIONS) | set(re.findall(r'"(\w+)"', states[1]))
+    assert "`pending`" in SKILL.split("\n## 3. Wait\n")[1].split("\n## ")[0]
 
-    tools = re.findall(r'Name: +"(pve_\w+)"', (ROOT / "mcp-server/server.go").read_text(encoding="utf-8"))
-    assert len(tools) == 2
-    assert all(f"`{tool}(" in SKILL for tool in tools)
+
+def test_the_skill_calls_each_tool_with_its_arguments() -> None:
+    server = (ROOT / "mcp-server/server.go").read_text(encoding="utf-8")
+    schemas = {name: json.loads(text) for name, text in re.findall(r"const (\w+)Schema = `([^`]+)`", server)}
+    assert schemas.keys() == {"request", "status"}
+    calls = {f"pve_mutation_{name}({', '.join(schema['properties'])})" for name, schema in schemas.items()}
+    assert set(re.findall(r"`(pve_\w+\(.*?\))`", SKILL)) == calls
+    assert set(re.findall(r'Name: +"(pve_\w+)"', server)) == {call.split("(")[0] for call in calls}

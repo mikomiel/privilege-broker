@@ -523,15 +523,16 @@ def test_release_starts_only_from_a_version_tag_or_a_manual_run() -> None:
     assert triggers(workflow("release.yml")) == {"push": {"tags": ["v*.*.*"]}, "workflow_dispatch": None}
 
 
-def test_release_uses_the_three_shared_actions_at_one_commit() -> None:
-    assert list(workflow("release.yml")["jobs"]) == ["verify", "image", "finalize"]
-    used = [release_step(job)["uses"] for job in ("verify", "image", "finalize")]
+def test_release_uses_only_the_shared_actions_at_one_commit() -> None:
+    names = ("verify", "image", "python", "finalize")
+    assert set(workflow("release.yml")["jobs"]) == {*names, "mcp-server"}
+    used = [release_step(job)["uses"] for job in names]
     assert all(PINNED_ACTION.match(uses) for uses in used)
-    assert [uses.split("@")[0] for uses in used] == [RELEASE_ACTION + name for name in ("verify", "image", "finalize")]
+    assert [uses.split("@")[0] for uses in used] == [RELEASE_ACTION + name for name in names]
     assert len({uses.split("@")[1] for uses in used}) == 1
 
 
-def test_release_publishes_the_image_before_the_github_release() -> None:
+def test_release_publishes_the_github_release_last_and_uses_no_package_index() -> None:
     """A job condition such as ``always()`` would publish after a failed job."""
     jobs = workflow("release.yml")["jobs"]
     assert all("if" not in job for job in jobs.values())
@@ -540,21 +541,26 @@ def test_release_publishes_the_image_before_the_github_release() -> None:
         "image": "ghcr.io/mikomiel/privilege-broker",
         "file": "Containerfile",
     }
-    assert jobs["finalize"]["needs"] == ["verify", "image"]
-    assert release_step("finalize")["with"] == {"files": "false"}
+    assert jobs["python"]["needs"] == "verify"
+    assert release_step("python")["with"] == {"command": "privilege-broker-worker --help"}
+    assert jobs["mcp-server"]["needs"] == "verify"
+    assert jobs["finalize"]["needs"] == ["verify", "image", "python", "mcp-server"]
+    assert release_step("finalize")["with"] == {"files": "true"}
 
 
-def test_release_jobs_hold_only_their_grant_and_run_no_own_code() -> None:
+def test_release_jobs_hold_only_their_grant_and_own_code_runs_without_one() -> None:
     document = workflow("release.yml")
     assert document["permissions"] == {}
     assert {name: job["permissions"] for name, job in document["jobs"].items()} == {
         "verify": {"contents": "read"},
         "image": {"contents": "read", "packages": "write", "id-token": "write", "attestations": "write"},
-        "finalize": {"contents": "write"},
+        "python": {"contents": "read"},
+        "mcp-server": {"contents": "read"},
+        "finalize": {"contents": "write", "id-token": "write", "attestations": "write"},
     }
-    for job in document["jobs"].values():
+    for name, job in document["jobs"].items():
         assert "secrets" not in job
-        assert all("run" not in step for step in job["steps"])
+        assert name == "mcp-server" or all("run" not in step for step in job["steps"])
     assert "secrets." not in (WORKFLOWS / "release.yml").read_text(encoding="utf-8")
 
 
@@ -604,6 +610,24 @@ def test_the_vulnerability_scan_is_never_a_pull_request_check() -> None:
     assert "permissions" not in job
     # A manual run on the branch of a pull request would add its result there.
     assert job["if"] == "github.ref == 'refs/heads/main'"
+
+
+def test_ci_and_the_release_build_the_mcp_server_with_one_script() -> None:
+    script = "scripts/build_mcp_server.sh"
+    ci = "\n".join(step.get("run", "") for step in workflow("ci.yml")["jobs"]["go"]["steps"])
+    assert f"../{script} 0.0.0 " in ci
+    # An empty value skips the end-to-end tests without a failure.
+    assert re.search(r'PRIVILEGE_BROKER_MCP="\$RUNNER_TEMP/[\w-]+"', ci)
+    assert "tests/test_mcp_server.py" in ci
+    job = workflow("release.yml")["jobs"]["mcp-server"]
+    assert job["env"] == {"GOTOOLCHAIN": "local"}
+    checkout, setup, build, upload = job["steps"]
+    assert checkout["with"] == {"persist-credentials": False, "ref": "${{ github.sha }}"}
+    assert setup["with"] == {"go-version-file": "mcp-server/go.mod", "cache": False}
+    assert build["run"] == f'{script} "${{GITHUB_REF_NAME#v}}" "$RUNNER_TEMP/mcp-server"'
+    # The finalize action attaches and attests each artifact with this prefix.
+    assert upload["with"]["name"].startswith("release-")
+    assert upload["with"]["if-no-files-found"] == "error"
 
 
 def test_dependabot_covers_every_package_ecosystem() -> None:

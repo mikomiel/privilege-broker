@@ -1,0 +1,74 @@
+"""Metrics in the Prometheus text format.
+
+Every label comes from a fixed list in the source. No name, reason, target,
+identity or address of a request can thus become a part of the output.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Iterable, Mapping
+
+from starlette.responses import Response
+
+from .audit import EVENTS, event_totals
+from .monitoring import NOT_REQUIRED, OK, Readiness, free_bytes
+from .store import Store
+
+CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8"
+#: A name that only another release writes. The name itself is not shown.
+OTHER_EVENT = "other"
+#: After a readiness check, so that both end within the usual 10 seconds of a scrape.
+LOCK_WAIT_SECONDS = 1.0
+
+_Sample = tuple[Mapping[str, str], int]
+
+
+def metrics_reply(store: Store, readiness: Readiness) -> Response:
+    """Write all metrics. Without an answer of the database, the event totals are left out."""
+    lines = _metric(
+        "privilege_broker_ready",
+        "gauge",
+        "1 if the readiness check passes or is not required, or 0.",
+        [({"check": name}, int(code in (OK, NOT_REQUIRED))) for name, code in readiness.codes().items()],
+    )
+    free = free_bytes(store.directory)
+    if free is not None:
+        lines += _metric(
+            "privilege_broker_database_free_bytes",
+            "gauge",
+            "Free bytes on the file system of the database.",
+            [({}, free)],
+        )
+    totals = _totals(store)
+    if totals is not None:
+        lines += _metric(
+            "privilege_broker_audit_events_total",
+            "counter",
+            "Audit events since the first start, also those that were deleted later.",
+            [({"event": name}, total) for name, total in totals.items()],
+        )
+    return Response("\n".join(lines) + "\n", headers={"Content-Type": CONTENT_TYPE, "Cache-Control": "no-store"})
+
+
+def _totals(store: Store) -> dict[str, int] | None:
+    """Return a total for each known name, also 0, so that the first event is an increase."""
+    if not store.lock.acquire(timeout=LOCK_WAIT_SECONDS):
+        return None
+    try:
+        stored = event_totals(store)
+    except sqlite3.Error:
+        return None
+    finally:
+        store.lock.release()
+    totals = {name: stored.pop(name, 0) for name in sorted(EVENTS)}
+    return totals | {OTHER_EVENT: sum(stored.values())}
+
+
+def _metric(name: str, kind: str, description: str, samples: Iterable[_Sample]) -> list[str]:
+    lines = [f"# HELP {name} {description}", f"# TYPE {name} {kind}"]
+    for labels, value in samples:
+        # Labels from fixed lists need no escape.
+        text = ",".join(f'{label}="{content}"' for label, content in labels.items())
+        lines.append(f"{name}{{{text}}} {value}" if text else f"{name} {value}")
+    return lines
