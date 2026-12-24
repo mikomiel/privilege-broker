@@ -637,7 +637,7 @@ const startPolling = lateSeconds => {
       if (!r.ok) return;
       const data = await r.json();
       if (data.status === view.status && (data.pickup_state ?? null) === view.pickup_state
-          && (data.report_state ?? null) === (view.worker_report?.state ?? null)) {
+          && (data.report_state ?? null) === (view.report_state ?? null)) {
         if (unknownDecision) offerRetry(unknownDecision, stillPending[unknownDecision]);
         return;
       }

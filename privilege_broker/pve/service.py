@@ -1439,7 +1439,7 @@ def create_broker_app(
             now=now,
             grant_ttl_seconds=BROKER_GRANT_TTL_SECONDS,
         )
-        view_model["poll_after_seconds"] = _browser_status(req)["poll_after_seconds"]
+        view_model |= _browser_status(req)
         return html_page(
             APPROVAL_HTML_TEMPLATE,
             {

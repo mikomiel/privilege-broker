@@ -264,8 +264,8 @@ def test_an_open_page_learns_when_to_ask_and_that_a_report_arrived(broker):
 
     def hints(url: str) -> tuple:
         status = client.get(f"{url}/status").json()
-        # The page starts with the same interval that the status route gives.
-        assert _page_view(client, url)["poll_after_seconds"] == status["poll_after_seconds"]
+        # A lasting difference would make the page load without end.
+        assert _page_view(client, url).items() >= status.items()
         return status["pickup_state"], status["report_state"], status["poll_after_seconds"]
 
     url = _fetched(store, client)
