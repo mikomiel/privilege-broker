@@ -64,6 +64,12 @@ keep the stored reports but do not show them.
 
 Release 0.7.0 and earlier do not know admins. Each passkey in `broker_passkeys`
 signs in and approves there, and an approval stores only the operator name.
+A session that such a release starts is not valid in a newer release.
+
+If such a release enrolls the first passkey, the next start of a newer release
+creates its admin and writes the audit event `passkey_adopted`. That is possible
+only while the database never had an admin. Later, a passkey that has no record
+cannot sign in or approve, and each start writes `passkey_without_admin`.
 
 Release 0.4.0 and earlier do not store the creation time of a request. If you
 use such a release and then upgrade again, the operator history estimates this

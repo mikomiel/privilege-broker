@@ -33,13 +33,25 @@ class SoftwareAuthenticator:
         self.key = ec.generate_private_key(ec.SECP384R1() if es384 else ec.SECP256R1())
         self.credential_id = secrets.token_bytes(32)
 
-    def credential(self, challenge, *, registration=False, origin=ORIGIN, rp_id=RP_ID, uv=True, up=True, count=1):
+    def credential(
+        self,
+        challenge,
+        *,
+        registration=False,
+        origin=ORIGIN,
+        rp_id=RP_ID,
+        uv=True,
+        up=True,
+        count=1,
+        client_data=None,
+    ):
         client_data = json.dumps(
             {
                 "type": "webauthn.create" if registration else "webauthn.get",
                 "challenge": challenge,
                 "origin": origin,
                 "crossOrigin": False,
+                **(client_data or {}),
             },
             separators=(",", ":"),
         ).encode()

@@ -2,14 +2,14 @@ Each task is one pull request of at most 400 net lines, with its tests and docum
 
 ## 1. Service
 
-- [ ] 1.1 Add the closed state. Test every route of the application, both monitoring pages with and without the token, each of the two files that appears and disappears while the service runs, a file that cannot be examined, and a start with a file. Test it with the built image in CI. [Issue #142](https://github.com/mikomiel/privilege-broker/issues/142)
+- [x] 1.1 Add the closed state. Test every route of the application, both monitoring pages with and without the token, each of the two files that appears and disappears while the service runs, a file that cannot be examined, and a start with a file. [Issue #142](https://github.com/mikomiel/privilege-broker/issues/142)
 - [ ] 1.2 Add `privilege-broker-state` with `in-progress`, `backup` and `ready`, and use `backup` in the upgrade guide. Make `ready` a separate pull request if this one is too large. Test each state of both providers before and after its deadline, an old claim without a result, changes that are only in the `-wal` file, a damaged database, a closed output, a missing token, a reply of 503, and `--closed` with an open service. [Issue #142](https://github.com/mikomiel/privilege-broker/issues/142)
 
 ## 2. Check
 
 - [x] 2.1 Add `privilege-broker-updater check`. Test each refused file content, owner and mode, each version order, the digest of the release and of the platform, each failure and the time limit of `cosign`, that no command that changes something runs, and that the module imports only the standard library. [Issue #142](https://github.com/mikomiel/privilege-broker/issues/142)
 - [ ] 2.2 Add the sample service and timer, and the guide for the consent file, the installation without dependencies and the pinned `cosign`. Test that the sample unit uses the options and the status of the program, has a time limit and requires the mount of the database directory. [Issue #142](https://github.com/mikomiel/privilege-broker/issues/142)
-- [ ] 2.3 In a separate pull request that the operator merges, add a CI job without a token that calls the check function of the updater with the pinned `cosign` for one public release, and with a wrong version for the same digest. [Issue #142](https://github.com/mikomiel/privilege-broker/issues/142)
+- [ ] 2.3 In a separate pull request that the operator merges, add a CI job without a token that calls the check function of the updater with the pinned `cosign` for one public release, and with a wrong version for the same digest. In the same pull request, let the image test close and open the service in the built image. [Issue #142](https://github.com/mikomiel/privilege-broker/issues/142)
 
 ## 3. Exchange
 

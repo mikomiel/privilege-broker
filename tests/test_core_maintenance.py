@@ -77,8 +77,7 @@ def _app(store, **options):
         policy=Policy({}, 7),
         unifi_policy=POLICY,
         unifi_operator_token="synthetic-operator-proxy-test-value",
-        monitoring_token=TOKEN,
-        **options,
+        **{"monitoring_token": TOKEN, **options},
     )
 
 

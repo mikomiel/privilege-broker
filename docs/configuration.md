@@ -132,6 +132,28 @@ Refuse `/ready` and `/metrics` in the TLS frontend, on the listeners for
 browsers and for agents. The monitoring system must reach the loopback port on
 the broker host, or a separate listener that you protect.
 
+### Closed state
+
+While a file with the name `closed` is in the directory of the database, the
+service refuses each call with HTTP 503 and the code `service_closed`. Only
+`/ready` and `/metrics`, with their token, answer as usual. The state stays after
+a restart. To close and open the service:
+
+```sh
+touch "$(dirname "$PVE_BROKER_DATABASE")/closed"
+rm "$(dirname "$PVE_BROKER_DATABASE")/closed"
+```
+
+A call that already runs is completed. The [maintenance](#maintenance) also
+continues. Close the service for example before you examine a problem. An approval
+that nobody picked up before the closing can expire in this time.
+
+The file `closed-by-updater` has the same effect. It is for the update program.
+Do not create or remove it.
+
+`/health` also gets 503 while the service is closed. If something restarts the
+service after a failed health check, a restart does not open it.
+
 ### Metrics
 
 `GET /metrics` gives the state of the broker in the Prometheus text format. It
@@ -265,6 +287,7 @@ Each JSON refusal has a text for a person in `detail` and a `code` for a program
 | `request_state_conflict` | 409 | The state of the request or enrollment does not permit this call |
 | `result_conflict` | 409 | The caller has no claim for this result, or another result is stored |
 | `route_not_found` | 404 | The path does not exist or is not available |
+| `service_closed` | 503 | The service is [closed](#closed-state) for an update or by a person. The same call can succeed later |
 
 A code never gets another meaning, but a text can change. A client must decide
 from the HTTP status when `code` is missing or unknown. A `rate_limited` reply
@@ -405,6 +428,13 @@ first attempt with a challenge uses it up, also if the broker refuses the
 attempt. The operator then clicks again. The audit log keeps an event
 `passkey_ceremony_refused` with a fixed reason, and no data of the passkey.
 
+Each passkey belongs to an admin. Only an active passkey of an active admin can
+sign in or approve. The broker checks this again in the transaction that stores
+the approval. The approval stores the admin and a SHA-256 reference of the
+passkey, not only the name. The broker refuses a user handle that does not
+belong to the admin, and a passkey that was used in a page embedded in another
+origin. Some authenticators return no user handle, and that is permitted.
+
 Agent requests use `POST /v1/broker/requests`; identity is not taken from its
 body. Browser approval returns only `{"status":"approved"}`, never a lease
 or certificate. The same authenticated agent can fetch its lease and make one
@@ -446,7 +476,7 @@ single-use WebAuthn challenge, verifies an enrolled passkey with user
 verification required, and issues a server-stored session token in an
 `HttpOnly`, `SameSite=Strict` cookie (`__Host-broker_session` with `Secure`
 over HTTPS). `POST /v1/operator/logout` revokes the session server-side and
-clears the cookie.
+clears the cookie. The session ends when its passkey or its admin is not active.
 
 The session grants **read-only history access only**. Approving any request
 still requires a fresh per-request, digest-bound passkey assertion, and direct
