@@ -581,6 +581,7 @@ const denyBtn = document.getElementById('deny');
 const countdownEl = document.getElementById('countdown');
 let pollTimer = null;
 let countdownTimer = null;
+let resultUnknown = false;
 let deadline = expiresAt;
 let deadlineText = ['Expires in', 'Expired'];
 
@@ -614,7 +615,10 @@ const startPolling = () => {
       const r = await fetch(`__REQUEST_API_PREFIX__/${id}/status`);
       if (!r.ok) return;
       const data = await r.json();
-      if (data.status === view.status && (data.pickup_state ?? null) === view.pickup_state) return;
+      if (data.status === view.status && (data.pickup_state ?? null) === view.pickup_state) {
+        if (resultUnknown) offerRetry('the broker did not record this attempt');
+        return;
+      }
       // Other parts of the page changed too, so load all of it again. This text stays while the page is not available.
       setFinal('pending', 'The state of this request changed. Reload the page to see it.', data.status);
       countdownEl.textContent = '';
@@ -646,6 +650,7 @@ const showStatus = () => {
 };
 
 const watchPending = () => {
+  if (countdownTimer) clearInterval(countdownTimer);
   updateCountdown();
   countdownTimer = setInterval(updateCountdown, 1000);
   startPolling();
@@ -653,6 +658,7 @@ const watchPending = () => {
 
 // Each click starts with a new challenge, so the operator can repeat a refused attempt.
 const offerRetry = detail => {
+  resultUnknown = false;
   const reason = typeof detail === 'string' ? detail : 'passkey confirmation was not completed';
   stateEl.className = 'error';
   stateEl.textContent = `Not approved: ${reason}. Click "Approve with passkey" to try again.`;
@@ -660,6 +666,17 @@ const offerRetry = detail => {
   denyBtn.disabled = false;
   watchPending();
 };
+
+// The broker can have approved the request. Only a status answer permits another attempt.
+const readResult = () => {
+  resultUnknown = true;
+  stateEl.className = 'pending';
+  stateEl.textContent = 'The result of this attempt is not known. This page now reads the state of the request.';
+  watchPending();
+};
+
+const refusal = async response =>
+  response.status === 429 ? 'too many attempts, wait one minute' : (await response.json()).detail;
 
 setStatusBadge(view.status);
 
@@ -689,13 +706,14 @@ const decide = async decision => {
   stateEl.textContent = 'Waiting for passkey confirmation...';
   approveBtn.disabled = true;
   denyBtn.disabled = true;
+  let sent = false;
   try {
     const optionsResp = await fetch(`__REQUEST_API_PREFIX__/${id}/approval/options`);
-    const options = await optionsResp.json();
     if (!optionsResp.ok) {
-      offerRetry(options.detail);
+      offerRetry(await refusal(optionsResp));
       return;
     }
+    const options = await optionsResp.json();
     options.challenge = bytes(options.challenge);
     options.allowCredentials.forEach(c => c.id = bytes(c.id));
     const credential = await navigator.credentials.get({publicKey: options});
@@ -705,16 +723,21 @@ const decide = async decision => {
       signature: b64(credential.response.signature),
       userHandle: credential.response.userHandle ? b64(credential.response.userHandle) : null
     }};
+    sent = true;
     const result = await fetch(`__REQUEST_API_PREFIX__/${id}/${decision}`, {
       method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({credential: payload})
     });
+    if (result.status >= 500) throw new Error('no answer from the broker');
     if (!result.ok) {
-      offerRetry((await result.json()).detail);
+      offerRetry(await refusal(result));
       return;
     }
     setFinal('approved', 'Approval recorded.', 'approved');
     startPolling();
-  } catch (_) { offerRetry(); }
+  } catch (_) {
+    if (sent) readResult();
+    else offerRetry();
+  }
 };
 approveBtn.onclick = () => decide('approval');
 denyBtn.onclick = () => decide('denial');
