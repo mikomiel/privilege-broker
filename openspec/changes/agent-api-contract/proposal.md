@@ -7,7 +7,7 @@ An agent must read English text to learn why the broker refused a request. If th
 - Give each JSON refusal a stable `code` next to the text in `detail`. HTTP statuses do not change.
 - Return `approval_url` for a new PVE request and `expires_at` for a UniFi request, and tell the client when to ask again with `poll_after_seconds`.
 - Accept an optional `Idempotency-Key` when a client creates a request with either provider.
-- Let the PVE worker report a fixed state and a short code. The broker shows them as `reported by the worker, not verified`.
+- Let the PVE worker report a fixed state and a short code. The status reply marks them with `verified: false`, and the page says `reported by the worker, not verified`.
 - Let the bridge compare the returned SSH key fingerprint with its own key before it gives the approval link to anyone, and repeat a lost create call once.
 
 **Breaking for a strict client:** the PVE `execution_state` gets the new values `awaiting_report` and `refused`, and it no longer stays `not_executed` after the certificate was fetched. The release notes name this.
