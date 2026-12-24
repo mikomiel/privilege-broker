@@ -99,3 +99,37 @@ jobs:
           done
           docker logs broker
           exit 1
+      - name: A file next to the database closes the service, also after a restart
+        run: |
+          set -euo pipefail
+          expect() {
+            local reply=
+            for _ in $(seq 30); do
+              reply="$(docker exec -i broker python - <<'PY' || true
+          import json
+          import urllib.error
+          import urllib.request
+
+          try:
+              reply = urllib.request.urlopen("http://127.0.0.1:8940/health", timeout=2)
+          except urllib.error.HTTPError as error:
+              reply = error
+          print(reply.status, json.load(reply).get("code"))
+          PY
+              )"
+              if [ "$reply" = "$1" ]; then
+                echo "ok: $1"
+                return
+              fi
+              sleep 1
+            done
+            echo "expected '$1', got '$reply'"
+            docker logs broker
+            exit 1
+          }
+          docker exec broker touch /smoke/closed
+          expect '503 service_closed'
+          docker restart broker
+          expect '503 service_closed'
+          docker exec broker rm /smoke/closed
+          expect '200 None'

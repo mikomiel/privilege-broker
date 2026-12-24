@@ -17,6 +17,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from privilege_broker import updater
+
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
 DEFAULT_BRANCH = "${{ github.event.repository.default_branch }}"
@@ -570,6 +572,33 @@ def test_the_container_workflow_only_smoke_tests_pull_requests() -> None:
     assert document["permissions"] == {"contents": "read"}
     assert list(document["jobs"]) == ["smoke"]
     assert "permissions" not in document["jobs"]["smoke"]
+
+
+def test_the_image_test_closes_restarts_and_opens_the_service() -> None:
+    steps = {step.get("name"): step for step in workflow("container.yml")["jobs"]["smoke"]["steps"]}
+    script = steps["A file next to the database closes the service, also after a restart"]["run"]
+    order = ["touch /smoke/closed", "expect '503 service_closed'", "docker restart broker",
+             "expect '503 service_closed'", "rm /smoke/closed", "expect '200 None'"]
+    assert re.findall("|".join(map(re.escape, dict.fromkeys(order))), script) == order
+
+
+def test_the_attestation_check_uses_the_updater_with_a_pinned_tool_and_no_token() -> None:
+    document = workflow("updater-attestation.yml")
+    declared = triggers(document)
+    assert sorted(declared) == ["pull_request", "schedule", "workflow_dispatch"]
+    # Every other pull request must not depend on the registry and the trust root.
+    assert declared["pull_request"] == {
+        "paths": ["privilege_broker/updater.py", ".github/workflows/updater-attestation.yml"]
+    }
+    assert document["permissions"] == {"contents": "read"}
+    (job,) = document["jobs"].values()
+    assert not {"permissions", "env", "continue-on-error"} & set(job)
+    checkout, install, check = job["steps"]
+    assert checkout["with"]["persist-credentials"] is False
+    assert "sha256sum --check" in install["run"]
+    assert install["run"].rstrip().endswith(updater._COSIGN)
+    assert check["run"].count("updater.verify_attestation(") == 2
+    assert "secrets." not in str(job) and "github.token" not in str(job)
 
 
 def test_release_please_leaves_a_tagged_draft_for_the_release_workflow() -> None:
