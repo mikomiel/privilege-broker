@@ -56,7 +56,10 @@ SQLite connection at shutdown.
 The factory writes the log lines of the service to standard error, from level
 `INFO`, with time, level and logger name. To use your own format, give uvicorn a
 `--log-config` file with a handler for the `privilege_broker` logger or for the
-root logger. The factory then changes nothing.
+root logger. The factory then changes nothing. Set the level of that logger to
+`INFO`: the root logger starts with `WARNING`, which hides the `INFO` lines. Do
+not put the handler on a logger below `privilege_broker`. The factory does not
+find it there, and the lines of that logger appear twice.
 
 | Environment variable | Requirement |
 | --- | --- |
