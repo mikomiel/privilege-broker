@@ -469,10 +469,24 @@ has no valid `id`.
 | `PVE_BROKER_PUBLIC_URL` | Required `https://` base URL of the approval pages |
 | `PVE_BRIDGE_REQUESTER` | Required requester name, 1-100 characters |
 
-The command must use the worker's account.
+The command must use the worker's account. Start it from that account, or let
+another account start only the root-owned
+[wrapper](../examples/bridge/privilege-broker-bridge), which holds the
+configuration and ignores everything except stdin:
 
-All callers of one configuration share its broker identity, requester name and
-request limit, and each caller can read the result of a request whose ID it knows.
+- On the same host, the [sudo rule](../examples/bridge/sudoers) permits this
+  wrapper without arguments. The caller runs
+  `sudo -n -u privilege-broker-agent /usr/local/libexec/privilege-broker-bridge`.
+- From another host, the [authorized key](../examples/bridge/authorized_keys)
+  permits only the wrapper, from one address, without a terminal or forwarding.
+  Use a separate SSH key, `ssh -T`, `BatchMode=yes`, `StrictHostKeyChecking=yes`
+  and a pinned known-hosts file. The worker account needs a login shell such as
+  `/bin/sh`, because `sshd` starts a forced command through it. It also needs the
+  password value `*` (`usermod --password '*'`): it permits no password login,
+  but `sshd` without PAM refuses an account that is locked with `!`.
+
+All callers of one wrapper share its broker identity, requester name and request
+limit, and each caller can read the result of a request whose ID it knows.
 
 The bridge and the worker share two files, both readable only by their owner.
 `keys/{key_id}.key` is an unencrypted Ed25519 private key in OpenSSH format, and

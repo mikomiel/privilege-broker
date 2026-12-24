@@ -4,6 +4,7 @@ import io
 import json
 import os
 import pty
+import shlex
 import stat
 import subprocess
 import sys
@@ -13,7 +14,7 @@ import pytest
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat, load_ssh_private_key
 
 from privilege_broker.pve import bridge_command
-from privilege_broker.pve.bridge_command import FrameError, answer, main, parse_frame
+from privilege_broker.pve.bridge_command import FrameError, answer, load_configuration, main, parse_frame
 from privilege_broker.pve.client import BrokerHTTPError, BrokerUnavailable
 from privilege_broker.text import visible_text
 
@@ -176,3 +177,36 @@ def test_the_command_refuses_a_terminal_that_holds_a_valid_frame(environ) -> Non
         os.close(terminal)
         os.close(controller)
     assert (result.returncode, result.stdout) == (1, b"")
+
+
+def test_the_examples_agree() -> None:
+    examples = ROOT / "examples/bridge"
+    installed = "/usr/local/libexec/privilege-broker-bridge"
+    script = (examples / "privilege-broker-bridge").read_text()
+    assert "$" not in script
+    argv = shlex.split(script.replace("\\\n", ""), comments=True)
+    assert argv[:3] == ["exec", "/usr/bin/env", "-i"]
+    assert argv[-1] == "/usr/local/lib/privilege-broker/bin/privilege-broker-bridge"
+    variables = dict(item.split("=", 1) for item in argv[3:-1])
+    load_configuration(variables)
+
+    # The worker must find the files of the bridge, under the same account.
+    worker = (ROOT / "examples/worker/worker.env").read_text()
+    shared = [name for name in variables if name.startswith("PVE_BROKER_") and name != "PVE_BROKER_PUBLIC_URL"]
+    assert all(f"\n{name}={variables[name]}\n" in worker for name in shared)
+    unit = (ROOT / "examples/worker/privilege-broker-worker.service").read_text()
+    assert "\nUser=privilege-broker-agent\n" in unit
+
+    def rules(name: str) -> list[str]:
+        return [line for line in (examples / name).read_text().splitlines() if line and not line.startswith("# ")]
+
+    account = "coding-agent"
+    assert rules("sudoers") == [
+        f"Defaults:{account} !requiretty",
+        f'{account} ALL=(privilege-broker-agent) NOPASSWD: {installed} ""',
+    ]
+    (key,) = rules("authorized_keys")
+    assert key.startswith(f'restrict,from="198.51.100.20",command="{installed}" ssh-ed25519 ')
+    assert os.access(examples / "privilege-broker-bridge", os.X_OK) == os.access(
+        ROOT / "examples/node/pve-typed-dispatcher", os.X_OK
+    )
