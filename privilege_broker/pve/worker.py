@@ -10,9 +10,10 @@ configured node; a node that does not host it answers ``not_on_this_node``
 Terminal result statuses written to ``results/{request_id}.json``::
 
     succeeded  dispatcher exited 0 with a valid reply for this lease
-    failed     dispatcher answered and exited non-zero
-    unknown    SSH timed out, was aborted or ended without a dispatcher answer
-               (exit 0 needs a valid reply for this lease), or the worker
+    failed     dispatcher refused, or exited non-zero with a valid reply for
+               this lease
+    unknown    SSH timed out, was aborted or ended without a valid reply, the
+               dispatcher marked the outcome as unknown, or the worker
                stopped between the certificate and the result;
                execution may have happened
     error      the dispatch could not be carried out at all
@@ -56,14 +57,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
-from ._report import (
-    NO_VALID_REPLY,
-    SUCCEEDED,
-    TARGET_NOT_FOUND,
-    WORKER_STOPPED,
-    dispatch_report,
-    stored_report,
-)
+from ._report import NO_VALID_REPLY, TARGET_NOT_FOUND, WORKER_STOPPED, dispatch_report, stored_report
 from ._ssh_capture import SshCaptureError, SshOutputLimitExceeded, run_ssh
 from ._state import write_state_json
 from .client import BrokerClient, BrokerHTTPError, BrokerUnavailable
@@ -286,29 +280,17 @@ def dispatch(
         if result.returncode == NOT_ON_THIS_NODE_EXIT and outcome.get("dispatcher_error") == "not_on_this_node":
             continue
         report = dispatch_report(result.returncode, result.stdout, lease.get("lease_id"))
-        unanswered = report != SUCCEEDED if result.returncode == 0 else not outcome
-        outcome["report"] = report
-        if unanswered or outcome.get("dispatcher_outcome") == "unknown":
-            # The dispatcher reported that the operation may have run, or gave
-            # no answer (a lost connection, a crash). Exit status 0 proves
-            # nothing without a valid reply for this lease. Keep that
-            # uncertainty: no failover and no redispatch.
-            return {
-                "status": "unknown",
-                "node": target,
-                "exit_code": result.returncode,
-                "stdout": result.stdout[:_OUTPUT_LIMIT],
-                "stderr": result.stderr[:_OUTPUT_LIMIT],
-                **outcome,
-            }
+        # An uncertain report means that the operation may have run: no failover
+        # and no redispatch. A refusal by the dispatcher is a failure here.
+        status = {"succeeded": "succeeded", "uncertain": "unknown"}.get(report["state"], "failed")
         return {
-            # Classify from the dispatcher's exit code, not from "command attempted".
-            "status": "succeeded" if result.returncode == 0 else "failed",
+            "status": status,
             "node": target,
             "exit_code": result.returncode,
             "stdout": result.stdout[:_OUTPUT_LIMIT],
             "stderr": result.stderr[:_OUTPUT_LIMIT],
             **outcome,
+            "report": report,
         }
     return {"status": "error", "error": "container not found on any configured node", "report": TARGET_NOT_FOUND}
 

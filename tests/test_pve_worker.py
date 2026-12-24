@@ -224,7 +224,8 @@ def test_approved_request_dispatches_and_succeeds(config: WorkerConfig) -> None:
 @pytest.mark.parametrize(
     ("code", "stdout", "status"),
     [
-        (255, json.dumps({"exit_code": 255, "lease_id": "lease-1"}), "failed"),
+        (255, _reply(exit_code=255), "failed"),
+        (255, json.dumps({"exit_code": 255, "lease_id": "lease-1"}), "unknown"),  # incomplete
         (255, "", "unknown"),  # the connection was lost
         (1, '{"exit_code": 1, "lea', "unknown"),
     ],
@@ -268,7 +269,7 @@ def test_wrong_node_moves_to_the_next_target_with_the_same_certificate(config: W
 def test_exit_3_without_the_dispatcher_marker_is_final(config: WorkerConfig) -> None:
     """pct exit codes pass through the dispatcher; only its JSON says wrong node."""
     _write_input(config)
-    ssh = ScriptedSsh([(3, json.dumps({"exit_code": 3, "stderr": "x", "lease_id": "lease-1"}))])
+    ssh = ScriptedSsh([(3, _reply(exit_code=3, stderr="x"))])
     process_pending_once(FakeBroker("approved"), config, now=NOW, ssh_runner=ssh)
     result = _result(config)
     assert result["status"] == "failed"
@@ -872,6 +873,7 @@ def _report(state: str, code: str) -> dict[str, dict]:
         (255, _reply(), "uncertain", "NO_VALID_REPLY"),
         (255, "connection lost", "uncertain", "NO_VALID_REPLY"),
         (1, json.dumps({"error": "x", "exit_code": 1, "stdout": "ran"}), "uncertain", "NO_VALID_REPLY"),
+        (2, _reply(exit_code=2, lease_id="lease-2"), "uncertain", "NO_VALID_REPLY"),
         (1, json.dumps({"error": 7, "exit_code": 1}), "uncertain", "NO_VALID_REPLY"),
         (2, json.dumps({"error": "x", "exit_code": 2}), "uncertain", "NO_VALID_REPLY"),
         (1, _NOT_HERE, "uncertain", "NO_VALID_REPLY"),
@@ -884,10 +886,8 @@ def test_only_a_valid_reply_for_this_lease_is_clear(config: WorkerConfig, return
     assert _reports(config) == _report(state, code)
     result = _result(config)
     assert result["report"] == {"state": state, "code": code}
-    if returncode == 0 or code == "DISPATCHER_UNKNOWN":
-        assert result["status"] == ("succeeded" if state == "succeeded" else "unknown")
-    elif state != "uncertain":
-        assert result["status"] == "failed"
+    local = {"succeeded": "succeeded", "failed": "failed", "refused": "failed", "uncertain": "unknown"}
+    assert result["status"] == local[state]
     assert len(ssh.calls) == 1
 
 

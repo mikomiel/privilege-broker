@@ -465,9 +465,9 @@ and never requests a second certificate. Dispatch uses fixed non-interactive SSH
 sends `{"action", "ct_id", "lease", "signature"}` on stdin, preserving the
 dispatcher wire contract. A node that does not host the target answers exit 3
 with `not_on_this_node` and the next configured node is tried with the same
-certificate. A transport timeout, capture-limit abort, capture I/O failure, a
-non-zero exit without a dispatcher JSON answer or exit status 0 without a valid
-dispatcher reply for this lease is `unknown`: the remote
+certificate. A transport timeout, capture-limit abort, capture I/O failure, an
+outcome that the dispatcher marked as unknown, or any exit status without a valid
+dispatcher reply is `unknown`: the remote
 operation may have run, so no failover or redispatch is attempted. A request
 whose certificate file exists without a result, because the worker stopped
 during dispatch, also ends as `unknown` without a broker call. After the result
@@ -499,11 +499,10 @@ and the deadline of the request. This version does not send or delete it.
 | The worker stopped during the dispatch | `uncertain` | `WORKER_STOPPED` |
 | Any other error or an expiry | `uncertain` | `WORKER_ERROR` |
 
-A valid reply is one complete JSON object with the lease ID, the exit status and both
-outputs. Another exit status with an incomplete reply or the reply of another lease
-stays `failed` in the result, but its report is `uncertain`. A refusal is also
-`failed` in the result. For a result from the dispatch, the member `report` has the
-same state and code.
+A valid reply is one complete JSON object with the lease ID, the same exit status and
+both outputs. A refusal has only an error and exit status 1. The result of a dispatch
+to a node is `succeeded` for `succeeded`, `failed` for `failed` and `refused`, and
+`unknown` for `uncertain`. Its member `report` has the same state and code.
 
 The default SSH adapter requires POSIX nonblocking pipes and retains at most
 64 KiB combined stdout/stderr bytes. It reads at most one additional byte to
