@@ -25,7 +25,7 @@ from privilege_broker.core.codes import Code
 from privilege_broker.core.identity import TrustedProxyMtlsExtractor, VerifiedClient
 from privilege_broker.pve.authorization import LeaseSigner
 from privilege_broker.pve.service import create_broker_app
-from privilege_broker.unifi import API_PREFIX
+from privilege_broker.unifi import API_PREFIX, _prune_terminal_requests
 
 NOW = 1_000_000
 UUID = "a0000000-0000-4000-8000-00000000000a"
@@ -178,9 +178,9 @@ def test_a_key_lives_as_long_as_its_request(broker, clock):
     store, client = broker
     first = _create(client).json()["request_id"]
     clock[0] += 300 + RETENTION
-    # The repeated call does not run the retention, so it still finds the request.
     assert _create(client).json()["request_id"] == first
-    assert client.get("/v1/unifi/work", headers=WORKER).status_code == 200
+    with store.transaction():
+        assert _prune_terminal_requests(store, clock[0], RETENTION) == 1
     assert _count(store) == 0
     again = _create(client)
     assert (again.status_code, again.json()["status"]) == (201, "pending")

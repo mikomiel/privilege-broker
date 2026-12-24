@@ -50,6 +50,7 @@ if TYPE_CHECKING:
     from fastapi import FastAPI
     from slowapi import Limiter
 
+    from .core.maintenance import Job
     from .pve.service import AssertionVerifier, BrokerStore
 
 API_PREFIX = "/v1/unifi/requests"
@@ -62,7 +63,6 @@ _DEFAULT_REQUEST_RETENTION_SECONDS = 30 * 86400
 _MIN_REQUEST_RETENTION_SECONDS = 3600
 _MAX_REQUEST_RETENTION_SECONDS = 3650 * 86400
 _RETENTION_BATCH_SIZE = 100
-_RETENTION_INTERVAL_SECONDS = 60
 _PRUNE_UNCLAIMED_SQL = """
     SELECT request_id FROM unifi_broker_requests
     WHERE claimed_at IS NULL
@@ -673,6 +673,17 @@ def _prune_terminal_requests(
     return deleted
 
 
+def retention_job(store: BrokerStore, policy: UniFiPolicy) -> Job:
+    """Delete one batch of old requests in each step."""
+
+    def prune(now: int) -> bool:
+        with store.transaction():
+            deleted = _prune_terminal_requests(store, now, policy.request_retention_seconds)
+        return deleted == _RETENTION_BATCH_SIZE
+
+    return prune
+
+
 def install_unifi_routes(
     app: FastAPI,
     store: BrokerStore,
@@ -786,24 +797,6 @@ def install_unifi_routes(
                                 live_updates,
                             )
                     cursor = (live_batch[-1]["expires_at"], live_batch[-1]["request_id"])
-        startup_now = int(time.time())
-        with store.transaction():
-            _prune_terminal_requests(store, startup_now, policy.request_retention_seconds)
-        last_prune_at: int | None = startup_now
-
-    def _prune_due(now: int) -> bool:
-        return (
-            last_prune_at is None
-            or now < last_prune_at
-            or now - last_prune_at >= _RETENTION_INTERVAL_SECONDS
-        )
-
-    def _maybe_prune_with_transaction(now: int) -> None:
-        nonlocal last_prune_at
-        if _prune_due(now):
-            with store.transaction():
-                _prune_terminal_requests(store, now, policy.request_retention_seconds)
-            last_prune_at = now
 
     def _client(request: Request, extractor: TrustedProxyMtlsExtractor) -> VerifiedClient:
         """Check the role before the route limit counts the call for its identity."""
@@ -920,7 +913,6 @@ def install_unifi_routes(
         background_tasks: BackgroundTasks,
         client: VerifiedClient = requester,
     ) -> dict[str, Any]:
-        nonlocal last_prune_at
         key = idempotency_key(request)
         if key is None:
             _authorize_proposal(body, policy)
@@ -944,9 +936,6 @@ def install_unifi_routes(
                         response.status_code = 200
                         return _create_reply(dict(first), now)
                     _authorize_proposal(body, policy)
-                did_prune = _prune_due(now)
-                if did_prune:
-                    _prune_terminal_requests(store, now, policy.request_retention_seconds)
                 pending = table.execute(
                     """
                     SELECT COUNT(*) FROM unifi_broker_requests
@@ -982,8 +971,6 @@ def install_unifi_routes(
                     f"{body.operation} by {client.identity}, digest {digest}",
                     now,
                 )
-            if did_prune:
-                last_prune_at = now
             reply = _create_reply(_row(UUID(request_id)), now)
         if notify is not None:
             target_summary, change_summary = summarize_unifi_notification(
@@ -1148,7 +1135,6 @@ def install_unifi_routes(
         scope_count = len(scopes)
         with store.lock:
             now = int(time.time())
-            _maybe_prune_with_transaction(now)
             rows = table.execute(
                 _work_approved_sql(scope_count),
                 (*scopes, now),
