@@ -53,6 +53,11 @@ an app, open a database or load private keys. The legacy autostart environment
 flag is not an entrypoint. A normal ASGI lifespan closes the factory-owned
 SQLite connection at shutdown.
 
+The factory writes the log lines of the service to standard error, from level
+`INFO`, with time, level and logger name. To use your own format, give uvicorn a
+`--log-config` file with a handler for the `privilege_broker` logger or for the
+root logger. The factory then changes nothing.
+
 | Environment variable | Requirement |
 | --- | --- |
 | `PVE_BROKER_DATABASE` | Required private SQLite state path; protect the database, WAL and shared-memory files together. Before an upgrade, make a [backup](database.md#upgrade) |
