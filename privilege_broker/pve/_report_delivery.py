@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from ._report import REPORTS
-from ._state import write_state_json
+from ._state import request_files, write_state_json
 from .client import BrokerClient, BrokerHTTPError, BrokerUnavailable
 
 #: Reports for each poll.
@@ -37,7 +37,12 @@ def send_reports(client: BrokerClient, reports_dir: Path, now: int, log: logging
     """
     started = time.monotonic()
     waiting = []
-    for path in sorted(reports_dir.glob("*.json")):
+    try:
+        paths = request_files(reports_dir, log)
+    except OSError:
+        log.warning("the directory of the reports cannot be read")
+        return
+    for path in paths:
         try:
             report = _load(path)
             if report is None:
@@ -114,8 +119,7 @@ def _send(client: BrokerClient, path: Path, report: dict[str, Any], now: int, lo
             log.warning("request %s: report refused: %s; the local result stays", request_id, reason)
             path.unlink()
             return
-    except (RuntimeError, OSError, ValueError):
-        # A ValueError comes from a file name that cannot be part of a URL.
+    except (RuntimeError, OSError):
         reason = "unusable reply"
     else:
         path.unlink()

@@ -61,7 +61,7 @@ from typing import Any, Protocol
 from ._report import NO_VALID_REPLY, TARGET_NOT_FOUND, WORKER_STOPPED, dispatch_report, stored_report
 from ._report_delivery import send_reports
 from ._ssh_capture import SshCaptureError, SshOutputLimitExceeded, run_ssh
-from ._state import write_state_json
+from ._state import request_files, write_state_json
 from .client import BrokerClient, BrokerHTTPError, BrokerUnavailable
 
 _LOG = logging.getLogger("privilege_broker.pve.worker")
@@ -361,12 +361,7 @@ def process_pending_once(
 def _process_inputs(
     client: BrokerClient, config: WorkerConfig, now: int, runner: SshRunner, log: logging.Logger
 ) -> None:
-    input_dir = config.state_dir / "input"
-    if not input_dir.is_dir():
-        return
-    for input_file in sorted(input_dir.iterdir()):
-        if input_file.suffix != ".json":
-            continue
+    for input_file in request_files(config.state_dir / "input", log):
         try:
             _process_input(client, config, input_file, now, runner, log)
         except (OSError, ValueError) as exc:

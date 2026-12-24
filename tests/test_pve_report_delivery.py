@@ -334,15 +334,40 @@ def test_a_report_file_that_cannot_be_deleted_does_not_stop_the_others(config, m
     assert _left(config) == ["req-1"]
 
 
-def test_a_report_whose_name_cannot_be_in_a_url_does_not_stop_the_others(config) -> None:
-    class AsciiBroker(ResultBroker):
-        def request(self, method, path, payload=None, **options):
-            path.encode("ascii")  # The real client raises the same error.
-            return super().request(method, path, payload, **options)
+@pytest.mark.parametrize("name", ["a b", "a?b", "a#b", "a%2Fb", "a.b", "a\nb", "\u0105", "\u0661"], ids=ascii)
+@pytest.mark.parametrize("directory", ["reports", "input"])
+def test_a_file_with_a_foreign_name_is_never_used_or_deleted(config, caplog, directory, name) -> None:
+    _write_input(config, "req-2")
+    _store(config, "req-3")
+    foreign = config.state_dir / directory / f"{name}.json"
+    foreign.write_bytes((config.state_dir / directory / f"req-{2 if directory == 'input' else 3}.json").read_bytes())
+    before = foreign.read_bytes()
+    broker = ResultBroker(status="denied")
+    _poll(broker, config)
+    assert broker.log == ["req-2", "req-3/result"]
+    assert [path.stem for path in (config.state_dir / "results").iterdir()] == ["req-2"]
+    assert foreign.read_bytes() == before
+    assert f"{directory}: {foreign.name!a} is not the name of a request" in caplog.text
 
-    _store(config, "req-\u0105", "req-2")
-    _poll(AsciiBroker(), config)
-    assert _left(config) == ["req-\u0105"]
+
+@pytest.mark.parametrize("directory", ["reports", "input"])
+def test_only_an_unreadable_request_directory_stops_the_worker(config, monkeypatch, caplog, directory) -> None:
+    _write_input(config, "req-1")
+    iterdir = Path.iterdir
+
+    def refuse(path):
+        if path.name == directory:
+            raise PermissionError("synthetic detail")
+        return iterdir(path)
+
+    monkeypatch.setattr(Path, "iterdir", refuse)
+    if directory == "input":
+        with pytest.raises(PermissionError):
+            _poll(ResultBroker(status="denied"), config)
+    else:
+        _poll(ResultBroker(status="denied"), config)
+        assert (config.state_dir / "results" / "req-1.json").exists()
+        assert "the directory of the reports cannot be read" in caplog.text
 
 
 def test_an_older_worker_leaves_the_reports_and_a_newer_one_sends_them(config, monkeypatch) -> None:

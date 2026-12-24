@@ -628,7 +628,9 @@ file that is not a JSON object ends as `error` when it is older than
 `expiry_grace`, counted from its modification time. Such a file names no key, so
 an ephemeral key that belonged to it stays in `keys/`. When a
 state file of one request cannot be read, written or deleted, the worker logs the
-request and tries it again at the next poll. The other requests continue. Transient
+request and tries it again at the next poll. The other requests continue. In
+`input/` and `reports/`, the worker skips a JSON file whose name has other characters
+than ASCII letters, digits and hyphens. It logs the name and does not delete the file. Transient
 broker failures (network, timeout, HTTP 429/502/503/504) before dispatch keep
 the request for the next poll. Final status-poll refusals, including HTTP
 401/403/404, finish as `error` and remove the pending input and key rather than
@@ -688,9 +690,9 @@ the local result and never repeats an operation:
 | Network error, 429, 502, 503 or 504 | Keeps all reports and tries one of them again later |
 | 404 `route_not_found`, from a broker without this route | The same |
 | 403, because the broker got no client identity | The same. Correct the proxy configuration |
-| Any other refusal without a `code`, for example from a proxy | The same |
-| Other 5xx or an unusable reply | Tries this report again later and continues with the others |
-| 409 `result_conflict` or any other refusal with a `code` | Logs it once and deletes the report file |
+| Any other 4xx without a `code`, for example from a proxy | The same |
+| Other 5xx, with or without a `code`, or an unusable reply | Tries this report again later and continues with the others |
+| 409 `result_conflict` or any other 4xx with a `code` | Logs it once and deletes the report file |
 
 The wait starts at 5 seconds, or at 60 seconds after 429, and doubles up to 5 minutes.
 It continues after a restart. The worker tries each report at least once. It stops one
