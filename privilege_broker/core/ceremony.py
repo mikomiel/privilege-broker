@@ -12,7 +12,7 @@ import secrets
 import time
 import uuid
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Literal, Protocol
 
@@ -42,12 +42,14 @@ class AssertionVerifier(Protocol):
     def verify(self, credential: dict[str, Any], challenge: bytes, passkey: BrokerPasskey) -> tuple[str, int]: ...
 
 
-@dataclass(frozen=True)
+@dataclass
 class Ceremony:
     purpose: Purpose
     subject: str
     nonce: bytes
     expires_at: int
+    #: Set by verify(). Without it, decision() does not commit.
+    verified: bool = field(default=False, init=False)
 
     def challenge(self, digest: str) -> bytes:
         """Return the challenge for the document with *digest*."""
@@ -61,7 +63,7 @@ class Ceremony:
         return hashlib.sha256(canonical_json(document).encode("ascii")).digest()
 
     def require_open(self, now: int | None = None) -> None:
-        """Refuse after the deadline. Call it again directly before the decision is written."""
+        """Refuse after the deadline."""
         if self.expires_at < _time(now):
             raise CeremonyError("challenge is expired or missing")
 
@@ -84,6 +86,7 @@ class Ceremony:
         if operator != passkey.operator:
             raise CeremonyError("credential operator mismatch")
         store.set_sign_count(passkey.credential_id, sign_count)
+        self.verified = True
         return passkey
 
 
@@ -134,7 +137,9 @@ def decision(
     The challenge is the one with *ceremony_id*, or else the one that
     *credential* reports.
 
-    A refusal rolls the decision back and leaves its own audit event. A
+    The decision commits only if the block called `verify` with success and the
+    deadline has not passed since. A refusal rolls the decision back and leaves
+    its own audit event. A
     challenge that is unknown, or that belongs to another purpose or subject,
     is refused without a change: such an attempt must not use up the challenge
     of an operator or fill the audit log.
@@ -147,6 +152,10 @@ def decision(
         ceremony.require_open(now)
         with store.transaction():
             yield ceremony
+            if not ceremony.verified:
+                raise CeremonyError("no passkey was verified")
+            # Verification and signing can outlast the deadline.
+            ceremony.require_open(now)
     except Exception as exc:
         reason = str(exc) if isinstance(exc, CeremonyError) else "the decision failed"
         append_event(store, subject, "passkey_ceremony_refused", f"{purpose}: {reason}", _time(now))

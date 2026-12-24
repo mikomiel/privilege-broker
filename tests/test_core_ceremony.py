@@ -45,7 +45,8 @@ def _challenge(client, request_id):
 
 
 def _refusals(store, subject):
-    return [row["summary"] for row in store.audit_events(subject) if row["event"] == "passkey_ceremony_refused"]
+    query = "SELECT summary FROM broker_audit_events WHERE request_id = ? AND event = 'passkey_ceremony_refused'"
+    return [row["summary"] for row in store.connection.execute(query, (subject,))]
 
 
 # -- The routes ------------------------------------------------------------
@@ -200,6 +201,8 @@ def test_page_tells_the_operator_to_click_again(approval) -> None:
     client, _, _, request_id, _ = approval
     page = client.get(f"/v1/broker/requests/{request_id}/approval").text
     assert 'Click "Approve with passkey" to try again.' in page
+    assert "The result of this attempt is not known." in page
+    assert "too many attempts, wait one minute" in page
     assert '<button id="approve">Approve with passkey</button>' in page
 
 
@@ -258,6 +261,31 @@ def test_challenge_covers_every_field(change) -> None:
     )
     assert len(challenge) == 32
     assert challenge != changed
+
+
+def test_decision_without_a_verified_passkey_is_refused(store) -> None:
+    credential = _begin(store)
+    with (
+        pytest.raises(CeremonyError, match="no passkey was verified"),
+        decision(store, Purpose.SIGN_IN, "demo", credential, NOW),
+    ):
+        store.connection.execute("DELETE FROM broker_passkeys")
+    assert store.has_passkey()
+    assert _refusals(store, "demo") == ["sign-in: no passkey was verified"]
+
+
+def test_deadline_that_passes_in_the_decision_is_refused(store, monkeypatch) -> None:
+    clock = [NOW + 60]
+    monkeypatch.setattr(ceremony.time, "time", lambda: clock[0])
+    credential = _begin(store)
+    with (
+        pytest.raises(CeremonyError, match=MISSING),
+        decision(store, Purpose.SIGN_IN, "demo", credential) as opened,
+    ):
+        opened.verify(store, credential, "d", Accepts())
+        clock[0] += 1
+    assert store.list_passkeys()[0].sign_count == 0
+    assert _refusals(store, "demo") == [f"sign-in: {MISSING}"]
 
 
 def test_document_that_changed_is_refused(store) -> None:

@@ -573,9 +573,9 @@ class BrokerStore(PasskeyStore):
             )
 
             # Verification and lease signing can outlast each deadline. Decide
-            # immediately before the authority writes.
+            # immediately before the authority writes. The ceremony checks its
+            # own deadline before the commit.
             now = now if now is not None else int(time.time())
-            ceremony.require_open(now)
             if self.get_broker_request(request_id, now)["status"] != "pending":
                 raise CeremonyError("request is not awaiting approval")
             if lease.expires_at < now:
