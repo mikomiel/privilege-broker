@@ -230,7 +230,7 @@ privilege-broker-audit export --database "$PVE_BROKER_DATABASE" --directory /var
 ```
 
 The directory must exist, belong to the account that runs the command and have
-mode `0700`. The command writes only there. In the container image, run it in the
+mode `0700`. The command writes its files only there. In the container image, run it in the
 container of the service and mount a writable directory for the files.
 
 **The files contain the reasons of requests, names of operators, identities of
@@ -242,17 +242,18 @@ directory to continue. Use one directory for one database.
 
 Each file has mode `0600` and at most 10,000 rows, so a large first run writes
 more than one file. The name contains the first and the last row ID. The first
-line has the format, the ID range and the IDs that are missing. Then there is one
-JSON line for each row, and a last line with the number of rows and a SHA-256 of
-the lines before it. A run without new rows writes no file. `export.tmp` is an
+line has the format, the ID range and the IDs that are missing. The first run
+starts at ID 1, so it also records the rows that were deleted before it. Then
+there is one JSON line for each row, and a last line with the number of rows and a
+SHA-256 of the lines before it. A run without new rows writes no file. `export.tmp` is an
 incomplete file, which the next run removes.
 
 | Status | Meaning | What to do |
 | --- | --- | --- |
 | 0 | All new rows are in the files | Nothing |
-| 1 | The command could not do its work, and the reason is on stderr | Correct the cause and run it again. If the database has another history, for example after a restore, keep the directory as evidence and start a new one. If the last file is damaged, get it from your other copy |
+| 1 | The command could not do its work, and the reason is on stderr | Correct the cause and run it again. If the database has another history, for example after a restore, or no row of the last file, keep the directory as evidence and start a new one. If the last file is damaged, get it from your other copy |
 | 2 | The arguments are wrong | Correct the command |
-| 3 | The new rows are in the files, but other rows were deleted before this export | Find out who deleted them. The first line of the file contains their IDs, and the next run does not report them again |
+| 3 | The new rows are in the files, but other rows were deleted before this export | Find out who deleted them. The first line of the file contains their IDs, and the next run does not report them again. If the newest rows were deleted, their IDs are only on stderr, and each run returns 3 until a file with a newer row records them |
 
 While the service is stopped, SQLite creates an empty `-wal` and a `-shm` file next
 to the database, and the next start of the service uses them. The command

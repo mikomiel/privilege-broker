@@ -95,11 +95,17 @@ def _read_file(folder: int, name: str) -> tuple[dict[str, Any], dict[int, dict[s
     raise ExportError(f"{name} is damaged or has an unknown format")
 
 
-def _last_exported(connection: sqlite3.Connection, folder: int) -> int | None:
-    """Return the last ID in the directory after a check that the database has the same history."""
+def _highest_used_id(connection: sqlite3.Connection) -> int:
+    """Return the highest ID that was ever used, also when its row is deleted."""
+    row = connection.execute("SELECT seq FROM sqlite_sequence WHERE name = 'broker_audit_events'").fetchone()
+    return 0 if row is None else row["seq"]
+
+
+def _last_exported(connection: sqlite3.Connection, folder: int) -> int:
+    """Return the last ID in the directory, or 0, after a check that the database has the same history."""
     names = [match for match in map(_FILE_NAME.fullmatch, os.listdir(folder)) if match]
     if not names:
-        return None
+        return 0
     name = max(names, key=lambda match: int(match[2]))[0]
     header, exported = _read_file(folder, name)
     stored = connection.execute(
@@ -107,19 +113,15 @@ def _last_exported(connection: sqlite3.Connection, folder: int) -> int | None:
         "WHERE event_id BETWEEN ? AND ?",
         (header["first_id"], header["last_id"]),
     ).fetchall()
-    # The sequence keeps the highest ID that was ever used, also after its row is deleted.
-    used = connection.execute("SELECT seq FROM sqlite_sequence WHERE name = 'broker_audit_events'").fetchone()
     if (
-        used is None
-        or used["seq"] < header["last_id"]
+        not stored
+        or _highest_used_id(connection) < header["last_id"]
         or any(exported.get(row["event_id"]) != dict(row) for row in stored)
     ):
         raise ExportError(
-            f"the database does not have the history of {name}, for example because a backup was restored; "
+            f"the history of {name} is not in the database, for example because a backup was restored; "
             "keep this directory and start a new one"
         )
-    if not stored:
-        print(f"no row of {name} is in the database now, so its history was not compared", file=sys.stderr)
     return header["last_id"]
 
 
@@ -150,12 +152,14 @@ def export(database: Path, directory: Path) -> bool:
         with suppress(FileNotFoundError):
             os.unlink(_TEMPORARY, dir_fd=folder)
         last = _last_exported(connection, folder)
+        # Read before the rows: a row that the service adds during this run has a higher ID.
+        used = _highest_used_id(connection)
         while rows := connection.execute(
             "SELECT event_id, created_at, request_id, event, summary FROM broker_audit_events "
             "WHERE event_id > ? ORDER BY event_id LIMIT ?",
-            (last or 0, ROWS_PER_FILE),
+            (last, ROWS_PER_FILE),
         ).fetchall():
-            first = rows[0]["event_id"] if last is None else last + 1
+            first = last + 1
             last = rows[-1]["event_id"]
             missing = _missing_ranges(first, rows)
             lines = [_line({"format": FORMAT, "first_id": first, "last_id": last, "missing": missing})]
@@ -168,6 +172,9 @@ def export(database: Path, directory: Path) -> bool:
                 found = True
                 count = last - first + 1 - len(rows)
                 print(f"{name}: {count} rows were deleted before this export; see its first line", file=sys.stderr)
+        if last < used:
+            found = True
+            print(f"rows {last + 1}-{used} were deleted before this export; the next file records it", file=sys.stderr)
     return found
 
 
