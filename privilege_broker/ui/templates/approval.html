@@ -581,7 +581,7 @@ const denyBtn = document.getElementById('deny');
 const countdownEl = document.getElementById('countdown');
 let pollTimer = null;
 let countdownTimer = null;
-let resultUnknown = false;
+let unknownDecision = null;
 let deadline = expiresAt;
 let deadlineText = ['Expires in', 'Expired'];
 
@@ -616,7 +616,7 @@ const startPolling = () => {
       if (!r.ok) return;
       const data = await r.json();
       if (data.status === view.status && (data.pickup_state ?? null) === view.pickup_state) {
-        if (resultUnknown) offerRetry('the broker did not record this attempt');
+        if (unknownDecision) offerRetry(unknownDecision, 'the broker did not record this attempt');
         return;
       }
       // Other parts of the page changed too, so load all of it again. This text stays while the page is not available.
@@ -656,20 +656,23 @@ const watchPending = () => {
   startPolling();
 };
 
-// Each click starts with a new challenge, so the operator can repeat a refused attempt.
-const offerRetry = detail => {
-  resultUnknown = false;
-  const reason = typeof detail === 'string' ? detail : 'passkey confirmation was not completed';
+const retryTexts = {approval: ['Not approved', 'Approve with passkey'], denial: ['Not denied', 'Deny']};
+
+// Each approval starts with a new challenge, so the operator can repeat a refused attempt.
+const offerRetry = (decision, detail) => {
+  unknownDecision = null;
+  const [result, button] = retryTexts[decision];
+  const reason = typeof detail === 'string' ? detail : 'the broker gave no reason';
   stateEl.className = 'error';
-  stateEl.textContent = `Not approved: ${reason}. Click "Approve with passkey" to try again.`;
-  approveBtn.disabled = false;
+  stateEl.textContent = `${result}: ${reason}. Click "${button}" to try again.`;
+  approveBtn.disabled = Boolean(view.ineligible_reason);
   denyBtn.disabled = false;
   watchPending();
 };
 
-// The broker can have approved the request. Only a status answer permits another attempt.
-const readResult = () => {
-  resultUnknown = true;
+// The broker can have stored the decision. Only a status answer permits another attempt.
+const readResult = decision => {
+  unknownDecision = decision;
   stateEl.className = 'pending';
   stateEl.textContent = 'The result of this attempt is not known. This page now reads the state of the request.';
   watchPending();
@@ -694,23 +697,25 @@ if (view.status !== 'pending') {
 const decide = async decision => {
   if (pollTimer) clearInterval(pollTimer);
   if (countdownTimer) clearInterval(countdownTimer);
-  if (decision === 'denial') {
-    try {
-      const result = await fetch(`__REQUEST_API_PREFIX__/${id}/denial`, {method: 'POST'});
-      if (!result.ok) throw new Error('denial failed');
-      setFinal('denied', 'Denied. No action will run.', 'denied');
-    } catch (_) { setFinal('error', 'Denial failed.'); }
-    return;
-  }
   stateEl.className = 'pending';
-  stateEl.textContent = 'Waiting for passkey confirmation...';
   approveBtn.disabled = true;
   denyBtn.disabled = true;
+  if (decision === 'denial') {
+    stateEl.textContent = 'Sending the denial...';
+    try {
+      const result = await fetch(`__REQUEST_API_PREFIX__/${id}/denial`, {method: 'POST'});
+      if (result.status >= 500) throw new Error('no answer from the broker');
+      if (result.ok) setFinal('denied', 'Denied. No action will run.', 'denied');
+      else offerRetry(decision, await refusal(result));
+    } catch (_) { readResult(decision); }
+    return;
+  }
+  stateEl.textContent = 'Waiting for passkey confirmation...';
   let sent = false;
   try {
     const optionsResp = await fetch(`__REQUEST_API_PREFIX__/${id}/approval/options`);
     if (!optionsResp.ok) {
-      offerRetry(await refusal(optionsResp));
+      offerRetry(decision, await refusal(optionsResp));
       return;
     }
     const options = await optionsResp.json();
@@ -729,14 +734,14 @@ const decide = async decision => {
     });
     if (result.status >= 500) throw new Error('no answer from the broker');
     if (!result.ok) {
-      offerRetry(await refusal(result));
+      offerRetry(decision, await refusal(result));
       return;
     }
     setFinal('approved', 'Approval recorded.', 'approved');
     startPolling();
   } catch (_) {
-    if (sent) readResult();
-    else offerRetry();
+    if (sent) readResult(decision);
+    else offerRetry(decision, 'passkey confirmation was not completed');
   }
 };
 approveBtn.onclick = () => decide('approval');

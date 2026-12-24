@@ -200,10 +200,12 @@ def test_start_and_its_audit_event_commit_together(service, monkeypatch, start) 
 def test_page_tells_the_operator_to_click_again(approval) -> None:
     client, _, _, request_id, _ = approval
     page = client.get(f"/v1/broker/requests/{request_id}/approval").text
-    assert 'Click "Approve with passkey" to try again.' in page
+    assert "approval: ['Not approved', 'Approve with passkey'], denial: ['Not denied', 'Deny']" in page
+    assert 'Click "${button}" to try again.' in page
     assert "The result of this attempt is not known." in page
     assert "too many attempts, wait one minute" in page
     assert '<button id="approve">Approve with passkey</button>' in page
+    assert '<button id="deny">Deny</button>' in page
 
 
 # -- The core module -------------------------------------------------------
