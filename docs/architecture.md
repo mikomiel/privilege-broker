@@ -9,7 +9,7 @@ Notification delivery is separate and never an authorization decision.
 This list is the module map. The PVE service, the UniFi provider and the operator
 console import their shared parts from `privilege_broker.core`.
 
-- `privilege_broker.core`: the parts that do not depend on a provider. `ceremony` controls every approval and sign-in with a passkey: it binds a challenge to one purpose, one subject and one document, and uses it once. The other modules are the SQLite store (`store`), its numbered schema steps (`migrations`), registered passkeys (`passkeys`), the audit log (`audit`), the verified identity of an agent (`identity`), request limits (`limits`) and body rules (`request_body`), refusal codes (`codes`) and their HTTP format (`refusals`), the pickup deadline (`pickup`), canonical encoding (`canonical`), the signing key (`signing`), the readiness report (`monitoring`) and the metrics (`metrics`).
+- `privilege_broker.core`: the parts that do not depend on a provider. `ceremony` controls every approval and sign-in with a passkey: it binds a challenge to one purpose, one subject and one document, and uses it once. The other modules are the SQLite store (`store`), its numbered schema steps (`migrations`), registered passkeys (`passkeys`), the audit log (`audit`), the verified identity of an agent (`identity`), request limits (`limits`) and body rules (`request_body`), refusal codes (`codes`) and their HTTP format (`refusals`), the pickup deadline (`pickup`), canonical encoding (`canonical`), the signing key (`signing`), the readiness report (`monitoring`), the metrics (`metrics`) and their counter of HTTP replies (`replies`).
 - `privilege_broker.text`: makes hidden characters in requester text visible, for pages and notifications.
 - `privilege_broker.pve.common`: versioned target policy and the digest of the execution arguments.
 - `privilege_broker.pve.authorization`: immutable requests, signed leases and restricted certificate argv.
@@ -50,7 +50,7 @@ missing value fails closed. The worker keeps the broker wire contract
 unchanged: the lease is fetched once, the certificate is fetched once and the
 dispatcher receives `{"action", "ct_id", "lease", "signature"}` on stdin over
 fixed non-interactive SSH options. Terminal results are `succeeded`, `failed`,
-`unknown` (transport timeout, capture abort, no dispatcher answer or a worker
+`unknown` (transport timeout, capture abort, no valid dispatcher answer or a worker
 stop during dispatch; never retried), `error`,
 `denied`, `cancelled` and `expired`. Worker-generated error summaries use known
 phase/status classifications, not raw upstream exception details. The default
@@ -157,8 +157,8 @@ request before a second deadline, or the approval ends unused:
 `pickup_deadline` in a status response is this second deadline. It is `null`
 without an approval, and also for a request that an earlier version approved.
 `pickup_state` is `waiting`, `picked_up`, `expired_unused` or `null`; `picked_up`
-is not execution evidence. Only the PVE status for the agent also returns
-`expires_at`: the decision deadline, and after approval the pickup deadline.
+is not execution evidence. The status reply of both providers for the agent also
+has `expires_at`: the decision deadline, and after approval the pickup deadline.
 
 ## Supported interfaces
 

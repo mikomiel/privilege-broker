@@ -33,7 +33,7 @@ class FakeBroker:
         self.reply = dict(CREATED) if reply is None else reply
         self.calls: list[tuple] = []
 
-    def request(self, *call: object) -> object:
+    def request(self, *call: object, **options: object) -> object:
         self.calls.append(call)
         if isinstance(self.reply, Exception):
             raise self.reply
@@ -111,26 +111,41 @@ def test_a_request_is_created_once_with_the_configured_name(environ) -> None:
 
 
 @pytest.mark.parametrize(
-    ("broker_reply", "outcome"),
+    ("broker_reply", "outcome", "calls"),
     [
-        (BrokerHTTPError(403, "broker HTTP 403: no grant"), "refused"),
-        (BrokerUnavailable("broker HTTP 429: too many", 429), "refused"),
-        (BrokerHTTPError(500, "broker HTTP 500: synthetic-detail"), "unknown"),
-        (BrokerHTTPError(302, "broker HTTP 302: synthetic-detail"), "unknown"),
-        (BrokerUnavailable("broker HTTP 503: synthetic-detail", 503), "unknown"),
-        (BrokerUnavailable("broker unavailable: synthetic-detail"), "unknown"),
-        (RuntimeError("synthetic-detail"), "unknown"),
-        ({**CREATED, "request_id": "synthetic-detail"}, "unknown"),
+        (BrokerHTTPError(403, "broker HTTP 403: no grant"), "refused", 1),
+        (BrokerUnavailable("broker HTTP 429: too many", 429), "refused", 1),
+        (BrokerHTTPError(500, "broker HTTP 500: synthetic-detail"), "unknown", 1),
+        (BrokerHTTPError(302, "broker HTTP 302: synthetic-detail"), "unknown", 1),
+        (BrokerUnavailable("broker HTTP 503: synthetic-detail", 503), "unknown", 2),
+        (BrokerUnavailable("broker unavailable: synthetic-detail"), "unknown", 2),
+        (RuntimeError("synthetic-detail"), "unknown", 1),
+        ({**CREATED, "request_id": "synthetic-detail"}, "unknown", 1),
     ],
 )
-def test_only_a_clear_refusal_is_certain(broker_reply, outcome, environ) -> None:
+def test_only_a_clear_refusal_is_certain(broker_reply, outcome, calls, environ) -> None:
     broker = FakeBroker(broker_reply)
     reply = answer("request", CREATE, environ, lambda _config: broker)
 
     assert reply["outcome"] == outcome
-    assert len(broker.calls) == 1
+    assert len(broker.calls) == calls
     assert reply.keys() == ({"outcome", "message"} if outcome == "refused" else {"outcome"})
     assert _files(environ, "keys") == _files(environ, "input") == []
+
+
+@pytest.mark.parametrize(
+    "second", [BrokerHTTPError(403, "no grant"), BrokerUnavailable("too many", 429)], ids=["403", "429"]
+)
+def test_a_refusal_after_a_lost_reply_is_not_certain(second, environ, monkeypatch) -> None:
+    broker = FakeBroker()
+    answers = [BrokerUnavailable("broker unavailable: TimeoutError"), second]
+
+    def request(*_call: object, **_options: object) -> object:
+        raise answers.pop(0)
+
+    monkeypatch.setattr(broker, "request", request)
+    assert answer("request", CREATE, environ, lambda _config: broker) == {"outcome": "unknown"}
+    assert answers == []
 
 
 def test_a_request_with_another_key_has_no_link_and_an_unknown_outcome(environ, capsys) -> None:

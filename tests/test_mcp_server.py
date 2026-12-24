@@ -99,6 +99,7 @@ class Broker(http.server.ThreadingHTTPServer):
         self.socket = context.wrap_socket(self.socket, server_side=True)
         self.answer: tuple[int, dict] | None = None
         self.posts: list[dict] = []
+        self.keys: list[str] = []
 
 
 class _Handler(http.server.BaseHTTPRequestHandler):
@@ -110,6 +111,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_POST(self) -> None:
+        self.server.keys.append(self.headers["Idempotency-Key"])
         self.server.posts.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
         if self.server.answer:
             status, document = self.server.answer
@@ -204,16 +206,23 @@ def test_a_request_is_created_and_its_status_follows_the_worker(setup: Setup) ->
 
 
 @pytest.mark.parametrize(
-    ("answer", "certain"),
-    [((403, {"detail": "no grant for this container"}), True), ((500, {"detail": "error"}), False), (None, False)],
+    ("answer", "certain", "calls"),
+    [
+        ((403, {"detail": "no grant for this container"}), True, 1),
+        ((500, {"detail": "error"}), False, 1),
+        (None, False, 2),
+    ],
     ids=["refusal", "server error", "lost connection"],
 )
-def test_only_a_refusal_is_certain_and_no_call_is_repeated(setup: Setup, answer, certain) -> None:
+def test_only_a_refusal_is_certain_and_only_a_lost_call_is_repeated(setup: Setup, answer, certain, calls) -> None:
     setup.broker.answer = answer
     failed, text = setup.call("pve_mutation_request", CREATE)
     assert failed
     assert ("this call created no request" in text) == certain
     assert ("no grant for this container" in text) == certain
     assert ("outcome of this call is unknown" in text) != certain
-    assert len(setup.broker.posts) == 1
+    assert len(setup.broker.posts) == calls
+    # The repeated call has the same key and the same input.
+    assert len(set(setup.broker.keys)) == 1 and setup.broker.keys[0]
+    assert all(sent == setup.broker.posts[0] for sent in setup.broker.posts)
     assert not list((setup.state / "input").glob("*"))

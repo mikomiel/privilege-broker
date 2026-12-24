@@ -5,9 +5,11 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import stat
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -27,7 +29,7 @@ class FakeBroker:
         self._error = error
         self.calls: list[tuple[str, str, object]] = []
 
-    def request(self, method: str, path: str, payload: dict | None = None) -> dict:
+    def request(self, method: str, path: str, payload: dict | None = None, **options: object) -> dict:
         self.calls.append((method, path, payload))
         if self._error is not None:
             raise self._error
@@ -158,6 +160,7 @@ def test_success_writes_input_and_ephemeral_key(bridge: ApprovalBridge, config: 
     [
         BrokerHTTPError(409, "broker HTTP 409: not permitted by the operate policy"),
         BrokerUnavailable("broker unavailable: URLError"),
+        BrokerUnavailable("broker HTTP 429: too many", 429),
         RuntimeError("unexpected"),
     ],
 )
@@ -229,6 +232,111 @@ def test_a_request_with_another_key_is_cancelled_and_leaves_nothing(
     assert broker.calls[1:] == [("POST", f"/v1/broker/requests/{VALID_ID}/cancel", None)]
     assert _key_files(config) == []
     assert _input_files(config) == []
+
+
+# ---------------------------------------------------------------------------
+# A lost create reply
+# ---------------------------------------------------------------------------
+
+LOST = BrokerUnavailable("broker unavailable: TimeoutError")
+CANCEL = f"/v1/broker/requests/{VALID_ID}/cancel"
+
+
+class ScriptedBroker:
+    """Gives one scripted answer for each call; each call can use its complete time."""
+
+    def __init__(self, *answers: object, seconds: float | None = None) -> None:
+        self._answers = list(answers)
+        self._seconds = seconds
+        self.now = 0.0
+        self.calls: list[tuple[str, object, dict]] = []
+
+    def request(self, method: str, path: str, payload: dict | None = None, **options) -> dict:
+        self.calls.append((path, payload, options))
+        self.now += options["timeout"] if self._seconds is None else self._seconds
+        answer = self._answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        created = {"request_id": VALID_ID, "status": "pending", "expires_at": 1_800_000_000}
+        fingerprint = _public_key_fingerprint(payload["ssh_public_key"]) if payload else None
+        return {**created, "ssh_fingerprint": fingerprint, **answer}
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    def use(broker: ScriptedBroker) -> ScriptedBroker:
+        monkeypatch.setattr(bridge_module, "time", SimpleNamespace(monotonic=lambda: broker.now))
+        return broker
+
+    return use
+
+
+@pytest.mark.parametrize("status", [None, 502, 503, 504])
+@pytest.mark.parametrize("state", ["pending", "approved"])
+def test_a_lost_reply_is_repeated_once_with_the_same_key_and_input(bridge, config, status, state) -> None:
+    """An operator can approve the first request between the two calls."""
+    broker = ScriptedBroker(BrokerUnavailable("lost", status), {"status": state}, seconds=0)
+    result = bridge.request_mutation("ct.reboot", 9001, "reason", broker)
+    assert (result["request_id"], result["status"]) == (VALID_ID, "pending")
+    first, second = broker.calls
+    assert first == second
+    key = first[2]["idempotency_key"]
+    assert str(uuid.UUID(key)) == key
+    (input_file,), (key_file,) = _input_files(config), _key_files(config)
+    document = json.loads(input_file.read_text())
+    assert (document["public_key"], f"{document['key_id']}.key") == (first[1]["ssh_public_key"], key_file.name)
+
+
+def test_each_operation_has_its_own_key(bridge) -> None:
+    broker = ScriptedBroker({}, {}, seconds=0)
+    for _ in range(2):
+        bridge.request_mutation("ct.reboot", 9001, "reason", broker)
+    assert len({options["idempotency_key"] for _, _, options in broker.calls}) == 2
+
+
+@pytest.mark.parametrize(
+    "second",
+    [
+        LOST,
+        BrokerUnavailable("broker HTTP 429: too many", 429),
+        BrokerHTTPError(403, "broker HTTP 403: no grant"),
+        BrokerHTTPError(409, "broker HTTP 409: conflict", "idempotency_conflict"),
+        RuntimeError("broker returned unusable JSON"),
+    ],
+    ids=str,
+)
+def test_after_a_lost_reply_no_second_failure_is_a_refusal(bridge, config, second) -> None:
+    broker = ScriptedBroker(LOST, second, seconds=0)
+    with pytest.raises(BrokerUnavailable) as raised:
+        bridge.request_mutation("ct.reboot", 9001, "reason", broker)
+    assert (raised.value.status, raised.value.code) == (None, None)
+    assert str(LOST) in str(raised.value) and str(second) in str(raised.value)
+    assert len(broker.calls) == 2
+    assert _key_files(config) == _input_files(config) == []
+
+
+@pytest.mark.parametrize("state", ["denied", "expired", "cancelled"])
+def test_a_first_request_that_is_already_final_is_not_published(bridge, config, state) -> None:
+    with pytest.raises(ValueError, match="status must be pending"):
+        bridge.request_mutation("ct.reboot", 9001, "reason", ScriptedBroker(LOST, {"status": state}, seconds=0))
+    assert _key_files(config) == _input_files(config) == []
+
+
+def test_all_calls_end_before_the_mcp_server_stops_the_command(bridge, clock) -> None:
+    broker = clock(ScriptedBroker(LOST, {"ssh_fingerprint": "SHA256:synthetic"}, {}))
+    with pytest.raises(ValueError, match="was cancelled"):
+        bridge.request_mutation("ct.reboot", 9001, "reason", broker)
+    assert [path for path, _, _ in broker.calls] == ["/v1/broker/requests", "/v1/broker/requests", CANCEL]
+    source = (Path(__file__).parents[1] / "mcp-server/command.go").read_text()
+    allowed = int(re.search(r"callTimeout = (\d+) \* time\.Second", source)[1])
+    assert broker.now <= allowed - 5
+
+
+def test_a_very_slow_first_call_is_not_repeated(bridge, clock) -> None:
+    broker = clock(ScriptedBroker(LOST, seconds=25))
+    with pytest.raises(BrokerUnavailable):
+        bridge.request_mutation("ct.reboot", 9001, "reason", broker)
+    assert len(broker.calls) == 1
 
 
 # ---------------------------------------------------------------------------
