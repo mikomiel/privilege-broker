@@ -6,11 +6,12 @@ import ipaddress
 from collections.abc import Callable
 from typing import Any, NoReturn
 
-from fastapi import HTTPException, Request
+from fastapi import Request
 from slowapi import Limiter
 from slowapi.util import get_remote_address
 
 from .identity import VerifiedClient
+from .refusals import Code, Refusal
 
 #: Undecided requests that one mTLS identity can have at the same time.
 MAX_PENDING_REQUESTS_PER_IDENTITY = 10
@@ -66,7 +67,7 @@ def refusal(limiter: Limiter) -> Callable[[Request, str], NoReturn]:
 
     @limiter.shared_limit("60/minute", scope="refused", key_func=identity_key)
     def refuse(request: Request, detail: str) -> NoReturn:
-        raise HTTPException(403, detail)
+        raise Refusal(403, Code.ACCESS_DENIED, detail)
 
     return refuse
 
