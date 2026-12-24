@@ -50,8 +50,9 @@ This command is a deployment reference, not authorization to start a service.
 parser when one is installed.
 Use one worker and one store per process. Importing the module does not start
 an app, open a database or load private keys. The legacy autostart environment
-flag is not an entrypoint. A normal ASGI lifespan closes the factory-owned
-SQLite connection at shutdown.
+flag is not an entrypoint. The ASGI lifespan runs the
+[maintenance task](#maintenance) and closes the factory-owned SQLite connection
+at shutdown. Do not turn it off, for example with `--lifespan off`.
 
 The factory writes the log lines of the service to standard error, from level
 `INFO`, with time, level and logger name. To use your own format, give uvicorn a
@@ -142,12 +143,14 @@ needs the same token as `/ready`, and hides itself in the same way.
 | `privilege_broker_database_free_bytes` | Gauge | Free bytes on the file system of the database |
 | `privilege_broker_http_replies_total` | Counter | HTTP replies for each `route`, `method` and `status` |
 | `privilege_broker_audit_events_total` | Counter | Audit events for each `event` name |
+| `privilege_broker_maintenance_last_success_timestamp_seconds` | Gauge | Time of the last complete [maintenance](#maintenance) run, or 0 before the first one |
+| `privilege_broker_maintenance_failures_total` | Counter | Failed maintenance runs |
 
 A request for the metrics also runs the readiness check, so the monitoring
 system does not need to call `/ready`. If the database does not answer, the
 reply has no event totals, but it still shows the failed check.
 
-The HTTP replies start at zero with each start of the service. `route` is the
+The HTTP replies and the maintenance values start at zero with each start of the service. `route` is the
 template of the route, such as `/v1/broker/requests/{request_id}`. All paths
 that match no route count together as `unmatched`, which includes `/ready` and
 `/metrics` without the correct token. A method that HTTP seldom uses counts as
@@ -157,6 +160,19 @@ The event totals are in the database and stay after a restart. Each name is
 always present, also with the value 0. The name `other` counts events that this
 release does not know. A restored backup also restores its earlier totals. No
 label contains a request ID, reason, target, identity or address.
+
+### Maintenance
+
+The service does its regular work on the database at the start and then 60 seconds
+after the end of each run. Today this is only the
+[retention of UniFi requests](#unifi-firewall-approvals). The work runs in
+transactions of at most 100 rows with a pause between them, so that a decision does
+not wait for the whole run. At shutdown, the service completes the present
+transaction and does the remaining work after the next start.
+
+A failed run writes a warning with the class of the error to the log and does not stop
+the service. The next run tries again. No decision depends on this work, because each
+one checks its own deadline.
 
 ### Alerts
 
@@ -526,16 +542,16 @@ original requester. The executor can retrieve such a proposal through the
 read-back-only recovery route. The recovery route returns the proposal without
 an execution grant.
 
-Bounded retention runs at startup and at most once per 60 seconds during
-request creation or work polling, deleting at most 100 rows per pass from
-`unifi_broker_requests`. Eligible rows are strictly at least
+The [maintenance task](#maintenance) deletes old rows from
+`unifi_broker_requests`, at most 100 in each transaction, until no eligible row
+is left. Eligible rows are strictly at least
 `request_retention_seconds` past their deadline: unclaimed rows in `pending`,
 `approved`, `denied`, or `expired` with `expires_at <= now - retention`, and
 claimed rows with a recorded `result` and
 `max(expires_at, claimed_at + 90) <= now - retention`. Active rows, recently
 terminal rows, unknown statuses, and unreconciled claims (`claimed_at IS NOT
 NULL AND result IS NULL`) are never deleted. Matching `broker_audit_events`
-rows are preserved, and each non-empty prune pass appends one
+rows are preserved, and each transaction that deletes rows appends one
 `unifi_requests_pruned` audit record under `unifi-retention`.
 
 ## Agent bridge and worker
