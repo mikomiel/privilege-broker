@@ -132,16 +132,59 @@ needs the same token as `/ready`, and hides itself in the same way.
 | --- | --- | --- |
 | `privilege_broker_ready` | Gauge | 1 for each readiness `check` that passes or is not required, or 0 |
 | `privilege_broker_database_free_bytes` | Gauge | Free bytes on the file system of the database |
+| `privilege_broker_http_replies_total` | Counter | HTTP replies for each `route`, `method` and `status` |
 | `privilege_broker_audit_events_total` | Counter | Audit events for each `event` name |
 
 A request for the metrics also runs the readiness check, so the monitoring
 system does not need to call `/ready`. If the database does not answer, the
 reply has no event totals, but it still shows the failed check.
 
+The HTTP replies start at zero with each start of the service. `route` is the
+template of the route, such as `/v1/broker/requests/{request_id}`. All paths
+that match no route count together as `unmatched`, which includes `/ready` and
+`/metrics` without the correct token. A method that HTTP seldom uses counts as
+`other`. The status 500 is always present for each route.
+
 The event totals are in the database and stay after a restart. Each name is
 always present, also with the value 0. The name `other` counts events that this
 release does not know. A restored backup also restores its earlier totals. No
 label contains a request ID, reason, target, identity or address.
+
+### Alerts
+
+The [sample rules](../examples/monitoring/alerts.yaml) are for Prometheus. They
+expect a scrape job with this name on the broker host:
+
+```yaml
+scrape_configs:
+  - job_name: privilege-broker
+    scrape_interval: 1m
+    authorization:
+      credentials_file: /etc/prometheus/privilege-broker-token
+    static_configs:
+      - targets: ["127.0.0.1:8000"]
+```
+
+Use the port of your service. The file contains the token of
+`PVE_BROKER_MONITORING_TOKEN_FILE`, and only the monitoring system needs to read
+this copy.
+
+| Alert | First response |
+| --- | --- |
+| `PrivilegeBrokerDoesNotAnswer` | Check the service and its log. A wrong token has the same effect, because the broker then replies 404. |
+| `PrivilegeBrokerNotReady` | Call `/ready` and read the code of the failed check in [Readiness](#readiness). A restart does not repair a full disk or a missing key. |
+| `PrivilegeBrokerNotificationFailed` | Open the operator console, because a request can wait there. Then check the webhook file and the egress of the service. |
+| `PrivilegeBrokerServerErrors` | Read the service log at the time of the error. |
+| `PrivilegeBrokerManyRefusedPasskeys` | Check the origin in the browser and the clock of the broker. If you find no cause, treat it as an attack and close the access to the frontend. |
+
+The rules have no severity and no receiver. Add the labels that your alert
+manager uses, and send one test alert to a person before you depend on them.
+
+After you restore a backup, the event totals are lower than before. Prometheus
+reads this as a new start of the counter, so the two alerts for events can fire
+once without a new event.
+
+An alert never changes a request. It does not approve, deny or repeat one.
 
 ### Request bodies
 
@@ -228,9 +271,12 @@ worker, which asks for the status of each request every 5 seconds:
 | Result | 120 | 120 |
 | Work, claim and recovery, each | - | 120 |
 
-A client that waits for `poll_after_seconds` between two status calls of a
-request stays below the status limit, also with 10 pending requests and a worker
-with the same identity.
+The status limit is enough for 10 active requests of one identity, if the client
+waits for `poll_after_seconds` between two status calls of a request. A PVE
+worker with the same identity is included. An active request waits for a decision
+or for its pickup. The limit of 10 pending requests does not count an approved
+one, so an identity can have more active requests. A client then needs a longer
+interval, or some calls can get 429.
 
 The approval routes for a browser have the same limits per minute for both
 providers. They count each address and each request ID on its own:

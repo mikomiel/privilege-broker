@@ -13,6 +13,7 @@ from starlette.responses import Response
 
 from .audit import EVENTS, event_totals
 from .monitoring import NOT_REQUIRED, OK, Readiness, free_bytes
+from .replies import HttpReplies
 from .store import Store
 
 CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8"
@@ -24,7 +25,7 @@ LOCK_WAIT_SECONDS = 1.0
 _Sample = tuple[Mapping[str, str], int]
 
 
-def metrics_reply(store: Store, readiness: Readiness) -> Response:
+def metrics_reply(store: Store, readiness: Readiness, replies: HttpReplies) -> Response:
     """Write all metrics. Without an answer of the database, the event totals are left out."""
     lines = _metric(
         "privilege_broker_ready",
@@ -40,6 +41,12 @@ def metrics_reply(store: Store, readiness: Readiness) -> Response:
             "Free bytes on the file system of the database.",
             [({}, free)],
         )
+    lines += _metric(
+        "privilege_broker_http_replies_total",
+        "counter",
+        "HTTP replies since the start of the process.",
+        replies.samples(),
+    )
     totals = _totals(store)
     if totals is not None:
         lines += _metric(
