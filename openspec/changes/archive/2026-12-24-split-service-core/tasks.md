@@ -21,4 +21,4 @@ Each task is one pull request of at most about 400 net lines, not counting moved
 
 ## 5. Close
 
-- [ ] 5.1 Update the module description in the architecture guide and archive this change. [Issue #119](https://github.com/mikomiel/privilege-broker/issues/119)
+- [x] 5.1 Update the module description in the architecture guide and archive this change. [Issue #119](https://github.com/mikomiel/privilege-broker/issues/119)
