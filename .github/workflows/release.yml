@@ -1,8 +1,8 @@
 # The version tag that release-please creates starts this workflow. It checks the
-# tag, builds the wheel, publishes the image and only then publishes the draft
-# GitHub Release with the wheel, so a visible release means that the image can be
-# pulled. docs/releases.md has the rules of a release and how to continue a failed
-# one.
+# tag, builds the wheel and the MCP server, publishes the image and only then
+# publishes the draft GitHub Release with the files, so a visible release means
+# that the image can be pulled. docs/releases.md has the rules of a release and
+# how to continue a failed one.
 name: release
 
 on:
@@ -53,9 +53,38 @@ jobs:
         with:
           command: privilege-broker-worker --help
 
-  # Attaches the Python files and SHA256SUMS, attests them and publishes the release.
+  # Builds the Go archives. It runs code of this repository, so it holds no write grant.
+  mcp-server:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      # Only the toolchain that go.mod names; never download another one.
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: mcp-server/go.mod
+          cache: false
+      - name: Build the archives
+        run: scripts/build_mcp_server.sh "${GITHUB_REF_NAME#v}" "$RUNNER_TEMP/mcp-server"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          # The finalize job attaches every artifact with a name that starts with release-.
+          name: release-mcp-server
+          path: ${{ runner.temp }}/mcp-server/*.tar.gz
+          if-no-files-found: error
+          overwrite: true
+
+  # Attaches the files and SHA256SUMS, attests them and publishes the release.
   finalize:
-    needs: [verify, image, python]
+    needs: [verify, image, python, mcp-server]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
