@@ -121,8 +121,9 @@ def decision(store: PasskeyStore, purpose: Purpose, subject: str, credential: di
 
     The decision commits only if the block called `verify` with success and the
     deadline has not passed since. A refusal rolls the decision back and leaves
-    its own audit event. A
-    challenge that is unknown, or that belongs to another purpose or subject,
+    its own audit event.
+
+    A challenge that is unknown, or that belongs to another purpose or subject,
     is refused without a change: such an attempt must not use up the challenge
     of an operator or fill the audit log.
     """
