@@ -371,6 +371,39 @@ def test_a_lost_create_reply_makes_one_request_and_one_operation(environment, ap
     assert _pct_calls(environment["log"]) == [["start", str(CT_ID)]]
 
 
+class OldBrokerClient(LostReplyClient):
+    """A broker that does not know the key gets the call as if it had no key."""
+
+    def request(self, method: str, path: str, payload: dict | None = None, **options) -> dict:
+        options.pop("idempotency_key", None)
+        return super().request(method, path, payload, **options)
+
+
+def test_an_old_broker_makes_a_second_request_and_the_worker_uses_only_that_one(environment) -> None:
+    transport = OldBrokerClient(environment, approve=True)
+    result = environment["bridge"].request_mutation("ct.start", CT_ID, "synthetic end-to-end", transport)
+    assert transport.calls == ["POST /v1/broker/requests"] * 2
+    rows = environment["store"].connection.execute("SELECT request_id FROM broker_requests").fetchall()
+    second = result["request_id"]
+    (first,) = {row["request_id"] for row in rows} - {second}
+    assert len(rows) == 2
+    assert result["approval_url"].endswith(f"/v1/broker/requests/{second}/approval")
+    state = environment["state"]
+    assert [path.stem for path in (state / "input").iterdir()] == [second]
+    key_id = json.loads((state / "input" / f"{second}.json").read_text(encoding="utf-8"))["key_id"]
+    assert [path.name for path in (state / "keys").iterdir()] == [f"{key_id}.key"]
+
+    # The operator has approved both requests, but there is only one operation.
+    _approve(environment, second, count=2)
+    ssh = DispatcherSsh(environment["dispatch"], env={"FAKE_PCT_LOG": str(environment["log"])})
+    for _ in range(2):
+        process_pending_once(transport, environment["worker"], ssh_runner=ssh)
+    assert [path.stem for path in (state / "results").iterdir()] == [second]
+    assert _result(environment, second)["status"] == "succeeded"
+    assert _pct_calls(environment["log"]) == [["start", str(CT_ID)]]
+    assert not any(first in call for call in transport.calls)
+
+
 @pytest.mark.parametrize(("approved_after", "busy_seconds"), [(10, 65), (10, 180), (290, 45)])
 def test_approval_survives_while_the_worker_runs_another_operation(
     environment, monkeypatch, approved_after, busy_seconds
@@ -388,7 +421,9 @@ def test_approval_survives_while_the_worker_runs_another_operation(
 
     def slow_ssh(argv, **kwargs):
         clock[0] += busy_seconds
-        return subprocess.CompletedProcess(argv, 0, "{}", "")
+        lease_id = json.loads(kwargs["input"])["lease"]["lease_id"]
+        reply = {"exit_code": 0, "stdout": "", "stderr": "", "lease_id": lease_id}
+        return subprocess.CompletedProcess(argv, 0, json.dumps(reply), "")
 
     process_pending_once(transport, environment["worker"], ssh_runner=slow_ssh)
 
