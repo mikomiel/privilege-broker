@@ -15,6 +15,8 @@ EVENTS = frozenset(
         "certificate_issued",
         "enrollment_bootstrap_completed",
         "enrollment_bootstrap_rejected",
+        "execution_report_conflict",
+        "execution_reported",
         "lease_fetched",
         "notification_failed",
         "notification_sent",

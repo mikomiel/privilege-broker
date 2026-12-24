@@ -19,7 +19,7 @@ import uuid
 from contextlib import asynccontextmanager, contextmanager, nullcontext, suppress
 from importlib.resources import files
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any, Literal
 
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives.serialization import (
@@ -32,7 +32,7 @@ from cryptography.hazmat.primitives.serialization import (
 try:
     from fastapi import BackgroundTasks, Depends, FastAPI, Header, Request
     from fastapi.responses import HTMLResponse, Response
-    from pydantic import BaseModel, Field
+    from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
     from slowapi import Limiter
     from slowapi.middleware import SlowAPIASGIMiddleware
     from webauthn import (
@@ -90,7 +90,7 @@ from ..core.passkeys import (
 from ..core.pickup import pickup_view, poll_after_seconds, pve_pickup_deadline
 from ..core.refusals import Refusal, install_refusal_format
 from ..core.replies import HttpReplies, ReplyCounterLayer
-from ..core.request_body import JsonObject, install_request_body_rules
+from ..core.request_body import InputError, JsonObject, install_request_body_rules
 from ..notifications import DiscordNotifier, approval_message, describe_error
 from ..ui.labels import PveDisplayLabels, load_pve_labels
 from ..ui.operator import (
@@ -147,17 +147,20 @@ PASSKEY_ALGORITHMS = (
 #: pollers keep their wire values; any other stored value fails closed.
 APPROVAL_STATES: frozenset[str] = frozenset({"pending", "approved", "denied", "expired", "cancelled"})
 
-#: Execution-outcome vocabulary of the agent-facing status contract: pending,
-#: denied, expired, authorized, executing, succeeded, failed and uncertain
-#: outcomes stay distinguishable. The broker owns only ``not_executed`` until a
-#: trusted executor boundary reports outcomes; approval, lease fetch and
-#: certificate issuance never change it.
-EXECUTION_STATES: frozenset[str] = frozenset({"not_executed", "executing", "succeeded", "failed", "uncertain"})
+#: Execution-outcome vocabulary of the agent-facing status contract. Approval,
+#: lease fetch and certificate issuance are never an outcome. After the
+#: certificate, the state is ``awaiting_report`` or what the worker reported,
+#: which is a claim and not proof. PVE does not use ``executing``, because the
+#: broker does not see the start.
+EXECUTION_STATES: frozenset[str] = frozenset(
+    {"not_executed", "awaiting_report", "executing", "succeeded", "failed", "refused", "uncertain"}
+)
 
-#: The execution state this broker reports for PVE: the worker and the dispatcher
-#: do not report outcomes to it, so an approval is never presented as an
-#: executed operation.
-BROKER_EXECUTION_STATE = "not_executed"
+#: The code that the broker stores after two different reports. A worker cannot send it.
+CONFLICTING_REPORTS = "CONFLICTING_REPORTS"
+
+#: A worker sends ``expected`` with its certificate request when it will report the result.
+EXECUTION_REPORT_HEADER = "Execution-Report"
 
 # ---------------------------------------------------------------------------
 # Pydantic models
@@ -179,6 +182,21 @@ class CertificateRequest(BaseModel):
     """Other fields, such as a "serial", are ignored: the broker assigns the serial."""
 
     ssh_public_key: str = ""
+
+
+class ExecutionReport(BaseModel):
+    """The result that a worker claims: one state and one short code, and no other text."""
+
+    model_config = ConfigDict(extra="forbid")
+    state: Literal["succeeded", "failed", "refused", "uncertain"]
+    code: Annotated[str, StringConstraints(pattern=r"^[A-Z][A-Z0-9_]{0,63}$")]
+
+    @field_validator("code")
+    @classmethod
+    def check_code(cls, code: str) -> str:
+        if code == CONFLICTING_REPORTS:
+            raise InputError(f"the code {CONFLICTING_REPORTS} is reserved for the broker")
+        return code
 
 
 class CompleteAssertion(BaseModel):
@@ -785,6 +803,8 @@ class BrokerStore(PasskeyStore):
         ssh_public_key: str,
         cert_signer: CaCertificateSigner | None = None,
         now: int | None = None,
+        *,
+        report_expected: bool = False,
     ) -> str:
         """Validate preconditions and issue an SSH certificate.
 
@@ -792,6 +812,7 @@ class BrokerStore(PasskeyStore):
         ``"not_ready"`` string.  When a signer is supplied, the gate check,
         certificate signing, and one-time consumption happen atomically.
         The certificate serial is chosen here and recorded; callers have no say.
+        *report_expected* is stored with the consumption and changes nothing else.
 
         Raises ``ValueError`` on any precondition failure and ``RuntimeError``
         on CA-key or ``ssh-keygen`` failures.
@@ -841,8 +862,9 @@ class BrokerStore(PasskeyStore):
             if json.loads(request["lease_json"])["expires_at"] < now:
                 raise RefusedError("lease has expired", Code.REQUEST_EXPIRED)
             self._connection.execute(
-                "UPDATE broker_requests SET certificate_fetched = 1, certificate_serial = ? WHERE request_id = ?",
-                (serial, request_id),
+                "UPDATE broker_requests SET certificate_fetched = 1, certificate_serial = ?, report_expected = ? "
+                "WHERE request_id = ?",
+                (serial, 1 if report_expected else None, request_id),
             )
             append_event(
                 self,
@@ -852,6 +874,43 @@ class BrokerStore(PasskeyStore):
                 now,
             )
         return certificate
+
+    def report_result(
+        self, request_id: str, client: VerifiedClient, state: str, code: str, now: int | None = None
+    ) -> dict[str, Any]:
+        """Store what the worker says about the operation and return the row.
+
+        The report is a claim: nothing that gives or refuses authority reads it.
+        The same report again changes nothing. A different report makes the
+        outcome ``uncertain`` for good, and this is stored before the refusal.
+        """
+        with self._decision(request_id, now):
+            now = now if now is not None else int(time.time())
+            request = self.get_broker_request(request_id, now)
+            self._require_original_client(request, client)
+            if not request["certificate_fetched"]:
+                raise RefusedError(
+                    "the certificate of this request was not fetched", Code.REQUEST_STATE_CONFLICT
+                )
+            stored = (request["result_state"], request["result_code"])
+            conflict = stored not in ((None, None), (state, code))
+            if stored == (None, None):
+                self._store_result(request_id, state, code, now)
+                append_event(self, request_id, "execution_reported", f"{state}: {code}", now)
+            elif conflict and stored[1] != CONFLICTING_REPORTS:
+                self._store_result(request_id, "uncertain", CONFLICTING_REPORTS, now)
+                summary = f"{stored[0]}: {stored[1]}, then {state}: {code}"
+                append_event(self, request_id, "execution_report_conflict", summary, now)
+            request = self.get_broker_request(request_id, now)
+        if conflict:
+            raise RefusedError("the report differs from an earlier report", Code.RESULT_CONFLICT)
+        return request
+
+    def _store_result(self, request_id: str, state: str, code: str, now: int) -> None:
+        self._connection.execute(
+            "UPDATE broker_requests SET result_state = ?, result_code = ?, reported_at = ? WHERE request_id = ?",
+            (state, code, now, request_id),
+        )
 
     def _reconstruct_canonical(self, request: dict[str, Any]) -> CanonicalRequest:
         """Rebuild a ``CanonicalRequest`` from stored field values."""
@@ -899,15 +958,15 @@ def _agent_status_view(row: dict[str, Any]) -> dict[str, Any]:
     """Build the agent-facing status contract for one broker request.
 
     The view keeps the approval lifecycle (``status``) and the execution
-    outcome (``execution_state``) distinct. The broker holds no execution
-    evidence of its own, so ``execution_state`` is always ``not_executed``
-    until a trusted executor reports outcomes; an unknown stored status fails
-    closed instead of leaking an unexpected value to the agent.
+    outcome (``execution_state``) distinct. The outcome is what the worker
+    reported, so ``execution_report`` marks it as not verified. An unknown
+    stored value fails closed instead of leaking to the agent.
     """
     status = row["status"]
     if status not in APPROVAL_STATES:
         raise RefusedError("unknown broker request state", Code.REQUEST_STATE_CONFLICT)
-    execution_state = BROKER_EXECUTION_STATE
+    picked_up = bool(row["certificate_fetched"])
+    execution_state = (row["result_state"] or "awaiting_report") if picked_up else "not_executed"
     if execution_state not in EXECUTION_STATES:
         raise RefusedError("broker execution state is outside the status contract", Code.REQUEST_STATE_CONFLICT)
     return {
@@ -917,14 +976,17 @@ def _agent_status_view(row: dict[str, Any]) -> dict[str, Any]:
         "reason": row["reason"],
         "status": status,
         "execution_state": execution_state,
+        "execution_report": None
+        if row["result_state"] is None
+        else {"code": row["result_code"], "reported_at": row["reported_at"], "verified": False},
         "expires_at": row["expires_at"],
         "ssh_fingerprint": row["ssh_fingerprint"],
         "digest": row["digest"],
-        "certificate_fetched": bool(row["certificate_fetched"]),
+        "certificate_fetched": picked_up,
         "pickup_state": row["pickup_state"],
         "pickup_deadline": row["pickup_deadline"],
         "poll_after_seconds": poll_after_seconds(
-            status, execution_state, picked_up=bool(row["certificate_fetched"])
+            status, execution_state, picked_up=picked_up, report_expected=bool(row["report_expected"])
         ),
     }
 
@@ -1182,6 +1244,7 @@ def create_broker_app(
                 client,
                 body.ssh_public_key,
                 cert_signer=cert_signer,
+                report_expected=request.headers.getlist(EXECUTION_REPORT_HEADER) == ["expected"],
             )
         except ValueError as exc:
             raise _http_error(exc) from exc
@@ -1199,6 +1262,20 @@ def create_broker_app(
             "lease_id": lease_data.get("lease_id", ""),
             "expires_at": lease_data.get("expires_at", 0),
         }
+
+    @app.post("/v1/broker/requests/{request_id}/result")
+    @agent_limit(limiter, "120/minute")
+    def report_result(
+        request_id: str,
+        body: ExecutionReport,
+        request: Request,
+        response: Response,
+        client: VerifiedClient = mtls_client,
+    ) -> dict[str, Any]:
+        try:
+            return _agent_status_view(store.report_result(request_id, client, body.state, body.code))
+        except ValueError as exc:
+            raise _http_error(exc) from exc
 
     @app.get("/v1/broker/lease-public-key")
     @agent_limit(limiter, "60/minute")
