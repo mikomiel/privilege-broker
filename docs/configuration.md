@@ -317,9 +317,12 @@ clears the cookie.
 
 The session grants **read-only history access only**. Approving any request
 still requires a fresh per-request, digest-bound passkey assertion, and direct
-approval URLs remain reachable without signing in first. PVE history rows report
-authorization/certificate state only and never imply execution; UniFi rows
-report approval status separately from executor-reported execution outcomes.
+approval URLs remain reachable without signing in first. A PVE row shows the
+state and the code that the worker reported, with the words `reported by the
+worker, not verified`. Without a report, it shows only that the certificate was
+fetched. The approval page shows the same. A report never has the colour of
+success, because the broker does not observe a PVE execution. UniFi rows report
+approval status separately from executor-reported execution outcomes.
 
 `PVE_BROKER_LABELS_FILE` uses the shape
 `{"version": 1, "containers": {"9001": "app-example"}}`. Unreadable files,
