@@ -235,8 +235,15 @@ const execBadge = item => {
   const executor = item.provider === 'pve' ? 'worker' : 'executor';
   if (item.pickup_state === 'waiting') return el('span', 'pill info', 'Waiting for ' + executor);
   if (item.pickup_state === 'expired_unused') return el('span', 'pill warn', 'Approval unused');
-  // The broker does not observe a PVE execution, so the certificate is the last known state.
-  if (item.provider === 'pve' && item.pickup_state === 'picked_up') return el('span', 'pill neutral', 'Certificate fetched');
+  // The broker does not observe a PVE execution. It knows the certificate and what the worker claims.
+  const report = item.worker_report;
+  if (report) {
+    const claim = el('div');
+    claim.append(el('span', 'pill ' + report.level, report.state || 'Certificate fetched'));
+    if (report.code) claim.append(el('div', 'row-meta', report.code));
+    claim.append(el('div', 'row-meta', report.note));
+    return claim;
+  }
   const st = item.execution_state || 'not_executed';
   if (st === 'not_executed') return el('span', 'row-meta', '—');
   const map = {succeeded: 'ok', executing: 'info', refused: 'warn', failed: 'danger', uncertain: 'danger'};
