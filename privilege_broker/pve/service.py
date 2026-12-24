@@ -15,11 +15,9 @@ import logging
 import os
 import secrets
 import sqlite3
-import threading
 import time
 import uuid
 from contextlib import asynccontextmanager, contextmanager, nullcontext, suppress
-from dataclasses import dataclass
 from importlib.resources import files
 from pathlib import Path
 from typing import Any, Protocol
@@ -60,6 +58,7 @@ except ModuleNotFoundError as exc:
         name=exc.name,
     ) from exc
 
+from ..core.audit import append_event, list_events
 from ..core.canonical import b64decode, b64encode
 from ..core.identity import (
     MtlsIdentityExtractor,
@@ -73,6 +72,13 @@ from ..core.limits import (
     agent_limit,
     bind_identity,
     client_address_key,
+)
+from ..core.passkeys import (
+    CHALLENGE_TTL_SECONDS,
+    BrokerPasskey,
+    PasskeyStore,
+    RegistrationResult,
+    RegistrationVerifier,
 )
 from ..core.pickup import pickup_view, pve_pickup_deadline
 from ..notifications import DiscordNotifier, approval_message, describe_error
@@ -116,7 +122,6 @@ from .authorization import create_request as broker_create_request
 # ---------------------------------------------------------------------------
 
 BROKER_GRANT_TTL_SECONDS = 300  # 5 minutes
-CHALLENGE_TTL_SECONDS = 300
 
 #: Algorithms offered and accepted at enrollment, most preferred first. The list is explicit
 #: because the default of the webauthn package can change between versions, and
@@ -173,26 +178,6 @@ class CompleteRegistration(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# Helper types
-# ---------------------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class BrokerPasskey:
-    credential_id: str
-    operator: str
-    public_key: bytes
-    sign_count: int
-
-
-@dataclass(frozen=True)
-class RegistrationResult:
-    credential_id: str
-    public_key: bytes
-    sign_count: int
-
-
-# ---------------------------------------------------------------------------
 # WebAuthn verifier protocols
 # ---------------------------------------------------------------------------
 
@@ -201,12 +186,6 @@ class AssertionVerifier(Protocol):
     """Verifies a WebAuthn assertion for an existing passkey."""
 
     def verify(self, credential: dict[str, Any], challenge: bytes, passkey: BrokerPasskey) -> tuple[str, int]: ...
-
-
-class RegistrationVerifier(Protocol):
-    """Verifies a new WebAuthn credential registration."""
-
-    def verify(self, credential: dict[str, Any], challenge: bytes) -> RegistrationResult: ...
 
 
 class WebAuthnAssertionVerifier:
@@ -353,49 +332,16 @@ def _safe_unlink(path: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-class BrokerStore:
-    """Persists broker request lifecycle, passkeys, challenges, audit.
+class BrokerStore(PasskeyStore):
+    """Persists the broker request lifecycle next to passkeys and audit.
 
     All state transitions go through the store, which holds an internal
     thread-safe SQLite connection.  Callers should use one store instance
     per process.
     """
 
-    def __init__(self, database: Path, enrollment_key: str = "") -> None:
-        """*enrollment_key* is the configured bootstrap secret; empty disables bootstrap."""
-        self._enrollment_key = enrollment_key
-        database.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        self._lock = threading.RLock()
-        self._connection = sqlite3.connect(database, check_same_thread=False, isolation_level=None)
-        try:
-            # Passkeys, challenges and audit must remain private under any umask.
-            os.chmod(database, 0o600)
-            self._connection.row_factory = sqlite3.Row
-            self._setup_schema()
-        except Exception:
-            self._connection.close()
-            raise
-
-    def close(self) -> None:
-        """Release the owned SQLite connection after its users have stopped."""
-        with self._lock:
-            self._connection.close()
-
-    @contextmanager
-    def _transaction(self):
-        """Acquire the SQLite writer before a fresh authority decision.
-
-        The caller already owns the store lock. Audit and consumption commit
-        together; refusal rolls back without releasing authority.
-        """
-        self._connection.execute("BEGIN IMMEDIATE")
-        try:
-            yield
-            self._connection.execute("COMMIT")
-        except BaseException:
-            if self._connection.in_transaction:
-                self._connection.execute("ROLLBACK")
-            raise
+    # Former private name, until every caller uses the public one.
+    _transaction = PasskeyStore.transaction
 
     @contextmanager
     def _decision(self, request_id: str, now: int | None):
@@ -407,7 +353,7 @@ class BrokerStore:
         """
         with self._lock:
             try:
-                with self._transaction():
+                with self.transaction():
                     yield
             except ValueError:
                 with suppress(ValueError):
@@ -473,7 +419,7 @@ class BrokerStore:
         # Added after deployment: every database, new or old, gains the column
         # here so there is one schema path. The writer lock covers the check and
         # the change, because two processes can open the same database together.
-        with self._transaction():
+        with self.transaction():
             columns = {row["name"] for row in self._connection.execute("PRAGMA table_info(broker_requests)")}
             if "certificate_serial" not in columns:
                 self._connection.execute("ALTER TABLE broker_requests ADD COLUMN certificate_serial INTEGER")
@@ -509,203 +455,6 @@ class BrokerStore:
                     WHERE status = 'pending'
                 """
             )
-
-    def _audit(self, request_id: str, event: str, summary: str, now: int) -> None:
-        # Serialize the shared connection even for callers without a larger
-        # transition; authority paths already hold the reentrant store lock.
-        with self._lock:
-            self._connection.execute(
-                "INSERT INTO broker_audit_events (created_at, request_id, event, summary) VALUES (?, ?, ?, ?)",
-                (now, request_id, event, summary[:500]),
-            )
-
-    # -- Passkey management ------------------------------------------------
-
-    def has_passkey(self) -> bool:
-        """Return whether any broker passkey has been registered."""
-        with self._lock:
-            row = self._connection.execute("SELECT 1 FROM broker_passkeys LIMIT 1").fetchone()
-        return row is not None
-
-    def consume_bootstrap(self, enrollment_key: str) -> bool:
-        """Atomically reserve the one-time enrollment bootstrap.
-
-        *enrollment_key* must equal the key this store was configured with.
-        The caller must have already completed WebAuthn verification.  When
-        called inside a store transaction, its state change participates in
-        that transaction so the bootstrap reservation and passkey creation
-        commit together.
-        """
-        if not self._enrollment_key or not secrets.compare_digest(self._enrollment_key, enrollment_key):
-            return False
-
-        with self._lock:
-            owns_transaction = not self._connection.in_transaction
-            if owns_transaction:
-                self._connection.execute("BEGIN IMMEDIATE")
-            try:
-                if self.has_passkey():
-                    if owns_transaction:
-                        self._connection.execute("COMMIT")
-                    return False
-                cursor = self._connection.execute(
-                    "INSERT OR IGNORE INTO broker_bootstrap_state VALUES ('consumed', ?)",
-                    (int(time.time()),),
-                )
-                if owns_transaction:
-                    self._connection.execute("COMMIT")
-                return cursor.rowcount == 1
-            except Exception:
-                if owns_transaction and self._connection.in_transaction:
-                    self._connection.execute("ROLLBACK")
-                raise
-
-    def audit_bootstrap_rejection(self, summary: str, now: int | None = None) -> None:
-        """Record a rejected enrollment bootstrap without an enrollment ID."""
-        with self._lock:
-            self._audit(
-                "bootstrap",
-                "enrollment_bootstrap_rejected",
-                summary,
-                now or int(time.time()),
-            )
-
-    def list_passkeys(self) -> list[BrokerPasskey]:
-        with self._lock:
-            rows = self._connection.execute("SELECT * FROM broker_passkeys").fetchall()
-        return [BrokerPasskey(r["credential_id"], r["operator"], r["public_key"], r["sign_count"]) for r in rows]
-
-    def get_pending_enrollment(self, enrollment_id: str, now: int | None = None) -> dict[str, Any]:
-        """Return a pending, unexpired enrollment or raise ``ValueError``."""
-        with self._lock:
-            now = now if now is not None else int(time.time())
-            row = self._connection.execute(
-                "SELECT * FROM broker_enrollments WHERE enrollment_id = ?",
-                (enrollment_id,),
-            ).fetchone()
-            if row is None or row["status"] != "pending" or row["expires_at"] < now:
-                raise ValueError("enrollment is not pending")
-            return dict(row)
-
-    def add_passkey(self, passkey: BrokerPasskey) -> None:
-        """Insert or replace a passkey."""
-        with self._lock:
-            self._connection.execute(
-                "INSERT OR REPLACE INTO broker_passkeys VALUES (?, ?, ?, ?)",
-                (
-                    passkey.credential_id,
-                    passkey.operator,
-                    passkey.public_key,
-                    passkey.sign_count,
-                ),
-            )
-
-    def begin_enrollment(self, operator: str, now: int | None = None) -> tuple[str, bytes, list[BrokerPasskey]]:
-        """Start a passkey enrollment, returning (enrollment_id, challenge, existing_passkeys)."""
-        normalized = operator.strip()
-        if not 1 <= len(normalized) <= 100:
-            raise ValueError("operator must contain 1 to 100 characters")
-        now = now or int(time.time())
-        enrollment_id = str(uuid.uuid4())
-        challenge = secrets.token_bytes(32)
-        with self._lock:
-            passkeys = self.list_passkeys()
-            self._connection.execute(
-                "INSERT INTO broker_enrollments VALUES (?, ?, ?, ?, 'pending')",
-                (enrollment_id, normalized, challenge, now + CHALLENGE_TTL_SECONDS),
-            )
-            self._audit(
-                enrollment_id,
-                "passkey_enrollment_started",
-                f"enrollment for {normalized}",
-                now,
-            )
-        return enrollment_id, challenge, passkeys
-
-    def complete_enrollment(
-        self,
-        enrollment_id: str,
-        credential: dict[str, Any],
-        verifier: RegistrationVerifier,
-        enrollment_key: str,
-        now: int | None = None,
-    ) -> BrokerPasskey:
-        """Complete a passkey enrollment after WebAuthn registration."""
-        with self._lock:
-            checked_at = now if now is not None else int(time.time())
-            enrollment = self._connection.execute(
-                "SELECT * FROM broker_enrollments WHERE enrollment_id = ?",
-                (enrollment_id,),
-            ).fetchone()
-            if enrollment is None or enrollment["status"] != "pending" or enrollment["expires_at"] < checked_at:
-                raise ValueError("enrollment is not pending")
-            verified = verifier.verify(credential, enrollment["challenge"])
-            checked_at = now if now is not None else int(time.time())
-            if enrollment["expires_at"] < checked_at:
-                raise ValueError("enrollment is not pending")
-            passkey = BrokerPasskey(
-                verified.credential_id,
-                enrollment["operator"],
-                verified.public_key,
-                verified.sign_count,
-            )
-            self._connection.execute("BEGIN IMMEDIATE")
-            try:
-                now = now if now is not None else int(time.time())
-                if enrollment["expires_at"] < now:
-                    raise ValueError("enrollment is not pending")
-                if self._connection.execute(
-                    "SELECT 1 FROM broker_passkeys WHERE credential_id = ?",
-                    (verified.credential_id,),
-                ).fetchone():
-                    raise ValueError("passkey is already registered")
-                if not self.consume_bootstrap(enrollment_key):
-                    self._connection.execute(
-                        "UPDATE broker_enrollments SET status = 'rejected' WHERE enrollment_id = ?",
-                        (enrollment_id,),
-                    )
-                    self._audit(
-                        enrollment_id,
-                        "enrollment_bootstrap_rejected",
-                        "bootstrap was already consumed or enrollment key was invalid",
-                        now,
-                    )
-                    self._connection.execute("COMMIT")
-                    raise ValueError("enrollment bootstrap is unavailable")
-                self._connection.execute(
-                    "INSERT INTO broker_passkeys VALUES (?, ?, ?, ?)",
-                    (
-                        passkey.credential_id,
-                        passkey.operator,
-                        passkey.public_key,
-                        passkey.sign_count,
-                    ),
-                )
-                self._connection.execute(
-                    "UPDATE broker_enrollments SET status = 'invalidated' WHERE status = 'pending'",
-                )
-                self._connection.execute(
-                    "UPDATE broker_enrollments SET status = 'completed' WHERE enrollment_id = ?",
-                    (enrollment_id,),
-                )
-                self._audit(
-                    enrollment_id,
-                    "passkey_enrolled",
-                    f"passkey enrolled for {passkey.operator}",
-                    now,
-                )
-                self._audit(
-                    enrollment_id,
-                    "enrollment_bootstrap_completed",
-                    f"bootstrap completed for {passkey.operator}",
-                    now,
-                )
-                self._connection.execute("COMMIT")
-            except Exception:
-                if self._connection.in_transaction:
-                    self._connection.execute("ROLLBACK")
-                raise
-        return passkey
 
     # -- Broker request lifecycle ------------------------------------------
 
@@ -755,7 +504,7 @@ class BrokerStore:
         request_id = str(uuid.uuid4())
         expires_at = now + BROKER_GRANT_TTL_SECONDS
 
-        with self._lock, self._transaction():
+        with self.transaction():
             pending = self._connection.execute(
                 """SELECT COUNT(*) FROM broker_requests
                 WHERE status = 'pending' AND expires_at >= ? AND mtls_identity = ?""",
@@ -789,7 +538,8 @@ class BrokerStore:
                     now,
                 ),
             )
-            self._audit(
+            append_event(
+                self,
                 request_id,
                 "request_created",
                 f"{action} on CT{ct_id} by {client.identity} fingerprint {canonical.ssh_fingerprint}",
@@ -821,7 +571,7 @@ class BrokerStore:
                 request["status"] == "pending"
                 or (request["status"] == "approved" and not request["certificate_fetched"])
             ):
-                with nullcontext() if self._connection.in_transaction else self._transaction():
+                with nullcontext() if self._connection.in_transaction else self.transaction():
                     expired = self._connection.execute(
                         "UPDATE broker_requests SET status = 'expired' "
                         "WHERE request_id = ? AND status = ? AND expires_at = ? "
@@ -829,7 +579,8 @@ class BrokerStore:
                         (request_id, request["status"], request["expires_at"]),
                     )
                     if expired.rowcount == 1:
-                        self._audit(
+                        append_event(
+                            self,
                             request_id,
                             "request_expired",
                             f"{request['status']} request expired at {request['expires_at']}",
@@ -866,7 +617,8 @@ class BrokerStore:
                 "INSERT OR REPLACE INTO broker_challenges VALUES (?, ?, ?)",
                 (request_id, challenge, now + CHALLENGE_TTL_SECONDS),
             )
-            self._audit(
+            append_event(
+                self,
                 request_id,
                 "approval_challenge_created",
                 "WebAuthn assertion requested",
@@ -874,15 +626,12 @@ class BrokerStore:
             )
         return challenge, passkeys
 
-    def _approval_rows(self, request_id: str, credential_id: str) -> tuple[sqlite3.Row | None, sqlite3.Row | None]:
+    def _approval_rows(self, request_id: str, credential_id: str) -> tuple[sqlite3.Row | None, BrokerPasskey | None]:
         """Return the stored challenge and passkey that an approval depends on."""
         challenge = self._connection.execute(
             "SELECT * FROM broker_challenges WHERE request_id = ?", (request_id,)
         ).fetchone()
-        passkey = self._connection.execute(
-            "SELECT * FROM broker_passkeys WHERE credential_id = ?", (credential_id,)
-        ).fetchone()
-        return challenge, passkey
+        return challenge, self.get_passkey(credential_id)
 
     def approve(
         self,
@@ -904,20 +653,14 @@ class BrokerStore:
         with self._lock:
             checked_at = now if now is not None else int(time.time())
             request = self.get_broker_request(request_id, checked_at)
-            challenge_row, passkey_row = self._approval_rows(request_id, credential_id)
+            challenge_row, passkey = self._approval_rows(request_id, credential_id)
             if request["status"] != "pending" or request["expires_at"] < checked_at:
                 raise ValueError("request is not awaiting approval")
             if challenge_row is None or challenge_row["expires_at"] < checked_at:
                 raise ValueError("challenge is expired or missing")
-            if passkey_row is None:
+            if passkey is None:
                 raise ValueError("credential is not registered")
 
-            passkey = BrokerPasskey(
-                passkey_row["credential_id"],
-                passkey_row["operator"],
-                passkey_row["public_key"],
-                passkey_row["sign_count"],
-            )
             canonical = self._reconstruct_canonical(request)
             operator, new_sign_count = verifier.verify(credential, challenge_row["challenge"], passkey)
             if operator != passkey.operator:
@@ -965,7 +708,7 @@ class BrokerStore:
                 stored_challenge, stored_passkey = self._approval_rows(request_id, credential_id)
                 if stored_challenge != challenge_row or challenge_row["expires_at"] < now:
                     raise ValueError("challenge is expired or missing")
-                if stored_passkey != passkey_row:
+                if stored_passkey != passkey:
                     raise ValueError("credential changed during the approval")
                 if lease.expires_at < now:
                     raise ValueError("lease has expired")
@@ -978,15 +721,13 @@ class BrokerStore:
                     WHERE request_id = ?""",
                     (operator, lease.lease_id, lease_json, pickup_deadline, pickup_deadline, request_id),
                 )
-                self._connection.execute(
-                    "UPDATE broker_passkeys SET sign_count = ? WHERE credential_id = ?",
-                    (new_sign_count, credential_id),
-                )
+                self.set_sign_count(credential_id, new_sign_count)
                 self._connection.execute(
                     "DELETE FROM broker_challenges WHERE request_id = ?",
                     (request_id,),
                 )
-                self._audit(
+                append_event(
+                    self,
                     request_id,
                     "request_approved",
                     f"approved by {operator}, lease {lease.lease_id}, fingerprint {canonical.ssh_fingerprint}",
@@ -1003,7 +744,8 @@ class BrokerStore:
                 "UPDATE broker_requests SET status = 'denied' WHERE request_id = ?",
                 (request_id,),
             )
-            self._audit(
+            append_event(
+                self,
                 request_id,
                 "request_denied",
                 "denied without WebAuthn",
@@ -1022,7 +764,8 @@ class BrokerStore:
                 "UPDATE broker_requests SET status = 'cancelled' WHERE request_id = ?",
                 (request_id,),
             )
-            self._audit(
+            append_event(
+                self,
                 request_id,
                 "request_cancelled",
                 f"cancelled by {client.identity}",
@@ -1049,7 +792,8 @@ class BrokerStore:
             lease_data = json.loads(request["lease_json"])
             if lease_data["expires_at"] < now:
                 raise ValueError("lease has expired")
-            self._audit(
+            append_event(
+                self,
                 request_id,
                 "lease_fetched",
                 f"lease fetched by {client.identity}",
@@ -1099,7 +843,8 @@ class BrokerStore:
                 raise ValueError("public key fingerprint does not match the original request")
 
             if cert_signer is None:
-                self._audit(
+                append_event(
+                    self,
                     request_id,
                     "certificate_gate_checked",
                     f"certificate gate checked for {client.identity}, fingerprint {stored_fingerprint}",
@@ -1122,7 +867,8 @@ class BrokerStore:
                 "UPDATE broker_requests SET certificate_fetched = 1, certificate_serial = ? WHERE request_id = ?",
                 (serial, request_id),
             )
-            self._audit(
+            append_event(
+                self,
                 request_id,
                 "certificate_issued",
                 f"certificate issued for {client.identity}, serial {serial}, fingerprint {stored_fingerprint}",
@@ -1147,17 +893,7 @@ class BrokerStore:
 
     def audit_events(self, request_id: str) -> list[dict[str, Any]]:
         """Return all audit events for a request, ordered chronologically."""
-        with self._lock:
-            rows = self._connection.execute(
-                "SELECT created_at, event, summary FROM broker_audit_events WHERE request_id = ? ORDER BY event_id",
-                (request_id,),
-            ).fetchall()
-        return [dict(r) for r in rows]
-
-    @property
-    def connection(self) -> sqlite3.Connection:
-        """Expose the raw connection for test inspection."""
-        return self._connection
+        return list_events(self, request_id)
 
 
 # ---------------------------------------------------------------------------
@@ -1229,9 +965,9 @@ def _notify(notifier: DiscordNotifier, store: BrokerStore, request_id: str, cont
     except Exception as exc:  # noqa: BLE001 - any failure means undelivered
         detail = describe_error(exc)
         _LOG.warning("approval notification for %s failed: %s", request_id, detail)
-        store._audit(request_id, "notification_failed", detail, int(time.time()))
+        append_event(store, request_id, "notification_failed", detail, int(time.time()))
     else:
-        store._audit(request_id, "notification_sent", "discord", int(time.time()))
+        append_event(store, request_id, "notification_sent", "discord", int(time.time()))
 
 
 def create_broker_app(
