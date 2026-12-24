@@ -48,12 +48,37 @@ def test_fixed_destination_and_explicit_mentions_and_embeds_policy(tmp_path):
     assert payload["content"].endswith("/synthetic/approval")
 
 
-def test_unconfigured_missing_and_empty_files_disable_delivery(tmp_path):
+def test_no_path_disables_delivery():
     assert notify.DiscordNotifier.from_file("") is None
-    assert notify.DiscordNotifier.from_file(str(tmp_path / "missing")) is None
-    empty = tmp_path / "empty"
-    empty.write_text(" \n")
-    assert notify.DiscordNotifier.from_file(str(empty)) is None
+
+
+@pytest.mark.parametrize(
+    ("content", "problem"),
+    [(None, "does not exist"), (b" \n", "is empty"), (b"synthetic-secret\xff", "cannot be read as UTF-8 text")],
+    ids=["missing", "empty", "not-text"],
+)
+def test_a_file_that_cannot_be_used_is_an_error_without_its_content(tmp_path, content, problem):
+    path = tmp_path / "webhook"
+    if content is not None:
+        path.write_bytes(content)
+    with pytest.raises(ValueError, match=problem) as raised:
+        notify.DiscordNotifier.from_file(str(path))
+    shown = "".join(traceback.format_exception(raised.value))
+    assert "synthetic-secret" not in shown
+    assert str(path) not in shown
+
+
+def test_a_file_without_read_permission_is_an_error(tmp_path, monkeypatch):
+    path = tmp_path / "webhook"
+
+    # The test can run as root, so the file mode alone does not refuse the read.
+    def refuse(*_args, **_kwargs):
+        raise PermissionError(13, "Permission denied", str(path))
+
+    monkeypatch.setattr(notify.Path, "read_text", refuse)
+    with pytest.raises(ValueError, match="cannot be read") as raised:
+        notify.DiscordNotifier.from_file(str(path))
+    assert str(path) not in "".join(traceback.format_exception(raised.value))
 
 
 @pytest.mark.parametrize("http_error", [True, False], ids=["http-status", "network-error"])

@@ -56,7 +56,10 @@ SQLite connection at shutdown.
 The factory writes the log lines of the service to standard error, from level
 `INFO`, with time, level and logger name. To use your own format, give uvicorn a
 `--log-config` file with a handler for the `privilege_broker` logger or for the
-root logger. The factory then changes nothing.
+root logger. The factory then changes nothing. Set the level of that logger to
+`INFO`: the root logger starts with `WARNING`, which hides the `INFO` lines. Do
+not put the handler on a logger below `privilege_broker`. The factory does not
+find it there, and the lines of that logger appear twice.
 
 | Environment variable | Requirement |
 | --- | --- |
@@ -70,7 +73,7 @@ root logger. The factory then changes nothing.
 | `PVE_BROKER_MTLS_CLIENTS_JSON` | Explicit identity-to-observed-IP map; unset rejects all agent calls. A value may be one address or a non-empty list, for example `{"agent-demo":"192.0.2.10"}` |
 | `PVE_BROKER_CA_KEY_PATH` | Optional private, unencrypted OpenSSH CA key for local `ssh-keygen`; absent returns `not_ready` for certificate fetch |
 | `PVE_BROKER_CERT_SOURCE` | Required when CA signing is configured: one explicit restricted CIDR (lists are not supported) |
-| `PVE_BROKER_NOTIFY_WEBHOOK_FILE` | Optional private file containing the server-owned Discord webhook URL |
+| `PVE_BROKER_NOTIFY_WEBHOOK_FILE` | Optional private file containing the server-owned Discord webhook URL. The service does not start when it cannot use the file (see [operator notifications](#operator-notifications)) |
 | `PVE_BROKER_LABELS_FILE` | Optional version-1 JSON file mapping positive container ID strings to deployer-owned display labels (never grants authority; PVE `policy.json` remains unchanged) |
 | `PVE_BROKER_OPERATOR_SESSION_TTL_SECONDS` | Optional integer lifetime for read-only operator console sessions on `/` (default `28800` / 8 hours, bounds `300` to `86400`) |
 | `PVE_BROKER_TRUST_CLIENT_ADDRESS_HEADER` | Defaults to disabled; only the value `true` makes the broker read `X-Broker-Client-Address` (see [request limits](#request-limits)) |
@@ -979,9 +982,18 @@ outcome, and never enable a general shell as a substitute for the dispatcher.
 ## Operator notifications
 
 The destination comes only from `PVE_BROKER_NOTIFY_WEBHOOK_FILE`, never a
-request. An unset, empty or unreadable file disables delivery; it is not a
-successful send. Operators must verify delivery configuration separately.
-The URL is a credential, so only its file path belongs in configuration.
+request. The URL is a credential, so only its file path belongs in configuration.
+
+Without the setting, or with an empty value, delivery is off, and the service
+writes one log line about it at start. When the setting has a value, the service
+does not start if the file is missing, unreadable or empty. The error names the
+setting and the problem, but not the path or the content. The service reads the
+file only at start and sends no test message, so it does not find a wrong URL.
+Operators must verify delivery separately.
+
+Older versions started without notifications when the file was missing,
+unreadable or empty. Before an upgrade, make sure that the account of the service
+can read the file and that the file is not empty, or remove the setting.
 
 The sender escapes agent-controlled text, disables mentions and link embeds,
 uses English labels and explicit UTC expiry, and applies a transport timeout.
