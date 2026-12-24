@@ -295,8 +295,9 @@ providers. They count each address and each request ID on its own:
 | Approval | 5 |
 | Denial | 3 |
 
-An open approval page asks for the status every 3 seconds, so it uses 20 of the
-30 status calls. A route without its own limit has the default limit: 60 per
+An open approval page asks for the status every 3 seconds until the pickup, so it
+uses 20 of the 30 status calls. After the pickup, a PVE page asks every 15 seconds,
+and only while a report that the worker announced is missing. A route without its own limit has the default limit: 60 per
 minute for each address and URL path.
 
 The PVE approval page, its options and status, the approval and the denial are
@@ -394,7 +395,9 @@ certificate fetch. Altered keys, other identities, expired requests and replay
 fail. Only valid Ed25519 SSH request keys are accepted; this is separate from
 the operator's WebAuthn key algorithm.
 
-The browser status endpoint reports request authorization, not execution.
+The browser status endpoint reports the state of the authorization. For PVE it
+also returns `report_state`, the result that the worker claims. This is not proof
+of an execution.
 Recipients of an opaque approval URL can deny a pending request without a
 passkey; denial grants no authority. Approval, denial and the completion of an
 enrollment require an `Origin` header that matches the configured origin. A
