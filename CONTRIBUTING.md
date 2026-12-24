@@ -70,14 +70,19 @@ Run from this repository with a clean, committed task branch:
 ```sh
 set -euo pipefail
 gitleaks git --config .gitleaks.toml --redact --no-banner --log-opts='--all' .
-git ls-tree --name-only -r -z HEAD | while IFS= read -r -d '' path; do
-  git show "HEAD:$path"
+git ls-tree --name-only -r -z HEAD | while IFS= read -r -d '' file; do
+  git show "HEAD:$file"
   printf '\n'
 done | gitleaks stdin --config .gitleaks.toml --redact --no-banner
 git log --all --format=%B | gitleaks stdin --config .gitleaks.toml --redact --no-banner
 git log --all --format= --patch | uv run python scripts/check_estate_identifiers.py --stdin
 git log --all --format=%B | uv run python scripts/check_estate_identifiers.py --stdin
 ```
+
+Each Gitleaks command prints how much it scanned, and that size must be
+plausible. The tracked-file scan reads the whole tree, more than a megabyte. A
+few hundred bytes means that the loop did not read the files, and then
+"no leaks found" proves nothing.
 
 Keep deployment-specific forbidden-name patterns in a local, git-ignored
 `.estate-identifiers` file, one regular expression per line. The scanner

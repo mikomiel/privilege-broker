@@ -63,6 +63,26 @@ A second run does not build an image version that the registry already has, and
 it only checks a release that is already published. When the code is wrong,
 release the next version.
 
+## Registry retention and deprecation
+
+The repository maintainer administers `ghcr.io/mikomiel/privilege-broker` and
+owns these rules.
+
+- Released version tags and their digests are kept indefinitely. There is no
+  scheduled garbage collection.
+- Never run an "untagged versions" cleanup. The per-platform manifests and the
+  attestations of a release can appear as untagged.
+- A version tag is never moved or rebuilt. `latest` follows the highest release
+  of `main`. Old `sha-*` tags stay.
+- To replace a broken release, publish the next patch version. Edit the GitHub
+  Release notes of the broken version so that they start with a deprecation line
+  that names the digest and the replacement. For a security defect, also
+  publish a GitHub security advisory with the affected versions.
+- Delete a package version only when keeping the image is itself the harm, such
+  as a published secret or a legal requirement, and say so in the release notes.
+  GitHub does not delete a public package version with more than 5,000
+  downloads without its support, so rotate a published secret first.
+
 ## Release-please labels and tags
 
 Never restore `skip-github-release: true`. It disables the only step that
