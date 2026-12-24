@@ -629,6 +629,9 @@ for example `⟦U+200B⟧`; line feeds and tabs in `stdout` and `stderr` stay.
 An accepted tool call in the MCP client is not an approval. Only the passkey
 decision at the broker approves a request.
 
+The [agent skill](../skills/pve-approval/SKILL.md) tells an agent how to request,
+wait and verify. Copy its directory to the skill directory of the agent.
+
 ### Worker command
 
 `privilege-broker-worker` runs the worker from environment variables. It takes
