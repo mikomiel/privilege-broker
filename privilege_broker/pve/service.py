@@ -76,7 +76,7 @@ from ..core.passkeys import (
     RegistrationResult,
     RegistrationVerifier,
 )
-from ..core.pickup import pickup_view, pve_pickup_deadline
+from ..core.pickup import POLL_WAITING_SECONDS, pickup_view, poll_after_seconds, pve_pickup_deadline
 from ..core.refusals import Refusal, install_refusal_format
 from ..core.request_body import JsonObject, install_request_body_rules
 from ..notifications import DiscordNotifier, approval_message, describe_error
@@ -828,6 +828,9 @@ def _agent_status_view(row: dict[str, Any]) -> dict[str, Any]:
         "certificate_fetched": bool(row["certificate_fetched"]),
         "pickup_state": row["pickup_state"],
         "pickup_deadline": row["pickup_deadline"],
+        "poll_after_seconds": poll_after_seconds(
+            status, execution_state, picked_up=bool(row["certificate_fetched"])
+        ),
     }
 
 
@@ -1006,13 +1009,14 @@ def create_broker_app(
             )
         except ValueError as exc:
             raise _http_error(exc) from exc
+        approval_url = f"{origin}/v1/broker/requests/{request_id}/approval"
         if notifier is not None:
             content = approval_message(
                 action=canonical.action,
                 ct_id=canonical.ct_id,
                 reason=canonical.reason,
                 expires_at=expires_at,
-                approval_url=f"{origin}/v1/broker/requests/{request_id}/approval",
+                approval_url=approval_url,
                 ct_label=effective_pve_labels.ct_label(canonical.ct_id),
             )
             background_tasks.add_task(_notify, notifier, store, request_id, content)
@@ -1022,6 +1026,8 @@ def create_broker_app(
             "expires_at": expires_at,
             "digest": canonical.digest(),
             "ssh_fingerprint": canonical.ssh_fingerprint,
+            "approval_url": approval_url,
+            "poll_after_seconds": POLL_WAITING_SECONDS,
         }
 
     @app.get("/v1/broker/requests/{request_id}")

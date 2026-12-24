@@ -151,6 +151,10 @@ worker, which asks for the status of each request every 5 seconds:
 | Certificate, cancel and lease public key, each | 60 | - |
 | Work, claim, result and recovery, each | - | 120 |
 
+A client that waits for `poll_after_seconds` between two status calls of a
+request stays below the status limit, also with 10 pending requests and a worker
+with the same identity.
+
 The PVE approval page, its options and status, the approval and the denial are
 for the browser of an operator. The broker refuses a caller with a configured
 mTLS identity, of either provider, on these five routes with HTTP 403. It does
