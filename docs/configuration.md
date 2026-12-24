@@ -227,9 +227,12 @@ worker, which asks for the status of each request every 5 seconds:
 | Certificate, cancel and lease public key, each | 60 | - |
 | Work, claim, result and recovery, each | - | 120 |
 
-A client that waits for `poll_after_seconds` between two status calls of a
-request stays below the status limit, also with 10 pending requests and a worker
-with the same identity.
+The status limit is enough for 10 active requests of one identity, if the client
+waits for `poll_after_seconds` between two status calls of a request. A PVE
+worker with the same identity is included. An active request waits for a decision
+or for its pickup. The limit of 10 pending requests does not count an approved
+one, so an identity can have more active requests. A client then needs a longer
+interval, or some calls can get 429.
 
 The approval routes for a browser have the same limits per minute for both
 providers. They count each address and each request ID on its own:
