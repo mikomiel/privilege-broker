@@ -582,6 +582,18 @@ command once, sends one frame through stdin and reads one reply.
 | `PVE_MCP_COMMAND` | Required JSON list of strings that starts `privilege-broker-bridge`, for example `["/usr/local/lib/privilege-broker/bin/privilege-broker-bridge"]`. The first item is an absolute path. No shell reads the list |
 | `PVE_BROKER_PUBLIC_URL` | Required `https://` base URL of the approval pages, the same value as for the bridge command. The server refuses a reply with another approval URL |
 
+The list selects one of three placements; the server itself does not change:
+
+| Placement | `PVE_MCP_COMMAND` | The agent account can |
+| --- | --- | --- |
+| Separate account, recommended | `["/usr/bin/sudo", "-n", "-u", "privilege-broker-agent", "/usr/local/libexec/privilege-broker-bridge"]` | Only request and read status |
+| Other host | `["/usr/bin/ssh", "-T", "-F", "/etc/privilege-broker/bridge-ssh.conf", "bridge"]` | Only request and read status |
+| Same account | `["/usr/local/lib/privilege-broker/bin/privilege-broker-bridge"]` | Also read the broker credential and the ephemeral keys |
+
+The [bridge command](#bridge-command) describes the wrapper, the sudo rule and
+the authorized key for the first two placements. In the example, the alias
+`bridge` and the SSH options are in the file that `-F` names.
+
 The command gets the environment of the server and the working directory `/`.
 The server runs one command at a time and stops it after 30 seconds or 1 MiB of
 output. It cannot stop a process of another account, for example after `sudo`.
