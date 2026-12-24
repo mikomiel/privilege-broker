@@ -42,7 +42,7 @@ Protect the backup in the same way as the database.
 
 | Earlier release | Result on the upgraded database |
 | --- | --- |
-| 0.7.0 or earlier | It ignores the number and the tables that it does not know, and starts. An approval that is open during the return needs a new click on its page. |
+| 0.7.0 or earlier | It ignores the number and the tables that it does not know, and starts. An approval or a sign-in that is open during the return needs a new click on its page. |
 | A release that knows fewer steps than the number in the database | It reports both numbers, changes nothing and does not start. Restore the backup from before the upgrade, or start the newer release again. |
 
 Release 0.7.0 and earlier accept every row in `broker_passkeys`. A passkey that

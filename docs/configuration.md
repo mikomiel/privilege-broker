@@ -142,11 +142,13 @@ restarts or key rotation do not create another initial-enrollment entitlement.
 Disable enrollment after provisioning. General passkey administration and
 recovery are not implemented.
 
-Each click on the approval page of a PVE request starts a new challenge. It is
-valid for 5 minutes, and only for that request with its content at that time.
-A request has at most 20 open challenges, so two operators can open the same
-page. The first attempt with a challenge uses it up, also if the broker refuses
-the attempt. The operator then clicks again. The audit log keeps an event
+Each click on an approval page starts a new challenge. It is valid for at most
+5 minutes, and only for that request with its content at that time. A request
+has at most 20 open challenges, so two operators can open the same page. A
+challenge for the sign-in to the console is valid for 2 minutes. It cannot
+approve a request, and a challenge for an approval cannot start a session. The
+first attempt with a challenge uses it up, also if the broker refuses the
+attempt. The operator then clicks again. The audit log keeps an event
 `passkey_ceremony_refused` with a fixed reason, and no data of the passkey.
 
 Agent requests use `POST /v1/broker/requests`; identity is not taken from its

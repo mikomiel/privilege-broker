@@ -14,13 +14,13 @@ import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 from .audit import append_event
 from .canonical import b64decode, b64encode, canonical_json
 from .passkeys import BrokerPasskey, PasskeyStore
 
-#: Open ceremonies of one purpose and subject. One more replaces the oldest.
+#: Open approvals of one request. One more replaces the oldest.
 MAX_OPEN_CEREMONIES = 20
 
 
@@ -88,7 +88,14 @@ class Ceremony:
 
 
 def begin(
-    store: PasskeyStore, purpose: Purpose, subject: str, digest: str, *, now: int, expires_at: int
+    store: PasskeyStore,
+    purpose: Purpose,
+    subject: str,
+    digest: str,
+    *,
+    now: int,
+    expires_at: int,
+    limit: int = MAX_OPEN_CEREMONIES,
 ) -> tuple[str, bytes]:
     """Store a new ceremony in the transaction of the caller and return its ID and challenge."""
     ceremony = Ceremony(purpose, subject, secrets.token_bytes(32), expires_at)
@@ -107,21 +114,35 @@ def begin(
             ORDER BY sequence DESC LIMIT -1 OFFSET ?
         )
         """,
-        (purpose, subject, MAX_OPEN_CEREMONIES),
+        (purpose, subject, limit),
     )
     return ceremony_id, challenge
 
 
 @contextmanager
-def decision(store: PasskeyStore, purpose: Purpose, subject: str, credential: dict[str, Any], now: int | None = None):
-    """Use up the challenge of *credential*, then run the decision in a second transaction.
+def decision(
+    store: PasskeyStore,
+    purpose: Purpose,
+    subject: str,
+    credential: dict[str, Any],
+    now: int | None = None,
+    *,
+    ceremony_id: str | None = None,
+):
+    """Use up the challenge, then run the decision in a second transaction.
+
+    The challenge is the one with *ceremony_id*, or else the one that
+    *credential* reports.
 
     A refusal rolls the decision back and leaves its own audit event. A
     challenge that is unknown, or that belongs to another purpose or subject,
     is refused without a change: such an attempt must not use up the challenge
     of an operator or fill the audit log.
     """
-    ceremony = _consume(store, purpose, subject, _client_challenge(credential))
+    if ceremony_id is None:
+        ceremony = _consume(store, purpose, subject, "challenge", _client_challenge(credential))
+    else:
+        ceremony = _consume(store, purpose, subject, "ceremony_id", ceremony_id)
     try:
         ceremony.require_open(now)
         with store.transaction():
@@ -132,11 +153,17 @@ def decision(store: PasskeyStore, purpose: Purpose, subject: str, credential: di
         raise
 
 
-def _consume(store: PasskeyStore, purpose: Purpose, subject: str, challenge: bytes) -> Ceremony:
+def _consume(
+    store: PasskeyStore,
+    purpose: Purpose,
+    subject: str,
+    column: Literal["challenge", "ceremony_id"],
+    value: bytes | str,
+) -> Ceremony:
     with store.transaction():
         row = store.connection.execute(
-            "SELECT * FROM broker_ceremonies WHERE challenge = ? AND purpose = ? AND subject = ?",
-            (challenge, purpose, subject),
+            f"SELECT * FROM broker_ceremonies WHERE {column} = ? AND purpose = ? AND subject = ?",
+            (value, purpose, subject),
         ).fetchone()
         if row is None:
             raise CeremonyError("challenge is expired or missing")

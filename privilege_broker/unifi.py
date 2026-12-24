@@ -6,7 +6,6 @@ import hashlib
 import hmac
 import ipaddress
 import json
-import secrets
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal
@@ -21,6 +20,7 @@ from webauthn.helpers.structs import PublicKeyCredentialDescriptor, UserVerifica
 
 from .core.audit import append_event
 from .core.canonical import b64decode, b64encode
+from .core.ceremony import CeremonyError, Purpose, begin, decision
 from .core.identity import TrustedProxyMtlsExtractor, VerifiedClient
 from .core.limits import MAX_PENDING_REQUESTS_PER_IDENTITY, PendingLimitError, agent_limit, bind_identity
 from .core.pickup import UNIFI_PICKUP_WINDOW_SECONDS, pickup_view
@@ -1009,11 +1009,13 @@ def install_unifi_routes(
             passkeys = store.list_passkeys()
             if not passkeys:
                 raise HTTPException(409, "no registered passkeys")
-            binding = f"{GRANT_SCHEMA}/{request_id}/{row['digest']}/{row['expires_at']}".encode()
-            challenge = hashlib.sha256(secrets.token_bytes(32) + binding).digest()
-            table.execute(
-                "UPDATE unifi_broker_requests SET challenge = ?, challenge_expires = ? WHERE request_id = ?",
-                (challenge, row["expires_at"], str(request_id)),
+            _, challenge = begin(
+                store,
+                Purpose.UNIFI_APPROVAL,
+                str(request_id),
+                row["digest"],
+                now=now,
+                expires_at=row["expires_at"],
             )
         options = generate_authentication_options(
             rp_id=rp_id,
@@ -1026,41 +1028,39 @@ def install_unifi_routes(
     @app.post(API_PREFIX + "/{request_id}/approval")
     def approve(request_id: UUID, body: Assertion, request: Request) -> dict[str, str]:
         _operator(request, changing=True)
-        with store.transaction():
-            row = _row(request_id)
-            now = int(time.time())
-            if _state(row, now) != "pending" or row["challenge"] is None or now >= row["challenge_expires"]:
-                raise HTTPException(409, "request or challenge is no longer pending")
-            ineligible = _pending_proposal_error(row)
-            if ineligible is not None:
-                raise HTTPException(409, ineligible)
-            key = next((key for key in store.list_passkeys() if key.credential_id == body.credential.get("id")), None)
-            if key is None:
-                raise HTTPException(409, "credential is not registered")
-            try:
-                operator, count = verifier.verify(body.credential, row["challenge"], key)
-            except ValueError:
-                raise HTTPException(409, "passkey verification failed") from None
-            now = int(time.time())
-            if operator != key.operator or _state(row, now) != "pending":
-                raise HTTPException(409, "approval binding failed")
-            pickup_deadline = now + UNIFI_PICKUP_WINDOW_SECONDS
-            store.set_sign_count(key.credential_id, count)
-            table.execute(
-                """
-                UPDATE unifi_broker_requests
-                SET status = 'approved', approved_by = ?, challenge = NULL, expires_at = ?, pickup_deadline = ?
-                WHERE request_id = ?
-                """,
-                (operator, pickup_deadline, pickup_deadline, str(request_id)),
-            )
-            append_event(
-                store,
-                str(request_id),
-                "unifi_request_approved",
-                f"operator {operator}, digest {row['digest']}",
-                now,
-            )
+        with store.lock:
+            _row(request_id)
+        try:
+            with decision(store, Purpose.UNIFI_APPROVAL, str(request_id), body.credential) as ceremony:
+                row = _row(request_id)
+                if _state(row, int(time.time())) != "pending":
+                    raise CeremonyError("request is not awaiting approval")
+                ineligible = _pending_proposal_error(row)
+                if ineligible is not None:
+                    raise CeremonyError(ineligible)
+                operator = ceremony.verify(store, body.credential, row["digest"], verifier).operator
+                # Verification can outlast the request.
+                now = int(time.time())
+                if _state(row, now) != "pending":
+                    raise CeremonyError("request is not awaiting approval")
+                pickup_deadline = now + UNIFI_PICKUP_WINDOW_SECONDS
+                table.execute(
+                    """
+                    UPDATE unifi_broker_requests
+                    SET status = 'approved', approved_by = ?, expires_at = ?, pickup_deadline = ?
+                    WHERE request_id = ?
+                    """,
+                    (operator, pickup_deadline, pickup_deadline, str(request_id)),
+                )
+                append_event(
+                    store,
+                    str(request_id),
+                    "unifi_request_approved",
+                    f"operator {operator}, digest {row['digest']}",
+                    now,
+                )
+        except CeremonyError as exc:
+            raise HTTPException(409, str(exc)) from None
         return {"status": "approved"}
 
     @app.post(API_PREFIX + "/{request_id}/denial")
@@ -1071,7 +1071,7 @@ def install_unifi_routes(
             if _state(_row(request_id), now) != "pending":
                 raise HTTPException(409, "request is not awaiting a decision")
             table.execute(
-                "UPDATE unifi_broker_requests SET status = 'denied', challenge = NULL WHERE request_id = ?",
+                "UPDATE unifi_broker_requests SET status = 'denied' WHERE request_id = ?",
                 (str(request_id),),
             )
             append_event(store, str(request_id), "unifi_request_denied", "denied on operator route", now)
