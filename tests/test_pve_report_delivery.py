@@ -20,6 +20,7 @@ DAY = 86400
 DOWN = BrokerUnavailable("synthetic detail")
 LIMITED = BrokerUnavailable("synthetic detail", 429, "rate_limited")
 OLD_BROKER = BrokerHTTPError(404, "synthetic detail", "route_not_found")
+NO_IDENTITY = BrokerHTTPError(403, "synthetic detail", "access_denied")
 CONFLICT = BrokerHTTPError(409, "synthetic detail", "result_conflict")
 
 
@@ -129,11 +130,23 @@ def test_a_final_refusal_stops_the_delivery_and_keeps_the_result(config, caplog,
         (OLD_BROKER, [5, 10, 20, 40, 80, 160, 300, 300]),
         (BrokerHTTPError(400, "synthetic detail"), [5, 10, 20]),
         (BrokerHTTPError(403, "synthetic detail"), [5, 10, 20]),
+        (NO_IDENTITY, [5, 10, 20]),
         (BrokerHTTPError(404, "synthetic detail"), [5, 10, 20]),
         (BrokerHTTPError(500, "synthetic detail", "internal_error"), [5, 10, 20]),
         (RuntimeError("synthetic detail"), [5, 10, 20]),
     ],
-    ids=["network", "503", "429", "old-broker", "400-proxy", "403-proxy", "404-proxy", "500", "unusable-reply"],
+    ids=[
+        "network",
+        "503",
+        "429",
+        "old-broker",
+        "400-proxy",
+        "403-proxy",
+        "403-broker",
+        "404-proxy",
+        "500",
+        "unusable-reply",
+    ],
 )
 def test_a_temporary_failure_is_tried_again_after_a_growing_wait(config, caplog, failure, waits) -> None:
     _store(config, "req-1")
@@ -220,6 +233,19 @@ def test_pending_requests_come_first_and_continue_during_an_outage_of_the_route(
     assert _left(config) == ["req-0", "req-1"]
     _poll(broker, config, NOW + 180)
     assert broker.log[8:] == ["req-0/result", "req-1/result"]
+
+
+def test_a_broker_without_the_identity_keeps_all_reports_and_the_requests_continue(config) -> None:
+    _store(config, "req-1", "req-2", "req-3")
+    _write_input(config, "req-9", expires_at=EXPIRES)
+    broker = ResultBroker(NO_IDENTITY, NO_IDENTITY)
+    for now in (NOW, NOW + 4, NOW + 5):
+        _poll(broker, config, now)
+    assert broker.log == ["req-9", "req-1/result", "req-9", "req-9", "req-1/result"]
+    assert _left(config) == ["req-1", "req-2", "req-3"]
+    _poll(broker, config, NOW + 15)
+    assert broker.names[2:] == ["req-1", "req-2", "req-3"]
+    assert _left(config) == []
 
 
 @pytest.mark.parametrize("failure", [DOWN, LIMITED, OLD_BROKER, RuntimeError("synthetic detail")])

@@ -568,6 +568,7 @@ the local result and never repeats an operation:
 | 200 | Deletes the report file |
 | Network error, 429, 502, 503 or 504 | Keeps all reports and tries one of them again later |
 | 404 `route_not_found`, from a broker without this route | The same |
+| 403, because the broker got no client identity | The same. Correct the proxy configuration |
 | Any other refusal without a `code`, for example from a proxy | The same |
 | Other 5xx or an unusable reply | Tries this report again later and continues with the others |
 | 409 `result_conflict` or any other refusal with a `code` | Logs it once and deletes the report file |

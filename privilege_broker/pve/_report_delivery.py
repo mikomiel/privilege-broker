@@ -105,8 +105,9 @@ def _send(client: BrokerClient, path: Path, report: dict[str, Any], now: int, lo
     except BrokerHTTPError as exc:
         server_error = exc.status is not None and exc.status >= 500
         # An older broker has no such route. A refusal without a code comes from
-        # something in front of the broker, which did not see the report.
-        report["blocks_all"] = not server_error and exc.code in (None, "route_not_found")
+        # something in front of the broker, which did not see the report. A 403
+        # means that the broker got no identity; another identity gets a 409.
+        report["blocks_all"] = not server_error and (exc.status == 403 or exc.code in (None, "route_not_found"))
         reason = f"HTTP {exc.status}"
         if not server_error and not report["blocks_all"]:
             if exc.code == "result_conflict":
