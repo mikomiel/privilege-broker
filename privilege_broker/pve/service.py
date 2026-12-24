@@ -73,6 +73,7 @@ from ..core.passkeys import (
     RegistrationVerifier,
 )
 from ..core.pickup import pickup_view, pve_pickup_deadline
+from ..core.request_body import JsonObject, install_request_body_rules
 from ..notifications import DiscordNotifier, approval_message, describe_error
 from ..ui.labels import PveDisplayLabels, load_pve_labels
 from ..ui.operator import (
@@ -158,7 +159,7 @@ class CreateBrokerRequest(BaseModel):
 
 
 class CompleteAssertion(BaseModel):
-    credential: dict[str, Any]
+    credential: JsonObject
 
 
 class BeginEnrollment(BaseModel):
@@ -166,7 +167,7 @@ class BeginEnrollment(BaseModel):
 
 
 class CompleteRegistration(BaseModel):
-    credential: dict[str, Any]
+    credential: JsonObject
 
 
 # ---------------------------------------------------------------------------
@@ -1035,6 +1036,7 @@ def create_broker_app(
     registration_verifier = registration_verifier or WebAuthnRegistrationVerifier(rp_id, origin)
 
     app = FastAPI(title="PVE approval service", docs_url=None, redoc_url=None, lifespan=lifespan)
+    install_request_body_rules(app)
     limiter = Limiter(
         key_func=client_address_key,
         default_limits=["60/minute"],

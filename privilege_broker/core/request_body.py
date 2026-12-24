@@ -1,0 +1,101 @@
+"""One size limit and one refusal format for every HTTP request body."""
+
+from __future__ import annotations
+
+import math
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from typing import Annotated, Any
+
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
+from pydantic import JsonValue, ValidationError, ValidatorFunctionWrapHandler, WrapValidator
+
+#: A UniFi proposal has at most 32 KiB in canonical JSON. The same proposal is at
+#: most six times as long when a client escapes each character as ``\\uXXXX``.
+MAX_REQUEST_BODY_BYTES = 256 * 1024
+
+_MAX_REPORTED_FIELDS = 20
+
+
+class _BodyTooLarge(Exception):
+    pass
+
+
+class _BoundedRequest(Request):
+    async def stream(self) -> AsyncGenerator[bytes, None]:
+        size = 0
+        async for chunk in super().stream():
+            size += len(chunk)
+            if size > MAX_REQUEST_BODY_BYTES:
+                raise _BodyTooLarge
+            yield chunk
+
+
+class _BoundedBodyRoute(APIRoute):
+    """Read the complete body, within the limit, before a dependency or the route runs.
+
+    ``FastAPI(max_body_size=...)`` acts only when something reads the body, so a
+    route without a body model would run first and be refused afterwards.
+    """
+
+    def get_route_handler(self) -> Callable[[Request], Awaitable[Response]]:
+        handle = super().get_route_handler()
+
+        async def bounded(request: Request) -> Response:
+            request = _BoundedRequest(request.scope, request.receive)
+            try:
+                await request.body()
+            except _BodyTooLarge:
+                # The decorator of the route counts a call only when the route runs.
+                # A route without a decorator was already counted by the middleware.
+                if not hasattr(request.state, "view_rate_limit"):
+                    request.app.state.limiter._check_request_limit(request, self.endpoint, False)
+                raise HTTPException(413, "the request body is too large") from None
+            return await handle(request)
+
+        return bounded
+
+
+async def _refuse_invalid(request: Request, exc: Exception) -> JSONResponse:
+    """Name the place and the type of each error, but never repeat the input."""
+    assert isinstance(exc, RequestValidationError)
+    fields = []
+    for error in exc.errors()[:_MAX_REPORTED_FIELDS]:
+        location = list(error["loc"])
+        if error["type"] == "extra_forbidden":
+            location.pop()  # The caller chose this name.
+        fields.append({"location": location, "type": error["type"]})
+    return JSONResponse({"detail": "the request is not valid", "fields": fields}, status_code=422)
+
+
+def install_request_body_rules(app: FastAPI) -> None:
+    """Apply the limit and the refusal format. Call this before a route is added."""
+    app.router.route_class = _BoundedBodyRoute
+    app.add_exception_handler(RequestValidationError, _refuse_invalid)
+
+
+def _check_json(value: Any, validate: ValidatorFunctionWrapHandler) -> Any:
+    """Refuse values that Python reads from JSON but cannot write as UTF-8 JSON."""
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, dict):
+            pending.extend(item)
+            pending.extend(item.values())
+        elif isinstance(item, list):
+            pending.extend(item)
+        elif isinstance(item, float) and not math.isfinite(item):
+            raise ValueError("numbers must be finite")
+        elif isinstance(item, str) and any("\ud800" <= char <= "\udfff" for char in item):
+            raise ValueError("text must be valid Unicode")
+    try:
+        return validate(value)
+    except ValidationError:
+        # The location inside the object would repeat names that the caller chose.
+        raise ValueError("the value is not a valid JSON object") from None
+
+
+#: An object from the caller whose keys the broker does not declare.
+JsonObject = Annotated[dict[str, JsonValue], WrapValidator(_check_json)]

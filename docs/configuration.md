@@ -26,10 +26,12 @@ below, the factory entrypoint is:
 ```sh
 uv sync --frozen
 uv run uvicorn privilege_broker.pve.service:create_broker_app_from_env \
-  --factory --host 127.0.0.1 --port 8000 --no-proxy-headers
+  --factory --host 127.0.0.1 --port 8000 --http h11 --no-proxy-headers
 ```
 
 This command is a deployment reference, not authorization to start a service.
+`--http h11` selects the tested HTTP parser; without it, uvicorn uses another
+parser when one is installed.
 Use one worker and one store per process. Importing the module does not start
 an app, open a database or load private keys. The legacy autostart environment
 flag is not an entrypoint. A normal ASGI lifespan closes the factory-owned
@@ -70,6 +72,25 @@ alone does not authenticate a local caller. Disable Uvicorn proxy-header
 rewriting as shown above so the peer remains the actual local frontend, not an
 address from `X-Forwarded-For`. Deployers also own TLS, browser origin, request
 size limits and isolation. The Python app cannot establish these host facts.
+
+### Request bodies
+
+The service refuses a request body above 256 KiB (262,144 bytes) with HTTP 413,
+on every route and before it reads a passkey, a session or the database. The
+refusal counts against the request limit of the route. A UniFi proposal has a
+smaller limit of 32 KiB, measured in its canonical JSON form. Set the limit of
+the frontend to 256 KiB or more; a smaller one can refuse a valid proposal.
+
+A request that is not valid gets HTTP 422. The reply never repeats the input:
+
+```json
+{"detail": "the request is not valid", "fields": [{"location": ["body", "ct_id"], "type": "int_type"}]}
+```
+
+`detail` is text. `fields` has at most 20 entries. When a request has a field that
+the service does not know, `location` names the object that contains it. Some
+refusals that need the stored request have only `detail`. `NaN`, infinite
+numbers and text with a lone surrogate are not valid in any body.
 
 ### Request limits
 
@@ -238,8 +259,8 @@ least 32 characters. The frontend authenticates the operator before routing a
 UniFi approval page, status poll, or passkey request. It strips incoming
 `x-unifi-broker-operator` values and supplies its own header from the shared
 secret on those authenticated routes. Serve the pages on the configured
-WebAuthn origin. Apply an inbound body size limit; the provider accepts an
-encoded proposal up to 32 KiB.
+WebAuthn origin. The provider accepts an encoded proposal up to 32 KiB; see
+[request bodies](#request-bodies) for the limit of the complete request.
 
 Requester routes start at `/v1/unifi/requests`. An executor can list approved
 IDs at `/v1/unifi/work`, then claim a request once through

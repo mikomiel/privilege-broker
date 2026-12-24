@@ -14,7 +14,7 @@ from uuid import UUID, uuid4
 
 from fastapi import BackgroundTasks, Depends, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, TypeAdapter, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, model_validator
 from webauthn import generate_authentication_options
 from webauthn.helpers import options_to_json
 from webauthn.helpers.structs import PublicKeyCredentialDescriptor, UserVerificationRequirement
@@ -24,6 +24,7 @@ from .core.canonical import b64decode, b64encode
 from .core.identity import TrustedProxyMtlsExtractor, VerifiedClient
 from .core.limits import MAX_PENDING_REQUESTS_PER_IDENTITY, PendingLimitError, agent_limit, bind_identity
 from .core.pickup import UNIFI_PICKUP_WINDOW_SECONDS, pickup_view
+from .core.request_body import JsonObject
 from .core.signing import SigningKey
 from .notifications import unifi_approval_message
 from .ui.labels import UniFiDisplayLabels
@@ -81,7 +82,7 @@ Operation = Literal[
     "traffic_list_update",
     "traffic_list_delete",
 ]
-Rule = dict[str, JsonValue]
+Rule = JsonObject
 Reason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
 _TRAFFIC_LIST_TYPES = frozenset({"PORTS", "IPV4_ADDRESSES", "IPV6_ADDRESSES"})
 _TRAFFIC_LIST_WRITE_KEYS = frozenset({"name", "type", "items"})
@@ -560,7 +561,7 @@ def _scopes_for_capabilities(policy: UniFiPolicy, capabilities: frozenset[str]) 
 
 
 class Assertion(BaseModel):
-    credential: dict[str, Any]
+    credential: JsonObject
 
 
 class UniFiResult(BaseModel):
@@ -988,10 +989,7 @@ def install_unifi_routes(
     ) -> dict[str, Any]:
         nonlocal last_prune_at
         _authorize_proposal(body, policy)
-        try:
-            proposal = _canonical(body.model_dump(mode="json"))
-        except ValueError:
-            raise HTTPException(422, "the proposal must contain finite JSON values") from None
+        proposal = _canonical(body.model_dump(mode="json"))
         if len(proposal.encode()) > MAX_PROPOSAL_BYTES:
             raise HTTPException(413, "firewall proposal exceeds the broker limit")
         digest = hashlib.sha256(proposal.encode()).hexdigest()
