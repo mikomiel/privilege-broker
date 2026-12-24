@@ -28,3 +28,12 @@ secretGroup = 1
     '''(?i)(?:^|[\s"'`])env\.local$''',
     '''(?i)\w+/env\.local$''',
   ]
+
+# The tree scan reads stdin and has no path, so the default exception for go.sum
+# does not apply. This one admits only a complete go.sum line of one module: the
+# rule takes "oauth2" and the public checksum after it for an API key.
+[[allowlists]]
+description = "Public go.sum checksum of golang.org/x/oauth2"
+targetRules = ["generic-api-key"]
+regexTarget = "line"
+regexes = ['''^\s*golang\.org/x/oauth2 v[0-9]+\.[0-9]+\.[0-9]+(?:/go\.mod)? h1:[A-Za-z0-9+/]{43}=\s*$''']
