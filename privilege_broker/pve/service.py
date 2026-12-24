@@ -61,7 +61,7 @@ from ..core.audit import append_event, list_events
 from ..core.canonical import b64decode, b64encode
 from ..core.ceremony import AssertionVerifier, CeremonyError, Purpose, begin, decision
 from ..core.codes import Code, RefusedError
-from ..core.idempotency import idempotency_key
+from ..core.idempotency import IDEMPOTENCY_CONFLICT, idempotency_key
 from ..core.identity import (
     MtlsIdentityExtractor,
     RejectingExtractor,
@@ -502,9 +502,7 @@ class BrokerStore(PasskeyStore):
                 ).fetchone()
                 if first is not None:
                     if any(first[name] != getattr(canonical, name) for name in _CREATE_INPUT):
-                        raise RefusedError(
-                            "the idempotency key belongs to a request with different input", Code.IDEMPOTENCY_CONFLICT
-                        )
+                        raise RefusedError(IDEMPOTENCY_CONFLICT, Code.IDEMPOTENCY_CONFLICT)
                     return self.get_broker_request(first["request_id"], now), False
                 if refusal is not None:
                     raise refusal

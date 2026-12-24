@@ -10,6 +10,7 @@ from .codes import Code
 from .refusals import Refusal
 
 IDEMPOTENCY_HEADER = "Idempotency-Key"
+IDEMPOTENCY_CONFLICT = "the idempotency key belongs to a request with different input"
 
 
 def idempotency_key(request: Request) -> str | None:
