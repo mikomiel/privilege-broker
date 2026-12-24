@@ -600,3 +600,25 @@ def test_dependabot_covers_every_package_ecosystem() -> None:
         ("uv", "/"),
         ("gomod", "/mcp-server"),
     }
+
+
+def test_the_scanner_exception_admits_only_one_go_checksum_line() -> None:
+    config = tomllib.loads((ROOT / ".gitleaks.toml").read_text(encoding="utf-8"))
+    (exception,) = config["allowlists"]
+    assert set(exception) == {"description", "targetRules", "regexTarget", "regexes"}
+    assert (exception["targetRules"], exception["regexTarget"]) == (["generic-api-key"], "line")
+    (expression,) = exception["regexes"]
+    checksum = "h1:" + "aB3+/" * 8 + "xyz="
+    line = f"golang.org/x/oauth2 v0.35.0 {checksum}"
+    assert re.search(expression, line)
+    assert re.search(expression, line.replace(" h1:", "/go.mod h1:"))
+    for other in (
+        f"{line} api_key = {checksum}",
+        f"api_key = {checksum} {line}",
+        line.replace("oauth2", "oauth3"),
+        line.replace("golang.org", "golang-org"),
+        line.replace("golang.org", "example.test/golang.org"),
+        line.replace("xyz=", "xyzw="),
+        line.replace("v0.35.0", "token"),
+    ):
+        assert not re.search(expression, other), other
