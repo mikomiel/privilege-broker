@@ -82,6 +82,14 @@ def enrolled(broker):
     return *broker, authenticator
 
 
+def _add_admin(store, name: str) -> SoftwareAuthenticator:
+    authenticator = SoftwareAuthenticator()
+    numbers = authenticator.credential(b64encode(b"x"), registration=True, count=0)
+    key = WebAuthnRegistrationVerifier(RP_ID, ORIGIN).verify(numbers, b"x")
+    store.add_passkey(BrokerPasskey(key.credential_id, name, key.public_key, 0))
+    return authenticator
+
+
 def _create(client, provider: str) -> tuple[str, str, dict]:
     """Create a request and return its ID, its approval URL and the headers of the operator."""
     if provider == "unifi":
@@ -186,10 +194,7 @@ def test_session_of_an_earlier_release_is_not_valid(enrolled) -> None:
 @pytest.mark.parametrize("provider", TABLES)
 def test_two_admins_on_one_request(enrolled, provider) -> None:
     store, client, first = enrolled
-    second = SoftwareAuthenticator()
-    numbers = second.credential(b64encode(b"x"), registration=True, count=0)
-    key = WebAuthnRegistrationVerifier(RP_ID, ORIGIN).verify(numbers, b"x")
-    store.add_passkey(BrokerPasskey(key.credential_id, "second-demo", key.public_key, 0))
+    second = _add_admin(store, "second-demo")
     request_id, url, headers = _create(client, provider)
     earlier, later = (client.get(f"{url}/options", headers=headers).json()["challenge"] for _ in range(2))
     # A passkey with the handle of the other admin is refused.

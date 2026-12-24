@@ -21,7 +21,7 @@ from ..core.audit import append_event
 from ..core.canonical import b64decode
 from ..core.ceremony import CeremonyError, Purpose, begin, decision
 from ..core.codes import Code
-from ..core.passkeys import ACTIVE_PASSKEYS
+from ..core.passkeys import ACTIVE_SESSIONS
 from ..core.pickup import pickup_view
 from ..core.refusals import Refusal
 from ..core.request_body import JsonObject
@@ -139,12 +139,7 @@ def install_operator_ui(
         token_hash = _hash_token(raw_token)
         with store.lock:
             row = table.execute(
-                f"""
-                SELECT p.operator, s.created_at, s.expires_at FROM broker_operator_sessions s
-                JOIN ({ACTIVE_PASSKEYS}) p ON p.credential_id = s.credential_id AND p.admin_id = s.admin_id
-                WHERE s.token_hash = ? AND s.expires_at > ?
-                """,
-                (token_hash, now),
+                f"{ACTIVE_SESSIONS} WHERE s.token_hash = ? AND s.expires_at > ?", (token_hash, now)
             ).fetchone()
         return dict(row) if row is not None else None
 

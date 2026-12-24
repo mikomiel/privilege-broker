@@ -26,6 +26,12 @@ ACTIVE_PASSKEYS = """
     JOIN broker_admins a ON a.admin_id = r.admin_id AND a.removed_at IS NULL
 """
 
+#: The sessions whose passkey and admin are still active. The caller checks the deadline.
+ACTIVE_SESSIONS = f"""
+    SELECT p.operator, p.admin_id, s.created_at, s.expires_at FROM broker_operator_sessions s
+    JOIN ({ACTIVE_PASSKEYS}) p ON p.credential_id = s.credential_id AND p.admin_id = s.admin_id
+"""
+
 
 @dataclass(frozen=True)
 class BrokerPasskey:

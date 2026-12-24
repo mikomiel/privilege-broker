@@ -17,7 +17,7 @@ from collections import Counter
 from collections.abc import Mapping
 from typing import Any
 
-from ..text import visible_text
+from ..core.text import visible_text
 from .labels import PveDisplayLabels, UniFiDisplayLabels
 
 _READONLY_POLICY_KEYS = frozenset({"id", "index", "metadata"})

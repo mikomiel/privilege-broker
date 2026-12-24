@@ -13,11 +13,11 @@ from pathlib import Path
 import pytest
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat, load_ssh_private_key
 
+from privilege_broker.core.text import visible_text
 from privilege_broker.pve import bridge_command
 from privilege_broker.pve.authorization import _public_key_fingerprint
 from privilege_broker.pve.bridge_command import FrameError, answer, load_configuration, main, parse_frame
 from privilege_broker.pve.client import BrokerHTTPError, BrokerUnavailable
-from privilege_broker.text import visible_text
 
 ROOT = Path(__file__).parents[1]
 VECTORS = json.loads((ROOT / "tests/vectors/bridge_frames.json").read_text())

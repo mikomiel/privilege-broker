@@ -31,6 +31,7 @@ class Purpose(StrEnum):
     SIGN_IN = "sign-in"
     PVE_APPROVAL = "pve-approval"
     UNIFI_APPROVAL = "unifi-approval"
+    IDENTITY_CHANGE = "identity-change"
 
 
 class CeremonyError(RefusedError):
