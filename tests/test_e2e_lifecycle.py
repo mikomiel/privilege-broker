@@ -364,9 +364,10 @@ def test_a_lost_create_reply_makes_one_request_and_one_operation(environment, ap
     assert [row["request_id"] for row in rows] == [request_id]
     if not approve_between:
         _approve(environment, request_id)
-    process_pending_once(transport, environment["worker"], ssh_runner=DispatcherSsh(environment["dispatch"]))
+    ssh = DispatcherSsh(environment["dispatch"], env={"FAKE_PCT_LOG": str(environment["log"])})
+    process_pending_once(transport, environment["worker"], ssh_runner=ssh)
     assert _result(environment, request_id)["status"] == "succeeded"
-    assert len(environment["log"].read_text().splitlines()) == 1
+    assert _pct_calls(environment["log"]) == [["start", str(CT_ID)]]
 
 
 @pytest.mark.parametrize(("approved_after", "busy_seconds"), [(10, 65), (10, 180), (290, 45)])
