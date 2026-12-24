@@ -432,6 +432,7 @@ if (view.kind === 'unifi_policy') {
     if (rule.ipsec_filter) opts.append(el('span', 'chip', 'IPsec: ' + rule.ipsec_filter));
     addKvRow(dl, 'Options', opts);
     if (rule.description) addKvRow(dl, 'Description', rule.description);
+    else if (rule.description_note) addKvRow(dl, 'Description', el('span', 'chip', rule.description_note));
     ruleCard.append(dl);
 
     const extras = rule.extra_fields || {};
