@@ -153,3 +153,38 @@ def test_invalid_deadline_is_rejected_before_start(children, timeout) -> None:
     with pytest.raises(ValueError, match="positive and finite"):
         _run("pass", timeout=timeout)
     assert children == []
+
+
+@pytest.mark.parametrize("fault", ["timeout", "limit", "io"])
+def test_a_command_that_cannot_be_stopped_keeps_the_first_error(monkeypatch, fault) -> None:
+    """A command of another account, for example after sudo, refuses the signal."""
+    started = []
+    real_popen, real_selector = subprocess.Popen, selectors.DefaultSelector
+
+    def tracked_popen(*args, **kwargs):
+        started.append(real_popen(*args, **kwargs))
+        return started[-1]
+
+    def refuse(*args):
+        raise PermissionError("SYNTHETIC_SIGNAL_DETAIL")
+
+    def broken_selector():
+        selector = real_selector()
+        monkeypatch.setattr(selector, "select", refuse)
+        return selector
+
+    monkeypatch.setattr(subprocess, "Popen", tracked_popen)
+    monkeypatch.setattr(os, "killpg", refuse)
+    if fault == "io":
+        monkeypatch.setattr(selectors, "DefaultSelector", broken_selector)
+    output = "sys.stdout.write('x' * 70000); sys.stdout.flush(); " if fault == "limit" else ""
+    expected = {"timeout": subprocess.TimeoutExpired, "limit": SshOutputLimitExceeded, "io": SshCaptureError}[fault]
+    begin = time.monotonic()
+    try:
+        with pytest.raises(expected):
+            _run(f"import sys, time; {output}time.sleep(30)", timeout=5 if fault == "limit" else 0.2)
+        assert time.monotonic() - begin < 10
+        assert all(pipe.closed for pipe in (started[0].stdin, started[0].stdout, started[0].stderr))
+    finally:
+        started[0].kill()
+        started[0].wait()
