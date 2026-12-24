@@ -111,7 +111,9 @@ package index.
    Both SSH services use `/run/sshd`. A stop of the node's own `ssh.service`
    removes this directory. Restart `privilege-broker-sshd.service` after that.
 
-Then configure the [execution worker](configuration.md#agent-bridge-and-worker):
+Then configure the [worker command](configuration.md#worker-command). The
+[sample unit](../examples/worker/privilege-broker-worker.service) runs it as a
+service:
 
 - Set the target to `pve-ai-ops@<node address>`. sshd refuses each other account.
 - Set the SSH port to the `Port` value in `sshd_config`, 2222 in the sample.
