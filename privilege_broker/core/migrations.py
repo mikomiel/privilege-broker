@@ -250,8 +250,20 @@ def _add_pve_idempotency(execute: Execute) -> None:
     )
 
 
+def _add_unifi_idempotency(execute: Execute) -> None:
+    """Add the optional key of a create call. A present row has none."""
+    execute("ALTER TABLE unifi_broker_requests ADD COLUMN idempotency_key TEXT")
+    execute(
+        """
+        CREATE UNIQUE INDEX idx_unifi_requests_idempotency
+            ON unifi_broker_requests (requester, idempotency_key)
+            WHERE idempotency_key IS NOT NULL
+        """
+    )
+
+
 #: Step 1 is the first entry. Only append: a released step never changes.
-STEPS: tuple[Callable[[Execute], None], ...] = (_step_1, _step_2, _add_pve_idempotency)
+STEPS: tuple[Callable[[Execute], None], ...] = (_step_1, _step_2, _add_pve_idempotency, _add_unifi_idempotency)
 
 
 def migrate(store: Store) -> None:

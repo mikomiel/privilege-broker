@@ -2575,8 +2575,9 @@ class TestRequestExpiry:
         deadline = now + svc.BROKER_GRANT_TTL_SECONDS
         store.connection.execute("UPDATE broker_requests SET expires_at = ?", (deadline,))
         store.connection.execute("ALTER TABLE broker_requests DROP COLUMN pickup_deadline")
-        store.connection.execute("DROP INDEX idx_broker_requests_idempotency")
-        store.connection.execute("ALTER TABLE broker_requests DROP COLUMN idempotency_key")
+        for table, index in (("broker", "broker"), ("unifi_broker", "unifi")):
+            store.connection.execute(f"DROP INDEX idx_{index}_requests_idempotency")
+            store.connection.execute(f"ALTER TABLE {table}_requests DROP COLUMN idempotency_key")
         store.connection.execute("DROP TABLE broker_ceremonies")
         store.connection.execute("PRAGMA user_version = 0")
 
