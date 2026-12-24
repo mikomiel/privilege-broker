@@ -688,108 +688,8 @@ def install_unifi_routes(
     executor = TrustedProxyMtlsExtractor({policy.executor: policy.executor_sources})
     table = store.connection
     with store.lock:
-        with store.transaction():
-            table.execute(
-                """
-                CREATE TABLE IF NOT EXISTS unifi_broker_requests (
-                    request_id TEXT PRIMARY KEY,
-                    proposal TEXT NOT NULL,
-                    digest TEXT NOT NULL,
-                    requester TEXT NOT NULL,
-                    source TEXT NOT NULL,
-                    status TEXT NOT NULL,
-                    expires_at INTEGER NOT NULL,
-                    challenge BLOB,
-                    challenge_expires INTEGER,
-                    approved_by TEXT,
-                    claimed_at INTEGER,
-                    claimed_by TEXT,
-                    result TEXT,
-                    scope_key TEXT
-                )
-                """
-            )
-            table.execute(
-                """
-                CREATE TABLE IF NOT EXISTS unifi_broker_meta (
-                    key TEXT PRIMARY KEY,
-                    value TEXT NOT NULL
-                )
-                """
-            )
-            columns = {row["name"] for row in table.execute("PRAGMA table_info(unifi_broker_requests)").fetchall()}
-            if "scope_key" not in columns:
-                table.execute("ALTER TABLE unifi_broker_requests ADD COLUMN scope_key TEXT")
-            if "created_at" not in columns:
-                table.execute("ALTER TABLE unifi_broker_requests ADD COLUMN created_at INTEGER")
-            if "pickup_deadline" not in columns:
-                table.execute("ALTER TABLE unifi_broker_requests ADD COLUMN pickup_deadline INTEGER")
-            table.execute(
-                """
-                UPDATE unifi_broker_requests
-                SET created_at = COALESCE(
-                    (
-                        SELECT MIN(e.created_at) FROM broker_audit_events e
-                        WHERE e.request_id = unifi_broker_requests.request_id
-                          AND e.event = 'unifi_request_created'
-                    ),
-                    MAX(0, expires_at - ?)
-                )
-                WHERE created_at IS NULL
-                """,
-                (REQUEST_TTL,),
-            )
-            table.execute(
-                """
-                CREATE INDEX IF NOT EXISTS idx_unifi_requests_created
-                    ON unifi_broker_requests (created_at DESC, request_id)
-                """
-            )
-            table.execute(
-                """
-                CREATE INDEX IF NOT EXISTS idx_unifi_requests_pending
-                    ON unifi_broker_requests (expires_at, request_id)
-                    WHERE status = 'pending'
-                """
-            )
-            table.execute(
-                """
-                CREATE INDEX IF NOT EXISTS idx_unifi_work_approved
-                    ON unifi_broker_requests (status, claimed_at, scope_key, expires_at, request_id)
-                    WHERE claimed_at IS NULL AND scope_key IS NOT NULL
-                """
-            )
-            table.execute(
-                """
-                CREATE INDEX IF NOT EXISTS idx_unifi_work_recover
-                    ON unifi_broker_requests (claimed_by, result, scope_key, claimed_at, request_id, expires_at)
-                    WHERE result IS NULL AND scope_key IS NOT NULL
-                """
-            )
-            table.execute(
-                """
-                CREATE INDEX IF NOT EXISTS idx_unifi_prune_unclaimed
-                    ON unifi_broker_requests (expires_at, request_id)
-                    WHERE claimed_at IS NULL AND status IN ('pending', 'approved', 'denied', 'expired')
-                """
-            )
-            table.execute(
-                """
-                CREATE INDEX IF NOT EXISTS idx_unifi_prune_terminal
-                    ON unifi_broker_requests (claimed_at, expires_at, request_id)
-                    WHERE claimed_at IS NOT NULL AND result IS NOT NULL
-                """
-            )
-            has_missing_index = (
-                table.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_unifi_scope_key_missing'"
-                ).fetchone()
-                is not None
-            )
-            version_row = table.execute(
-                "SELECT value FROM unifi_broker_meta WHERE key = 'scope_key_version'"
-            ).fetchone()
-            needs_full_revalidation = version_row is None or version_row["value"] != _SCOPE_KEY_VERSION
+        version_row = table.execute("SELECT value FROM unifi_broker_meta WHERE key = 'scope_key_version'").fetchone()
+        needs_full_revalidation = version_row is None or version_row["value"] != _SCOPE_KEY_VERSION
 
         last_id: str | None = None
         if needs_full_revalidation:
@@ -820,13 +720,6 @@ def install_unifi_routes(
                 last_id = batch[-1]["request_id"]
             with store.transaction():
                 table.execute(
-                    """
-                    CREATE INDEX IF NOT EXISTS idx_unifi_scope_key_missing
-                        ON unifi_broker_requests (request_id)
-                        WHERE scope_key IS NULL
-                    """
-                )
-                table.execute(
                     "INSERT OR REPLACE INTO unifi_broker_meta (key, value) VALUES ('scope_key_version', ?)",
                     (_SCOPE_KEY_VERSION,),
                 )
@@ -856,15 +749,6 @@ def install_unifi_routes(
                             updates,
                         )
                 last_id = batch[-1]["request_id"]
-            if not has_missing_index:
-                with store.transaction():
-                    table.execute(
-                        """
-                        CREATE INDEX IF NOT EXISTS idx_unifi_scope_key_missing
-                            ON unifi_broker_requests (request_id)
-                            WHERE scope_key IS NULL
-                        """
-                    )
             startup_now = int(time.time())
             for zone_scope in dict.fromkeys(_scope_key("policy", target) for target in policy.targets):
                 cursor: tuple[int, str] | None = None

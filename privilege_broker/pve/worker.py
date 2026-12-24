@@ -68,6 +68,8 @@ _REPORT_ENTRIES = 256
 #: SSH connect timeout; the overall dispatch timeout is ``WorkerConfig.ssh_timeout``.
 _CONNECT_TIMEOUT = 10
 
+#: Subdirectories of the state directory that the bridge and the worker share.
+STATE_DIRECTORIES: tuple[str, ...] = ("input", "results", "keys")
 #: Broker statuses that end a request without any dispatch.
 TERMINAL_BROKER_STATUSES: frozenset[str] = frozenset({"denied", "cancelled", "expired"})
 
@@ -421,7 +423,7 @@ def run(
     here; the ``privilege-broker-worker`` command holds one.
     """
     log = logger or _LOG
-    for name in ("input", "results", "keys"):
+    for name in STATE_DIRECTORIES:
         (config.state_dir / name).mkdir(mode=0o700, parents=True, exist_ok=True)
     log.info("polling every %ss; targets %s", config.poll_interval, ", ".join(config.targets))
     while True:

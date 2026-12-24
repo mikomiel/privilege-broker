@@ -56,6 +56,10 @@ _UNORDERED_KEYS = frozenset(
         "networkIds",
         "macAddresses",
         "vpnServerIds",
+        "regions",
+        "applicationIds",
+        "applicationCategoryIds",
+        "domains",
         "repeatOnDays",
     }
 )

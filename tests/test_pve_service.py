@@ -33,6 +33,7 @@ from cryptography.hazmat.primitives.serialization import (
 )
 from fastapi.testclient import TestClient
 
+from privilege_broker.core.migrations import migrate
 from privilege_broker.core.pickup import PVE_PICKUP_WINDOW_SECONDS
 from privilege_broker.pve import authorization as broker
 from privilege_broker.pve import service as svc
@@ -166,6 +167,7 @@ def _body(
 def store(tmp_path: Path, resources) -> _BrokerStore:
     s = svc.BrokerStore(tmp_path / "broker.sqlite3", _ENROLLMENT_KEY)
     resources.callback(s.close)
+    migrate(s)
     s.add_passkey(svc.BrokerPasskey("credential-1", "operator", b"public-key", 0))
     return s
 
@@ -174,6 +176,7 @@ def store(tmp_path: Path, resources) -> _BrokerStore:
 def empty_store(tmp_path: Path, resources) -> _BrokerStore:
     store = svc.BrokerStore(tmp_path / "empty.sqlite3", _ENROLLMENT_KEY)
     resources.callback(store.close)
+    migrate(store)
     return store
 
 
@@ -2606,28 +2609,15 @@ class TestRequestExpiry:
         deadline = now + svc.BROKER_GRANT_TTL_SECONDS
         store.connection.execute("UPDATE broker_requests SET expires_at = ?", (deadline,))
         store.connection.execute("ALTER TABLE broker_requests DROP COLUMN pickup_deadline")
+        store.connection.execute("PRAGMA user_version = 0")
 
         upgraded = svc.BrokerStore(tmp_path / "broker.sqlite3", _ENROLLMENT_KEY)
         resources.callback(upgraded.close)
+        migrate(upgraded)
         row = upgraded.get_broker_request(request_id, now=deadline)
         assert (row["status"], row["pickup_state"], row["pickup_deadline"]) == ("approved", None, None)
         assert upgraded.fetch_lease(request_id, extractor.extract(), now=deadline)["approval_id"] == request_id
         assert upgraded.get_broker_request(request_id, now=deadline + 1)["status"] == "expired"
-
-    def test_two_processes_can_migrate_the_same_database_together(self, store, tmp_path) -> None:
-        store.connection.execute("ALTER TABLE broker_requests DROP COLUMN pickup_deadline")
-
-        def open_store() -> set[str]:
-            with closing(svc.BrokerStore(tmp_path / "broker.sqlite3", _ENROLLMENT_KEY)) as opened:
-                return {row["name"] for row in opened.connection.execute("PRAGMA table_info(broker_requests)")}
-
-        with ThreadPoolExecutor(2) as pool:
-            # Hold the writer lock until both openers wait for it.
-            store.connection.execute("BEGIN IMMEDIATE")
-            openers = [pool.submit(open_store) for _ in range(2)]
-            time.sleep(0.5)
-            store.connection.execute("COMMIT")
-            assert all("pickup_deadline" in opener.result(timeout=10) for opener in openers)
 
     @pytest.mark.parametrize("operation", ["approve", "deny", "cancel"])
     def test_first_decision_of_two_processes_stays(self, store, signer, extractor, tmp_path, operation) -> None:
@@ -2966,6 +2956,7 @@ class TestStoreDiscipline:
         database = tmp_path / "persisted.sqlite3"
         first = svc.BrokerStore(database, "first-synthetic-key")
         resources.callback(first.close)
+        migrate(first)
         assert first.consume_bootstrap("first-synthetic-key") is True
         first.close()
         reopened = svc.BrokerStore(database, "rotated-synthetic-key")
@@ -2985,11 +2976,13 @@ class TestStoreDiscipline:
 
         configured = svc.BrokerStore(tmp_path / "configured.sqlite3", "configured-key")
         resources.callback(configured.close)
+        migrate(configured)
         assert configured.consume_bootstrap("environment-key") is False
         assert configured.consume_bootstrap("configured-key") is True
 
         unconfigured = svc.BrokerStore(tmp_path / "unconfigured.sqlite3")
         resources.callback(unconfigured.close)
+        migrate(unconfigured)
         assert unconfigured.consume_bootstrap("environment-key") is False
         assert unconfigured.consume_bootstrap("") is False
 

@@ -12,7 +12,7 @@ Each task is one pull request of at most about 400 net lines, not counting moved
 
 ## 3. Schema
 
-- [ ] 3.1 Add the numbered migrations. Test an empty database, a database of each released schema, a failed step, two processes that start together on an empty and on an older database, a lock that is held too long, a second start, a newer number and an open without a migration. Document the backup before the upgrade and the steps for a restore. [Issue #119](https://github.com/mikomiel/privilege-broker/issues/119)
+- [x] 3.1 Add the numbered migrations. Test an empty database, a database of each released schema, a failed step, two processes that start together on an empty and on an older database, a lock that is held too long, a second start, a newer number and an open without a migration. Document the backup before the upgrade and the steps for a restore. [Issue #119](https://github.com/mikomiel/privilege-broker/issues/119)
 
 ## 4. Ceremony
 

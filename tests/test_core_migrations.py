@@ -1,0 +1,234 @@
+"""The numbered schema steps, on the real schema of each release.
+
+``schemas/unnumbered-*.sql`` are the schemas that the releases before the
+numbers created. ``schemas/step-N.sql`` is the schema after step N; release
+0.7.0 created the first one without a number. "Add a schema step" in
+``docs/database.md`` tells when to add a file.
+"""
+
+from __future__ import annotations
+
+import re
+import sqlite3
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from pathlib import Path
+
+import pytest
+
+from privilege_broker.core import migrations
+from privilege_broker.core.migrations import SchemaVersionError, migrate
+from privilege_broker.core.store import Store
+from privilege_broker.pve.authorization import LeaseSigner
+from privilege_broker.pve.common import Policy
+from privilege_broker.pve.service import BrokerStore, create_broker_app
+
+SCHEMAS = Path(__file__).parent / "schemas"
+UNNUMBERED = [*sorted(path.stem for path in SCHEMAS.glob("unnumbered-*.sql")), "step-1"]
+LAST = len(migrations.STEPS)
+STATES = ("pending", "approved", "denied", "cancelled", "expired")
+EVENTS = {"broker_requests": "request_created", "unifi_broker_requests": "unifi_request_created"}
+
+
+def _create(path: Path, schema: str = "", number: int = 0) -> Path:
+    """Create a database as a release left it: *schema*, *number* and WAL mode."""
+    with closing(sqlite3.connect(path, isolation_level=None)) as connection:
+        if schema:
+            connection.execute("PRAGMA journal_mode=WAL")
+            connection.executescript((SCHEMAS / f"{schema}.sql").read_text(encoding="utf-8"))
+        connection.execute(f"PRAGMA user_version = {number}")
+    return path
+
+
+def _fill(path: Path) -> dict[str, list[dict]]:
+    """Store requests in every state, half of them without an audit event."""
+    with closing(sqlite3.connect(path)) as connection, connection:
+        connection.row_factory = sqlite3.Row
+        for table, event in EVENTS.items():
+            required = [
+                (row["name"], row["type"])
+                for row in connection.execute(f"PRAGMA table_info({table})")
+                if row["notnull"] or row["pk"]
+            ]
+            if not required:
+                continue
+            for position, state in enumerate(STATES * 2):
+                values = {name: 1 if kind == "INTEGER" else f"demo-{name}" for name, kind in required}
+                values |= {"request_id": f"{table}-{position}", "status": state, "expires_at": 1000 + position}
+                connection.execute(
+                    f"INSERT INTO {table} ({', '.join(values)}) VALUES ({', '.join('?' * len(values))})",
+                    tuple(values.values()),
+                )
+                if position < len(STATES):
+                    connection.execute(
+                        "INSERT INTO broker_audit_events VALUES (NULL, ?, ?, ?, '')",
+                        (500 + position, values["request_id"], event),
+                    )
+        connection.execute("INSERT INTO broker_passkeys VALUES ('demo', 'operator', x'00ff', 7)")
+        return _rows(connection)
+
+
+def _rows(connection: sqlite3.Connection) -> dict[str, list[dict]]:
+    tables = [
+        row["name"]
+        for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE '%broker_%'")
+    ]
+    return {name: [dict(row) for row in connection.execute(f"SELECT * FROM {name} ORDER BY 1")] for name in tables}
+
+
+def _schema(connection: sqlite3.Connection) -> dict[str, str]:
+    """Return the statement of every table and index, without white space."""
+    return {
+        name: re.sub(r"\s+", "", sql)
+        for name, sql in connection.execute("SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL")
+        if not name.startswith("sqlite_")
+    }
+
+
+def _state(path: Path) -> tuple[int, str, list[str]]:
+    """Return everything that a refused or failed start must leave as it was."""
+    with closing(sqlite3.connect(path)) as connection:
+        return _number(connection), connection.execute("PRAGMA journal_mode").fetchone()[0], [*connection.iterdump()]
+
+
+def _number(connection: sqlite3.Connection) -> int:
+    return connection.execute("PRAGMA user_version").fetchone()[0]
+
+
+def _recorded(schema: str) -> dict[str, str]:
+    with closing(sqlite3.connect(":memory:")) as connection:
+        connection.executescript((SCHEMAS / f"{schema}.sql").read_text(encoding="utf-8"))
+        return _schema(connection)
+
+
+@pytest.mark.parametrize("number", range(1, LAST + 1))
+def test_each_step_gives_its_recorded_schema(tmp_path, monkeypatch, number) -> None:
+    monkeypatch.setattr(migrations, "STEPS", migrations.STEPS[:number])
+    with closing(Store(tmp_path / "broker.sqlite3")) as store:
+        migrate(store)
+        assert _number(store.connection) == number
+        assert store.connection.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+        assert _schema(store.connection) == _recorded(f"step-{number}")
+
+
+@pytest.mark.parametrize(
+    ("schema", "number"),
+    [*((name, 0) for name in UNNUMBERED), *((f"step-{number}", number) for number in range(1, LAST + 1))],
+)
+def test_database_of_each_release_is_upgraded_with_its_rows(tmp_path, schema, number) -> None:
+    path = _create(tmp_path / "broker.sqlite3", schema, number)
+    before = _fill(path)
+    with closing(Store(path)) as store:
+        migrate(store)
+        assert _number(store.connection) == LAST
+        assert _schema(store.connection) == _recorded(f"step-{LAST}")
+        assert store.connection.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        after = _rows(store.connection)
+    for table, rows in before.items():
+        for old, new in zip(rows, after[table], strict=True):
+            assert {name: new[name] for name in old if name != "created_at"} == {
+                name: value for name, value in old.items() if name != "created_at"
+            }
+        if table in EVENTS and number == 0:
+            assert [row["created_at"] for row in after[table]] == [500, 501, 502, 503, 504, 705, 706, 707, 708, 709]
+
+
+def _adds_a_table(execute) -> None:
+    execute("CREATE TABLE added (name TEXT)")
+    execute("UPDATE broker_requests SET reason = 'changed'")
+
+
+def _fails_after_a_change(execute) -> None:
+    _adds_a_table(execute)
+    execute("INSERT INTO missing VALUES (1)")
+
+
+@pytest.mark.parametrize(("schema", "number"), [("", 0), ("unnumbered-v0.1.0", 0), ("step-1", 1)])
+def test_failed_step_leaves_the_database_as_it_was(tmp_path, monkeypatch, schema, number) -> None:
+    path = _create(tmp_path / "broker.sqlite3", schema, number)
+    if schema:
+        _fill(path)
+    before = _state(path)
+    steps = migrations.STEPS[:1]
+    monkeypatch.setattr(migrations, "STEPS", (*steps, _fails_after_a_change))
+    with closing(Store(path)) as store:
+        with pytest.raises(sqlite3.OperationalError, match="no such table: missing"):
+            migrate(store)
+        assert not store.connection.in_transaction
+    # An empty database keeps the journal mode, which holds no data.
+    assert _state(path) == (before if schema else (0, "wal", before[2]))
+
+    monkeypatch.setattr(migrations, "STEPS", (*steps, _adds_a_table))
+    with closing(Store(path)) as store:
+        migrate(store)
+        assert _number(store.connection) == 2
+
+
+@pytest.mark.parametrize("schema", ["", "step-1"])
+def test_newer_number_stops_the_start_without_a_change(tmp_path, schema) -> None:
+    path = _create(tmp_path / "broker.sqlite3", schema, LAST + 1)
+    before = _state(path)
+    with closing(BrokerStore(path)) as store:
+        with pytest.raises(SchemaVersionError, match=f"schema number {LAST + 1}, but this release knows only {LAST}"):
+            create_broker_app(store, LeaseSigner.generate(), policy=Policy({}, 7))
+        assert store.connection.total_changes == 0
+    assert _state(path) == before
+
+
+def test_second_start_needs_no_write(tmp_path, monkeypatch) -> None:
+    path = tmp_path / "broker.sqlite3"
+    with closing(Store(path)) as first, closing(Store(path)) as second:
+        migrate(first)
+        second.connection.execute("PRAGMA busy_timeout = 0")
+        with first.transaction():
+            # A write would now fail at once with "database is locked".
+            migrate(second)
+
+
+def test_opening_a_store_changes_neither_schema_nor_number(tmp_path) -> None:
+    path = _create(tmp_path / "broker.sqlite3", "unnumbered-v0.3.0")
+    _fill(path)
+    before = _state(path)
+    with closing(BrokerStore(path, "synthetic-key")) as store:
+        assert store.has_passkey()
+    assert _state(path) == before
+
+
+@pytest.mark.parametrize("schema", ["", "unnumbered-v0.4.0"])
+def test_two_processes_that_start_together_run_each_step_once(tmp_path, monkeypatch, schema) -> None:
+    path = _create(tmp_path / "broker.sqlite3", schema)
+    runs = []
+    monkeypatch.setattr(migrations, "STEPS", (*migrations.STEPS, lambda execute: runs.append(1)))
+    waiting = [threading.Event(), threading.Event()]
+
+    def start(ready: threading.Event) -> tuple[int, dict[str, str]]:
+        with closing(Store(path)) as store:
+            blocked = ("PRAGMA journal_mode=WAL", "BEGIN IMMEDIATE")
+            store.connection.set_trace_callback(lambda sql: ready.set() if sql in blocked else None)
+            migrate(store)
+            return _number(store.connection), _schema(store.connection)
+
+    with closing(sqlite3.connect(path, isolation_level=None)) as holder, ThreadPoolExecutor(2) as pool:
+        holder.execute("BEGIN IMMEDIATE")
+        starts = [pool.submit(start, ready) for ready in waiting]
+        reached = [ready.wait(10) for ready in waiting]
+        holder.execute("COMMIT")
+        results = [started.result(timeout=20) for started in starts]
+    assert reached == [True, True]
+    assert results == [(LAST + 1, _recorded(f"step-{LAST}"))] * 2
+    assert runs == [1]
+
+
+@pytest.mark.parametrize("schema", ["", "unnumbered-v0.5.0"])
+def test_lock_that_is_held_too_long_stops_the_start(tmp_path, monkeypatch, schema) -> None:
+    path = _create(tmp_path / "broker.sqlite3", schema)
+    before = _state(path)
+    monkeypatch.setattr(migrations, "WAL_WAIT_SECONDS", 0.1)
+    with closing(Store(path)) as store, closing(sqlite3.connect(path, isolation_level=None)) as holder:
+        store.connection.execute("PRAGMA busy_timeout = 100")
+        holder.execute("BEGIN IMMEDIATE")
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            migrate(store)
+        holder.execute("ROLLBACK")
+    assert _state(path) == before
