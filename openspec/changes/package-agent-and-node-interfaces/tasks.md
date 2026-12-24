@@ -1,8 +1,8 @@
 ## 1. Installable dispatcher
 
-- [ ] 1.1 Reduce the base dependencies to `cryptography`, add the `server` extra, and install it in the image and in the development environment. Test that the base modules import without the server packages. [Issue #101](https://github.com/mikomiel/privilege-broker/issues/101)
-- [ ] 1.2 Add the `privilege-broker-dispatcher` command, the sample wrapper, sshd, systemd and sudo files, and the node install guide. Test that the sample sudo rules equal the grants of the sample policy. [Issue #101](https://github.com/mikomiel/privilege-broker/issues/101)
-- [ ] 1.3 Add a repeatable check that installs the wheel in a clean container, dispatches one synthetic operation through the sample files without a network, and refuses to run a replay. [Issue #101](https://github.com/mikomiel/privilege-broker/issues/101)
+- [x] 1.1 Reduce the base dependencies to `cryptography`, add the `server` extra, and install it in the image and in the development environment. Test that the base modules import without the server packages. [Issue #101](https://github.com/mikomiel/privilege-broker/issues/101)
+- [x] 1.2 Add the `privilege-broker-dispatcher` command, the sample wrapper, sshd, systemd and sudo files, and the node install guide. Test that the sample sudo rules equal the grants of the sample policy. [Issue #101](https://github.com/mikomiel/privilege-broker/issues/101)
+- [x] 1.3 Add a repeatable check that installs the wheel in a clean container, dispatches one synthetic operation through the sample files without a network, and refuses to run a replay. [Issue #101](https://github.com/mikomiel/privilege-broker/issues/101)
 
 ## 2. MCP server
 

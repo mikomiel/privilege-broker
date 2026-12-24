@@ -20,11 +20,27 @@ dispatcher enforces retention against broker-owned snapshots.
 
 ## Approval service
 
-Install with Python 3.11+ and uv. After providing the explicit configuration
-below, the factory entrypoint is:
+The service needs the `server` extra. The base package does not include FastAPI,
+WebAuthn or `uvicorn`, because the worker, the bridge and the dispatcher do not
+use them. The container image includes the extra. Without the image, install the
+wheel file with the extra:
 
 ```sh
-uv sync --frozen
+uv build --wheel
+pip install "$(echo dist/*.whl)[server]"
+```
+
+The project does not publish to a package index. Always give pip the wheel file,
+not only the package name.
+
+If the `uvicorn` command is missing, the installation does not have the `server`
+extra.
+
+From a clone of this repository, with Python 3.11+ and uv, the factory entrypoint
+is the following. Provide the explicit configuration below first.
+
+```sh
+uv sync --frozen --extra server
 uv run uvicorn privilege_broker.pve.service:create_broker_app_from_env \
   --factory --host 127.0.0.1 --port 8000 --http h11 --no-proxy-headers
 ```
@@ -84,7 +100,8 @@ A UniFi proposal has a smaller limit of 32 KiB, measured in its canonical JSON
 form. Set the limit of the frontend to 256 KiB or more; a smaller one can refuse
 a valid proposal.
 
-A request that is not valid gets HTTP 422. The reply never repeats the input:
+A request that is not valid gets HTTP 422. This refusal also counts against the
+request limit of the route. The reply never repeats the input:
 
 ```json
 {"detail": "the request is not valid", "fields": [{"location": ["body", "ct_id"], "type": "int_type"}]}
@@ -94,9 +111,10 @@ A request that is not valid gets HTTP 422. The reply never repeats the input:
 when the service has its own fixed text for the reason, for example `reorder
 must change the current ordering`. When a request has a field that the service
 does not know, `location` names the object that contains it. Some refusals that
-need the stored request have only `detail`. `NaN`, infinite numbers and text
-with a lone surrogate are not valid in any JSON body. For these, `location` is
-`["body", 0]` and does not name the field.
+need the stored request have only `detail`. `NaN`, infinite numbers, numbers with
+thousands of digits, very deep nesting, and text with a lone surrogate or invalid
+UTF-8 are not valid in any JSON body. For these, `location` is `["body", 0]` and
+does not name the field.
 
 ### Request limits
 
@@ -116,6 +134,19 @@ worker, which asks for the status of each request every 5 seconds:
 | Certificate, cancel and lease public key, each | 60 | - |
 | Work, claim, result and recovery, each | - | 120 |
 
+The approval routes for a browser have the same limits per minute for both
+providers. They count each address and each request ID on its own:
+
+| Browser route | Limit |
+| --- | --- |
+| Approval page, its options and its status, each | 30 |
+| Approval | 5 |
+| Denial | 3 |
+
+An open approval page asks for the status every 3 seconds, so it uses 20 of the
+30 status calls. A route without its own limit has the default limit: 60 per
+minute for each address and URL path.
+
 The PVE approval page, its options and status, the approval and the denial are
 for the browser of an operator. The broker refuses a caller with a configured
 mTLS identity, of either provider, on these five routes with HTTP 403. It does
@@ -128,17 +159,23 @@ as a browser, and an approval always needs a passkey.
 
 Calls that the broker refuses because of the role have their own count: 60 per
 minute for each identity, or for each address without a configured identity, for
-all these routes and the agent routes of both providers together. They do not use
-the limits of valid calls. The next refused call gets HTTP 429.
+all these routes and the agent routes of both providers together. A call to a
+UniFi browser route without the operator proxy authorization is in the same count.
+Refused calls do not use the limits of valid calls. The next refused call gets
+HTTP 429.
 
 The service reads the body before it checks the role. An agent that sends a body
-above the size limit to one of the five routes gets HTTP 413. This call counts
-against the limit of the route, but for the identity of the agent and not for the
-address of a browser. A body that is not valid JSON gets HTTP 422 first.
+above the size limit to one of the five routes gets HTTP 413. A body that is not
+valid JSON gets HTTP 422 on `POST /v1/broker/requests/{request_id}/approval`; the
+other four routes do not parse a body. These calls count against the limit of the
+route, but for the identity of the agent and not for the address of a browser.
 
-Other browser routes never count against an mTLS identity, also when the frontend
-sends one. Routes with a request ID count each ID on its own, because browsers
-can share one address: one caller must not stop the approval of all requests.
+The UniFi browser routes do not refuse a caller with an mTLS identity that also
+has the operator proxy authorization, but they count its calls for that identity.
+Enrollment and the operator console never count against an mTLS identity, also
+when the frontend sends one. Routes with a request ID count each ID on its own,
+because browsers can share one address: one caller must not stop the approval of
+all requests.
 
 By default browser routes count against the peer address. Behind a local
 frontend that is one address, so all browsers share each limit. To give each
@@ -390,6 +427,11 @@ input file. Only a complete, flushed JSON file is renamed to
 `input/{request_id}.json`, so the worker cannot read a partial publication.
 The method returns the `approval_url`; `bridge.read_status` returns the worker
 result, `pending` or `unknown`.
+
+Before it returns the link, the bridge compares `ssh_fingerprint` in the reply with
+the key that it made. If the fingerprint is different or missing, the bridge tries
+once to cancel the request and raises an error. It writes no input file, so the
+worker never uses this request.
 
 If creation or publication fails, cleanup removes the key and temporary input
 created by that attempt. An existing key is neither overwritten nor removed.

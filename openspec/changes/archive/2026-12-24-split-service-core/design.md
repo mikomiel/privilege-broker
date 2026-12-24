@@ -17,10 +17,10 @@ The service is one process with one SQLite connection and one re-entrant lock. U
 | `core/migrations` | The numbered schema steps | `BrokerStore`, `unifi.py`, `ui/operator.py` |
 | `core/audit` | Append one event in the transaction of the caller | `BrokerStore` |
 | `core/passkeys` | Read of active credentials, counters, bootstrap enrollment | `BrokerStore` |
-| `core/ceremony` | Challenges and the WebAuthn checks | All three flows |
+| `core/ceremony` | Challenges, their one-time use and the decision around a WebAuthn check | All three flows |
 | `core/pickup`, `core/limits` | Pickup deadlines and request limits | Issues #104 and #114, not part of this change |
 
-The lease claims, the PVE policy, the certificate rules and the PVE request table stay in `pve/`. The UniFi proposal, grant and request table stay in `unifi.py`. Providers call the core with normal function calls, and the application factory connects them. There is no registry.
+The lease claims, the PVE policy, the certificate rules and the PVE request table stay in `pve/`. The WebAuthn verifiers stay in `pve/service.py` too: the application factory creates them and gives them to each flow, so no module imports them from the PVE package. The UniFi proposal, grant and request table stay in `unifi.py`. Providers call the core with normal function calls, and the application factory connects them. There is no registry.
 
 In the service, `core/signing` is the only module that names a signature algorithm for leases and grants. The certificate rules stay with the certificate code. The dispatcher, which verifies leases on the node, and the bridge, which makes SSH keys, also name Ed25519. They are not part of this change, so a later decision about algorithms must include them.
 
