@@ -2,23 +2,23 @@ Each task is one pull request of at most about 400 net lines, with its tests and
 
 ## 1. Prerequisites, delivered by other changes
 
-- [ ] 1.1 Core split: the store, numbered migrations, audit writer, ceremony and credential read of design decision 10. [Issue #95](https://github.com/mikomiel/privilege-broker/issues/95)
-- [ ] 1.2 Browser hardening of design decision 9: response headers and `Origin` on denial in the service, nonces and no inline styles in the templates. [Issue #95](https://github.com/mikomiel/privilege-broker/issues/95)
+- [x] 1.1 Core split: the store, numbered migrations, audit writer, ceremony and credential read of design decision 10. [Issue #95](https://github.com/mikomiel/privilege-broker/issues/95)
+- [x] 1.2 Browser hardening of design decision 9: response headers and `Origin` on denial in the service, nonces and no inline styles in the templates. [Issue #95](https://github.com/mikomiel/privilege-broker/issues/95)
 
-- [ ] 1.3 `webauthn` 3.1.0 with the same explicit algorithm list in the options and the verification call of the current enrolment. The first release with it verifies ES384 assertions, but neither offers nor registers ES384. [Issue #95](https://github.com/mikomiel/privilege-broker/issues/95)
+- [x] 1.3 `webauthn` 3.1.0 with the same explicit algorithm list in the options and the verification call of the current enrolment. Release 0.7.0 is the first with it: it verifies ES384 assertions, but neither offers nor registers ES384. [Issue #95](https://github.com/mikomiel/privilege-broker/issues/95)
 
 ## 2. Data and authority
 
 - [ ] 2.1 Add the tables, the approval columns and the migration. Test a database of each released schema, a failed migration, a second start, and an older release on the migrated database. [Issue #95](https://github.com/mikomiel/privilege-broker/issues/95)
 - [ ] 2.2 Bind bootstrap, sign-in, sessions and both approval paths to an active admin and passkey, and adopt a passkey that an older release enrolled. Check the user handle and `crossOrigin`. Test a fresh installation, revocation between options and assertion, and two admins on one request, for PVE and UniFi. Release 2.1 and 2.2 together. Needs 2.1. [Issue #95](https://github.com/mikomiel/privilege-broker/issues/95)
-- [ ] 2.3 Add the identity-change core without routes: canonical document, digest, revision, invariants, events. Test every refusal, a consumed challenge after a refusal, removal of an admin followed by an older release, two processes and a failed audit write. Needs 2.1. [Issue #95](https://github.com/mikomiel/privilege-broker/issues/95)
+- [ ] 2.3 Add the identity-change core without routes: canonical document, digest, revision, invariants, events. Test every refusal, a consumed challenge after a failed verification, a challenge of another change, removal of an admin followed by an older release, two processes and a failed audit write. Needs 2.1. [Issue #95](https://github.com/mikomiel/privilege-broker/issues/95)
 
 ## 3. Recovery and notices
 
-- [ ] 3.1 Add `privilege-broker-admin` with `list`, `revoke` and `sign-out`. Test the owner check, use while the service runs, a database from an earlier release and the last passkey. Needs 2.3. [Issue #95](https://github.com/mikomiel/privilege-broker/issues/95)
-- [ ] 3.2 Add candidate registration, algorithm choice and comparison code. Move bootstrap enrolment to them. Test duplicates, a curve that does not match, an RSA key that is too short, an algorithm that was not offered, and the message for an unsupported algorithm. Needs 2.3 and a published release that contains 1.3. [Issue #95](https://github.com/mikomiel/privilege-broker/issues/95)
+- [ ] 3.1 Add `privilege-broker-admin` with `list`, `revoke` and `sign-out`. Replace the manual SQL for passkeys and sessions in the restore procedure of `docs/database.md` with these commands. Test the owner check, use while the service runs, a database of each released schema that this release did not open yet, a key with an unknown algorithm and the last passkey. Needs 2.3. [Issue #95](https://github.com/mikomiel/privilege-broker/issues/95)
+- [ ] 3.2 Add candidate registration, algorithm choice and comparison code. Move bootstrap enrolment to them. Test duplicates, a curve that does not match, an RSA key that is too short, an algorithm that was not offered, and the message for an unsupported algorithm. Needs 2.3. The release that contains 1.3 is published. [Issue #95](https://github.com/mikomiel/privilege-broker/issues/95)
 - [ ] 3.3 Add `recover start` and `recover finish`. Test a leaked link, a wrong code, expiry, the earlier passkeys of the admin, removal of the admin during recovery, `--remove-others` and recovery with the feature off. Needs 3.1 and 3.2. [Issue #95](https://github.com/mikomiel/privilege-broker/issues/95)
-- [ ] 3.4 Add notices with delivery state and bounded retry. Test failure, restart and a disabled transport. Needs 2.3. [Issue #95](https://github.com/mikomiel/privilege-broker/issues/95)
+- [ ] 3.4 Add notices with delivery state. Send each one directly after the commit, and repeat it in the maintenance task a bounded number of times. Test failure, restart, a slow transport and a disabled transport. Needs 2.3 and the maintenance task, task 3.1 of `add-service-observability`. [Issue #95](https://github.com/mikomiel/privilege-broker/issues/95)
 
 ## 4. Security page
 
@@ -29,6 +29,6 @@ Each task is one pull request of at most about 400 net lines, with its tests and
 ## 5. Source acceptance
 
 - [ ] 5.1 Run the complete flow in a browser with virtual authenticators and synthetic data: upgrade, second passkey, invitation, removal, recovery, rollback on the same database and rollback to a backup. [Issue #95](https://github.com/mikomiel/privilege-broker/issues/95)
-- [ ] 5.2 Complete the operator guide: settings, authenticator support, backup, recovery and rollback. Then permit the feature to be enabled. Needs 3.3, 4.3 and 5.1. [Issue #95](https://github.com/mikomiel/privilege-broker/issues/95)
+- [ ] 5.2 Complete the operator guide: settings, authenticator support, backup, recovery and rollback. Include the response to a suspected theft of a passkey: revoke it, end the sessions, then check the approvals that are not picked up. State that the broker cannot deny or cancel these, when each one ends, and that only a stop of the service prevents the pickup earlier. Then permit the feature to be enabled. Needs 3.3, 4.3 and 5.1. [Issue #95](https://github.com/mikomiel/privilege-broker/issues/95)
 
 A release, a deployment and runtime acceptance are separate. A deployer tests recovery on their own host before they enable the feature.
