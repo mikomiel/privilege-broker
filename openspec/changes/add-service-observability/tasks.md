@@ -2,7 +2,7 @@ Each task is one pull request of at most about 400 net lines, with its tests and
 
 ## 1. Readiness
 
-- [ ] 1.1 Add the token file, the access layer and `GET /ready` with its four checks, and the schema step for its one-row table. Test each code: a read-only database, a full database, low storage, a busy lock, a second SQLite writer, a missing and an unusable key, and an unusable temporary directory. Test that a wrong token, another method and a path with a final slash get exactly the reply of an unknown path, that `/openapi.json` does not list the paths, that the check issues no certificate, and that a wrong token file stops the start. [Issue #156](https://github.com/mikomiel/privilege-broker/issues/156)
+- [x] 1.1 Add the token file, the access layer and `GET /ready` with its four checks, and the schema step for its one-row table. Test each code: a read-only database, a full database, low storage, a busy lock, a second SQLite writer, a missing and an unusable key, and an unusable temporary directory. Test that a wrong token, another method and a path with a final slash get exactly the reply of an unknown path, that `/openapi.json` does not list the paths, that the check issues no certificate, and that a wrong token file stops the start. [Issue #156](https://github.com/mikomiel/privilege-broker/issues/156)
 
 ## 2. Metrics and alerts
 

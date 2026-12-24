@@ -53,8 +53,9 @@ again with the same `request_id`.
 | Status | Meaning | What to do |
 |---|---|---|
 | `succeeded` | The operation reported success | Verify it, see step 5 |
-| `failed` | The operation ran and reported an error | Read the error and the container's state; report both |
-| `denied`, `cancelled` | A person decided against it | Stop. Do not request it again unless the operator asks |
+| `failed` | The operation reported an error. With `dispatcher_error`, the node refused it or could not start it, and it did not run | Read the error and the container's state; report both |
+| `denied` | The operator decided against it | Stop. Do not request it again unless the operator asks |
+| `cancelled` | The requesting side withdrew it before a decision | Stop. Do not request it again unless the operator asks |
 | `expired` | Nobody approved it in time, or it was not dispatched in time | Ask the operator before you send a new request |
 | `error` | The worker could not finish the request | Report the error; do not repeat it |
 | `unknown` | It is not known if the operation ran | Do not repeat it; see below |
@@ -91,6 +92,11 @@ works. Check with a read-only tool:
 - after `ct.start` or `ct.reboot`: the container runs and its service answers
 - after `ct.stop` or `ct.shutdown`: the container is stopped
 - after `ct.snapshot`: the snapshot is in the list
+- after `ct.snapshot_prune`: the snapshots in `dispatcher_deleted` are not in the list
+
+A prune can be `succeeded` and still leave expired snapshots, because its time is
+limited. Report the names in `dispatcher_kept_over_limit`. If the result has
+`dispatcher_kept_over_limit_omitted`, that number of names is missing from the list.
 
 Then report the request ID, the status and what you checked. If you could not
 check the result, say so.
