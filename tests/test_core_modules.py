@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import importlib
 import importlib.util
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -12,8 +13,11 @@ from pathlib import Path
 import pytest
 
 import privilege_broker.core
+from privilege_broker.core.audit import append_event, list_events
+from privilege_broker.core.passkeys import BrokerPasskey
 from privilege_broker.core.signing import SigningKey, verify_signature
 from privilege_broker.pve.authorization import LeaseSigner
+from privilege_broker.pve.service import BrokerStore
 
 CORE = Path(privilege_broker.core.__file__).parent
 PACKAGE = "privilege_broker"
@@ -37,6 +41,9 @@ MOVED = {
         "pve.authorization": ("b64decode", "b64encode", "canonical_json", "sha256"),
         "pve.common": ("b64decode", "b64encode", "canonical_json", "sha256"),
         "pve.service": ("b64decode", "b64encode"),
+    },
+    "core.passkeys": {
+        "pve.service": ("BrokerPasskey", "RegistrationResult", "RegistrationVerifier"),
     },
 }
 
@@ -105,3 +112,44 @@ def test_signing_key_signs_bytes_that_its_public_key_verifies(tmp_path) -> None:
     loaded = LeaseSigner.from_pem_file(str(path))
     assert type(loaded) is LeaseSigner
     assert loaded.public_key_openssh() == key.public_key_openssh()
+
+
+@pytest.mark.parametrize("name", ["unifi.py", "ui/operator.py"])
+def test_other_modules_use_only_public_store_names(name: str) -> None:
+    source = (CORE.parent / name).read_text(encoding="utf-8")
+    assert "store.transaction()" in source
+    assert not re.findall(r"\bstore\._\w+", source)
+
+
+@pytest.fixture()
+def store(tmp_path):
+    store = BrokerStore(tmp_path / "broker.sqlite")
+    store.add_passkey(BrokerPasskey("demo", "operator", b"key", 1))
+    yield store
+    store.close()
+
+
+def test_transaction_commits_the_event_with_the_change(store) -> None:
+    with store.transaction():
+        store.set_sign_count("demo", 2)
+        append_event(store, "request", "first", "x" * 600, 1)
+        append_event(store, "request", "second", "done", 2)
+    assert store.get_passkey("demo") == BrokerPasskey("demo", "operator", b"key", 2)
+    assert list_events(store, "request") == [
+        {"created_at": 1, "event": "first", "summary": "x" * 500},
+        {"created_at": 2, "event": "second", "summary": "done"},
+    ]
+
+
+def test_refusal_rolls_back_the_change_and_its_event(store) -> None:
+    with pytest.raises(ValueError, match="refused"), store.transaction():
+        store.set_sign_count("demo", 2)
+        append_event(store, "request", "first", "never stored", 1)
+        raise ValueError("refused")
+    assert not store.connection.in_transaction
+    assert store.get_passkey("demo") == BrokerPasskey("demo", "operator", b"key", 1)
+    assert list_events(store, "request") == []
+
+
+def test_unknown_passkey_is_none(store) -> None:
+    assert store.get_passkey("other") is None
