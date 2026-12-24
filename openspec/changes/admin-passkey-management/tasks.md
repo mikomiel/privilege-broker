@@ -10,7 +10,7 @@ Each task is one pull request of at most about 400 net lines, with its tests and
 ## 2. Data and authority
 
 - [x] 2.1 Add the schema step with the admins, the passkey records, the approval and session columns, and the migration of the present passkeys. Test a database of each released schema, a failed migration, a second start, and an older release on the migrated database. [Issue #95](https://github.com/mikomiel/privilege-broker/issues/95)
-- [ ] 2.2 Bind bootstrap, sign-in, sessions and both approval paths to an active admin and passkey, and adopt a passkey that an older release enrolled. Check the user handle and `crossOrigin`. Test a fresh installation, revocation between options and assertion, and two admins on one request, for PVE and UniFi. Release 2.1 and 2.2 together. Needs 2.1. [Issue #95](https://github.com/mikomiel/privilege-broker/issues/95)
+- [x] 2.2 Bind bootstrap, sign-in, sessions and both approval paths to an active admin and passkey, and adopt a passkey that an older release enrolled. Check the user handle and `crossOrigin`. Test a fresh installation, revocation between options and assertion, and two admins on one request, for PVE and UniFi. Release 2.1 and 2.2 together. Needs 2.1. [Issue #95](https://github.com/mikomiel/privilege-broker/issues/95)
 - [ ] 2.3 Add the identity-change core without routes: canonical document, digest, revision, invariants, events, and the schema step with the pending changes and the events. Test every refusal, a consumed challenge after a failed verification, a challenge of another change, removal of an admin followed by an older release, two processes and a failed audit write. Needs 2.1. [Issue #95](https://github.com/mikomiel/privilege-broker/issues/95)
 
 ## 3. Recovery and notices
