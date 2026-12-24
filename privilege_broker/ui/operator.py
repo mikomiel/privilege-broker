@@ -58,14 +58,16 @@ _UNIFI_EFF_STATUS = (
 )
 _PVE_HISTORY_COLS = (
     "request_id, action, ct_id, reason, requester, mtls_identity, "
-    "status, expires_at, approved_by, certificate_fetched, created_at, pickup_deadline"
+    "status, expires_at, approved_by, certificate_fetched, created_at, pickup_deadline, "
+    "result_state, result_code, reported_at, report_expected"
 )
 _UNIFI_HISTORY_COLS = (
     "request_id, proposal, requester, status, expires_at, approved_by, claimed_at, result, created_at, pickup_deadline"
 )
 _PVE_SEARCH_EXPR = (
     "instr(lower(request_id || ' ' || action || ' ct ' || ct_id || ' ' || "
-    "reason || ' ' || requester || ' ' || mtls_identity || ' ' || COALESCE(approved_by, '')), ?) > 0"
+    "reason || ' ' || requester || ' ' || mtls_identity || ' ' || COALESCE(approved_by, '') || ' ' || "
+    "COALESCE(result_code, '')), ?) > 0"
 )
 
 _INDEX_HTML_TEMPLATE = files(__package__).joinpath("templates/index.html").read_text(encoding="utf-8")
