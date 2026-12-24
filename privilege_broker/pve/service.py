@@ -1504,6 +1504,21 @@ def _readiness(store: BrokerStore, cert_signer: CaCertificateSigner | None, poli
     )
 
 
+def _show_log_lines() -> None:
+    """Write the log lines of this package to stderr, unless the deployment configured logging.
+
+    uvicorn configures only its own loggers. The root logger stays as it is, so
+    that the lines of other libraries do not become visible.
+    """
+    logger = logging.getLogger("privilege_broker")
+    if logger.hasHandlers():
+        return
+    handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
+
+
 def create_broker_app_from_env() -> FastAPI:
     """Create an approval app from explicit deployment configuration.
 
@@ -1511,6 +1526,7 @@ def create_broker_app_from_env() -> FastAPI:
     extractor deliberately remains rejecting until the separate TLS front-end
     adapter is configured; this prevents an accidental plain HTTP client path.
     """
+    _show_log_lines()
     database_path = os.environ.get("PVE_BROKER_DATABASE", "")
     key_path = os.environ.get("PVE_BROKER_LEASE_KEY_PATH", "")
     rp_id = os.environ.get("PVE_BROKER_RP_ID", "")
