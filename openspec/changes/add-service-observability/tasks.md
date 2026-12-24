@@ -17,9 +17,9 @@ Each task is one pull request of at most about 400 net lines, with its tests and
 
 ## 4. Audit copy and retention
 
-- [x] 4.1 Add `privilege-broker-audit export`. Test the first run, a run without new rows, an early stop, two runs at the same time, a gap that is reported once, a replaced database, and a run while the service writes. [Issue #156](https://github.com/mikomiel/privilege-broker/issues/156)
+- [x] 4.1 Add `privilege-broker-audit export`. Test the first run, a run without new rows, an early stop, two runs at the same time, a gap that is reported once, the newest rows deleted, a replaced database, and a run while the service writes. [Issue #156](https://github.com/mikomiel/privilege-broker/issues/156)
 - [x] 4.2 Add `privilege-broker-audit verify`, and add the export directory to the restore guide. Test a changed row, a missing identity event, a missing young and old row, a damaged and a missing file, and a gap that a header records. [Issue #156](https://github.com/mikomiel/privilege-broker/issues/156)
-- [ ] 4.3 Add the audit retention. Test that nothing is deleted without the setting, a value below the minimum, a row whose request exists, an identity event, a refused sign-in, and `verify` after a deletion. Needs 3.1 and 4.2. [Issue #156](https://github.com/mikomiel/privilege-broker/issues/156)
+- [ ] 4.3 Add the audit retention. Test that nothing is deleted without the setting, a value below the minimum, a row whose request exists, an identity event, the newest audit row, a refused sign-in, and `verify` after a deletion. Needs 3.1 and 4.2. [Issue #156](https://github.com/mikomiel/privilege-broker/issues/156)
 
 ## 5. Unknown outcomes and PVE retention
 

@@ -69,16 +69,22 @@ def _header(copy: Path, number: int = -1) -> dict:
 
 
 def test_the_first_run_writes_one_private_file_with_all_rows(service: Store, database: Path, copy: Path) -> None:
-    _delete(service, "event_id = 1")
     assert _run(database, copy) == 0
-    assert _files(copy) == ["audit-000000000002-000000000003.jsonl"]
+    assert _files(copy) == ["audit-000000000001-000000000003.jsonl"]
     path = copy / _files(copy)[0]
     assert path.stat().st_mode & 0o777 == 0o600
     header, *rows, end = path.read_bytes().splitlines(keepends=True)
-    assert json.loads(header) == {"format": "privilege-broker-audit/1", "first_id": 2, "last_id": 3, "missing": []}
+    assert json.loads(header) == {"format": "privilege-broker-audit/1", "first_id": 1, "last_id": 3, "missing": []}
     stored = service.connection.execute("SELECT * FROM broker_audit_events ORDER BY event_id").fetchall()
     assert [json.loads(row) for row in rows] == [dict(row) for row in stored]
-    assert json.loads(end) == {"rows": 2, "sha256": hashlib.sha256(header + b"".join(rows)).hexdigest()}
+    assert json.loads(end) == {"rows": 3, "sha256": hashlib.sha256(header + b"".join(rows)).hexdigest()}
+
+
+def test_the_first_run_records_the_rows_before_the_oldest_one(service: Store, database: Path, copy: Path) -> None:
+    _delete(service, "event_id < 3")
+    assert _run(database, copy) == 3
+    assert (_header(copy)["first_id"], _header(copy)["missing"], _ids(copy)) == (1, [[1, 2]], [3])
+    assert _run(database, copy) == 0
 
 
 def test_a_later_run_writes_only_new_rows(service: Store, database: Path, copy: Path) -> None:
@@ -146,10 +152,54 @@ def test_a_gap_is_recorded_and_reported_once(service: Store, database: Path, cop
 
 
 @pytest.mark.parametrize(
+    ("deleted", "exported"),
+    [("event_id = 6", [1, 2, 3, 4, 5]), ("event_id > 4", [1, 2, 3, 4]), ("event_id > 3", [1, 2, 3])],
+)
+def test_deleted_newest_rows_are_reported_until_a_file_records_them(
+    service: Store, database: Path, copy: Path, deleted: str, exported: list[int], capsys
+) -> None:
+    assert _run(database, copy) == 0
+    _append(service, 3)
+    _delete(service, deleted)
+    missing = [len(exported) + 1, 6]
+    for _ in range(2):
+        assert _run(database, copy) == 3
+        assert f"rows {missing[0]}-6 were deleted before this export" in capsys.readouterr().err
+        assert _ids(copy) == exported
+    _append(service, 1)
+    assert _run(database, copy) == 3
+    assert _header(copy)["missing"] == [missing]
+    assert _run(database, copy) == 0
+    assert _ids(copy) == [*exported, 7]
+
+
+def test_a_first_run_without_any_row_left_reports_them(service: Store, database: Path, copy: Path, capsys) -> None:
+    _delete(service, "event_id > 0")
+    assert _run(database, copy) == 3
+    assert "rows 1-3 were deleted" in capsys.readouterr().err
+    assert _files(copy) == []
+
+
+def test_a_row_that_comes_after_the_read_of_the_sequence_is_no_finding(
+    service: Store, database: Path, copy: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    highest_used_id = audit_command._highest_used_id
+
+    def read_then_append(connection: sqlite3.Connection) -> int:
+        number = highest_used_id(connection)
+        _append(service, 1)
+        return number
+
+    monkeypatch.setattr(audit_command, "_highest_used_id", read_then_append)
+    assert _run(database, copy) == 0
+    assert _ids(copy) == [1, 2, 3, 4]
+
+
+@pytest.mark.parametrize(
     "change",
     [
         pytest.param("UPDATE broker_audit_events SET summary = 'other' WHERE event_id = 1", id="a changed row"),
-        pytest.param("DELETE FROM broker_audit_events WHERE event_id > 0", id="a smaller sequence"),
+        pytest.param("DELETE FROM broker_audit_events WHERE event_id = 3", id="a smaller sequence"),
     ],
 )
 def test_another_history_is_refused(service: Store, database: Path, copy: Path, change: str, capsys) -> None:
@@ -184,14 +234,13 @@ def test_a_restored_backup_that_grew_past_the_copy_is_refused(
     assert len(_files(copy)) == 1
 
 
-def test_a_copy_whose_rows_were_all_deleted_continues(service: Store, database: Path, copy: Path, capsys) -> None:
+def test_a_copy_without_a_row_in_the_database_is_refused(service: Store, database: Path, copy: Path, capsys) -> None:
     assert _run(database, copy) == 0
-    _delete(service, "event_id <= 3")
-    assert _run(database, copy) == 0
-    assert "its history was not compared" in capsys.readouterr().err
     _append(service, 1)
-    assert _run(database, copy) == 0
-    assert _ids(copy) == [1, 2, 3, 4]
+    _delete(service, "event_id <= 3")
+    assert _run(database, copy) == 1
+    assert "keep this directory and start a new one" in capsys.readouterr().err
+    assert _ids(copy) == [1, 2, 3]
 
 
 @pytest.mark.parametrize("damage", ["cut", "changed", "renamed", "empty"])
@@ -356,6 +405,7 @@ def test_verify_reports_changed_and_missing_rows(service: Store, database: Path,
     assert _verify(database, copy) == 3
     found = [line.split(": ", 1)[1] for line in capsys.readouterr().out.splitlines() if line.startswith("FOUND")]
     assert found == [
+        "IDs 4-6",
         "different in the database: 2-3",
         "identity events that are missing in the database: 4, 6",
         "missing in the database, but too young for retention: 5",
@@ -390,10 +440,29 @@ def test_verify_reports_a_database_that_ends_before_the_copy(
     )
 
 
-def test_verify_accepts_a_database_without_rows(service: Store, database: Path, copy: Path) -> None:
+@pytest.mark.parametrize("deleted", ["event_id = 6", "event_id > 3", "event_id > 2"])
+def test_verify_reports_missing_newest_rows(
+    service: Store, database: Path, copy: Path, deleted: str, capsys
+) -> None:
     assert _run(database, copy) == 0
-    _delete(service, "event_id > 0")  # old enough for retention
-    assert _verify(database, copy) == 0
+    _append(service, 3)
+    assert _verify(database, copy) == 0  # Rows that wait for the next export are no finding.
+    _delete(service, deleted)
+    capsys.readouterr()
+    assert _verify(database, copy) == 3
+    first = {"event_id = 6": 6, "event_id > 3": 4, "event_id > 2": 3}[deleted]
+    assert capsys.readouterr().out == (
+        f"FOUND the newest rows are missing in the database: IDs {first}-6\ncompared 3 rows of 1 files, IDs 1-3\n"
+    )
+
+
+def test_verify_reports_a_database_without_a_common_row(service: Store, database: Path, copy: Path, capsys) -> None:
+    assert _run(database, copy) == 0
+    _append(service, 1)
+    _delete(service, "event_id < 4")  # old enough for retention
+    capsys.readouterr()
+    assert _verify(database, copy) == 3
+    assert "FOUND no row of the files is in the database" in capsys.readouterr().out
 
 
 def test_verify_reports_files_with_the_same_ids(
@@ -403,11 +472,10 @@ def test_verify_reports_files_with_the_same_ids(
     assert _run(database, copy) == 0
     other = tmp_path / "other"
     other.mkdir(mode=0o700)
-    _delete(service, "event_id = 1")
     monkeypatch.setattr(audit_command, "ROWS_PER_FILE", 2)
     assert _run(database, other) == 0
-    name = _files(other)[0]
-    (copy / name).write_bytes((other / name).read_bytes())
+    (name,), short = _files(copy), _files(other)[0]
+    (copy / short).write_bytes((other / short).read_bytes())
     capsys.readouterr()
     assert _verify(database, copy) == 3
     assert capsys.readouterr().out == (
@@ -439,7 +507,7 @@ def test_verify_reports_a_missing_first_file(service: Store, database: Path, cop
     (copy / first).unlink()
     capsys.readouterr()
     assert _verify(database, copy) == 3
-    assert f"FOUND a file is missing before {second}: the database has the older ID 1" in capsys.readouterr().out
+    assert f"FOUND a file is missing before {second}: IDs 1-3\n" in capsys.readouterr().out
 
 
 def test_verify_only_reads(service: Store, database: Path, copy: Path) -> None:

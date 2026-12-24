@@ -230,7 +230,7 @@ privilege-broker-audit export --database "$PVE_BROKER_DATABASE" --directory /var
 ```
 
 The directory must exist, belong to the account that runs the command and have
-mode `0700`. The command writes only there. In the container image, run it in the
+mode `0700`. The command writes its files only there. In the container image, run it in the
 container of the service and mount a writable directory for the files.
 
 After a restore of the database, start a new directory, as the
@@ -245,17 +245,18 @@ directory to continue. Use one directory for one database.
 
 Each file has mode `0600` and at most 10,000 rows, so a large first run writes
 more than one file. The name contains the first and the last row ID. The first
-line has the format, the ID range and the IDs that are missing. Then there is one
-JSON line for each row, and a last line with the number of rows and a SHA-256 of
-the lines before it. A run without new rows writes no file. `export.tmp` is an
+line has the format, the ID range and the IDs that are missing. The first run
+starts at ID 1, so it also records the rows that were deleted before it. Then
+there is one JSON line for each row, and a last line with the number of rows and a
+SHA-256 of the lines before it. A run without new rows writes no file. `export.tmp` is an
 incomplete file, which the next run removes.
 
 | Status | Meaning | What to do |
 | --- | --- | --- |
 | 0 | All new rows are in the files | Nothing |
-| 1 | The command could not do its work, and the reason is on stderr | Correct the cause and run it again. If the database has another history, for example after a restore, keep the directory as evidence and start a new one. If the last file is damaged, get it from your other copy |
+| 1 | The command could not do its work, and the reason is on stderr | Correct the cause and run it again. If the database has another history, for example after a restore, or no row of the last file, keep the directory as evidence and start a new one. If the last file is damaged, get it from your other copy |
 | 2 | The arguments are wrong | Correct the command |
-| 3 | The new rows are in the files, but other rows were deleted before this export | Find out who deleted them. The first line of the file contains their IDs, and the next run does not report them again |
+| 3 | The new rows are in the files, but other rows were deleted before this export | Find out who deleted them. The first line of the file contains their IDs, and the next run does not report them again. If the newest rows were deleted, their IDs are only on stderr, and each run returns 3 until a file with a newer row records them |
 
 While the service is stopped, SQLite creates an empty `-wal` and a `-shm` file next
 to the database, and the next start of the service uses them. The command
@@ -282,7 +283,10 @@ Each line that starts with `FOUND` gives the IDs or the file of one finding:
   `enrollment_bootstrap_completed`) is missing in the database.
 - Another row that is less than 90 days old is missing in the database. An older
   row can be missing, and the command does not report it.
-- A file is damaged or missing, or two files have the same IDs.
+- The newest rows are missing in the database.
+- No row of the files is in the database, so its history cannot be compared.
+- A file is damaged or missing, or two files have the same IDs. The first file
+  starts at ID 1.
 - The database ends before the files. It is probably an older backup.
 
 The command also prints the IDs that were deleted before an export. This is not a
@@ -492,6 +496,13 @@ first attempt with a challenge uses it up, also if the broker refuses the
 attempt. The operator then clicks again. The audit log keeps an event
 `passkey_ceremony_refused` with a fixed reason, and no data of the passkey.
 
+Each passkey belongs to an admin. Only an active passkey of an active admin can
+sign in or approve. The broker checks this again in the transaction that stores
+the approval. The approval stores the admin and a SHA-256 reference of the
+passkey, not only the name. The broker refuses a user handle that does not
+belong to the admin, and a passkey that was used in a page embedded in another
+origin. Some authenticators return no user handle, and that is permitted.
+
 Agent requests use `POST /v1/broker/requests`; identity is not taken from its
 body. Browser approval returns only `{"status":"approved"}`, never a lease
 or certificate. The same authenticated agent can fetch its lease and make one
@@ -533,7 +544,7 @@ single-use WebAuthn challenge, verifies an enrolled passkey with user
 verification required, and issues a server-stored session token in an
 `HttpOnly`, `SameSite=Strict` cookie (`__Host-broker_session` with `Secure`
 over HTTPS). `POST /v1/operator/logout` revokes the session server-side and
-clears the cookie.
+clears the cookie. The session ends when its passkey or its admin is not active.
 
 The session grants **read-only history access only**. Approving any request
 still requires a fresh per-request, digest-bound passkey assertion, and direct

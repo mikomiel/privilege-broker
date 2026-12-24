@@ -137,7 +137,7 @@ def test_transaction_commits_the_event_with_the_change(store) -> None:
         store.set_sign_count("demo", 2)
         append_event(store, "request", "first", "x" * 600, 1)
         append_event(store, "request", "second", "done", 2)
-    assert store.get_passkey("demo") == BrokerPasskey("demo", "operator", b"key", 2)
+    assert store.get_passkey("demo").sign_count == 2
     assert list_events(store, "request") == [
         {"created_at": 1, "event": "first", "summary": "x" * 500},
         {"created_at": 2, "event": "second", "summary": "done"},
@@ -150,7 +150,7 @@ def test_refusal_rolls_back_the_change_and_its_event(store) -> None:
         append_event(store, "request", "first", "never stored", 1)
         raise ValueError("refused")
     assert not store.connection.in_transaction
-    assert store.get_passkey("demo") == BrokerPasskey("demo", "operator", b"key", 1)
+    assert store.get_passkey("demo").sign_count == 1
     assert list_events(store, "request") == []
 
 

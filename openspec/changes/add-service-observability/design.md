@@ -99,6 +99,7 @@ The task starts and stops with the application. It runs each 60 seconds, in a wo
 - Audit retention deletes a row when it is older than the limit, its request no longer exists in either provider, and it is not an identity event. Rows that belong to no request, such as a refused sign-in, follow the same limit.
 - Identity events are never deleted. They are the events that change who can approve: today `passkey_enrolled` and `enrollment_bootstrap_completed`, and later each applied change of `admin-passkey-management`. A refused attempt is not an identity event, because a caller without a session can cause it, and the log would then grow without a limit.
 - The task reads the audit log by ID in batches and remembers its position in memory. It needs no new index.
+- The newest audit row is never deleted. A complete copy then always has a row that the export can compare with the database.
 - Each batch that deletes rows writes one event with their number and the first and last ID.
 - Retention does not wait for an export. The guide says that the export must run more often than the retention limit.
 
@@ -108,16 +109,18 @@ The task starts and stops with the application. It runs each 60 seconds, in a wo
 
 `export --database FILE --directory DIR`:
 
-- One directory belongs to one history of one database. The command takes a lock on the directory, finds the last complete file and continues after its last row. The first run starts at the oldest row that exists.
+- One directory belongs to one history of one database. The command takes a lock on the directory, finds the last complete file and continues after its last row. The first run starts at ID 1, so it records and reports the rows that were deleted before it.
 - A run writes new JSON Lines files with mode `0600`. Each file has at most 10,000 rows from one short read, so a usual run writes one file, and no read stays open while a file is written. A file contains: a header with the format, the ID range and the missing IDs, one line for each audit row, and a last line with the number of rows and a SHA-256 of the lines before. It syncs the file and then renames it. A run that stops early leaves no incomplete file with a final name, and the next run continues after the last complete file. Without new rows, it writes no file.
 - The directory must exist, belong to the account that runs the command and have mode `0700`. The command does not create it.
-- If rows are missing, because retention deleted them before this export, the command exports the other rows, writes the missing ID ranges into the header and returns status 3. The next run continues after this file, so it reports them once.
-- Before it writes, the command compares the last file with the database. A different row among those that still exist, or a last ID above the highest ID that the database ever used, means that the database was replaced, for example by a backup. The command then writes nothing and returns status 1. The restore guide tells the deployer to keep the old directory as evidence and to start a new one.
+- If rows are missing, because retention deleted them before this export, the command exports the other rows, writes the missing ID ranges into the header and returns status 3. The next run continues after this file, so it reports them once. The command reads the highest ID that was ever used before it reads the rows. If the last exported ID is smaller at the end, the newest rows were deleted. The command then prints their range and returns status 3, but writes no file without rows. It does this again until a new row comes, and the header of that file records the range.
+- Before it writes, the command compares the last file with the database. A different row among those that still exist, no row that still exists, or a last ID above the highest ID that the database ever used, means that the database was replaced, for example by a backup. The command then writes nothing and returns status 1. The restore guide tells the deployer to keep the old directory as evidence and to start a new one.
 
 `verify --database FILE --directory DIR` compares a copy with a database, or with a backup of it. It returns status 3 and lists the row IDs for each of these:
 
-- a file that is damaged, incomplete or missing from the sequence. A row in the database that is older than the first file shows that the first file is missing. The command cannot see that the newest file is missing, so it prints the range that it compared
+- a file that is damaged, incomplete or missing from the sequence. The first file starts at ID 1. The command cannot see that the newest file is missing, so it prints the range that it compared
 - a database that ends before the files, for example an older backup
+- newest rows that are missing in the database, because retention never deletes the newest row
+- no row of the files in the database, because nothing then shows that both have the same history
 - a row that differs
 - an identity event that is missing in the database
 - another row that is missing in the database although it is younger than the minimum audit retention. This is a constant of 90 days, and the audit retention uses the same constant.
