@@ -115,6 +115,7 @@ th {
 td { padding: .65rem .55rem; border-bottom: 1px solid rgba(42,58,92,.45); vertical-align: top; }
 tr.req-row { cursor: pointer; transition: background .1s; }
 tr.req-row:hover { background: rgba(27,39,64,.65); }
+.pending-title, .pending-sub, .row-title, .row-sub { white-space: pre-wrap; }
 .row-title { font-weight: 600; color: #f1f5f9; word-break: break-word; }
 .row-sub { font-size: .78rem; color: var(--muted); margin-top: .15rem; word-break: break-word; }
 .row-meta { font-size: .73rem; color: var(--dim); margin-top: .15rem; font-family: var(--mono); }
@@ -210,6 +211,8 @@ tr.req-row:hover { background: rgba(27,39,64,.65); }
 const sessionData = JSON.parse(document.body.dataset.session);
 const bytes = value => Uint8Array.from(atob(value.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
 const b64 = value => btoa(String.fromCharCode(...new Uint8Array(value))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+// The subtitle of a PVE request is the text that the requester wrote.
+const subtitleText = item => (item.provider === 'pve' ? 'Claimed reason: ' : '') + item.subtitle;
 const el = (tag, cls, text) => {
   const node = document.createElement(tag);
   if (cls) node.className = cls;
@@ -343,7 +346,7 @@ if (!sessionData.authenticated) {
         badges.append(cd);
         main.append(badges);
         main.append(el('div', 'pending-title', item.title));
-        main.append(el('div', 'pending-sub', item.subtitle));
+        main.append(el('div', 'pending-sub', subtitleText(item)));
         main.append(el('div', 'row-meta', `${item.requester} · ${formatTs(item.created_at)}`));
         const link = el('a', 'review-link', 'Review →');
         link.href = item.approval_url;
@@ -365,8 +368,8 @@ if (!sessionData.authenticated) {
       const tdOp = el('td');
       const titleLine = el('div', 'row-title', `${item.operation} · ${item.title}`);
       tdOp.append(titleLine);
-      tdOp.append(el('div', 'row-sub', item.subtitle));
-      if (item.provider === 'unifi' && item.reason) tdOp.append(el('div', 'row-sub', 'Reason: ' + item.reason));
+      tdOp.append(el('div', 'row-sub', subtitleText(item)));
+      if (item.provider === 'unifi' && item.reason) tdOp.append(el('div', 'row-sub', 'Claimed reason: ' + item.reason));
       tdOp.append(el('div', 'row-meta', item.requester));
       const tdAppr = el('td');
       tdAppr.append(approvalBadge(item.status));

@@ -15,6 +15,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .text import visible_text
+
 USER_AGENT = "privilege-broker-notify/1"
 TIMEOUT_SECONDS = 5
 REASON_LIMIT = 300
@@ -64,6 +66,11 @@ def neutralise(text: str, limit: int = REASON_LIMIT) -> str:
     return escaped.replace("@", "@\u200b").replace("://", ":\u200b//")
 
 
+def _reason(text: str) -> str:
+    # Line breaks and other white space become one space, so only the remaining characters need a code point.
+    return neutralise(visible_text(" ".join(text.split())))
+
+
 def approval_message(
     *,
     action: str,
@@ -77,7 +84,7 @@ def approval_message(
     target = f"CT {int(ct_id)} ({neutralise(ct_label, 64)})" if ct_label else f"CT {int(ct_id)}"
     return (
         f"🔐 Approval requested: {neutralise(action, 64)} on {target}\n"
-        f"Reason: {neutralise(reason)}\n"
+        f"Reason: {_reason(reason)}\n"
         f"Expires: {expiry}\n"
         f"{approval_url}"
     )
@@ -97,7 +104,7 @@ def unifi_approval_message(
         f"🔐 UniFi approval requested: {neutralise(operation, 64)}\n"
         f"Target: {neutralise(target_summary, 160)}\n"
         f"Change: {neutralise(change_summary, 200)}\n"
-        f"Reason: {neutralise(reason)}\n"
+        f"Reason: {_reason(reason)}\n"
         f"Expires: {expiry}\n"
         f"{approval_url}"
     )
