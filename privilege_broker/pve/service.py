@@ -56,6 +56,7 @@ except ModuleNotFoundError as exc:
         name=exc.name,
     ) from exc
 
+from ..core import monitoring
 from ..core.audit import append_event, list_events
 from ..core.canonical import b64decode, b64encode
 from ..core.ceremony import AssertionVerifier, CeremonyError, Purpose, begin, decision
@@ -77,6 +78,7 @@ from ..core.limits import (
     identity_key,
     refusal,
 )
+from ..core.metrics import metrics_reply
 from ..core.migrations import migrate
 from ..core.passkeys import (
     CHALLENGE_TTL_SECONDS,
@@ -278,6 +280,25 @@ class CaCertificateSigner:
     def __init__(self, ca_key_path: str, builder: CertificateCommandBuilder) -> None:
         self._ca_key_path = ca_key_path
         self._builder = builder
+
+    def check_key(self) -> str:
+        """Return a readiness code for the CA key. ``ssh-keygen -y`` loads the key and signs nothing."""
+        import os
+        import subprocess
+
+        if not os.path.isfile(self._ca_key_path):
+            return "missing"
+        try:
+            result = subprocess.run(
+                ["ssh-keygen", "-y", "-P", "", "-f", self._ca_key_path],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=3,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return "unusable"
+        return monitoring.OK if result.returncode == 0 else "unusable"
 
     def sign(self, public_key_pem: str, serial: str) -> str:
         """Sign *public_key_pem* with the CA key and return the SSH certificate.
@@ -872,23 +893,23 @@ class BrokerStore(PasskeyStore):
                 )
             stored = (request["result_state"], request["result_code"])
             conflict = stored not in ((None, None), (state, code))
-            event = None
             if stored == (None, None):
-                event = ("execution_reported", f"{state}: {code}")
+                self._store_result(request_id, state, code, now)
+                append_event(self, request_id, "execution_reported", f"{state}: {code}", now)
             elif conflict and stored[1] != CONFLICTING_REPORTS:
-                event = ("execution_report_conflict", f"{stored[0]}: {stored[1]}, then {state}: {code}")
-                state, code = "uncertain", CONFLICTING_REPORTS
-            if event is not None:
-                self._connection.execute(
-                    "UPDATE broker_requests SET result_state = ?, result_code = ?, reported_at = ? "
-                    "WHERE request_id = ?",
-                    (state, code, now, request_id),
-                )
-                append_event(self, request_id, *event, now)
-                request = self.get_broker_request(request_id, now)
+                self._store_result(request_id, "uncertain", CONFLICTING_REPORTS, now)
+                summary = f"{stored[0]}: {stored[1]}, then {state}: {code}"
+                append_event(self, request_id, "execution_report_conflict", summary, now)
+            request = self.get_broker_request(request_id, now)
         if conflict:
             raise RefusedError("the report differs from an earlier report", Code.RESULT_CONFLICT)
         return request
+
+    def _store_result(self, request_id: str, state: str, code: str, now: int) -> None:
+        self._connection.execute(
+            "UPDATE broker_requests SET result_state = ?, result_code = ?, reported_at = ? WHERE request_id = ?",
+            (state, code, now, request_id),
+        )
 
     def _reconstruct_canonical(self, request: dict[str, Any]) -> CanonicalRequest:
         """Rebuild a ``CanonicalRequest`` from stored field values."""
@@ -915,13 +936,21 @@ class BrokerStore(PasskeyStore):
 # ---------------------------------------------------------------------------
 
 
+_LOG = logging.getLogger(__name__)
+
+#: The only text that a client gets about an error inside the service.
+INTERNAL_ERROR_TEXT = "the broker has an internal error; contact the operator of the broker"
+
+
 def _http_error(exc: ValueError) -> Refusal:
     if isinstance(exc, PendingLimitError):
         return Refusal(429, exc.code, str(exc))
     if isinstance(exc, RefusedError):
         return Refusal(409, exc.code, str(exc))
     # Not a refusal: an error inside the service, for example in the certificate policy.
-    return Refusal(409, Code.INTERNAL_ERROR, str(exc))
+    # Do not log the repr of the exception: a codec error has the complete text in it.
+    _LOG.error("internal error in a broker request: %s: %r", type(exc).__name__, str(exc))
+    return Refusal(409, Code.INTERNAL_ERROR, INTERNAL_ERROR_TEXT)
 
 
 def _agent_status_view(row: dict[str, Any]) -> dict[str, Any]:
@@ -966,9 +995,6 @@ def _agent_status_view(row: dict[str, Any]) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-_LOG = logging.getLogger(__name__)
-
-
 def _notify(notifier: DiscordNotifier, store: BrokerStore, request_id: str, content: str) -> None:
     """Send one approval notification and audit the outcome; never raises."""
     try:
@@ -1001,6 +1027,7 @@ def create_broker_app(
     pve_labels: PveDisplayLabels | None = None,
     operator_session_ttl_seconds: int = DEFAULT_OPERATOR_SESSION_TTL_SECONDS,
     trust_client_address: bool = False,
+    monitoring_token: str = "",
 ) -> FastAPI:
     """Create the broker FastAPI application.
 
@@ -1044,6 +1071,9 @@ def create_broker_app(
     trust_client_address:
         Count browser routes per ``X-Broker-Client-Address``. Enable it only
         when the frontend overwrites that header on every request.
+    monitoring_token:
+        Bearer token for ``GET /ready`` and ``GET /metrics``. Without it, the
+        paths do not exist.
     """
     if store is None or signer is None:
         raise ValueError("an explicit store and lease signer are required")
@@ -1439,7 +1469,36 @@ def create_broker_app(
         unifi_request_ttl_seconds=UNIFI_REQUEST_TTL,
         unifi_grant_ttl_seconds=UNIFI_GRANT_TTL,
     )
+    if monitoring_token:
+        readiness = _readiness(store, cert_signer, policy)
+        # The last layer that is added runs first, before the limits and the identity checks.
+        app.add_middleware(
+            monitoring.MonitoringLayer,
+            token=monitoring_token,
+            pages={"/ready": readiness.reply, "/metrics": lambda: metrics_reply(store, readiness)},
+        )
     return app
+
+
+def _readiness(store: BrokerStore, cert_signer: CaCertificateSigner | None, policy: Policy) -> monitoring.Readiness:
+    """Check the certificate key only when the policy permits an operation that needs it."""
+    signs = any(policy.grants.values())
+
+    def certificate_authority() -> str:
+        if not signs:
+            return monitoring.NOT_REQUIRED
+        return cert_signer.check_key() if cert_signer is not None else "missing"
+
+    return monitoring.Readiness(
+        {
+            "database": lambda: monitoring.check_database(store),
+            "storage": lambda: monitoring.check_storage(store.directory),
+            "certificate_authority": certificate_authority,
+            "temporary_directory": lambda: (
+                monitoring.check_temporary_directory() if signs else monitoring.NOT_REQUIRED
+            ),
+        }
+    )
 
 
 def create_broker_app_from_env() -> FastAPI:
@@ -1538,6 +1597,14 @@ def create_broker_app_from_env() -> FastAPI:
         except ValueError as exc:
             raise RuntimeError(f"PVE_BROKER_OPERATOR_SESSION_TTL_SECONDS is invalid: {exc}") from exc
 
+    monitoring_token = ""
+    monitoring_token_path = os.environ.get("PVE_BROKER_MONITORING_TOKEN_FILE", "")
+    if monitoring_token_path:
+        try:
+            monitoring_token = monitoring.load_token(Path(monitoring_token_path))
+        except ValueError as exc:
+            raise RuntimeError(f"PVE_BROKER_MONITORING_TOKEN_FILE is invalid: {exc}") from None
+
     trust_client_address = os.environ.get("PVE_BROKER_TRUST_CLIENT_ADDRESS_HEADER", "false").lower() == "true"
     signer = LeaseSigner.from_pem_file(key_path)
     store = BrokerStore(Path(database_path), enrollment_key)
@@ -1567,6 +1634,7 @@ def create_broker_app_from_env() -> FastAPI:
             pve_labels=pve_labels,
             operator_session_ttl_seconds=operator_session_ttl,
             trust_client_address=trust_client_address,
+            monitoring_token=monitoring_token,
         )
     except Exception:
         store.close()
