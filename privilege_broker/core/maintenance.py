@@ -35,7 +35,11 @@ class Maintenance:
 
     @contextmanager
     def running(self) -> Iterator[None]:
-        """Work in a thread. At the end, wait for the present step and start no other."""
+        """Work in a thread. At the end, wait for the present step.
+
+        A job with more work then stops. If the present step was the last one of its
+        job, the next job can still do one step.
+        """
         self._stop.clear()
         thread = threading.Thread(target=self._repeat, name="maintenance", daemon=True)
         thread.start()
