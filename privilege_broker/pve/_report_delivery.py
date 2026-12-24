@@ -60,7 +60,6 @@ def send_reports(client: BrokerClient, reports_dir: Path, now: int, log: logging
             _send(client, path, report, now, log)
         except OSError:
             log.warning("request %s: the report file cannot be used", path.stem)
-            return
         if report["blocks_all"]:
             return
 
@@ -76,7 +75,7 @@ def _load(path: Path) -> dict[str, Any] | None:
     if {name: stored.get(name) for name in ("state", "code")} not in REPORTS:
         return None
     report = {"tries": 0, "next_try_at": 0, "blocks_all": False, **stored}
-    if type(report["tries"]) is not int or type(report["next_try_at"]) is not int:
+    if type(report["tries"]) is not int or type(report["next_try_at"]) is not int or report["tries"] < 0:
         return None
     return report
 
@@ -115,7 +114,8 @@ def _send(client: BrokerClient, path: Path, report: dict[str, Any], now: int, lo
             log.warning("request %s: report refused: %s; the local result stays", request_id, reason)
             path.unlink()
             return
-    except (RuntimeError, OSError):
+    except (RuntimeError, OSError, ValueError):
+        # A ValueError comes from a file name that cannot be part of a URL.
         reason = "unusable reply"
     else:
         path.unlink()

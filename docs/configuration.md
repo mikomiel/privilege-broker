@@ -626,8 +626,9 @@ request that was approved close to its decision deadline. The library accepts a
 smaller value; the worker command refuses it. An input
 file that is not a JSON object ends as `error` when it is older than
 `expiry_grace`, counted from its modification time. Such a file names no key, so
-an ephemeral key that belonged to it stays in `keys/`. A file that cannot be
-read because of an I/O error stays for the next poll. Transient
+an ephemeral key that belonged to it stays in `keys/`. When a
+state file of one request cannot be read, written or deleted, the worker logs the
+request and tries it again at the next poll. The other requests continue. Transient
 broker failures (network, timeout, HTTP 429/502/503/504) before dispatch keep
 the request for the next poll. Final status-poll refusals, including HTTP
 401/403/404, finish as `error` and remove the pending input and key rather than
@@ -637,9 +638,9 @@ and never requests a second certificate. Dispatch uses fixed non-interactive SSH
 (`BatchMode`, `IdentitiesOnly`, no TTY, pinned known hosts, configured port) and
 sends `{"action", "ct_id", "lease", "signature"}` on stdin, preserving the
 dispatcher wire contract. A node that does not host the target answers exit 3
-with `not_on_this_node` and the next configured node is tried with the same
-certificate. A transport timeout, capture-limit abort, capture I/O failure, an
-outcome that the dispatcher marked as unknown, or any exit status without a valid
+with exactly `{"error": "not_on_this_node", "exit_code": 3}`, and the next configured
+node is tried with the same certificate. A transport timeout, capture-limit abort,
+capture I/O failure, an outcome that the dispatcher marked as unknown, or any exit status without a valid
 dispatcher reply is `unknown`: the remote
 operation may have run, so no failover or redispatch is attempted. A request
 whose certificate file exists without a result, because the worker stopped

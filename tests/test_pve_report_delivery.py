@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from test_pve_worker import NOW, FakeBroker, ScriptedSsh, _reply, _write_input
 
-from privilege_broker.pve import _report_delivery
+from privilege_broker.pve import _report_delivery, worker
 from privilege_broker.pve._report import REPORTS, SUCCEEDED
 from privilege_broker.pve.client import BrokerHTTPError, BrokerUnavailable
 from privilege_broker.pve.worker import WorkerConfig, process_pending_once
@@ -280,6 +280,7 @@ def test_a_report_that_was_never_sent_gets_one_try_after_the_time_limit(config) 
         json.dumps({"state": "succeeded", "code": "OTHER_TEXT", "expires_at": EXPIRES}),
         json.dumps({"state": "failed", "code": "OPERATION_SUCCEEDED", "expires_at": EXPIRES}),
         json.dumps({**SUCCEEDED, "expires_at": EXPIRES, "tries": "1"}),
+        json.dumps({**SUCCEEDED, "expires_at": EXPIRES, "tries": -(10**400)}),
         json.dumps({**SUCCEEDED, "expires_at": EXPIRES, "next_try_at": None}),
     ],
 )
@@ -300,8 +301,12 @@ def test_a_clock_that_was_set_back_does_not_stop_the_delivery(config) -> None:
     assert broker.names == ["req-1"] * 2
 
 
-@pytest.mark.parametrize("answer", [None, DOWN, CONFLICT], ids=["accepted", "network", "conflict"])
-def test_a_storage_failure_does_not_stop_the_worker(config, monkeypatch, answer) -> None:
+@pytest.mark.parametrize(
+    ("answer", "sent"),
+    [(None, ["req-1", "req-2"]), (DOWN, ["req-1"]), (CONFLICT, ["req-1", "req-2"])],
+    ids=["accepted", "network", "conflict"],
+)
+def test_a_storage_failure_does_not_stop_the_worker(config, monkeypatch, answer, sent) -> None:
     def refuse(*_args, **_options):
         raise PermissionError("synthetic detail")
 
@@ -311,8 +316,54 @@ def test_a_storage_failure_does_not_stop_the_worker(config, monkeypatch, answer)
         fault.setattr(Path, "unlink", refuse)
         fault.setattr(_report_delivery, "write_state_json", refuse)
         _poll(broker, config)
-    assert broker.names == ["req-1"]
+    assert broker.names == sent
     assert _left(config) == ["req-1", "req-2"]
+
+
+def test_a_report_file_that_cannot_be_deleted_does_not_stop_the_others(config, monkeypatch) -> None:
+    unlink = Path.unlink
+
+    def refuse_one(path, *args, **kwargs):
+        if path.name == "req-1.json":
+            raise PermissionError("synthetic detail")
+        unlink(path, *args, **kwargs)
+
+    _store(config, "req-1", "req-2")
+    monkeypatch.setattr(Path, "unlink", refuse_one)
+    _poll(ResultBroker(), config)
+    assert _left(config) == ["req-1"]
+
+
+def test_a_report_whose_name_cannot_be_in_a_url_does_not_stop_the_others(config) -> None:
+    class AsciiBroker(ResultBroker):
+        def request(self, method, path, payload=None, **options):
+            path.encode("ascii")  # The real client raises the same error.
+            return super().request(method, path, payload, **options)
+
+    _store(config, "req-\u0105", "req-2")
+    _poll(AsciiBroker(), config)
+    assert _left(config) == ["req-\u0105"]
+
+
+def test_an_older_worker_leaves_the_reports_and_a_newer_one_sends_them(config, monkeypatch) -> None:
+    """The older worker reads only input/ and knows neither step for the reports."""
+    _store(config, "req-1")
+    before = (config.state_dir / "reports" / "req-1.json").read_bytes()
+    _write_input(config, "req-2")
+    ssh = ScriptedSsh([(0, _reply())])
+    broker = ResultBroker(status="approved")
+    with monkeypatch.context() as older:
+        older.setattr(worker, "send_reports", lambda *_args: None)
+        older.setattr(worker, "_store_report", lambda *_args: None)
+        _poll(broker, config, ssh=ssh)
+    assert not any("req-1" in call for call in broker.log)
+    assert [path.stem for path in (config.state_dir / "results").iterdir()] == ["req-2"]
+    assert (config.state_dir / "reports" / "req-1.json").read_bytes() == before
+    assert _left(config) == ["req-1"]
+
+    _poll(broker, config, ssh=ssh)
+    assert broker.names == ["req-1"]
+    assert len(ssh.calls) == 1
 
 
 def test_a_report_after_a_long_operation_uses_the_present_time(config, monkeypatch) -> None:
