@@ -523,15 +523,16 @@ def test_release_starts_only_from_a_version_tag_or_a_manual_run() -> None:
     assert triggers(workflow("release.yml")) == {"push": {"tags": ["v*.*.*"]}, "workflow_dispatch": None}
 
 
-def test_release_uses_the_three_shared_actions_at_one_commit() -> None:
-    assert list(workflow("release.yml")["jobs"]) == ["verify", "image", "finalize"]
-    used = [release_step(job)["uses"] for job in ("verify", "image", "finalize")]
+def test_release_uses_only_the_shared_actions_at_one_commit() -> None:
+    names = ("verify", "image", "python", "finalize")
+    assert set(workflow("release.yml")["jobs"]) == {*names, "mcp-server"}
+    used = [release_step(job)["uses"] for job in names]
     assert all(PINNED_ACTION.match(uses) for uses in used)
-    assert [uses.split("@")[0] for uses in used] == [RELEASE_ACTION + name for name in ("verify", "image", "finalize")]
+    assert [uses.split("@")[0] for uses in used] == [RELEASE_ACTION + name for name in names]
     assert len({uses.split("@")[1] for uses in used}) == 1
 
 
-def test_release_publishes_the_image_before_the_github_release() -> None:
+def test_release_publishes_the_github_release_last_and_uses_no_package_index() -> None:
     """A job condition such as ``always()`` would publish after a failed job."""
     jobs = workflow("release.yml")["jobs"]
     assert all("if" not in job for job in jobs.values())
@@ -540,21 +541,26 @@ def test_release_publishes_the_image_before_the_github_release() -> None:
         "image": "ghcr.io/mikomiel/privilege-broker",
         "file": "Containerfile",
     }
-    assert jobs["finalize"]["needs"] == ["verify", "image"]
-    assert release_step("finalize")["with"] == {"files": "false"}
+    assert jobs["python"]["needs"] == "verify"
+    assert release_step("python")["with"] == {"command": "privilege-broker-worker --help"}
+    assert jobs["mcp-server"]["needs"] == "verify"
+    assert jobs["finalize"]["needs"] == ["verify", "image", "python", "mcp-server"]
+    assert release_step("finalize")["with"] == {"files": "true"}
 
 
-def test_release_jobs_hold_only_their_grant_and_run_no_own_code() -> None:
+def test_release_jobs_hold_only_their_grant_and_own_code_runs_without_one() -> None:
     document = workflow("release.yml")
     assert document["permissions"] == {}
     assert {name: job["permissions"] for name, job in document["jobs"].items()} == {
         "verify": {"contents": "read"},
         "image": {"contents": "read", "packages": "write", "id-token": "write", "attestations": "write"},
-        "finalize": {"contents": "write"},
+        "python": {"contents": "read"},
+        "mcp-server": {"contents": "read"},
+        "finalize": {"contents": "write", "id-token": "write", "attestations": "write"},
     }
-    for job in document["jobs"].values():
+    for name, job in document["jobs"].items():
         assert "secrets" not in job
-        assert all("run" not in step for step in job["steps"])
+        assert name == "mcp-server" or all("run" not in step for step in job["steps"])
     assert "secrets." not in (WORKFLOWS / "release.yml").read_text(encoding="utf-8")
 
 
@@ -572,3 +578,83 @@ def test_release_please_leaves_a_tagged_draft_for_the_release_workflow() -> None
     assert config["draft"] is True
     assert config["force-tag-creation"] is True
     assert config["include-component-in-tag"] is False
+
+
+def test_the_go_jobs_use_the_toolchain_of_the_module_and_pinned_tools() -> None:
+    commands = {}
+    for name, file in (("go", "ci.yml"), ("go-vulnerabilities", "go-vulnerabilities.yml")):
+        job = workflow(file)["jobs"][name]
+        assert job["env"] == {"GOTOOLCHAIN": "local"}
+        assert "continue-on-error" not in job
+        assert not any("if" in step or "continue-on-error" in step for step in job["steps"])
+        setup = next(step for step in job["steps"] if "setup-go" in step.get("uses", ""))
+        assert PINNED_ACTION.match(setup["uses"])
+        assert setup["with"] == {"go-version-file": "mcp-server/go.mod", "cache": False}
+        commands[name] = "\n".join(step.get("run", "") for step in job["steps"])
+    for check in ("gofmt -l .", "go mod tidy -diff", "go vet ./...", "go test -race ./..."):
+        assert check in commands["go"]
+    assert re.search(r"govulncheck@v\d+\.\d+\.\d+ \./\.\.\.", commands["go-vulnerabilities"])
+    assert re.search(r"^toolchain go1\.\d+\.\d+$", (ROOT / "mcp-server/go.mod").read_text(), re.MULTILINE)
+
+
+def test_the_vulnerability_scan_is_never_a_pull_request_check() -> None:
+    """The merge policy refuses every red check, and the scan needs an external database."""
+    scans = [path.name for path in WORKFLOWS.glob("*.yml") if "govulncheck" in path.read_text(encoding="utf-8")]
+    assert scans == ["go-vulnerabilities.yml"]
+    document = workflow("go-vulnerabilities.yml")
+    declared = triggers(document)
+    assert sorted(declared) == ["push", "schedule", "workflow_dispatch"]
+    assert declared["push"] == {"branches": ["main"], "paths": ["mcp-server/**"]}
+    assert document["permissions"] == {"contents": "read"}
+    (job,) = document["jobs"].values()
+    assert "permissions" not in job
+    # A manual run on the branch of a pull request would add its result there.
+    assert job["if"] == "github.ref == 'refs/heads/main'"
+
+
+def test_ci_and_the_release_build_the_mcp_server_with_one_script() -> None:
+    script = "scripts/build_mcp_server.sh"
+    ci = "\n".join(step.get("run", "") for step in workflow("ci.yml")["jobs"]["go"]["steps"])
+    assert f"../{script} 0.0.0 " in ci
+    assert "PRIVILEGE_BROKER_MCP=" in ci
+    assert "tests/test_mcp_server.py" in ci
+    job = workflow("release.yml")["jobs"]["mcp-server"]
+    assert job["env"] == {"GOTOOLCHAIN": "local"}
+    checkout, setup, build, upload = job["steps"]
+    assert checkout["with"] == {"persist-credentials": False, "ref": "${{ github.sha }}"}
+    assert setup["with"] == {"go-version-file": "mcp-server/go.mod", "cache": False}
+    assert build["run"] == f'{script} "${{GITHUB_REF_NAME#v}}" "$RUNNER_TEMP/mcp-server"'
+    # The finalize action attaches and attests each artifact with this prefix.
+    assert upload["with"]["name"].startswith("release-")
+    assert upload["with"]["if-no-files-found"] == "error"
+
+
+def test_dependabot_covers_every_package_ecosystem() -> None:
+    updates = yaml.safe_load((ROOT / ".github" / "dependabot.yml").read_text())["updates"]
+    assert {(entry["package-ecosystem"], entry["directory"]) for entry in updates} == {
+        ("github-actions", "/"),
+        ("uv", "/"),
+        ("gomod", "/mcp-server"),
+    }
+
+
+def test_the_scanner_exception_admits_only_one_go_checksum_line() -> None:
+    config = tomllib.loads((ROOT / ".gitleaks.toml").read_text(encoding="utf-8"))
+    (exception,) = config["allowlists"]
+    assert set(exception) == {"description", "targetRules", "regexTarget", "regexes"}
+    assert (exception["targetRules"], exception["regexTarget"]) == (["generic-api-key"], "line")
+    (expression,) = exception["regexes"]
+    checksum = "h1:" + "aB3+/" * 8 + "xyz="
+    line = f"golang.org/x/oauth2 v0.35.0 {checksum}"
+    assert re.search(expression, line)
+    assert re.search(expression, line.replace(" h1:", "/go.mod h1:"))
+    for other in (
+        f"{line} api_key = {checksum}",
+        f"api_key = {checksum} {line}",
+        line.replace("oauth2", "oauth3"),
+        line.replace("golang.org", "golang-org"),
+        line.replace("golang.org", "example.test/golang.org"),
+        line.replace("xyz=", "xyzw="),
+        line.replace("v0.35.0", "token"),
+    ):
+        assert not re.search(expression, other), other

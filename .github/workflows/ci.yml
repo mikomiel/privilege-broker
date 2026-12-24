@@ -83,7 +83,7 @@ jobs:
         run: |
           set -euo pipefail
           uv venv --python 3.12 "$RUNNER_TEMP/privilege-broker-wheel"
-          uv pip install --python "$RUNNER_TEMP/privilege-broker-wheel/bin/python" dist/*.whl
+          uv pip install --python "$RUNNER_TEMP/privilege-broker-wheel/bin/python" "$(echo dist/*.whl)[server]"
           cd "$RUNNER_TEMP"
           "$RUNNER_TEMP/privilege-broker-wheel/bin/python" -I - <<'PY'
           import asyncio
@@ -116,6 +116,53 @@ jobs:
                       assert "/v1/broker/requests" in {route.path for route in app.routes}
           asyncio.run(verify())
           PY
+
+  go:
+    name: go
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: mcp-server
+    env:
+      # Only the toolchain that go.mod names; never download another one.
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: mcp-server/go.mod
+          cache: false
+      - name: Formatting
+        run: |
+          unformatted="$(gofmt -l .)"
+          printf '%s\n' "$unformatted"
+          test -z "$unformatted"
+      - name: Module files are current
+        run: go mod tidy -diff
+      - name: Vet
+        run: go vet ./...
+      - name: Test
+        run: go test -race ./...
+      # The same script as in the release, so a release is not its first run.
+      - name: Build the release archives
+        run: ../scripts/build_mcp_server.sh 0.0.0 "$RUNNER_TEMP/mcp-server"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install pinned uv
+        run: python -m pip install --disable-pip-version-check uv==0.13.7
+      - name: Test the built server with the bridge command
+        working-directory: .
+        run: |
+          tar --extract --gzip --strip-components=1 --directory "$RUNNER_TEMP" \
+            --file "$RUNNER_TEMP/mcp-server/privilege-broker-mcp_0.0.0_linux_amd64.tar.gz"
+          uv sync --frozen
+          PRIVILEGE_BROKER_MCP="$RUNNER_TEMP/privilege-broker-mcp" \
+            uv run python -m pytest -q tests/test_mcp_server.py
 
   public-content:
     name: public-content

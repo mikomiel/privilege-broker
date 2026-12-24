@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from .audit import append_event
+from .codes import Code, RefusedError
 from .store import Store
 
 CHALLENGE_TTL_SECONDS = 300
@@ -129,7 +130,7 @@ class PasskeyStore(Store):
                 (enrollment_id,),
             ).fetchone()
             if row is None or row["status"] != "pending" or row["expires_at"] < now:
-                raise ValueError("enrollment is not pending")
+                raise RefusedError("enrollment is not pending", Code.REQUEST_STATE_CONFLICT)
             return dict(row)
 
     def add_passkey(self, passkey: BrokerPasskey) -> None:
@@ -149,7 +150,7 @@ class PasskeyStore(Store):
         """Start a passkey enrollment, returning (enrollment_id, challenge, existing_passkeys)."""
         normalized = operator.strip()
         if not 1 <= len(normalized) <= 100:
-            raise ValueError("operator must contain 1 to 100 characters")
+            raise RefusedError("operator must contain 1 to 100 characters", Code.INVALID_REQUEST)
         enrollment_id = str(uuid.uuid4())
         challenge = secrets.token_bytes(32)
         with self.transaction():
@@ -184,11 +185,14 @@ class PasskeyStore(Store):
                 (enrollment_id,),
             ).fetchone()
             if enrollment is None or enrollment["status"] != "pending" or enrollment["expires_at"] < checked_at:
-                raise ValueError("enrollment is not pending")
-            verified = verifier.verify(credential, enrollment["challenge"])
+                raise RefusedError("enrollment is not pending", Code.REQUEST_STATE_CONFLICT)
+            try:
+                verified = verifier.verify(credential, enrollment["challenge"])
+            except ValueError as exc:
+                raise RefusedError(str(exc), Code.PASSKEY_REFUSED) from None
             checked_at = now if now is not None else int(time.time())
             if enrollment["expires_at"] < checked_at:
-                raise ValueError("enrollment is not pending")
+                raise RefusedError("enrollment is not pending", Code.REQUEST_STATE_CONFLICT)
             passkey = BrokerPasskey(
                 verified.credential_id,
                 enrollment["operator"],
@@ -199,12 +203,12 @@ class PasskeyStore(Store):
             try:
                 now = now if now is not None else int(time.time())
                 if enrollment["expires_at"] < now:
-                    raise ValueError("enrollment is not pending")
+                    raise RefusedError("enrollment is not pending", Code.REQUEST_STATE_CONFLICT)
                 if self._connection.execute(
                     "SELECT 1 FROM broker_passkeys WHERE credential_id = ?",
                     (verified.credential_id,),
                 ).fetchone():
-                    raise ValueError("passkey is already registered")
+                    raise RefusedError("passkey is already registered", Code.PASSKEY_REFUSED)
                 if not self.consume_bootstrap(enrollment_key):
                     self._connection.execute(
                         "UPDATE broker_enrollments SET status = 'rejected' WHERE enrollment_id = ?",
@@ -218,7 +222,7 @@ class PasskeyStore(Store):
                         now,
                     )
                     self._connection.execute("COMMIT")
-                    raise ValueError("enrollment bootstrap is unavailable")
+                    raise RefusedError("enrollment bootstrap is unavailable", Code.REQUEST_STATE_CONFLICT)
                 self._connection.execute(
                     "INSERT INTO broker_passkeys VALUES (?, ?, ?, ?)",
                     (

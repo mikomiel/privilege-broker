@@ -189,6 +189,9 @@ def test_new_request_ids_do_not_extend_an_agent_limit(console):
     assert statuses == [409] * 60 + [429]
 
 
+OPERATOR_CHECKS = {"operator_browser", "operator_page", "operator_decision"}
+
+
 def _checks(route: APIRoute) -> set[str]:
     return {dependency.call.__name__ for dependency in route.dependant.dependencies}
 
@@ -201,7 +204,7 @@ def test_every_agent_route_has_one_count_per_identity(console):
         for route in client.app.routes
         if isinstance(route, APIRoute)
         # The public key route has no mTLS dependency, but agents read it.
-        and (_checks(route) - {"operator_browser"} or route.path == "/v1/broker/lease-public-key")
+        and (_checks(route) - OPERATOR_CHECKS or route.path == "/v1/broker/lease-public-key")
     }
     assert len(agent_routes) == 12
     for name in agent_routes:
@@ -263,7 +266,7 @@ def test_an_agent_is_refused_on_a_browser_route_and_a_browser_keeps_its_limit(co
     store.connection.set_trace_callback(statements.append)
     refused = [call(request_id, agent) for request_id in (known, "unknown") * 30]
     assert {(r.status_code, r.text) for r in refused} == {
-        (403, '{"detail":"an agent identity cannot use the operator routes"}')
+        (403, '{"detail":"an agent identity cannot use the operator routes","code":"access_denied"}')
     }
     limited = call(known, agent)
     assert limited.status_code == 429
@@ -311,3 +314,48 @@ def test_a_large_body_of_an_agent_does_not_use_the_limit_of_a_browser(console):
     url = "/v1/broker/requests/unknown/cancel"
     assert [client.post(url, content=large).status_code for _ in range(61)] == [413] * 60 + [429]
     assert client.post(url, headers=PVE_REQ).status_code == 409
+
+
+def _unifi_call(client: TestClient, method: str, path: str, request_id: object, headers: dict[str, str]):
+    json = {"credential": {"id": "unknown"}} if (method, path) == ("POST", "/approval") else None
+    return client.request(method, f"{API_PREFIX}/{request_id}{path}", headers=headers, json=json)
+
+
+@pytest.mark.parametrize(("method", "path", "limit"), BROWSER_ROUTES)
+def test_each_unifi_browser_route_has_its_own_limit(unifi, method, path, limit):
+    store, client = unifi
+    first, second = uuid4(), uuid4()
+
+    # Refused calls come from the same address and stop before the store.
+    statements: list[str] = []
+    store.connection.set_trace_callback(statements.append)
+    refused = [_unifi_call(client, method, path, first, {"origin": ORIGIN}) for _ in range(61)]
+    assert [response.status_code for response in refused] == [403] * 60 + [429]
+    assert refused[0].json() == {"detail": "operator proxy authorization is required", "code": "access_denied"}
+    assert statements == []
+
+    statuses = [_unifi_call(client, method, path, first, OPERATOR).status_code for _ in range(limit + 1)]
+    assert statuses == [404] * limit + [429]
+    # Another request, and each other route of the same request, are not affected.
+    assert _unifi_call(client, method, path, second, OPERATOR).status_code == 404
+    others = [route[:2] for route in BROWSER_ROUTES if route[:2] != (method, path)]
+    assert {_unifi_call(client, *other, first, OPERATOR).status_code for other in others} == {404}
+
+
+def test_a_unifi_decision_from_another_site_does_not_use_the_limit_of_the_operator(unifi):
+    _, client = unifi
+    request_id = uuid4()
+    foreign = {**OPERATOR, "origin": "https://other.example.test"}
+    for method, path, limit in BROWSER_ROUTES[3:]:
+        assert {_unifi_call(client, method, path, request_id, foreign).status_code for _ in range(10)} == {403}
+        statuses = [_unifi_call(client, method, path, request_id, OPERATOR).status_code for _ in range(limit)]
+        assert statuses == [404] * limit
+
+
+def test_an_open_unifi_page_reads_the_status_and_can_still_decide(unifi):
+    _, client = unifi
+    url = client.post(API_PREFIX, json=proposal(), headers=REQUESTER).json()["approval_url"].removesuffix("/approval")
+    # One minute of an open page: the page and one status call every three seconds.
+    assert [client.get(f"{url}/approval", headers=OPERATOR).status_code for _ in range(30)] == [200] * 30
+    assert [client.get(f"{url}/status", headers=OPERATOR).status_code for _ in range(20)] == [200] * 20
+    assert client.post(f"{url}/approval", json=approve(client, url), headers=OPERATOR).status_code == 200
