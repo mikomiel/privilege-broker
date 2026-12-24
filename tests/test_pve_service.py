@@ -798,6 +798,7 @@ class TestAgentStatusContract:
             "certificate_fetched",
             "pickup_state",
             "pickup_deadline",
+            "poll_after_seconds",
         }
         assert data["status"] in svc.APPROVAL_STATES
         assert data["execution_state"] == "not_executed"

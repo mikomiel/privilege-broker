@@ -30,7 +30,7 @@ from .core.limits import (
     bind_identity,
     identity_key,
 )
-from .core.pickup import UNIFI_PICKUP_WINDOW_SECONDS, pickup_view
+from .core.pickup import POLL_WAITING_SECONDS, UNIFI_PICKUP_WINDOW_SECONDS, pickup_view, poll_after_seconds
 from .core.refusals import Refusal
 from .core.request_body import InputError, JsonObject
 from .core.signing import SigningKey
@@ -963,7 +963,13 @@ def install_unifi_routes(
                 approval_url=url,
             )
             background_tasks.add_task(notify, request_id, content)
-        return {"request_id": request_id, "status": "pending", "approval_url": url}
+        return {
+            "request_id": request_id,
+            "status": "pending",
+            "approval_url": url,
+            "expires_at": now + REQUEST_TTL,
+            "poll_after_seconds": POLL_WAITING_SECONDS,
+        }
 
     @app.get(API_PREFIX + "/{request_id}")
     @agent_limit(limiter, "300/minute")
@@ -977,7 +983,13 @@ def install_unifi_routes(
             row = _row(request_id)
             if (row["requester"], row["source"]) != (client.identity, client.source_ip):
                 raise Refusal(404, Code.REQUEST_NOT_FOUND, "request not found")
-            return _view(row, int(time.time()))
+            view = _view(row, int(time.time()))
+        return view | {
+            "expires_at": row["expires_at"],
+            "poll_after_seconds": poll_after_seconds(
+                view["status"], view["execution_state"], picked_up=row["claimed_at"] is not None
+            ),
+        }
 
     @app.get(API_PREFIX + "/{request_id}/approval", response_class=HTMLResponse, dependencies=operator_only)
     @limiter.limit("30/minute", key_func=identity_key)
