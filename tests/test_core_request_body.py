@@ -123,8 +123,8 @@ def test_a_large_body_counts_against_the_limit_of_the_route(console):
     assert client.post(PVE_PREFIX, json=_pve_body(), headers=PVE_REQ).status_code == 429
 
     # The default limit applies here, and one call is one count.
-    url = f"{API_PREFIX}/{UNKNOWN_ID}/approval"
-    refused = [client.post(url, content=large, headers=UNIFI_OP) for _ in range(2)]
+    url = f"/v1/broker/enrollments/{UNKNOWN_ID}/complete"
+    refused = [client.post(url, content=large) for _ in range(2)]
     assert [response.headers["x-ratelimit-remaining"] for response in refused] == ["59", "58"]
 
 
