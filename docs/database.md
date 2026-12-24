@@ -93,12 +93,12 @@ needs no passkey.
 | `list` | Shows the admins, their passkeys with the algorithm, and their sessions. Changes no data |
 | `revoke REFERENCE` | Revokes one passkey and ends its sessions |
 | `revoke REFERENCE --last` | The same, also for the last passkey of an admin |
-| `sign-out` | Ends all sessions |
-| `sign-out "SESSION"` | Ends one session |
+| `sign-out SESSION` | Ends one session |
+| `sign-out --all` | Ends all sessions |
 
 `REFERENCE` and `SESSION` come from `list`. The first characters are sufficient
 if only one passkey or session starts with them. The command refuses an empty
-value.
+value, and `sign-out` without a value or `--all`.
 
 **The last passkey:** if you revoke the last passkey of the broker, nobody can
 sign in or approve, and the bootstrap enrollment stays closed. Recovery on the
@@ -174,7 +174,7 @@ Follow these steps:
    open the database after them:
 
    ```sh
-   privilege-broker-admin sign-out
+   privilege-broker-admin sign-out --all
    privilege-broker-admin list
    ```
 

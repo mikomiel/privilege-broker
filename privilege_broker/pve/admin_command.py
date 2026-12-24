@@ -234,8 +234,11 @@ def main(argv: list[str] | None = None) -> int:
     revoke = commands.add_parser("revoke", help="revoke one passkey and end its sessions", allow_abbrev=False)
     revoke.add_argument("reference", help="the reference of the passkey, or its first characters")
     revoke.add_argument("--last", action="store_true", help="also revoke the last passkey of an admin")
-    sign_out = commands.add_parser("sign-out", help="end all sessions, or one")
-    sign_out.add_argument("session", nargs="?", help="the ID of one session, or its first characters")
+    sign_out = commands.add_parser("sign-out", help="end one session, or all with --all", allow_abbrev=False)
+    # An empty variable without quotes gives no value, and that must not end all sessions.
+    sessions = sign_out.add_mutually_exclusive_group(required=True)
+    sessions.add_argument("session", nargs="?", help="the ID of one session, or its first characters")
+    sessions.add_argument("--all", action="store_true", help="end all sessions")
     arguments = parser.parse_args(argv)
     try:
         env = Environment(os.environ)

@@ -313,11 +313,11 @@ def test_sign_out_ends_one_session_or_all(path, enrolled, capsys) -> None:  # no
     assert len(present) >= 1
     assert _run(capsys, "sign-out", present[0]) == "Ended sessions: 1\n"
     assert (present[0],) not in _rows(store, "broker_operator_sessions", "session_id")
-    assert _run(capsys, "sign-out") == f"Ended sessions: {len(present)}\n"
+    assert _run(capsys, "sign-out", "--all") == f"Ended sessions: {len(present)}\n"
     assert _rows(store, "broker_operator_sessions") == []
     assert client.get("/v1/operator/requests").status_code == 401
     # Nothing to end is not a change.
-    assert _run(capsys, "sign-out") == "Ended sessions: 0\n"
+    assert _run(capsys, "sign-out", "--all") == "Ended sessions: 0\n"
     assert _rows(store, "broker_identity_events", "kind, actor, target") == [
         ("session.end", "host", present[0]),
         ("session.end-all", "host", "all"),
@@ -352,6 +352,17 @@ def test_empty_unknown_or_unclear_value_changes_nothing(path, enrolled, capsys) 
     assert _dump(path) == before
 
 
+@pytest.mark.parametrize("values", [(), ("--all", "demo"), ("--all", ""), ("demo", "--all")])
+def test_sign_out_needs_one_session_or_all(path, enrolled, capsys, values) -> None:  # noqa: F811
+    store, client, authenticator = enrolled
+    _sign_in(client, authenticator)
+    with pytest.raises(SystemExit) as stopped:
+        main(["sign-out", *values])
+    assert stopped.value.code == 2
+    assert "--all" in capsys.readouterr().err
+    assert len(_rows(store, "broker_operator_sessions")) == 1
+
+
 @pytest.mark.parametrize("command", ["revoke", "sign-out"])
 def test_change_without_its_audit_row_is_not_applied(path, enrolled, capsys, command) -> None:  # noqa: F811
     store, client, authenticator = enrolled
@@ -360,7 +371,7 @@ def test_change_without_its_audit_row_is_not_applied(path, enrolled, capsys, com
         "CREATE TRIGGER refuse BEFORE INSERT ON broker_audit_events BEGIN SELECT RAISE(ABORT, 'refused'); END"
     )
     before = _dump(path)
-    values = [_reference(b64encode(authenticator.credential_id)), "--last"] if command == "revoke" else []
+    values = [_reference(b64encode(authenticator.credential_id)), "--last"] if command == "revoke" else ["--all"]
     assert "the database cannot be used" in _refused(capsys, command=(command, *values))
     assert _dump(path) == before
 
@@ -389,7 +400,7 @@ def test_changes_in_each_schema_use_only_its_tables(path, capsys, schema) -> Non
         assert f"Ended sessions: {ended}\n" in _run(capsys, "revoke", _reference("demo-a"), *options)
         if has_sessions:
             execute(session, ("two",))
-        assert _run(capsys, "sign-out") == f"Ended sessions: {ended}\n"
+        assert _run(capsys, "sign-out", "--all") == f"Ended sessions: {ended}\n"
         assert "--last" in _refused(capsys, command=("revoke", _reference("demo-b")))
         _run(capsys, "revoke", _reference("demo-b"), "--last")
 

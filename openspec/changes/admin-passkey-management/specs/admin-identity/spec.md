@@ -105,7 +105,7 @@ The broker MUST offer recovery only as a command on its host. No network route M
 - **THEN** nobody can sign in or approve until recovery finishes on the host
 
 #### Scenario: Host command gets an empty or unclear value
-- **WHEN** the reference or the session ID is empty, or starts more than one passkey or session
+- **WHEN** the reference or the session ID is missing, empty, or starts more than one passkey or session
 - **THEN** the host command changes nothing
 
 #### Scenario: Last passkey without the option

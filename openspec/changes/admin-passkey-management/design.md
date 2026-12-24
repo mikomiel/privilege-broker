@@ -155,18 +155,18 @@ If someone intercepts the link and registers first, the invited person sees a us
 | --- | --- |
 | `list` | Shows admins, passkey names, references and algorithms, sessions and open invitations |
 | `revoke <reference> [--last]` | Revokes one passkey and records bootstrap as consumed. The last passkey of an admin needs `--last` |
-| `sign-out [<session>]` | Deletes all sessions, or the one with this ID |
+| `sign-out (<session> \| --all)` | Deletes the session with this ID, or all sessions |
 | `recover start (--admin <name> \| --new-admin <name>)` | Prints a one-time registration link, valid for 15 minutes |
 | `recover finish --code <code> [--remove-others]` | Activates the candidate with that comparison code and revokes all earlier passkeys and sessions of the same admin |
 
 - The new passkey has no authority until `finish` runs on the host. The printed link alone is useless to a person who reads a terminal log.
 - `--remove-others` removes every other admin and passkey and all sessions in the same transaction. A hostile admin cannot act between two steps, delete the registration, or block `finish` with a name or a limit: the broker checks both after the removal.
 - Recovery works while bootstrap enrolment is disabled or consumed, and while the management feature is off. It does not reopen bootstrap. Its registration page is not part of the feature switch.
-- If the only passkey is stolen, `revoke` and `sign-out` stop the thief at once, and `recover start` creates the way back in.
+- If the only passkey is stolen, `revoke` and `sign-out --all` stop the thief at once, and `recover start` creates the way back in.
 - The command can run while the service runs. Every authority decision reads its rows inside the write transaction, so a second process cannot leave a stale decision. This applies to PVE and UniFi approval and to sign-in as well.
 - On a migrated database, commands write the same events with the actor `host`. The command only stores the event. The maintenance task of the service sends the notice. On a database without the event table, a command writes only the audit row, and no notice follows. This is the only exception from the rule of one event and one notice for each applied change.
 
-A reference or a session ID can be shortened to a prefix that fits only one. An empty value is refused, so an empty shell variable in quotes cannot end all sessions. A session of an earlier release has no ID, so only `sign-out` without a value ends it.
+A reference or a session ID can be shortened to a prefix that fits only one. An empty value is refused, and so is `sign-out` without a value or `--all`, so an empty shell variable cannot end all sessions. A session of an earlier release has no ID, so only `--all` ends it.
 
 A person with this access can already replace the database and read the signing keys. The command adds no authority; it replaces manual SQL edits.
 
@@ -231,7 +231,7 @@ Accepted residual risks:
 
 **Backups.** A restored backup does not contain the passkeys, admins and identity events that were added after it. Those passkeys stop working, whatever their algorithm. Each admin therefore keeps one passkey from before the upgrade until the upgrade is confirmed. If nobody has one, use step 1. Keep the replaced database file as evidence.
 
-Restoring a backup also restores its passkeys and sessions, including those revoked since. Before the service is reachable, run `list`, `revoke` and `sign-out` from the newer release on the restored database. They do not migrate it, so the older release can still open it. If no passkey remains, the older release has no way in, so use step 1.
+Restoring a backup also restores its passkeys and sessions, including those revoked since. Before the service is reachable, run `list`, `revoke` and `sign-out --all` from the newer release on the restored database. They do not migrate it, so the older release can still open it. If no passkey remains, the older release has no way in, so use step 1.
 
 ## Alternatives
 
