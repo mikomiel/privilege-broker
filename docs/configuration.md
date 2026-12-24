@@ -69,6 +69,7 @@ SQLite connection at shutdown.
 | `PVE_BROKER_LABELS_FILE` | Optional version-1 JSON file mapping positive container ID strings to deployer-owned display labels (never grants authority; PVE `policy.json` remains unchanged) |
 | `PVE_BROKER_OPERATOR_SESSION_TTL_SECONDS` | Optional integer lifetime for read-only operator console sessions on `/` (default `28800` / 8 hours, bounds `300` to `86400`) |
 | `PVE_BROKER_TRUST_CLIENT_ADDRESS_HEADER` | Defaults to disabled; only the value `true` makes the broker read `X-Broker-Client-Address` (see [request limits](#request-limits)) |
+| `PVE_BROKER_MONITORING_TOKEN_FILE` | Optional private file with the bearer token for [`GET /ready`](#readiness): at least 32 printable ASCII characters without spaces. The service does not start when it cannot use the file |
 
 The factory does not create keys, install a TLS frontend, populate a target
 policy or provision credentials. Protect secret files and process access with
@@ -88,6 +89,39 @@ alone does not authenticate a local caller. Disable Uvicorn proxy-header
 rewriting as shown above so the peer remains the actual local frontend, not an
 address from `X-Forwarded-For`. Deployers also own TLS, browser origin, request
 size limits and isolation. The Python app cannot establish these host facts.
+
+### Readiness
+
+`GET /health` only shows that the process replies. `GET /ready` shows if the
+broker can store a decision and issue a certificate. It needs the token from
+`PVE_BROKER_MONITORING_TOKEN_FILE` as `Authorization: Bearer TOKEN`. Without
+the setting, or with a wrong token, the reply is the same as for a path that
+does not exist. The service reads the file only at start, so a new token needs a
+restart. An empty setting counts as no setting.
+
+The reply has status 200, or 503 when a check fails, with one code for each
+check:
+
+| Check | Passes when | Codes of a failure |
+| --- | --- | --- |
+| `database` | A small write commits in the broker database | `busy`, `read_only`, `full`, `error` |
+| `storage` | The file system of the database has at least 16 MiB free | `low`, `error` |
+| `certificate_authority` | `ssh-keygen` can load the key in `PVE_BROKER_CA_KEY_PATH` | `missing`, `unusable` |
+| `temporary_directory` | A file can be written in the temporary directory | `unusable` |
+
+The last two checks have the code `not_required` when the policy grants no PVE
+operation. The check signs nothing, issues no certificate and sends no
+notification. It ends in less than 10 seconds, and a result stays valid for 5
+seconds.
+
+Do not use `/ready` as a restart signal. A restart does not repair a full disk
+or a missing key. Use a reply of 503 for several minutes as an alert, because
+another process or a certificate that is being signed can hold the database for a
+short time. The check does not show that a notification or an executor works.
+
+Refuse `/ready` in the TLS frontend, on the listeners for browsers and for
+agents. The monitoring system must reach the loopback port on the broker host,
+or a separate listener that you protect.
 
 ### Request bodies
 
@@ -129,7 +163,7 @@ Each JSON refusal has a text for a person in `detail` and a `code` for a program
 | `certificate_already_fetched` | 409 | The one certificate of this request is already issued |
 | `connection_closed` | 400 | The client closed the connection before the end of the body |
 | `digest_mismatch` | 409 | The stored proposal does not match its digest |
-| `internal_error` | 409 | An error in the broker. The operator of the broker must check it, not the agent |
+| `internal_error` | 409 | An error in the broker. The operator of the broker must check it, not the agent. Only the log of the broker has the reason |
 | `invalid_request` | 400, 409, 422 | A value is not valid; `fields` names it, if present |
 | `key_mismatch` | 409 | The SSH key is not the key of this request |
 | `method_not_allowed` | 405 | The path does not accept this method |
@@ -520,14 +554,26 @@ The default SSH adapter requires POSIX nonblocking pipes and retains at most
 64 KiB combined stdout/stderr bytes. It reads at most one additional byte to
 detect overflow, multiplexes stdin and both output streams, and applies
 `ssh_timeout` to I/O and the wait for exit. Timeout, overflow and capture faults
-terminate the owned local process group and reap its leader before returning
-an unknown outcome. This is bounded capture and cleanup, not an overall heap
-limit or a sandbox against deliberately escaping subprocesses.
+terminate the owned local process group and reap its leader before returning an
+unknown outcome. The dispatcher runs `sudo pct` through the same adapter. It
+cannot stop a process that runs as root, so after its command timeout the
+operation can continue, and the outcome is unknown. This is bounded capture and
+cleanup, not an overall heap limit or a sandbox against deliberately escaping
+subprocesses.
 
-Stored stdout/stderr excerpts and lifted `dispatcher_lease_id` and
-`dispatcher_error` strings are limited to 4096 characters each; they are
-excerpts, not new authorization evidence. Only string lease/error fields and
-a boolean `dispatcher_replayed` are lifted from dispatcher JSON. Custom
+Stored stdout/stderr excerpts are limited to 4096 characters each. The worker
+copies only these fields from the dispatcher JSON, and only with the given type:
+
+| Result field | Value |
+| --- | --- |
+| `dispatcher_lease_id`, `dispatcher_error` | String, at most 4096 characters |
+| `dispatcher_replayed` | Boolean |
+| `dispatcher_outcome` | Only the value `unknown` |
+| `dispatcher_deleted`, `dispatcher_kept`, `dispatcher_failed`, `dispatcher_kept_over_limit` | Snapshot names of a prune: at most 256 strings, each at most 4096 characters |
+| `dispatcher_deleted_omitted`, `dispatcher_kept_omitted`, `dispatcher_failed_omitted`, `dispatcher_kept_over_limit_omitted` | Number of names that are missing from that list |
+| `dispatcher_report_truncated` | Only `true`: at least one list is not complete |
+
+They are excerpts, not new authorization evidence. Custom
 `ssh_runner` implementations retain the existing callable shape but own the
 same bounds and ambiguity contract; after starting SSH they must report
 ambiguous aborts with `subprocess.TimeoutExpired` or the worker's
@@ -609,6 +655,7 @@ The bridge and the worker share two files, both readable only by their owner.
 the tools `pve_mutation_request` and `pve_mutation_status` over stdio. It has no
 network listener and reads no credential. For each call it starts the configured
 command once, sends one frame through stdin and reads one reply.
+[The release process](releases.md) describes the files with the program.
 
 | Environment variable | Requirement |
 | --- | --- |
