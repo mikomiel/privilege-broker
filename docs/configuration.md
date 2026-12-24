@@ -474,7 +474,8 @@ The command `privilege-broker-dispatcher` (also
 `--pct-path` override the fixed helper paths and `--command-timeout` overrides
 the operation budget. It reads one request
 from stdin. That read is bounded to 64 KiB and 10 seconds, so a caller cannot
-stream input, withhold EOF or grow the process before authorization runs. It prints one JSON document and exits with the operation's exit code,
+stream input, withhold EOF or grow the process before authorization runs. A terminal or another
+character device as stdin is refused before the first read. It prints one JSON document and exits with the operation's exit code,
 `1` for a refusal or `3` for `not_on_this_node`.
 
 The dispatcher enforces, in order: request shape, lease structure, audience,
