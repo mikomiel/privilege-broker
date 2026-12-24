@@ -747,9 +747,9 @@ attestation and that both platforms pull anonymously. It records the digest in
 the job summary. The image also carries `org.opencontainers.image.source`,
 `.version` and `.revision` labels.
 
-Retention and digest deprecation have no owner yet: there is no garbage
-collection or deletion procedure, so a digest must be treated as permanent
-until that policy exists. Do not delete or overwrite a published tag.
+Released digests are kept. The
+[registry rules](releases.md#registry-retention-and-deprecation) say how a
+broken release is deprecated and when an image may be deleted.
 
 The image runs the approval service as a non-root user. It installs the project
 from the repository source and its runtime dependencies from `uv.lock`. It reads its configuration from the same
