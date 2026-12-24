@@ -238,8 +238,20 @@ def _step_2(execute: Execute) -> None:
     )
 
 
+def _step_3(execute: Execute) -> None:
+    """Add the single row that a readiness check writes to prove a commit."""
+    execute(
+        """
+        CREATE TABLE broker_readiness (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            checked_at INTEGER NOT NULL
+        )
+        """
+    )
+
+
 #: Step 1 is the first entry. Only append: a released step never changes.
-STEPS: tuple[Callable[[Execute], None], ...] = (_step_1, _step_2)
+STEPS: tuple[Callable[[Execute], None], ...] = (_step_1, _step_2, _step_3)
 
 
 def migrate(store: Store) -> None:
