@@ -449,6 +449,11 @@ input file. Only a complete, flushed JSON file is renamed to
 The method returns the `approval_url`; `bridge.read_status` returns the worker
 result, `pending` or `unknown`.
 
+Before it returns the link, the bridge compares `ssh_fingerprint` in the reply with
+the key that it made. If the fingerprint is different or missing, the bridge tries
+once to cancel the request and raises an error. It writes no input file, so the
+worker never uses this request.
+
 If creation or publication fails, cleanup removes the key and temporary input
 created by that attempt. An existing key is neither overwritten nor removed.
 Cleanup covers failures that return through Python; process termination or a
