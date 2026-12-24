@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: The server only requests and reports
-The MCP server MUST offer exactly the tools `pve_mutation_request` and `pve_mutation_status`. It MUST NOT offer a tool that approves, denies, dispatches, or returns a lease, a certificate or a key. The requester name and the broker identity MUST come from the server configuration, not from the client.
+The MCP server MUST offer exactly the tools `pve_mutation_request` and `pve_mutation_status`. It MUST NOT offer a tool that approves, denies, dispatches, or returns a lease, a certificate or a key. The requester name and the broker identity MUST come from the configuration of the bridge command, not from the client or the frame.
 
 #### Scenario: Agent requests an operation
 - **WHEN** an agent calls `pve_mutation_request` with a supported action, a container and a reason
@@ -18,31 +18,64 @@ Only a passkey assertion at the broker MUST approve a request. The server MUST N
 - **WHEN** a user or an automatic rule in the MCP client accepts the tool call
 - **THEN** the request stays pending until the operator approves it with a passkey or it ends
 
-### Requirement: The shared instance authenticates local callers
-The HTTP mode MUST bind only to a loopback address. It MUST require a bearer token from a file that only its owner can read, and it MUST check the `Host` and `Origin` headers. It MUST NOT accept the token as a command argument, print it or log it.
+### Requirement: The server is local and holds no broker credential
+The server MUST use only stdio for MCP and MUST NOT open a network listener. It MUST NOT read a broker credential, an ephemeral key or the worker state.
 
-#### Scenario: Token is missing or wrong
-- **WHEN** a local process calls the HTTP endpoint without the correct token
-- **THEN** the server refuses the call before a tool runs
+#### Scenario: Agent account is separate
+- **WHEN** the configured command runs under the worker account
+- **THEN** both tools work, and the agent account cannot read the broker credential, the ephemeral keys or the state files
 
-#### Scenario: Token file is readable by others
-- **WHEN** the token file is missing, empty, too short, or readable by the group or by others
-- **THEN** the server does not start
+### Requirement: The command is fixed
+The server MUST start only the argument list from its configuration, with an absolute path as the first item and without a shell. Data from the client MUST go to the command only in the frame on stdin. The sample wrapper MUST ignore arguments, the original SSH command and the caller's environment.
 
-#### Scenario: Listener is not local
-- **WHEN** the configuration names an address that is not loopback
-- **THEN** the server does not start
+#### Scenario: Reason contains shell text
+- **WHEN** a reason contains quotes, a command substitution or an option
+- **THEN** the argument list does not change, and the reason arrives as frame data
 
-#### Scenario: Browser page calls the endpoint
-- **WHEN** a request carries a foreign `Host` or `Origin` header
-- **THEN** the server refuses it
+#### Scenario: Caller asks the remote host for another command
+- **WHEN** a holder of the SSH key asks for a shell, another command or forwarding
+- **THEN** only the bridge command starts, and it refuses input that is not a valid frame
+
+### Requirement: Both sides check the frame
+The server and the bridge command MUST accept only one JSON object with the known version and exactly the known members and types. They MUST refuse duplicate names, names with different letter case, trailing data and data over the size limit. The bridge command MUST validate the frame and its arguments before it reads a credential or contacts the broker. Both implementations MUST pass the same test vectors.
+
+#### Scenario: Untrusted sender
+- **WHEN** a frame over SSH has an unknown argument, a wrong type or a requester name
+- **THEN** the command refuses it, and the broker receives no request
+
+#### Scenario: Reply belongs to another call
+- **WHEN** a reply has a different ID
+- **THEN** the server does not use its content
+
+#### Scenario: Reply names another approval page
+- **WHEN** the approval URL in a create reply is not the configured public URL with the path for the request ID
+- **THEN** the server does not return that URL, and it reports an unknown outcome
+
+### Requirement: A command call is bounded
+The server MUST limit the run time and the output of the command. It MUST NOT return stderr, the exit status or a local path to the client.
+
+#### Scenario: Command writes an error with a path
+- **WHEN** the command fails and writes a local path to stderr
+- **THEN** the tool result contains only a fixed text
 
 ### Requirement: Failures do not invite a blind retry
-A broker refusal MUST be reported with its reason. When the server cannot know if the broker created the request, the result MUST say that the outcome is unknown and that the call must not be repeated before the operator checks the pending requests. Any other failure MUST give a general message without local paths, key material or upstream details.
+A broker refusal MUST be reported with its reason. After the command starts for a create call, every result other than a valid success or refusal MUST be reported as unknown, never as failed. The text MUST say that the request may exist and that the call must not be repeated before the operator checks the pending requests. The server and the bridge command MUST NOT repeat a create call. Any other failure MUST give a general message without local paths, key material or upstream details.
 
 #### Scenario: Broker does not answer a create call
-- **WHEN** the connection fails after the server sent a create request
-- **THEN** the tool reports an unknown outcome and does not send the request again
+- **WHEN** the connection fails after the bridge command sent a create request
+- **THEN** the tool reports an unknown outcome, and the request is not sent again
+
+#### Scenario: Command stops during a create call
+- **WHEN** the command reaches the time limit, is killed, or loses the SSH connection
+- **THEN** the tool reports an unknown outcome, and the server does not start the command again
+
+#### Scenario: Client cancels a create call
+- **WHEN** the client cancels the tool call after the command started
+- **THEN** the server lets the command end or reach its time limit
+
+#### Scenario: Status cannot be read
+- **WHEN** the command fails during a status call
+- **THEN** the tool says that the status could not be read and that the agent can ask again
 
 #### Scenario: Policy refuses the container
 - **WHEN** the broker refuses the action for the container
