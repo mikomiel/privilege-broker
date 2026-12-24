@@ -135,7 +135,7 @@ def test_an_unusable_path_is_named_and_can_be_retried(changed, named, tmp_path: 
     assert "synthetic-content" not in error
 
 
-@pytest.mark.parametrize("name", ["input", "results", "keys"])
+@pytest.mark.parametrize("name", ["input", "results", "keys", "reports"])
 def test_a_state_subdirectory_that_is_a_file_is_named(name: str, tmp_path: Path) -> None:
     (tmp_path / name).write_text("synthetic-content")
     with pytest.raises(StartupError, match=f"^{name} in PVE_BROKER_STATE_DIR cannot be used: "):

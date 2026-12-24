@@ -129,6 +129,13 @@ def test_request_sends_the_key_only_when_it_is_given() -> None:
     assert [request.get_header("Idempotency-key") for request in opener.requests] == ["synthetic-key", None]
 
 
+def test_request_announces_a_report_only_when_asked() -> None:
+    opener = _FakeOpener([_FakeResponse(b"{}"), _FakeResponse(b"{}")])
+    _client(opener).request("POST", "/x", {}, report_expected=True)
+    _client(opener).request("POST", "/x", {})
+    assert [request.get_header("Execution-report") for request in opener.requests] == ["expected", None]
+
+
 @pytest.mark.parametrize(("timeout", "used"), [(None, 15.0), (4.0, 4.0), (60.0, 15.0)])
 def test_a_call_can_only_shorten_the_configured_timeout(timeout, used, monkeypatch) -> None:
     opener = _FakeOpener([_FakeResponse(b"{}")])
