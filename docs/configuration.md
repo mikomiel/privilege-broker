@@ -289,6 +289,10 @@ Each line that starts with `FOUND` gives the IDs or the file of one finding:
   starts at ID 1.
 - The database ends before the files. It is probably an older backup.
 
+When no row is common, `export` stops with status 1, because it must not add rows
+to files that can have another history. `verify` adds nothing, so it reports this
+as a finding and still checks the files.
+
 The command also prints the IDs that were deleted before an export. This is not a
 finding, because `export` reported it with status 3. The last line gives the
 range of the compared IDs. Check that it reaches the last export: the command
