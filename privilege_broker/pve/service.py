@@ -28,7 +28,7 @@ from cryptography.hazmat.primitives.serialization import (
     SSHCertificate,
     load_ssh_public_identity,
 )
-from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Request
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, Request
 from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field
 from slowapi import Limiter
@@ -791,13 +791,13 @@ class BrokerStore(PasskeyStore):
 # ---------------------------------------------------------------------------
 
 
-def _http_error(exc: ValueError) -> HTTPException:
+def _http_error(exc: ValueError) -> Refusal:
     if isinstance(exc, PendingLimitError):
         return Refusal(429, exc.code, str(exc))
     if isinstance(exc, RefusedError):
         return Refusal(409, exc.code, str(exc))
-    # An error inside the service, for example in the certificate policy. It has no code.
-    return HTTPException(status_code=409, detail=str(exc))
+    # Not a refusal: an error inside the service, for example in the certificate policy.
+    return Refusal(409, Code.INTERNAL_ERROR, str(exc))
 
 
 def _agent_status_view(row: dict[str, Any]) -> dict[str, Any]:
