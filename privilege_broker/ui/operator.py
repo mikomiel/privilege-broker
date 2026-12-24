@@ -17,6 +17,7 @@ from webauthn import generate_authentication_options
 from webauthn.helpers import options_to_json
 from webauthn.helpers.structs import PublicKeyCredentialDescriptor, UserVerificationRequirement
 
+from ..core.audit import append_event
 from ..core.canonical import b64decode
 from ..core.pickup import pickup_view
 from .labels import PveDisplayLabels, UniFiDisplayLabels
@@ -119,7 +120,7 @@ def install_operator_ui(
     providers = ["pve", "unifi"] if unifi_policy is not None else ["pve"]
     table = store.connection
 
-    with store._lock, store._transaction():
+    with store.transaction():
         table.execute(
             """
             CREATE TABLE IF NOT EXISTS broker_operator_challenges (
@@ -149,7 +150,7 @@ def install_operator_ui(
         if not raw_token:
             return None
         token_hash = _hash_token(raw_token)
-        with store._lock:
+        with store.lock:
             row = table.execute(
                 """
                 SELECT operator, created_at, expires_at FROM broker_operator_sessions
@@ -207,7 +208,7 @@ def install_operator_ui(
         query = q.lower()
         has_unifi = unifi_policy is not None
 
-        with store._lock:
+        with store.lock:
             pve_all, pve_pending_cnt = table.execute(
                 f"SELECT COUNT(*), COALESCE(SUM(CASE WHEN {_PVE_EFF_STATUS} = 'pending' THEN 1 ELSE 0 END), 0) "
                 "FROM broker_requests",
@@ -420,7 +421,7 @@ def install_operator_ui(
         now = int(time.time())
         challenge = secrets.token_bytes(32)
         challenge_id = str(uuid.uuid4())
-        with store._lock, store._transaction():
+        with store.transaction():
             passkeys = store.list_passkeys()
             if not passkeys:
                 raise HTTPException(status_code=409, detail="no registered passkeys")
@@ -464,7 +465,7 @@ def install_operator_ui(
 
         # Consume the challenge atomically in its own transaction so a failed
         # verification or replay cannot retry the same challenge.
-        with store._lock, store._transaction():
+        with store.transaction():
             table.execute("DELETE FROM broker_operator_challenges WHERE expires_at <= ?", (now,))
             row = table.execute(
                 "SELECT challenge, expires_at FROM broker_operator_challenges WHERE challenge_id = ?",
@@ -481,7 +482,7 @@ def install_operator_ui(
         raw_token = secrets.token_urlsafe(32)
         token_hash = _hash_token(raw_token)
 
-        with store._lock, store._transaction():
+        with store.transaction():
             passkey = next((key for key in store.list_passkeys() if key.credential_id == credential_id), None)
             if passkey is None:
                 raise HTTPException(status_code=409, detail="credential is not registered")
@@ -493,10 +494,7 @@ def install_operator_ui(
                 raise HTTPException(status_code=409, detail="credential operator mismatch")
             now = int(time.time())
             expires_at = now + session_ttl
-            table.execute(
-                "UPDATE broker_passkeys SET sign_count = ? WHERE credential_id = ?",
-                (new_sign_count, passkey.credential_id),
-            )
+            store.set_sign_count(passkey.credential_id, new_sign_count)
             table.execute("DELETE FROM broker_operator_sessions WHERE expires_at <= ?", (now,))
             table.execute(
                 """
@@ -505,7 +503,8 @@ def install_operator_ui(
                 """,
                 (token_hash, operator, now, expires_at),
             )
-            store._audit(
+            append_event(
+                store,
                 "operator-session",
                 "operator_session_created",
                 f"operator {operator} signed in (read-only console)",
@@ -533,7 +532,7 @@ def install_operator_ui(
         _require_origin(request)
         raw_token = request.cookies.get(cookie_name)
         if raw_token:
-            with store._lock, store._transaction():
+            with store.transaction():
                 table.execute(
                     "DELETE FROM broker_operator_sessions WHERE token_hash = ?",
                     (_hash_token(raw_token),),
