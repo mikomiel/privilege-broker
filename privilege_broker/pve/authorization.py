@@ -13,31 +13,33 @@ import time
 import uuid
 from dataclasses import dataclass, replace
 from enum import Enum
-from typing import Any, Protocol
+from typing import Any
 
-from cryptography.exceptions import InvalidSignature
-from cryptography.hazmat.primitives.asymmetric.ed25519 import (
-    Ed25519PrivateKey,
-    Ed25519PublicKey,
-)
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.hazmat.primitives.serialization import (
     Encoding,
-    NoEncryption,
-    PrivateFormat,
     PublicFormat,
-    load_pem_private_key,
     load_ssh_public_key,
 )
 
+from ..core.canonical import (
+    b64decode,  # noqa: F401 -- retained import path
+    b64encode,  # noqa: F401 -- retained import path
+    canonical_json,
+    sha256,
+)
+from ..core.identity import (
+    MtlsIdentityExtractor,  # noqa: F401 -- retained import path
+    RejectingExtractor,  # noqa: F401 -- retained import path
+    TrustedProxyMtlsExtractor,  # noqa: F401 -- retained import path
+    VerifiedClient,  # noqa: F401 -- retained import path
+)
+from ..core.signing import SigningKey, VerifyingKey, verify_signature
 from .common import (
     Policy,
     PolicyError,  # noqa: F401 -- retained public import for the approval service
-    b64decode,  # noqa: F401 -- retained public import for the approval service
-    b64encode,  # noqa: F401 -- retained public import for the approval service
-    canonical_json,
     execution_arguments_digest,
     load_policy,  # noqa: F401 -- retained public import for the approval service
-    sha256,
 )
 
 # ---------------------------------------------------------------------------
@@ -140,84 +142,6 @@ class CapabilityProfile(str, Enum):
 
 
 # ---------------------------------------------------------------------------
-# mTLS identity
-# ---------------------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class VerifiedClient:
-    """Verified mTLS client identity — never constructed from caller-supplied fields.
-
-    Real deployments bind *identity* to the authenticated mTLS certificate
-    subject (e.g., CN or OU) and *source_ip* to the observed TCP connection.
-    """
-
-    identity: str
-    source_ip: str
-
-
-class MtlsIdentityExtractor(Protocol):
-    """Protocol for extracting a verified mTLS client identity from a request.
-
-    The extraction mechanism is injectable and not coupled to any particular web
-    framework. Deployments provide their own implementation bound to real mTLS
-    certificate verification (e.g., Uvicorn TLS, reverse-proxy headers).
-    """
-
-    def extract(self, request: object) -> VerifiedClient:
-        """Extract the verified client identity from *request*.
-
-        Raises ``PermissionError`` when the caller has no valid mTLS certificate.
-        """
-        ...
-
-
-class RejectingExtractor:
-    """Extractor that rejects every caller — used to test non-mTLS paths."""
-
-    def extract(self, request: object = None) -> VerifiedClient:
-        raise PermissionError("mTLS authentication required")
-
-
-class TrustedProxyMtlsExtractor:
-    """Accept certificate metadata only from the local TLS-terminating proxy."""
-
-    _IDENTITY_HEADER = "x-pve-broker-mtls-identity"
-    _SOURCE_HEADER = "x-pve-broker-mtls-source-ip"
-
-    def __init__(self, expected_clients: dict[str, str | list[str]]) -> None:
-        """Bind each accepted mTLS identity to explicit observed source addresses."""
-        if not expected_clients:
-            raise ValueError("at least one mTLS client identity is required")
-        self._expected_clients = {
-            identity: frozenset(
-                str(ipaddress.ip_address(address)) for address in ([sources] if isinstance(sources, str) else sources)
-            )
-            for identity, sources in expected_clients.items()
-        }
-        empty = sorted(i for i, s in self._expected_clients.items() if not s)
-        if empty:
-            raise ValueError(f"mTLS client identities list no source address: {empty}")
-
-    def extract(self, request: object) -> VerifiedClient:
-        client = getattr(request, "client", None)
-        if getattr(client, "host", None) not in {"127.0.0.1", "::1"}:
-            raise PermissionError("mTLS metadata requires the local proxy")
-        headers = getattr(request, "headers", {})
-        identity = headers.get(self._IDENTITY_HEADER, "")
-        expected_sources = self._expected_clients.get(identity)
-        if not expected_sources:
-            raise PermissionError("unrecognized mTLS client identity")
-        try:
-            source_ip = str(ipaddress.ip_address(headers.get(self._SOURCE_HEADER, "")))
-        except ValueError as exc:
-            raise PermissionError("invalid mTLS client source address") from exc
-        if source_ip not in expected_sources:
-            raise PermissionError("mTLS client source address does not match identity")
-        return VerifiedClient(identity=identity, source_ip=source_ip)
-
-
-# ---------------------------------------------------------------------------
 # Canonical request
 # ---------------------------------------------------------------------------
 
@@ -305,7 +229,7 @@ class CapabilityLease:
     """An asymmetrically-signed capability lease with scope & dispatch constraints.
 
     Fields (excluding *signature*) form the compact deterministic representation
-    that is signed with the broker's Ed25519 private key.
+    that is signed with the broker's private key.
 
     Uses coordinated pve-execution-v1/pve-approval-v1 schema; old leases without
     approval_id, approval_binding, execution_binding, policy_version, or with
@@ -353,61 +277,24 @@ class CapabilityLease:
 # ---------------------------------------------------------------------------
 
 
-class LeaseSigner:
-    """Ed25519 signer and verifier for capability leases."""
-
-    def __init__(self, private_key: Ed25519PrivateKey) -> None:
-        self._private_key = private_key
-
-    @classmethod
-    def generate(cls) -> LeaseSigner:
-        """Generate a fresh Ed25519 key pair (for testing or initial setup)."""
-        return cls(Ed25519PrivateKey.generate())
-
-    @classmethod
-    def from_pem_file(cls, path: str) -> LeaseSigner:
-        """Load a root-only Ed25519 lease key without exposing its contents."""
-        try:
-            with open(path, "rb") as key_file:
-                key = load_pem_private_key(key_file.read(), password=None)
-        except (OSError, ValueError, TypeError) as exc:
-            raise RuntimeError("unable to load broker lease signing key") from exc
-        if not isinstance(key, Ed25519PrivateKey):
-            # Preserve the deployment-facing error contract during extraction.
-            raise RuntimeError("broker lease signing key must be Ed25519")  # noqa: TRY004
-        return cls(key)
-
-    def to_pem(self) -> bytes:
-        """Serialize only for root-owned broker key generation workflows."""
-        return self._private_key.private_bytes(
-            Encoding.PEM,
-            PrivateFormat.PKCS8,
-            NoEncryption(),
-        )
-
-    @property
-    def private_key(self) -> Ed25519PrivateKey:
-        return self._private_key
-
-    def public_key_openssh(self) -> str:
-        pub = self._private_key.public_key()
-        return pub.public_bytes(Encoding.OpenSSH, PublicFormat.OpenSSH).decode("ascii").strip()
+class LeaseSigner(SigningKey):
+    """Signer and verifier for capability leases."""
 
     def sign_lease(self, lease: CapabilityLease) -> CapabilityLease:
         """Sign *lease* and return a new lease with the signature attached."""
         data = lease.to_compact().encode("ascii")
-        signature = self._private_key.sign(data)
+        signature = self.sign(data)
         return replace(lease, signature=signature)
 
     def verify_lease(
-        self, lease: CapabilityLease, public_key: Ed25519PublicKey, now: int | None = None
+        self, lease: CapabilityLease, public_key: VerifyingKey, now: int | None = None
     ) -> dict[str, Any]:
         """Strictly verify *lease*, returning claims on success.
 
         Enforces: coordinated pve-execution-v1 / pve-approval-v1 schema,
         audience, expiry, temporal validity, max_dispatches == 1,
         policy_version == pve-operate-v1, valid approval/execution bindings,
-        and the Ed25519 signature. Scope is the factory's concern at issue
+        and the signature. Scope is the factory's concern at issue
         time and the dispatcher's at execution time; neither is repeated here.
         Raises ``ValueError`` on any failure.
         """
@@ -441,10 +328,8 @@ class LeaseSigner:
 
         # --- cryptographic verification ---
         data = lease.to_compact().encode("ascii")
-        try:
-            public_key.verify(lease.signature, data)
-        except InvalidSignature as exc:
-            raise ValueError("lease signature is invalid") from exc
+        if not verify_signature(public_key, lease.signature, data):
+            raise ValueError("lease signature is invalid")
 
         return lease.to_claims()
 

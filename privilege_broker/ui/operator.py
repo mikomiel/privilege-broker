@@ -17,8 +17,8 @@ from webauthn import generate_authentication_options
 from webauthn.helpers import options_to_json
 from webauthn.helpers.structs import PublicKeyCredentialDescriptor, UserVerificationRequirement
 
+from ..core.canonical import b64decode
 from ..core.pickup import pickup_view
-from ..pve.authorization import b64decode
 from .labels import PveDisplayLabels, UniFiDisplayLabels
 from .pages import html_page
 from .view_models import (
