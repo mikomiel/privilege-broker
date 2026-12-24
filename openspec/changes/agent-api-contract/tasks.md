@@ -10,7 +10,7 @@ Each task is one pull request of at most about 400 net lines, with its tests and
 ## 2. Link, interval and key check
 
 - [x] 2.1 Add `approval_url` to the PVE create reply, `expires_at` to the UniFi replies and `poll_after_seconds` to both providers. Test each state that exists before the result route, and that the link equals the link in the notification. The two `awaiting_report` values come with 4.1. [Issue #155](https://github.com/mikomiel/privilege-broker/issues/155)
-- [ ] 2.2 Compare the fingerprint in the bridge. Test a different and a missing fingerprint, a failed cancellation, and that no link, input or key stays. [Issue #155](https://github.com/mikomiel/privilege-broker/issues/155)
+- [x] 2.2 Compare the fingerprint in the bridge. Test a different and a missing fingerprint, a failed cancellation, and that no link, input or key stays. [Issue #155](https://github.com/mikomiel/privilege-broker/issues/155)
 
 ## 3. Idempotent creation
 
