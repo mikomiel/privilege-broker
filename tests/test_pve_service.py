@@ -2573,11 +2573,15 @@ class TestRequestExpiry:
         self._approve(store, signer, request_id, now)
         deadline = now + svc.BROKER_GRANT_TTL_SECONDS
         store.connection.execute("UPDATE broker_requests SET expires_at = ?", (deadline,))
-        store.connection.execute("ALTER TABLE broker_requests DROP COLUMN pickup_deadline")
-        store.connection.execute("DROP TABLE broker_ceremonies")
-        store.connection.execute("PRAGMA user_version = 0")
+        earlier = tmp_path / "earlier.sqlite3"
+        with closing(sqlite3.connect(earlier, isolation_level=None)) as connection:
+            connection.executescript((Path(__file__).parent / "schemas" / "step-1.sql").read_text(encoding="utf-8"))
+            connection.execute("ALTER TABLE broker_requests DROP COLUMN pickup_deadline")
+            names = ", ".join(row[1] for row in connection.execute("PRAGMA table_info(broker_requests)"))
+            connection.execute("ATTACH ? AS present", (str(tmp_path / "broker.sqlite3"),))
+            connection.execute(f"INSERT INTO broker_requests ({names}) SELECT {names} FROM present.broker_requests")
 
-        upgraded = svc.BrokerStore(tmp_path / "broker.sqlite3", _ENROLLMENT_KEY)
+        upgraded = svc.BrokerStore(earlier, _ENROLLMENT_KEY)
         resources.callback(upgraded.close)
         migrate(upgraded)
         row = upgraded.get_broker_request(request_id, now=deadline)
