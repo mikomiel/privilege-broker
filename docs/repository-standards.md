@@ -54,8 +54,32 @@ description. A merge by a person uses the text from the repository settings.
 
 Only root README/CHANGELOG, direct `docs/*.md` and the named OpenSpec change
 documents can be ordinary. Broker code, tests, scripts, dependencies, workflows,
-licences, agent instructions and every unknown path require human merge.
-A rename does not remove sensitivity from its old path.
+licences, agent instructions and every unknown path are sensitive. The automated
+merge workflow never merges them. A person merges them, unless the delegation
+below applies. A rename does not remove sensitivity from its old path.
+
+The repository owner can delegate the merge of sensitive paths to one maintainer
+agent session. That session is not the author of the change. It merges only when
+all of these are true:
+
+- the independent App approval names exactly the current head;
+- all required checks are green on that head;
+- the base is current;
+- the session read the complete diff.
+
+It uses a squash merge that is bound to the head SHA. It does not use `--auto`
+or `--admin` and does not change branch protection.
+
+These always stay with a person:
+
+- release pull requests;
+- `.github/` and the rules of merge, review and CI (`scripts/pr_policy.py`,
+  `.github/merge-guard.toml`);
+- the packaging and release rules;
+- the scanner policy (`.gitleaks.toml`, `scripts/check_estate_identifiers.py`);
+- the agent instructions (`AGENTS.md` and each file that loads it);
+- licences and every unknown path;
+- each publication, security advisory and deployment.
 
 An authoring agent never manually merges, enables a standing auto-merge order
 or weakens protection. The repository owner retains GitHub administrative
