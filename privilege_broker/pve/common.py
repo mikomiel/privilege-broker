@@ -1,14 +1,18 @@
-"""PVE policy and canonical wire helpers shared by authorization and dispatch."""
+"""PVE policy and execution digest shared by authorization and dispatch."""
 
 from __future__ import annotations
 
-import base64
-import hashlib
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+
+from ..core.canonical import (
+    b64decode,  # noqa: F401 -- retained import path
+    b64encode,  # noqa: F401 -- retained import path
+    canonical_json,
+    sha256,
+)
 
 #: Every action the dispatcher can execute. A policy file may only narrow this
 #: set; an action outside it is a configuration error, not a grant.
@@ -83,23 +87,6 @@ def load_policy(path: Path) -> Policy:
         grants={action: frozenset(ct_ids) for action, ct_ids in grants.items()},
         snapshot_retention_days=data["snapshot_retention_days"],
     )
-
-
-def canonical_json(value: dict[str, Any]) -> str:
-    """Deterministic JSON: sorted keys, no whitespace."""
-    return json.dumps(value, separators=(",", ":"), sort_keys=True, ensure_ascii=True)
-
-
-def sha256(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
-
-
-def b64encode(value: bytes) -> str:
-    return base64.urlsafe_b64encode(value).rstrip(b"=").decode("ascii")
-
-
-def b64decode(value: str) -> bytes:
-    return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
 
 
 def execution_arguments_digest(action: str, ct_id: int, version: str) -> str:

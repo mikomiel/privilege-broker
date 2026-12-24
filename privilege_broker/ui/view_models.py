@@ -73,6 +73,17 @@ _PVE_SEVERITY: dict[str, str] = {
     "ct.snapshot_prune": "danger",
 }
 _PVE_EXECUTION_NOTE = "Authorization only — broker does not observe PVE execution."
+# A pickup is not evidence of an execution, so each text says only what the broker knows.
+_PVE_PICKUP_TEXTS = {
+    "waiting": "Approved. Waiting for the worker to fetch the certificate.",
+    "picked_up": "Approved. The worker fetched the certificate. The broker does not observe the execution.",
+    "expired_unused": "The approval expired unused. The worker did not fetch the certificate in time.",
+}
+_UNIFI_PICKUP_TEXTS = {
+    "waiting": "Approved. Waiting for the executor to claim the request.",
+    "picked_up": "Approved. The executor claimed the request. The Execution field shows the reported result.",
+    "expired_unused": "The approval expired unused. The executor did not claim the request in time.",
+}
 
 # Selector spaces: (name of one member, number of members, "very broad" size).
 # Ports: half of the range. Addresses: an IPv4 /16 or an IPv6 /32.
@@ -1150,6 +1161,9 @@ def build_unifi_approval_view(
         "execution_state": execution_state,
         "result": result,
         "execution_note": None,
+        "pickup_state": row["pickup_state"],
+        "pickup_deadline": row["pickup_deadline"],
+        "pickup_texts": _UNIFI_PICKUP_TEXTS,
         "approved_by": row["approved_by"],
         "created_at": created_at,
         "expires_at": row["expires_at"],
@@ -1463,6 +1477,9 @@ def build_pve_approval_view(
         "execution_state": None,
         "result": None,
         "execution_note": _PVE_EXECUTION_NOTE,
+        "pickup_state": req["pickup_state"],
+        "pickup_deadline": req["pickup_deadline"],
+        "pickup_texts": _PVE_PICKUP_TEXTS,
         "approved_by": req["approved_by"],
         "certificate_fetched": bool(req["certificate_fetched"]),
         "created_at": created_at,

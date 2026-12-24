@@ -16,6 +16,7 @@ shared identity, store and passkey types from `privilege_broker.pve`.
 - `privilege_broker.notifications`: server-owned Discord delivery with credential-safe errors and inert agent text.
 - `privilege_broker.pve.client`: mTLS broker HTTP client; the endpoint and trust material are explicit constructor input and transient failures classify separately from final refusals.
 - `privilege_broker.pve.bridge`: agent-side request creation with an ephemeral Ed25519 key, strict response validation and pending-input publication.
+- `privilege_broker.pve.bridge_command`: the `privilege-broker-bridge` command; checks one frame from an untrusted sender, runs one bridge operation and answers with one frame.
 - `privilege_broker.pve.worker`: poll-and-dispatch worker that fetches the lease and the one-time certificate, tries the configured nodes in order and writes terminal result files.
 - `privilege_broker.pve.worker_command`: the `privilege-broker-worker` command; checks the configured files, holds one lock per state directory and runs the worker.
 - `privilege_broker.pve.environment`: maps environment variables to explicit configuration for the installed commands and names every missing or invalid variable. The libraries do not use it.
@@ -106,6 +107,7 @@ surfaces at this stage:
 | Operator UI | `privilege_broker.ui.labels`, `privilege_broker.ui.view_models`, `privilege_broker.ui.operator` | Deployer-owned display labels, semantic diffs and history rows, passkey-gated read-only console routes and packaged HTML templates |
 | Agent bridge | `privilege_broker.pve.bridge.ApprovalBridge` with `BridgeConfig` | Create a typed request, publish pending input atomically, read the worker status |
 | Broker client | `privilege_broker.pve.client.BrokerClient` with `BrokerClientConfig` | mTLS HTTPS calls with explicit trust material; redirects refused |
+| Bridge command | `privilege-broker-bridge` | Answer one request or status frame for a program in another account or on another host |
 | Execution worker | `privilege_broker.pve.worker.WorkerConfig`, `process_pending_once`, `run` | Poll approvals, fetch the lease and certificate, dispatch, publish the result |
 | Worker command | `privilege-broker-worker` | Run the worker from environment variables with one lock per state directory |
 | Target dispatcher | `privilege-broker-dispatcher` or `python -m privilege_broker.pve.dispatcher` | Verify the lease, claim it durably, run one fixed argv or the policy-bounded prune |

@@ -425,6 +425,50 @@ intact and removes its temporary file; it does not publish partial JSON.
 The target dispatcher and its claim store are included. Policy-bounded snapshot
 pruning is included with the dispatcher; the generic outcome API remains OpenSpec task 5.1.
 
+### Bridge command
+
+`privilege-broker-bridge` answers one call and ends. It lets a program use the
+bridge without the broker credential, the ephemeral keys or the state directory.
+It reads one JSON frame from stdin, at most 64 KiB in 10 seconds:
+
+```json
+{"version": 1, "id": "0123456789abcdef0123456789abcdef", "operation": "request", "arguments": {"action": "ct.start", "ct_id": 7001, "reason": "Start after maintenance"}}
+```
+
+`id` is a new random value of 32 lowercase hex digits. The operation `status`
+has the one argument `request_id`. The command refuses every other member,
+duplicate names and trailing data before it reads a credential or contacts the
+broker. The reply is one line with the same `version` and `id`, and an `outcome`:
+
+| `outcome` | Other member | Meaning |
+| --- | --- | --- |
+| `ok` | `result` | The return value of `request_mutation` or `read_status` |
+| `refused` | `message` | Certain: this call created no request |
+| `failed` | none | `status` only: the state cannot be read; the caller can ask again |
+| `unknown` | none | `request` only: the broker can have the request; do not repeat the call |
+
+A create call without a valid reply is also `unknown`, for example after a
+timeout or a lost connection. Details go only to stderr; do not give them to an
+agent. The exit status is `0` with a reply and `1` without one, when the frame
+has no valid `id`.
+
+| Environment variable | Requirement |
+| --- | --- |
+| `PVE_BROKER_URL`, `PVE_BROKER_MTLS_CERT_PATH`, `PVE_BROKER_MTLS_KEY_PATH`, `PVE_BROKER_TLS_CA_PATH`, `PVE_BROKER_STATE_DIR` | The same values as for the [worker command](#worker-command) |
+| `PVE_BROKER_PUBLIC_URL` | Required `https://` base URL of the approval pages |
+| `PVE_BRIDGE_REQUESTER` | Required requester name, 1-100 characters |
+
+The command must use the worker's account.
+
+All callers of one configuration share its broker identity, requester name and
+request limit, and each caller can read the result of a request whose ID it knows.
+
+The bridge and the worker share two files, both readable only by their owner.
+`keys/{key_id}.key` is an unencrypted Ed25519 private key in OpenSSH format, and
+`key_id` has 32 hex digits. `input/{request_id}.json` is one object with
+`request_id`, `action`, `ct_id`, `reason`, `public_key`, `key_id` and
+`expires_at`. The key exists before the input file appears.
+
 ### Worker command
 
 `privilege-broker-worker` runs the worker from environment variables. It takes
