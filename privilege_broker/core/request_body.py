@@ -43,13 +43,26 @@ class _BoundedRequest(Request):
             yield chunk
 
     async def json(self) -> Any:
-        body = await super().json()
         try:
+            body = await super().json()
             _check_json(body)
-        except InputError as reason:
-            # FastAPI answers any other error from here with 400 and not with 422.
+        except json.JSONDecodeError:
+            raise
+        except (ValueError, RecursionError) as reason:
+            # Bytes that are not UTF-8, a very long number or very deep nesting, and our
+            # own checks. FastAPI answers any other error from here with 400 and not with 422.
             raise json.JSONDecodeError(reason, "", 0) from None  # type: ignore[arg-type]
         return body
+
+
+def _count(request: Request, endpoint: Callable[..., Any]) -> None:
+    """Count a call that is refused before its route runs, or raise the refusal for the limit.
+
+    The decorator of the route counts a call only when the route runs. A route
+    without a decorator was already counted by the middleware.
+    """
+    if not hasattr(request.state, "view_rate_limit"):
+        request.app.state.limiter._check_request_limit(request, endpoint, False)
 
 
 class _BoundedBodyRoute(APIRoute):
@@ -67,14 +80,15 @@ class _BoundedBodyRoute(APIRoute):
             try:
                 await request.body()
             except _BodyTooLarge:
-                # The decorator of the route counts a call only when the route runs.
-                # A route without a decorator was already counted by the middleware.
-                if not hasattr(request.state, "view_rate_limit"):
-                    request.app.state.limiter._check_request_limit(request, self.endpoint, False)
+                _count(request, self.endpoint)
                 raise HTTPException(413, "the request body is too large") from None
             except ClientDisconnect:
                 raise HTTPException(400, "the client closed the connection") from None
-            return await handle(request)
+            try:
+                return await handle(request)
+            except RequestValidationError:
+                _count(request, self.endpoint)
+                raise
 
         return bounded
 
