@@ -111,11 +111,15 @@ does not weaken these protections.
 ## Security and supply chain
 
 [SECURITY.md](../SECURITY.md) owns private reporting and runtime boundaries.
-Dependabot groups uv, Go module and Actions updates with bounded PR counts. Dependency
+Dependabot groups uv, Go module and Actions updates with bounded PR counts, and
+refreshes the digest that pins the base image in `Containerfile`. Dependency
 review rejects newly introduced high/critical vulnerabilities. The workflow
 `go-vulnerabilities.yml` runs `govulncheck` after a change of `mcp-server/` on
 `main`, once a week and on demand. It is not a pull request check: the merge policy
-refuses every red check, and the scan needs an external database. CodeQL uses
+refuses every red check, and the scan needs an external database. For the same
+reason `image-vulnerabilities.yml` scans the image of `main` for both platforms
+once a week, after a change of its dependencies and on demand. It fails on a
+high-severity vulnerability that has a fix. CodeQL uses
 GitHub's repository-managed default setup, not a private self-hosted runner.
 Gitleaks and the private-identifier scanner inspect trees, history and commit
 messages before public push and in CI.
