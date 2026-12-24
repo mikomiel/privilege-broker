@@ -295,9 +295,11 @@ providers. They count each address and each request ID on its own:
 | Approval | 5 |
 | Denial | 3 |
 
-An open approval page asks for the status every 3 seconds, so it uses 20 of the
-30 status calls. A route without its own limit has the default limit: 60 per
-minute for each address and URL path.
+An open approval page asks for the status every 3 seconds until the pickup, so
+it uses 20 of the 30 status calls. After the pickup, a PVE page asks every 15
+seconds, and only while a report that the worker announced is missing. A route
+without its own limit has the default limit: 60 per minute for each address and
+URL path.
 
 The PVE approval page, its options and status, the approval and the denial are
 for the browser of an operator. The broker refuses a caller with a configured
@@ -394,7 +396,9 @@ certificate fetch. Altered keys, other identities, expired requests and replay
 fail. Only valid Ed25519 SSH request keys are accepted; this is separate from
 the operator's WebAuthn key algorithm.
 
-The browser status endpoint reports request authorization, not execution.
+The browser status endpoint reports the state of the authorization. For PVE it
+also returns `report_state`, the result that the worker claims. This is not proof
+of an execution.
 Recipients of an opaque approval URL can deny a pending request without a
 passkey; denial grants no authority. Approval, denial and the completion of an
 enrollment require an `Origin` header that matches the configured origin. A
@@ -551,7 +555,7 @@ client = BrokerClient(
 )
 bridge = ApprovalBridge(
     BridgeConfig(
-        state_dir=Path("/var/lib/example-broker"),  # holds input/ results/ keys/
+        state_dir=Path("/var/lib/example-broker"),  # holds input/ results/ keys/ reports/
         public_url="https://broker.example.test",  # approval-page base URL
         requester="example-agent",  # 1-100 characters
     )
@@ -635,8 +639,11 @@ request that was approved close to its decision deadline. The library accepts a
 smaller value; the worker command refuses it. An input
 file that is not a JSON object ends as `error` when it is older than
 `expiry_grace`, counted from its modification time. Such a file names no key, so
-an ephemeral key that belonged to it stays in `keys/`. A file that cannot be
-read because of an I/O error stays for the next poll. Transient
+an ephemeral key that belonged to it stays in `keys/`. When a
+state file of one request cannot be read, written or deleted, the worker logs the
+request and tries it again at the next poll. The other requests continue. In
+`input/` and `reports/`, the worker skips a JSON file whose name has other characters
+than ASCII letters, digits and hyphens. It logs the name and does not delete the file. Transient
 broker failures (network, timeout, HTTP 429/502/503/504) before dispatch keep
 the request for the next poll. Final status-poll refusals, including HTTP
 401/403/404, finish as `error` and remove the pending input and key rather than
@@ -646,14 +653,15 @@ and never requests a second certificate. Dispatch uses fixed non-interactive SSH
 (`BatchMode`, `IdentitiesOnly`, no TTY, pinned known hosts, configured port) and
 sends `{"action", "ct_id", "lease", "signature"}` on stdin, preserving the
 dispatcher wire contract. A node that does not host the target answers exit 3
-with `not_on_this_node` and the next configured node is tried with the same
-certificate. A transport timeout, capture-limit abort, capture I/O failure or a
-non-zero exit without a dispatcher JSON answer is `unknown`: the remote
+with exactly `{"error": "not_on_this_node", "exit_code": 3}`, and the next configured
+node is tried with the same certificate. A transport timeout, capture-limit abort,
+capture I/O failure, an outcome that the dispatcher marked as unknown, or any exit status without a valid
+dispatcher reply is `unknown`: the remote
 operation may have run, so no failover or redispatch is attempted. A request
 whose certificate file exists without a result, because the worker stopped
 during dispatch, also ends as `unknown` without a broker call. After the result
-is published, the worker deletes the keys and then the input; the next poll
-finishes a cleanup that was interrupted. Stopping the local SSH process does not prove remote cancellation.
+is published, the worker stores the report, then deletes the keys and then the
+input; the next poll finishes these steps after a stop. Stopping the local SSH process does not prove remote cancellation.
 Results in `results/{request_id}.json` are
 `succeeded`, `failed`, `unknown`, `error`,
 `denied`, `cancelled` or `expired`. Worker-generated diagnostics use fixed
@@ -664,6 +672,58 @@ HTTP refusal is reported as `broker status HTTP <code>` or
 `dispatch failed`. These summaries do not contain key or certificate material.
 Captured executor output remains operational data, not a general secret
 scrubber: the trusted executor must not emit credentials.
+
+The worker also makes a report for the broker from each stored result, except for
+`denied` and `cancelled`. `reports/{request_id}.json` has a fixed `state` and `code`
+and the deadline of the request. The worker sends only the state and the code. It
+never sends output, a node name or an error text.
+
+| Local result | `state` | `code` |
+| --- | --- | --- |
+| Exit status 0 with a valid dispatcher reply for this lease | `succeeded` | `OPERATION_SUCCEEDED` |
+| Other exit status with a valid dispatcher reply for this lease | `failed` | `OPERATION_FAILED` |
+| Refusal by the dispatcher before it started the operation | `refused` | `DISPATCHER_REFUSED` |
+| Each configured node said that it does not have the container | `refused` | `TARGET_NOT_FOUND` |
+| The dispatcher marked the outcome as unknown | `uncertain` | `DISPATCHER_UNKNOWN` |
+| Timeout, lost connection or no valid dispatcher reply | `uncertain` | `NO_VALID_REPLY` |
+| The worker stopped during the dispatch | `uncertain` | `WORKER_STOPPED` |
+| Any other error or an expiry | `uncertain` | `WORKER_ERROR` |
+
+A valid reply is one complete JSON object with the lease ID, the same exit status and
+both outputs. A refusal has only an error and exit status 1. The result of a dispatch
+to a node is `succeeded` for `succeeded`, `failed` for `failed` and `refused`, and
+`unknown` for `uncertain`. Its member `report` has the same state and code.
+
+Each poll sends the reports after the pending requests. A failed report never changes
+the local result and never repeats an operation:
+
+| Answer of the broker | What the worker does |
+| --- | --- |
+| 200 | Deletes the report file |
+| Network error, 429, 502, 503 or 504 | Keeps all reports and tries one of them again later |
+| 404 `route_not_found`, from a broker without this route | The same |
+| 403, because the broker got no client identity | The same. Correct the proxy configuration |
+| Any other 4xx without a `code`, for example from a proxy | The same |
+| Other 5xx, with or without a `code`, or an unusable reply | Tries this report again later and continues with the others |
+| 409 `result_conflict` or any other 4xx with a `code` | Logs it once and deletes the report file |
+
+The wait starts at 5 seconds, or at 60 seconds after 429, and doubles up to 5 minutes.
+It continues after a restart. The worker tries each report at least once. It stops one
+day after the deadline of the request, logs that the report was not delivered and
+deletes the report file.
+
+A poll sends at most ten reports and starts no further report after 5 seconds. A
+report call waits at most 5 seconds for each step of the connection, or for the
+timeout of the client when that is shorter. A broker that does not answer thus delays
+the next poll by about 5 seconds, and by about 10 seconds when it stops during a round.
+The worker command holds its lock on the state directory all the time.
+
+While the key or the input of a request cannot be deleted, the worker keeps the file of
+a finished report and marks it as `done`, so that it does not make the report again.
+
+Upgrade the broker first, then the bridge and the worker. A new worker also works with
+an older broker, but the reports then stay in `reports/` until the upgrade or the time
+limit. An older worker ignores `reports/`.
 
 The default SSH adapter requires POSIX nonblocking pipes and retains at most
 64 KiB combined stdout/stderr bytes. It reads at most one additional byte to

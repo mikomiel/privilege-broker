@@ -150,11 +150,14 @@ class BrokerClient:
         *,
         idempotency_key: str | None = None,
         timeout: float | None = None,
+        report_expected: bool = False,
     ) -> dict[str, Any]:
         """Send one JSON request and return the decoded object.
 
         ``idempotency_key`` is one UUID for a create call and its repetition.
         ``timeout`` can only make the configured timeout shorter.
+        ``report_expected`` says with a certificate request that the caller
+        will report the result.
 
         Raises ``BrokerUnavailable`` for transient failures, ``BrokerHTTPError``
         for final HTTP refusals and ``RuntimeError`` for unusable bodies.
@@ -165,6 +168,8 @@ class BrokerClient:
         headers = {"Content-Type": "application/json"} if body else {}
         if idempotency_key is not None:
             headers["Idempotency-Key"] = idempotency_key
+        if report_expected:
+            headers["Execution-Report"] = "expected"
         request = urllib.request.Request(f"{self._broker_url}{path}", method=method, data=body, headers=headers)
         limit = self._config.timeout if timeout is None else min(self._config.timeout, timeout)
         try:

@@ -127,13 +127,23 @@ class AsgiBrokerClient:
         self.calls: list[str] = []
 
     def request(
-        self, method: str, path: str, payload: dict | None = None, *, idempotency_key: str | None = None, timeout=None
+        self,
+        method: str,
+        path: str,
+        payload: dict | None = None,
+        *,
+        idempotency_key: str | None = None,
+        timeout: float | None = None,
+        report_expected: bool = False,
     ) -> dict:
         self.calls.append(f"{method} {path}")
         headers = {} if idempotency_key is None else {"Idempotency-Key": idempotency_key}
+        if report_expected:
+            headers["Execution-Report"] = "expected"
         response = self._client.request(method, path, json=payload, headers=headers)
         if response.status_code >= 400:
-            raise BrokerHTTPError(response.status_code, f"broker HTTP {response.status_code}")
+            code = response.json().get("code")
+            raise BrokerHTTPError(response.status_code, f"broker HTTP {response.status_code}", code)
         return response.json()
 
 
@@ -334,8 +344,7 @@ def test_allowed_request_is_approved_dispatched_and_reported(environment) -> Non
     assert leftovers == []
     status = environment["client"].get(f"/v1/broker/requests/{request_id}")
     assert status.json()["status"] == "approved"
-    # This worker does not say that it reports, so the client does not have to wait.
-    assert status.json()["execution_state"] == "awaiting_report"
+    assert status.json()["execution_state"] == "succeeded"
     assert status.json()["poll_after_seconds"] is None
 
 
@@ -371,6 +380,39 @@ def test_a_lost_create_reply_makes_one_request_and_one_operation(environment, ap
     assert _pct_calls(environment["log"]) == [["start", str(CT_ID)]]
 
 
+class OldBrokerClient(LostReplyClient):
+    """A broker that does not know the key gets the call as if it had no key."""
+
+    def request(self, method: str, path: str, payload: dict | None = None, **options) -> dict:
+        options.pop("idempotency_key", None)
+        return super().request(method, path, payload, **options)
+
+
+def test_an_old_broker_makes_a_second_request_and_the_worker_uses_only_that_one(environment) -> None:
+    transport = OldBrokerClient(environment, approve=True)
+    result = environment["bridge"].request_mutation("ct.start", CT_ID, "synthetic end-to-end", transport)
+    assert transport.calls == ["POST /v1/broker/requests"] * 2
+    rows = environment["store"].connection.execute("SELECT request_id FROM broker_requests").fetchall()
+    second = result["request_id"]
+    (first,) = {row["request_id"] for row in rows} - {second}
+    assert len(rows) == 2
+    assert result["approval_url"].endswith(f"/v1/broker/requests/{second}/approval")
+    state = environment["state"]
+    assert [path.stem for path in (state / "input").iterdir()] == [second]
+    key_id = json.loads((state / "input" / f"{second}.json").read_text(encoding="utf-8"))["key_id"]
+    assert [path.name for path in (state / "keys").iterdir()] == [f"{key_id}.key"]
+
+    # The operator has approved both requests, but there is only one operation.
+    _approve(environment, second, count=2)
+    ssh = DispatcherSsh(environment["dispatch"], env={"FAKE_PCT_LOG": str(environment["log"])})
+    for _ in range(2):
+        process_pending_once(transport, environment["worker"], ssh_runner=ssh)
+    assert [path.stem for path in (state / "results").iterdir()] == [second]
+    assert _result(environment, second)["status"] == "succeeded"
+    assert _pct_calls(environment["log"]) == [["start", str(CT_ID)]]
+    assert not any(first in call for call in transport.calls)
+
+
 @pytest.mark.parametrize(("approved_after", "busy_seconds"), [(10, 65), (10, 180), (290, 45)])
 def test_approval_survives_while_the_worker_runs_another_operation(
     environment, monkeypatch, approved_after, busy_seconds
@@ -388,7 +430,9 @@ def test_approval_survives_while_the_worker_runs_another_operation(
 
     def slow_ssh(argv, **kwargs):
         clock[0] += busy_seconds
-        return subprocess.CompletedProcess(argv, 0, "{}", "")
+        lease_id = json.loads(kwargs["input"])["lease"]["lease_id"]
+        reply = {"exit_code": 0, "stdout": "", "stderr": "", "lease_id": lease_id}
+        return subprocess.CompletedProcess(argv, 0, json.dumps(reply), "")
 
     process_pending_once(transport, environment["worker"], ssh_runner=slow_ssh)
 
@@ -518,3 +562,60 @@ def test_concurrent_workers_execute_the_lease_once(environment) -> None:
     statuses = sorted(outcome["status"] for outcome in outcomes)
     assert statuses.count("succeeded") == 1
     assert set(statuses) & {"error", "failed", "unknown"}
+
+
+def _status(env: dict, request_id: str) -> dict:
+    return env["client"].get(f"/v1/broker/requests/{request_id}").json()
+
+
+@pytest.mark.parametrize("lost_reply", [False, True])
+def test_the_broker_shows_the_report_of_the_worker(environment, lost_reply) -> None:
+    class Transport(AsgiBrokerClient):
+        def request(self, method: str, path: str, payload: dict | None = None, **options) -> dict:
+            reply = super().request(method, path, payload, **options)
+            if path.endswith("/certificate"):
+                waiting = _status(environment, path.split("/")[-2])
+                assert (waiting["execution_state"], waiting["poll_after_seconds"]) == ("awaiting_report", 15)
+            if lost_reply and path.endswith("/result") and self.calls.count(f"{method} {path}") == 1:
+                raise BrokerUnavailable("broker unavailable: TimeoutError")
+            return reply
+
+    request_id = _create(environment)
+    _approve(environment, request_id)
+    transport = Transport(environment["client"])
+    ssh = DispatcherSsh(environment["dispatch"], env={"FAKE_PCT_LOG": str(environment["log"])})
+    now = int(time.time())
+    for later in (0, 5, 10):
+        process_pending_once(transport, environment["worker"], ssh_runner=ssh, now=now + later)
+
+    assert transport.calls.count(f"POST /v1/broker/requests/{request_id}/result") == 1 + lost_reply
+    status = _status(environment, request_id)
+    assert (status["execution_state"], status["poll_after_seconds"]) == ("succeeded", None)
+    assert status["execution_report"]["code"] == "OPERATION_SUCCEEDED"
+    assert status["execution_report"]["verified"] is False
+    assert list((environment["state"] / "reports").iterdir()) == []
+    assert _pct_calls(environment["log"]) == [["start", str(CT_ID)]]
+
+
+def test_a_different_report_is_refused_once_and_the_local_result_stays(environment, caplog) -> None:
+    request_id = _create(environment)
+    _approve(environment, request_id)
+
+    class Transport(AsgiBrokerClient):
+        def request(self, method: str, path: str, payload: dict | None = None, **options) -> dict:
+            if path.endswith("/result"):
+                other = {"state": "failed", "code": "OPERATION_FAILED"}
+                assert self._client.post(path, json=other).status_code in (200, 409)
+            return super().request(method, path, payload, **options)
+
+    transport = Transport(environment["client"])
+    ssh = DispatcherSsh(environment["dispatch"], env={"FAKE_PCT_LOG": str(environment["log"])})
+    now = int(time.time())
+    for later in (0, 400):
+        process_pending_once(transport, environment["worker"], ssh_runner=ssh, now=now + later)
+
+    assert transport.calls.count(f"POST /v1/broker/requests/{request_id}/result") == 1
+    assert sum("different report" in line for line in caplog.messages) == 1
+    assert _status(environment, request_id)["execution_state"] == "uncertain"
+    assert _result(environment, request_id)["status"] == "succeeded"
+    assert list((environment["state"] / "reports").iterdir()) == []

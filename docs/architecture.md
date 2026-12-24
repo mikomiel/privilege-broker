@@ -50,7 +50,7 @@ missing value fails closed. The worker keeps the broker wire contract
 unchanged: the lease is fetched once, the certificate is fetched once and the
 dispatcher receives `{"action", "ct_id", "lease", "signature"}` on stdin over
 fixed non-interactive SSH options. Terminal results are `succeeded`, `failed`,
-`unknown` (transport timeout, capture abort, no dispatcher answer or a worker
+`unknown` (transport timeout, capture abort, no valid dispatcher answer or a worker
 stop during dispatch; never retried), `error`,
 `denied`, `cancelled` and `expired`. Worker-generated error summaries use known
 phase/status classifications, not raw upstream exception details. The default

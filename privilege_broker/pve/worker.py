@@ -9,10 +9,12 @@ configured node; a node that does not host it answers ``not_on_this_node``
 
 Terminal result statuses written to ``results/{request_id}.json``::
 
-    succeeded  dispatcher exited 0
-    failed     dispatcher answered and exited non-zero
-    unknown    SSH timed out, was aborted or ended without a dispatcher answer,
-               or the worker stopped between the certificate and the result;
+    succeeded  dispatcher exited 0 with a valid reply for this lease
+    failed     dispatcher refused, or exited non-zero with a valid reply for
+               this lease
+    unknown    SSH timed out, was aborted or ended without a valid reply, the
+               dispatcher marked the outcome as unknown, or the worker
+               stopped between the certificate and the result;
                execution may have happened
     error      the dispatch could not be carried out at all
     denied | cancelled | expired   decided at the broker, never dispatched
@@ -28,14 +30,17 @@ certificate is issued once: if its response is lost after signing, the retry
 gets HTTP 409 and the request ends as ``error`` -- a second certificate is
 never issued for one approval, and an ambiguous dispatch is never repeated.
 Once the certificate file exists, a request is never dispatched again. After
-the result is published, the keys and then the input are deleted; a later poll
-finishes a cleanup that was interrupted.
+the result is published, the report for the broker is stored, then the keys and
+then the input are deleted; a later poll finishes these steps after a stop. The
+report comes only from the stored result. Each poll sends the reports after the
+requests; a failed report never changes the result or repeats an operation.
 
 State directory layout::
 
     <state_dir>/
         input/{request_id}.json     written by the bridge
         results/{request_id}.json   written by this worker
+        reports/{request_id}.json   state and code for the broker
         keys/{key_id}.key           ephemeral private key
         keys/{key_id}-cert.pub      SSH certificate
 
@@ -53,14 +58,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
+from ._report import NO_VALID_REPLY, TARGET_NOT_FOUND, WORKER_STOPPED, dispatch_report, stored_report
+from ._report_delivery import send_reports
 from ._ssh_capture import SshCaptureError, SshOutputLimitExceeded, run_ssh
-from ._state import write_state_json
+from ._state import request_files, write_state_json
 from .client import BrokerClient, BrokerHTTPError, BrokerUnavailable
 
 _LOG = logging.getLogger("privilege_broker.pve.worker")
 
-#: The dispatcher's exit code when the container is not on the node reached.
-NOT_ON_THIS_NODE_EXIT = 3
 #: Character limit for stored stdout/stderr excerpts and lifted dispatcher strings.
 _OUTPUT_LIMIT = 4096
 #: Maximum report entries lifted from one dispatcher reply.
@@ -68,8 +73,8 @@ _REPORT_ENTRIES = 256
 #: SSH connect timeout; the overall dispatch timeout is ``WorkerConfig.ssh_timeout``.
 _CONNECT_TIMEOUT = 10
 
-#: Subdirectories of the state directory that the bridge and the worker share.
-STATE_DIRECTORIES: tuple[str, ...] = ("input", "results", "keys")
+#: Subdirectories of the state directory. The bridge does not use ``reports``.
+STATE_DIRECTORIES: tuple[str, ...] = ("input", "results", "keys", "reports")
 #: Broker statuses that end a request without any dispatch.
 TERMINAL_BROKER_STATUSES: frozenset[str] = frozenset({"denied", "cancelled", "expired"})
 
@@ -96,7 +101,7 @@ class SshRunner(Protocol):
 class WorkerConfig:
     """Explicit worker configuration; no deployment defaults exist."""
 
-    #: Persistent state root holding ``input/``, ``results/`` and ``keys/``.
+    #: Persistent state root holding ``input/``, ``results/``, ``keys/`` and ``reports/``.
     state_dir: Path
     #: SSH targets tried in order, e.g. ``("ops@node-a", "ops@node-b")``.
     targets: tuple[str, ...]
@@ -200,7 +205,12 @@ def dispatch(
 
     # The certificate request carries only the public key: the serial is the
     # broker's choice, never the caller's.
-    cert_resp = client.request("POST", f"/v1/broker/requests/{request_id}/certificate", {"ssh_public_key": public_key})
+    cert_resp = client.request(
+        "POST",
+        f"/v1/broker/requests/{request_id}/certificate",
+        {"ssh_public_key": public_key},
+        report_expected=True,
+    )
     certificate = cert_resp.get("certificate") if isinstance(cert_resp, dict) else None
     if not isinstance(certificate, str) or not certificate:
         raise ValueError("broker did not issue a certificate")
@@ -261,39 +271,32 @@ def dispatch(
                 "status": "unknown",
                 "node": target,
                 "error": f"ssh dispatch exceeded {config.ssh_timeout}s; remote outcome unknown",
+                "report": NO_VALID_REPLY,
             }
         except SshCaptureError as exc:
             reason = "ssh capture limit exceeded" if isinstance(exc, SshOutputLimitExceeded) else "ssh capture failed"
             _LOG.warning("request %s: %s via %s; remote outcome unknown", request_id, reason, target)
-            return {"status": "unknown", "node": target, "error": f"{reason}; remote outcome unknown"}
+            error = f"{reason}; remote outcome unknown"
+            return {"status": "unknown", "node": target, "error": error, "report": NO_VALID_REPLY}
         outcome = _dispatcher_outcome(result.stdout)
         _LOG.info("request %s: %s exited %s", request_id, target, result.returncode)
-        # Exit 3 alone is not enough: the dispatcher passes pct's own exit code
-        # through, and only its JSON marks the node as the wrong one.
-        if result.returncode == NOT_ON_THIS_NODE_EXIT and outcome.get("dispatcher_error") == "not_on_this_node":
+        report = dispatch_report(result.returncode, result.stdout, lease.get("lease_id"))
+        # Only the exact reply for a wrong node proves that nothing ran there.
+        if report == TARGET_NOT_FOUND:
             continue
-        if outcome.get("dispatcher_outcome") == "unknown" or (result.returncode != 0 and not outcome):
-            # The dispatcher reported that the operation may have run, or gave
-            # no answer (a lost connection, a crash). Keep that uncertainty: no
-            # failover and no redispatch.
-            return {
-                "status": "unknown",
-                "node": target,
-                "exit_code": result.returncode,
-                "stdout": result.stdout[:_OUTPUT_LIMIT],
-                "stderr": result.stderr[:_OUTPUT_LIMIT],
-                **outcome,
-            }
+        # An uncertain report means that the operation may have run: no failover
+        # and no redispatch. A refusal by the dispatcher is a failure here.
+        status = {"succeeded": "succeeded", "uncertain": "unknown"}.get(report["state"], "failed")
         return {
-            # Classify from the dispatcher's exit code, not from "command attempted".
-            "status": "succeeded" if result.returncode == 0 else "failed",
+            "status": status,
             "node": target,
             "exit_code": result.returncode,
             "stdout": result.stdout[:_OUTPUT_LIMIT],
             "stderr": result.stderr[:_OUTPUT_LIMIT],
             **outcome,
+            "report": report,
         }
-    return {"status": "error", "error": "container not found on any configured node"}
+    return {"status": "error", "error": "container not found on any configured node", "report": TARGET_NOT_FOUND}
 
 
 def _finish(
@@ -301,14 +304,36 @@ def _finish(
     request_id: str,
     input_file: Path,
     key_id: object,
+    expires_at: int,
     result: dict[str, Any],
     log: logging.Logger,
 ) -> None:
     results_dir = config.state_dir / "results"
     results_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     write_state_json(results_dir / f"{request_id}.json", result)
+    _store_report(config, request_id, expires_at, result)
     _discard_request(config, input_file, key_id)
     log.info("request %s: result %s", request_id, result["status"])
+
+
+def _store_report(config: WorkerConfig, request_id: str, expires_at: int, result: object) -> None:
+    report = stored_report(result)
+    if report is not None:
+        reports_dir = config.state_dir / "reports"
+        reports_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_state_json(reports_dir / f"{request_id}.json", {**report, "expires_at": expires_at})
+
+
+def _finish_again(config: WorkerConfig, request_id: str, input_file: Path, key_id: object, expires_at: int) -> None:
+    """Repeat the steps after the result, which a stop can have interrupted."""
+    # An existing report has the progress of its delivery, so never write it again.
+    if not (config.state_dir / "reports" / f"{request_id}.json").exists():
+        try:
+            result = json.loads((config.state_dir / "results" / f"{request_id}.json").read_text(encoding="utf-8"))
+        except (ValueError, RecursionError):
+            result = None
+        _store_report(config, request_id, expires_at, result)
+    _discard_request(config, input_file, key_id)
 
 
 def _discard_request(config: WorkerConfig, input_file: Path, key_id: object) -> None:
@@ -328,86 +353,99 @@ def process_pending_once(
     ssh_runner: SshRunner | None = None,
     logger: logging.Logger | None = None,
 ) -> None:
-    """Process every pending input file once."""
+    """Process every pending input file once, then send the reports that are due."""
     log = logger or _LOG
-    runner: SshRunner = ssh_runner or run_ssh
-    now = int(time.time()) if now is None else now
-    input_dir = config.state_dir / "input"
+    _process_inputs(client, config, int(time.time()) if now is None else now, ssh_runner or run_ssh, log)
+    # The operations above can take minutes.
+    send_reports(client, config.state_dir / "reports", int(time.time()) if now is None else now, log)
+
+
+def _process_inputs(
+    client: BrokerClient, config: WorkerConfig, now: int, runner: SshRunner, log: logging.Logger
+) -> None:
+    for input_file in request_files(config.state_dir / "input", log):
+        try:
+            _process_input(client, config, input_file, now, runner, log)
+        except (OSError, ValueError) as exc:
+            # A file of this request cannot be read, written or deleted. The
+            # certificate or the result, when there is one, prevents a second dispatch.
+            name = type(exc).__name__
+            log.warning("request %s: a state file cannot be used (%s); will retry", input_file.stem, name)
+
+
+def _process_input(
+    client: BrokerClient, config: WorkerConfig, input_file: Path, now: int, runner: SshRunner, log: logging.Logger
+) -> None:
+    request_id = input_file.stem
     results_dir = config.state_dir / "results"
-    if not input_dir.is_dir():
+    try:
+        modified_at = input_file.stat().st_mtime
+        input_data = json.loads(input_file.read_text(encoding="utf-8"))
+    except (ValueError, RecursionError):
+        input_data = None
+    if not isinstance(input_data, dict):
+        log.warning("request %s: input file is not a JSON object", request_id)
+        # A writer other than the bridge may still be busy, so only an old
+        # file is final. Its content names no key that could be deleted.
+        if now > modified_at + config.expiry_grace:
+            if (results_dir / f"{request_id}.json").exists():
+                _finish_again(config, request_id, input_file, None, int(modified_at))
+            else:
+                unreadable = {"status": "error", "error": "request input is unreadable"}
+                _finish(config, request_id, input_file, None, int(modified_at), unreadable, log)
         return
-    for input_file in sorted(input_dir.iterdir()):
-        if input_file.suffix != ".json":
-            continue
-        request_id = input_file.stem
+    key_id = input_data.get("key_id")
+    expires_at = input_data.get("expires_at")
+    # An input without a deadline is never expired locally, but its report needs a limit.
+    deadline = expires_at if type(expires_at) is int else int(modified_at)
+    if (results_dir / f"{request_id}.json").exists():
+        _finish_again(config, request_id, input_file, key_id, deadline)
+        return
+    if isinstance(key_id, str) and (config.state_dir / "keys" / f"{key_id}-cert.pub").exists():
+        # Written just before the first SSH, deleted after the result: an
+        # earlier run stopped in between, so the operation may have run.
+        error = "worker stopped during dispatch; remote outcome unknown"
+        stopped = {"status": "unknown", "error": error, "report": WORKER_STOPPED}
+        _finish(config, request_id, input_file, key_id, deadline, stopped, log)
+        return
+    if type(expires_at) is int and now > expires_at + config.expiry_grace:
+        _finish(config, request_id, input_file, key_id, deadline, {"status": "expired"}, log)
+        return
+    try:
+        status_resp = client.request("GET", f"/v1/broker/requests/{request_id}")
+    except BrokerUnavailable as exc:
+        # Only classified availability failures are safe to retry.
+        log.warning("request %s: %s", request_id, _failure_summary(exc, "status"))
+        return
+    except (RuntimeError, OSError) as exc:
+        # Do not retry final refusals or unusable replies, and do not
+        # copy the broker's response body into results or logs.
+        error = _failure_summary(exc, "status")
+        log.warning("request %s: %s", request_id, error)
+        _finish(config, request_id, input_file, key_id, deadline, {"status": "error", "error": error}, log)
+        return
+    status = status_resp.get("status") if isinstance(status_resp, dict) else None
+    if not isinstance(status, str):
+        log.warning("request %s: broker status missing", request_id)
+        return
+    if status == "approved":
         try:
-            modified_at = input_file.stat().st_mtime
-            input_data = json.loads(input_file.read_text(encoding="utf-8"))
-        except OSError:
-            log.warning("request %s: input file cannot be read", request_id)
-            continue
-        except (ValueError, RecursionError):
-            input_data = None
-        if not isinstance(input_data, dict):
-            log.warning("request %s: input file is not a JSON object", request_id)
-            # A writer other than the bridge may still be busy, so only an old
-            # file is final. Its content names no key that could be deleted.
-            if now > modified_at + config.expiry_grace:
-                if (results_dir / f"{request_id}.json").exists():
-                    _discard_request(config, input_file, None)
-                else:
-                    unreadable = {"status": "error", "error": "request input is unreadable"}
-                    _finish(config, request_id, input_file, None, unreadable, log)
-            continue
-        key_id = input_data.get("key_id")
-        if (results_dir / f"{request_id}.json").exists():
-            _discard_request(config, input_file, key_id)
-            continue
-        if isinstance(key_id, str) and (config.state_dir / "keys" / f"{key_id}-cert.pub").exists():
-            # Written just before the first SSH, deleted after the result: an
-            # earlier run stopped in between, so the operation may have run.
-            error = "worker stopped during dispatch; remote outcome unknown"
-            _finish(config, request_id, input_file, key_id, {"status": "unknown", "error": error}, log)
-            continue
-        expires_at = input_data.get("expires_at")
-        if type(expires_at) is int and now > expires_at + config.expiry_grace:
-            _finish(config, request_id, input_file, key_id, {"status": "expired"}, log)
-            continue
-        try:
-            status_resp = client.request("GET", f"/v1/broker/requests/{request_id}")
+            result = dispatch(client, config, request_id, input_data, ssh_runner=runner)
         except BrokerUnavailable as exc:
-            # Only classified availability failures are safe to retry.
-            log.warning("request %s: %s", request_id, _failure_summary(exc, "status"))
-            continue
-        except (RuntimeError, OSError) as exc:
-            # Do not retry final refusals or unusable replies, and do not
-            # copy the broker's response body into results or logs.
-            error = _failure_summary(exc, "status")
+            # Raised only by the lease and certificate calls, before any
+            # SSH: nothing ran, so the input and key stay for the next poll.
+            log.warning("request %s: %s; will retry", request_id, _failure_summary(exc, "dispatch"))
+            return
+        except Exception as exc:
+            # Fail closed: a consumed certificate (HTTP 409 "already
+            # fetched") ends the request as an error; no replacement
+            # authority is minted and no operation is repeated.
+            error = _failure_summary(exc, "dispatch")
             log.warning("request %s: %s", request_id, error)
-            _finish(config, request_id, input_file, key_id, {"status": "error", "error": error}, log)
-            continue
-        status = status_resp.get("status") if isinstance(status_resp, dict) else None
-        if not isinstance(status, str):
-            log.warning("request %s: broker status missing", request_id)
-            continue
-        if status == "approved":
-            try:
-                result = dispatch(client, config, request_id, input_data, ssh_runner=runner)
-            except BrokerUnavailable as exc:
-                # Raised only by the lease and certificate calls, before any
-                # SSH: nothing ran, so the input and key stay for the next poll.
-                log.warning("request %s: %s; will retry", request_id, _failure_summary(exc, "dispatch"))
-                continue
-            except Exception as exc:
-                # Fail closed: a consumed certificate (HTTP 409 "already
-                # fetched") ends the request as an error; no replacement
-                # authority is minted and no operation is repeated.
-                error = _failure_summary(exc, "dispatch")
-                log.warning("request %s: %s", request_id, error)
-                result = {"status": "error", "error": error}
-            _finish(config, request_id, input_file, key_id, result, log)
-        elif status in TERMINAL_BROKER_STATUSES:
-            _finish(config, request_id, input_file, key_id, {"status": status}, log)
+            result = {"status": "error", "error": error}
+        _finish(config, request_id, input_file, key_id, deadline, result, log)
+    elif status in TERMINAL_BROKER_STATUSES:
+        _finish(config, request_id, input_file, key_id, deadline, {"status": status}, log)
 
 
 def run(
