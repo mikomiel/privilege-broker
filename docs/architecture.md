@@ -17,6 +17,8 @@ shared identity, store and passkey types from `privilege_broker.pve`.
 - `privilege_broker.pve.client`: mTLS broker HTTP client; the endpoint and trust material are explicit constructor input and transient failures classify separately from final refusals.
 - `privilege_broker.pve.bridge`: agent-side request creation with an ephemeral Ed25519 key, strict response validation and pending-input publication.
 - `privilege_broker.pve.worker`: poll-and-dispatch worker that fetches the lease and the one-time certificate, tries the configured nodes in order and writes terminal result files.
+- `privilege_broker.pve.worker_command`: the `privilege-broker-worker` command; checks the configured files, holds one lock per state directory and runs the worker.
+- `privilege_broker.pve.environment`: maps environment variables to explicit configuration for the installed commands and names every missing or invalid variable. The libraries do not use it.
 - `privilege_broker.pve.dispatcher`: target-side typed dispatcher that re-verifies the lease and target policy, atomically claims it in a durable SQLite store and runs one fixed argv or the policy-bounded snapshot prune.
 - `privilege_broker.pve._ssh_capture` and `privilege_broker.pve._state`: internal helpers for bounded SSH output capture and private atomic JSON publication.
 - `privilege_broker.unifi`: optional UniFi firewall provider with its models, policy, SQLite state, HTTP routes and execution grants. It has no executor.
@@ -161,8 +163,8 @@ requirements in [configuration](configuration.md#unifi-firewall-approvals).
 The wire versions remain `pve-operate-v1`, `pve-approval-v1` and
 `pve-execution-v1`. Existing approval tables and PVE canonical payloads are
 retained. New columns are added at startup and are nullable, so the previous
-version can still use the database. There is no consumer source-owner cutover.
-See [configuration](configuration.md) for the exact service requirements.
+version can still use the database. See [configuration](configuration.md) for
+the exact service requirements.
 
 Standalone adaptations remove the implicit shared temporary database,
 ephemeral default signer, import-time autostart and private certificate-source
@@ -242,5 +244,5 @@ The extraction uses the owned ai-agents snapshot
 | `MCPs/tests/test_pve_broker_mcp.py`, `MCPs/tests/test_pve_broker_worker.py` | Ported synthetic bridge and worker tests |
 
 Private source history, deployment configuration, trust roots, credentials
-and runbooks are not copied. Existing consumers retain their current source
-until separately authorized parity, pinning and cutover gates hold.
+and runbooks are not copied. The deployer decides when a consumer uses this
+package; this repository is not evidence of it.
