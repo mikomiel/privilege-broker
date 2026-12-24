@@ -141,7 +141,7 @@ The report comes only from the stored local result. No unclear result becomes `s
 | Any other error or a local expiry | `uncertain` | `WORKER_ERROR` |
 | Request denied or cancelled | No report | - |
 
-`failed` means that the command ran and returned an error. It does not mean that nothing changed. The local result file keeps its present values, so the bridge and the MCP server do not change.
+`failed` means that the command ran and returned an error. It does not mean that nothing changed. The local result file keeps its present values, with one exception: exit status 0 without a valid dispatcher reply becomes `unknown`, so that the file and the broker agree ([issue #181](https://github.com/mikomiel/privilege-broker/issues/181)). The bridge and the MCP server know this value and do not change.
 
 ### 8. Delivery of the report
 
@@ -199,11 +199,11 @@ A release that knows fewer schema steps does not start on the upgraded database.
 - **A result signed by the worker.** The worker is on the requester side, so a signature does not make the result independent.
 - **The report in the input file.** An older worker would process it as a request.
 
-## Open decisions
+## Decided points
 
-| No. | Decision | Recommendation |
+| No. | Point | Decision |
 | --- | --- | --- |
 | 1 | HTTP status of a replay | 200. A client can see that no new request exists. 201 would hide it. |
 | 2 | PVE idempotency for a call that the MCP client repeats | Not in this change. The bridge would have to store the SSH key for each request key. The repeat inside the bridge covers a lost broker reply. |
-| 3 | A different UniFi result | Keep 409 without a stored conflict. The UniFi executor has its own identity, and this change does not touch its contract. |
-| 4 | `expires_at` for UniFi, which the issue does not name | Add it with the poll interval. A client needs it to know when to stop. |
+| 3 | A different UniFi result | It keeps 409 without a stored conflict. The UniFi executor has its own identity, and this change does not touch its contract. |
+| 4 | `expires_at` for UniFi, which the issue does not name | It is added with the poll interval. A client needs it to know when to stop. |
