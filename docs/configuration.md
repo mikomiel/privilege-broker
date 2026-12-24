@@ -579,7 +579,7 @@ command once, sends one frame through stdin and reads one reply.
 
 | Environment variable | Requirement |
 | --- | --- |
-| `PVE_MCP_COMMAND` | Required JSON list of strings that starts `privilege-broker-bridge`, for example `["/usr/local/lib/privilege-broker/bin/privilege-broker-bridge"]`. The first item is an absolute path. No shell reads the list |
+| `PVE_MCP_COMMAND` | Required JSON list of strings that starts `privilege-broker-bridge`, directly or through `sudo` or `ssh`, for example `["/usr/local/lib/privilege-broker/bin/privilege-broker-bridge"]`. The first item is an absolute path. No shell reads the list |
 | `PVE_BROKER_PUBLIC_URL` | Required `https://` base URL of the approval pages, the same value as for the bridge command. The server refuses a reply with another approval URL |
 
 The list selects one of three placements; the server itself does not change:
@@ -597,7 +597,8 @@ the authorized key for the first two placements. In the example, the alias
 The command gets the environment of the server and the working directory `/`.
 The server runs one command at a time and stops it after 30 seconds or 1 MiB of
 output. It cannot stop a process of another account, for example after `sudo`.
-Then the call returns, and the next call waits until that process ends.
+Then the call returns after about 34 seconds. The next call waits at most 30
+seconds for that process, and then reports that another call still runs.
 
 A create call without a valid reply is reported as unknown and is never repeated.
 The agent must not repeat it before the operator checks the pending requests. The
