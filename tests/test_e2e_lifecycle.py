@@ -368,7 +368,6 @@ class LostReplyClient(AsgiBrokerClient):
 
 @pytest.mark.parametrize("approve_between", [False, True])
 def test_a_lost_create_reply_makes_one_request_and_one_operation(environment, approve_between) -> None:
-    pytest.importorskip("privilege_broker.core.idempotency", reason="the broker does not know the key yet")
     transport = LostReplyClient(environment, approve=approve_between)
     request_id = _create(environment, client=transport)
     assert transport.calls == ["POST /v1/broker/requests"] * 2
