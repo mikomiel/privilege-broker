@@ -233,6 +233,10 @@ worker, which asks for the status of each request every 5 seconds:
 | Certificate, cancel and lease public key, each | 60 | - |
 | Work, claim, result and recovery, each | - | 120 |
 
+A client that waits for `poll_after_seconds` between two status calls of a
+request stays below the status limit, also with 10 pending requests and a worker
+with the same identity.
+
 The approval routes for a browser have the same limits per minute for both
 providers. They count each address and each request ID on its own:
 

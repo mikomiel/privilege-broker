@@ -81,6 +81,16 @@ certificate issuance are authorization events, never execution evidence, and
 no agent-supplied execution evidence is accepted. An uncertain outcome is
 never reported as success.
 
+The create reply of both providers contains `approval_url`, the same link as in
+the notification. The create and status replies contain `expires_at`, the
+deadline of the present phase, and `poll_after_seconds`, the advised time until
+the next status call:
+
+- 5 while the request waits for a decision or for its pickup.
+- 15 while a UniFi operation runs.
+- `null` in every other state, because the client does not have to wait. A late
+  UniFi result can still replace `uncertain`.
+
 A PVE or UniFi request has two separate time limits. The operator must decide
 within 300 seconds of creation. After approval, the executor must pick up the
 request before a second deadline, or the approval ends unused:
