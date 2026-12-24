@@ -83,7 +83,7 @@ jobs:
         run: |
           set -euo pipefail
           uv venv --python 3.12 "$RUNNER_TEMP/privilege-broker-wheel"
-          uv pip install --python "$RUNNER_TEMP/privilege-broker-wheel/bin/python" dist/*.whl
+          uv pip install --python "$RUNNER_TEMP/privilege-broker-wheel/bin/python" "$(echo dist/*.whl)[server]"
           cd "$RUNNER_TEMP"
           "$RUNNER_TEMP/privilege-broker-wheel/bin/python" -I - <<'PY'
           import asyncio
@@ -116,6 +116,39 @@ jobs:
                       assert "/v1/broker/requests" in {route.path for route in app.routes}
           asyncio.run(verify())
           PY
+
+  go:
+    name: go
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: mcp-server
+    env:
+      # Only the toolchain that go.mod names; never download another one.
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: mcp-server/go.mod
+          cache: false
+      - name: Formatting
+        run: |
+          unformatted="$(gofmt -l .)"
+          printf '%s\n' "$unformatted"
+          test -z "$unformatted"
+      - name: Module files are current
+        run: go mod tidy -diff
+      - name: Vet
+        run: go vet ./...
+      - name: Test
+        run: go test -race ./...
+      - name: Build without cgo
+        run: CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/privilege-broker-mcp" .
 
   public-content:
     name: public-content

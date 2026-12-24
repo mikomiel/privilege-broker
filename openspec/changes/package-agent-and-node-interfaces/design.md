@@ -156,7 +156,7 @@ Workflow changes are separate pull requests that the operator merges. The first 
 
 ## Risks / Trade-offs
 
-- A direct install of the service without the extra fails after the upgrade. The error names the extra and the install documentation, the release notes name the extra, and the change is marked as breaking.
+- A direct install of the service without the extra fails after the upgrade. The import of the service module names the extra and the install documentation. A missing `uvicorn` command has the same cause, and the configuration page says so. The release notes name the extra, and the change is marked as breaking.
 - All callers of one wrapper share one broker identity, one requester name and one rate limit. The broker cannot tell them apart. The documentation states this.
 - In the same-account placement, a process of the agent account can read the broker credential and can change the status files. It cannot approve. The documentation recommends the separate account.
 - Each call starts a process, and in the remote placement also an SSH connection. The tool text asks the agent to wait at least 5 seconds between status calls.

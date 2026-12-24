@@ -28,25 +28,33 @@ from cryptography.hazmat.primitives.serialization import (
     SSHCertificate,
     load_ssh_public_identity,
 )
-from fastapi import BackgroundTasks, Depends, FastAPI, Header, Request
-from fastapi.responses import HTMLResponse, Response
-from pydantic import BaseModel, Field
-from slowapi import Limiter
-from slowapi.middleware import SlowAPIASGIMiddleware
-from webauthn import (
-    generate_authentication_options,
-    generate_registration_options,
-    verify_authentication_response,
-    verify_registration_response,
-)
-from webauthn.helpers import options_to_json
-from webauthn.helpers.cose import COSEAlgorithmIdentifier
-from webauthn.helpers.exceptions import WebAuthnException
-from webauthn.helpers.structs import (
-    AuthenticatorSelectionCriteria,
-    PublicKeyCredentialDescriptor,
-    UserVerificationRequirement,
-)
+
+try:
+    from fastapi import BackgroundTasks, Depends, FastAPI, Header, Request
+    from fastapi.responses import HTMLResponse, Response
+    from pydantic import BaseModel, Field
+    from slowapi import Limiter
+    from slowapi.middleware import SlowAPIASGIMiddleware
+    from webauthn import (
+        generate_authentication_options,
+        generate_registration_options,
+        verify_authentication_response,
+        verify_registration_response,
+    )
+    from webauthn.helpers import options_to_json
+    from webauthn.helpers.cose import COSEAlgorithmIdentifier
+    from webauthn.helpers.exceptions import WebAuthnException
+    from webauthn.helpers.structs import (
+        AuthenticatorSelectionCriteria,
+        PublicKeyCredentialDescriptor,
+        UserVerificationRequirement,
+    )
+except ModuleNotFoundError as exc:
+    raise ModuleNotFoundError(
+        f"the approval service needs the server extra ({exc.name} is missing); "
+        "see 'Approval service' in docs/configuration.md for the install command",
+        name=exc.name,
+    ) from exc
 
 from ..core.audit import append_event, list_events
 from ..core.canonical import b64decode, b64encode

@@ -68,6 +68,13 @@ cd /tmp
 The second interpreter invocation runs outside the checkout with `-I`, so the
 source tree cannot shadow the installed wheel.
 
+This installs the worker, the bridge and the dispatcher. To run the approval
+service without the container image, install the wheel with its `server` extra:
+
+```sh
+uv pip install --python /tmp/privilege-broker-venv/bin/python "$(echo dist/*.whl)[server]"
+```
+
 The wheel is self-contained Python with explicit configuration: no private
 path, host name, credential or service is required to install it or to read the
 dispatcher help. See [supported interfaces](docs/architecture.md#supported-interfaces)
