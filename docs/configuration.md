@@ -87,10 +87,12 @@ A request that is not valid gets HTTP 422. The reply never repeats the input:
 {"detail": "the request is not valid", "fields": [{"location": ["body", "ct_id"], "type": "int_type"}]}
 ```
 
-`detail` is text. `fields` has at most 20 entries. When a request has a field that
-the service does not know, `location` names the object that contains it. Some
-refusals that need the stored request have only `detail`. `NaN`, infinite
-numbers and text with a lone surrogate are not valid in any body.
+`detail` is text. `fields` has at most 20 entries. An entry also has a `message`
+when the service has its own fixed text for the reason, for example `reorder
+must change the current ordering`. When a request has a field that the service
+does not know, `location` names the object that contains it. Some refusals that
+need the stored request have only `detail`. `NaN`, infinite numbers and text
+with a lone surrogate are not valid in any body.
 
 ### Request limits
 

@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import json
 import re
+from typing import Annotated
 
 import pytest
+from fastapi import Body, FastAPI
 from fastapi.testclient import TestClient
+from pydantic import AfterValidator
 from test_operator_ui import ORIGIN, PVE_REQ, UNIFI_OP, _make_app, _ssh_pubkey
 from test_unifi import OPERATOR, REQUESTER, app_at, proposal
 
-from privilege_broker.core.request_body import MAX_REQUEST_BODY_BYTES
+from privilege_broker.core.request_body import MAX_REQUEST_BODY_BYTES, InputError, install_request_body_rules
 from privilege_broker.pve.authorization import LeaseSigner
 from privilege_broker.unifi import API_PREFIX, MAX_PROPOSAL_BYTES, _canonical
 
@@ -170,9 +173,51 @@ def test_a_refusal_does_not_repeat_the_input(unifi, console):
         assert set(body) == {"detail", "fields"}
         assert isinstance(body["detail"], str)
         assert 1 <= len(body["fields"]) <= 20
-        assert all(set(field) == {"location", "type"} for field in body["fields"])
+        assert all(set(field) == {"location", "type"} for field in body["fields"][1:])
         assert len(response.content) < 2500
+    # An invalid address: the library text repeats it, so there is no message.
+    assert refused[5].json()["fields"] == [{"location": ["body", "traffic_list_create"], "type": "value_error"}]
     assert refused[-1].json()["fields"] == [
         {"location": ["body", "ct_id"], "type": "int_type"},
         {"location": ["body", "reason"], "type": "string_too_long"},
     ]
+
+
+def test_a_refusal_gives_the_fixed_reason_of_an_own_check(unifi):
+    _, client = unifi
+    order = {"beforeSystemDefined": [UNKNOWN_ID], "afterSystemDefined": []}
+    body = {"operation": "reorder", "target": proposal()["target"], "order": order, "after_order": order}
+    body["reason"] = "r"
+    response = client.post(API_PREFIX, json=body, headers=REQUESTER)
+    assert (response.status_code, response.json()) == (
+        422,
+        {
+            "detail": "the request is not valid",
+            "fields": [
+                {
+                    "location": ["body", "reorder"],
+                    "type": "value_error",
+                    "message": "reorder must change the current ordering",
+                }
+            ],
+        },
+    )
+
+
+@pytest.mark.parametrize(("error", "shown"), [(ValueError, False), (InputError, True)])
+def test_only_an_input_error_shows_its_text(error, shown):
+    def refuse(value: str) -> str:
+        raise error("the text of the check")
+
+    app = FastAPI()
+    install_request_body_rules(app)
+
+    def route(body) -> None: ...
+
+    # Text annotations cannot name the local function.
+    route.__annotations__ = {"body": Annotated[str, Body(), AfterValidator(refuse)]}
+    app.post("/")(route)
+
+    response = TestClient(app).post("/", json="x")
+    expected = {"location": ["body"], "type": "value_error", **({"message": "the text of the check"} if shown else {})}
+    assert (response.status_code, response.json()["fields"]) == (422, [expected])

@@ -19,6 +19,14 @@ MAX_REQUEST_BODY_BYTES = 256 * 1024
 _MAX_REPORTED_FIELDS = 20
 
 
+class InputError(ValueError):
+    """A refusal with a fixed text that the caller may read.
+
+    Never put a part of the input in the text. The reply does not show the text
+    of any other error, because library errors often repeat the input.
+    """
+
+
 class _BodyTooLarge(Exception):
     pass
 
@@ -59,14 +67,18 @@ class _BoundedBodyRoute(APIRoute):
 
 
 async def _refuse_invalid(request: Request, exc: Exception) -> JSONResponse:
-    """Name the place and the type of each error, but never repeat the input."""
+    """Name the place and the type of each error and our own reason, but never repeat the input."""
     assert isinstance(exc, RequestValidationError)
     fields = []
     for error in exc.errors()[:_MAX_REPORTED_FIELDS]:
         location = list(error["loc"])
         if error["type"] == "extra_forbidden":
             location.pop()  # The caller chose this name.
-        fields.append({"location": location, "type": error["type"]})
+        field = {"location": location, "type": error["type"]}
+        reason = error.get("ctx", {}).get("error")
+        if isinstance(reason, InputError):
+            field["message"] = str(reason)
+        fields.append(field)
     return JSONResponse({"detail": "the request is not valid", "fields": fields}, status_code=422)
 
 
@@ -87,14 +99,14 @@ def _check_json(value: Any, validate: ValidatorFunctionWrapHandler) -> Any:
         elif isinstance(item, list):
             pending.extend(item)
         elif isinstance(item, float) and not math.isfinite(item):
-            raise ValueError("numbers must be finite")
+            raise InputError("numbers must be finite")
         elif isinstance(item, str) and any("\ud800" <= char <= "\udfff" for char in item):
-            raise ValueError("text must be valid Unicode")
+            raise InputError("text must be valid Unicode")
     try:
         return validate(value)
     except ValidationError:
         # The location inside the object would repeat names that the caller chose.
-        raise ValueError("the value is not a valid JSON object") from None
+        raise InputError("the value is not a valid JSON object") from None
 
 
 #: An object from the caller whose keys the broker does not declare.
