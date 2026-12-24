@@ -14,6 +14,8 @@ from pydantic import ValidationError
 from privilege_broker.pve.service import BROKER_GRANT_TTL_SECONDS
 from privilege_broker.ui.labels import PveDisplayLabels, UniFiDisplayLabels, load_pve_labels
 from privilege_broker.ui.view_models import (
+    _ID_SELECTORS,
+    _SINGLE_ID_KEYS,
     build_pve_approval_view,
     build_pve_history_item,
     build_unifi_approval_view,
@@ -1044,6 +1046,24 @@ def test_a_removed_field_is_shown_as_removed_when_its_old_value_has_the_same_tex
 def test_the_order_of_connection_states_is_not_a_change():
     after = {**_rule(), "connectionStateFilter": ["ESTABLISHED", "NEW"]}
     assert _policy_update(_rule(), after)["diff"]["changed"] == []
+
+
+@pytest.mark.parametrize(
+    "selector_type", [name for name, (*_, ids_key, _) in _ID_SELECTORS.items() if ids_key not in _SINGLE_ID_KEYS]
+)
+def test_the_order_of_a_selector_list_is_not_a_change(selector_type):
+    filter_key, _, _, ids_key, _ = _ID_SELECTORS[selector_type]
+
+    def rule(*ids):
+        selector = {"type": selector_type, filter_key: {"matchOpposite": False, ids_key: list(ids)}}
+        return {**_rule(), "source": {"zoneId": SRC, "trafficFilter": selector}}
+
+    def changed(*ids):
+        return [row["field"] for row in _policy_update(rule("a", "b"), rule(*ids))["diff"]["changed"]]
+
+    assert changed("b", "a") == []
+    for ids in (("b", "a", "c"), ("b",), ("b", "c"), ("b", "a", "a")):
+        assert changed(*ids) == ["source"]
 
 
 @pytest.mark.parametrize(
