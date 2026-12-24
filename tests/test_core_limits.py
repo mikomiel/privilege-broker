@@ -331,7 +331,7 @@ def test_each_unifi_browser_route_has_its_own_limit(unifi, method, path, limit):
     store.connection.set_trace_callback(statements.append)
     refused = [_unifi_call(client, method, path, first, {"origin": ORIGIN}) for _ in range(61)]
     assert [response.status_code for response in refused] == [403] * 60 + [429]
-    assert refused[0].json() == {"detail": "operator proxy authorization is required"}
+    assert refused[0].json() == {"detail": "operator proxy authorization is required", "code": "access_denied"}
     assert statements == []
 
     statuses = [_unifi_call(client, method, path, first, OPERATOR).status_code for _ in range(limit + 1)]
