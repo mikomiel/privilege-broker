@@ -44,11 +44,11 @@ def propose_change(
 ) -> Proposal:
     """Store a change for the admin of *session_id*. It replaces the earlier one of this session."""
     checked_at = now if now is not None else int(time.time())
-    change_id, actor = str(uuid.uuid4()), _session_admin(store, session_id, checked_at)
+    # The admin is not known if the session ended.
+    change_id, actor = str(uuid.uuid4()), "unknown"
     execute = store.connection.execute
     try:
         with store.transaction():
-            # The session can have ended before this transaction.
             actor = _session_admin(store, session_id, checked_at)
             params = _run_rules(store, kind, actor, params, checked_at)
             passkeys = [key for key in store.list_passkeys() if key.admin_id == actor and _can_sign(key, kind, params)]

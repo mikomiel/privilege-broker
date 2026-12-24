@@ -96,7 +96,7 @@ approval must identify the exact current head. The configured reviewer is
 the Gandalf GitHub App; missing coverage blocks merge. Correct findings in
 the same PR, then obtain fresh checks and review after every head change.
 
-[Repository tooling and governance](docs/repository-standards.md) owns the
+[Repository tooling and governance](docs/maintenance/repository-standards.md) owns the
 sensitive-path policy, trusted automation and protected-main bootstrap
 transition. Authoring agents never merge manually or weaken protection.
 Workflows use SHA-pinned GitHub-owned or verified Marketplace actions;
