@@ -7,10 +7,11 @@ from uuid import uuid4
 import pytest
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
-from test_operator_ui import ORIGIN, PVE_REQ, _make_app, _ssh_pubkey
+from test_operator_ui import ORIGIN, PVE_REQ, UNIFI_REQ, _make_app, _ssh_pubkey
 from test_unifi import API_PREFIX, OPERATOR, OTHER, REQUESTER, WORKER, app_at, approve, proposal
 
 from privilege_broker.core import limits
+from privilege_broker.core.request_body import MAX_REQUEST_BODY_BYTES
 from privilege_broker.pve.authorization import LeaseSigner
 
 HEADER = limits.CLIENT_ADDRESS_HEADER
@@ -39,8 +40,8 @@ def _login_status(client: TestClient, *addresses: str) -> int:
 
 def test_refused_callers_do_not_use_the_executor_limit(unifi):
     _, client = unifi
-    for _ in range(130):
-        assert client.get("/v1/unifi/work", headers=REQUESTER).status_code == 403
+    statuses = [client.get("/v1/unifi/work", headers=REQUESTER).status_code for _ in range(130)]
+    assert statuses == [403] * 60 + [429] * 70
     assert client.get("/v1/unifi/work", headers=WORKER).status_code == 200
 
 
@@ -58,7 +59,7 @@ def test_executor_limit_still_applies(unifi):
     assert statuses == [200] * 120 + [429]
 
 
-def test_unverified_pve_callers_are_refused_without_a_count(console):
+def test_unverified_pve_callers_do_not_use_the_limit_of_an_agent(console):
     _, client = console
     body = {"action": "ct.reboot", "ct_id": 9001, "reason": "r", "requester": "demo", "ssh_public_key": _ssh_pubkey()}
     for _ in range(12):
@@ -188,6 +189,10 @@ def test_new_request_ids_do_not_extend_an_agent_limit(console):
     assert statuses == [409] * 60 + [429]
 
 
+def _checks(route: APIRoute) -> set[str]:
+    return {dependency.call.__name__ for dependency in route.dependant.dependencies}
+
+
 def test_every_agent_route_has_one_count_per_identity(console):
     _, client = console
     limiter = client.app.state.limiter
@@ -196,7 +201,7 @@ def test_every_agent_route_has_one_count_per_identity(console):
         for route in client.app.routes
         if isinstance(route, APIRoute)
         # The public key route has no mTLS dependency, but agents read it.
-        and (route.dependant.dependencies or route.path == "/v1/broker/lease-public-key")
+        and (_checks(route) - {"operator_browser"} or route.path == "/v1/broker/lease-public-key")
     }
     assert len(agent_routes) == 12
     for name in agent_routes:
@@ -204,15 +209,105 @@ def test_every_agent_route_has_one_count_per_identity(console):
         assert scopes == {(limits.identity_key, name)}
 
 
-def test_browser_limits_ignore_an_mtls_identity_and_count_each_request(console):
+def _deny(client: TestClient, request_id: str, headers: dict[str, str]) -> int:
+    url = f"/v1/broker/requests/{request_id}/denial"
+    return client.post(url, headers={"origin": ORIGIN, **headers}).status_code
+
+
+def test_browser_limits_count_each_address_and_each_request(console):
     _, client = console
     client.app.state.trust_client_address = True
-
-    def deny(request_id: str, address: str) -> int:
-        headers = {**PVE_REQ, "origin": ORIGIN, HEADER: address}
-        return client.post(f"/v1/broker/requests/{request_id}/denial", headers=headers).status_code
-
-    assert [deny("first", "198.51.100.1") for _ in range(4)] == [409, 409, 409, 429]
+    first, second = {HEADER: "198.51.100.1"}, {HEADER: "198.51.100.2"}
+    assert [_deny(client, "first", first) for _ in range(4)] == [409, 409, 409, 429]
     # Another browser, and the same browser with another request, still get through.
-    assert deny("first", "198.51.100.2") == 409
-    assert deny("second", "198.51.100.1") == 409
+    assert _deny(client, "first", second) == 409
+    assert _deny(client, "second", first) == 409
+
+
+BROWSER_ROUTES = [
+    ("GET", "/approval", 30),
+    ("GET", "/approval/options", 30),
+    ("GET", "/status", 30),
+    ("POST", "/approval", 5),
+    ("POST", "/denial", 3),
+]
+UNIFI_EXECUTOR = {"x-pve-broker-mtls-identity": "unifi-exec", "x-pve-broker-mtls-source-ip": "192.0.2.11"}
+
+
+def test_every_pve_browser_route_has_the_operator_check(console):
+    _, client = console
+    checked = {
+        (method, route.path.removeprefix("/v1/broker/requests/{request_id}"))
+        for route in client.app.routes
+        if isinstance(route, APIRoute)
+        for method in route.methods
+        if "operator_browser" in _checks(route)
+    }
+    assert checked == {(method, path) for method, path, _ in BROWSER_ROUTES}
+
+
+@pytest.mark.parametrize("agent", [PVE_REQ, UNIFI_REQ, UNIFI_EXECUTOR], ids=["pve", "requester", "executor"])
+@pytest.mark.parametrize(("method", "path", "limit"), BROWSER_ROUTES)
+def test_an_agent_is_refused_on_a_browser_route_and_a_browser_keeps_its_limit(console, method, path, limit, agent):
+    store, client = console
+    body = {"action": "ct.reboot", "ct_id": 9001, "reason": "r", "requester": "demo", "ssh_public_key": _ssh_pubkey()}
+    known = client.post("/v1/broker/requests", headers=PVE_REQ, json=body).json()["request_id"]
+    json = {"credential": {"id": "unknown"}} if (method, path) == ("POST", "/approval") else None
+
+    def call(request_id: str, headers: dict[str, str]):
+        url = f"/v1/broker/requests/{request_id}{path}"
+        return client.request(method, url, headers={"origin": ORIGIN, **headers}, json=json)
+
+    # All calls come from one address. The reply is the same for a request that does not exist.
+    statements: list[str] = []
+    store.connection.set_trace_callback(statements.append)
+    refused = [call(request_id, agent) for request_id in (known, "unknown") * 30]
+    assert {(r.status_code, r.text) for r in refused} == {
+        (403, '{"detail":"an agent identity cannot use the operator routes"}')
+    }
+    limited = call(known, agent)
+    assert limited.status_code == 429
+    assert "retry-after" in limited.headers
+    assert statements == []
+
+    # The browser still has its complete limit, and the agent the limits of its own routes.
+    statuses = [call("unknown", {}).status_code for _ in range(limit + 1)]
+    assert 403 not in statuses
+    assert (429 in statuses[:-1], statuses[-1]) == (False, 429)
+    own = client.get(f"/v1/broker/requests/{known}", headers=PVE_REQ)
+    assert (own.status_code, own.headers["x-ratelimit-remaining"]) == (200, "299")
+    assert own.json()["status"] == "pending"
+    assert client.post(f"/v1/broker/requests/{known}/cancel", headers=PVE_REQ).json() == {"status": "cancelled"}
+
+
+def test_refused_calls_have_one_count_per_identity_for_all_routes_and_providers(console):
+    _, client = console
+    agent_routes = ["/v1/broker/requests/unknown", "/v1/broker/requests/unknown/lease", "/v1/unifi/work"]
+    for headers in ({}, UNIFI_REQ):
+        statuses = [client.get(path, headers=headers).status_code for path in agent_routes * 20]
+        assert statuses == [403] * 60
+        assert [client.get(path, headers=headers).status_code for path in agent_routes] == [429] * 3
+    # An identity that is not configured, or comes from the wrong source, counts as its address.
+    for changes in ({"x-pve-broker-mtls-identity": "unknown"}, {"x-pve-broker-mtls-source-ip": "192.0.2.99"}):
+        assert client.get(agent_routes[0], headers={**PVE_REQ, **changes}).status_code == 429
+    # Callers from the same address with the correct role are not affected.
+    assert client.get(agent_routes[0], headers=PVE_REQ).status_code == 409
+    assert client.get("/v1/unifi/work", headers=UNIFI_EXECUTOR).status_code == 200
+    assert _deny(client, "unknown", {}) == 409
+    # One more identity still gets 403 for its first refused call.
+    assert _deny(client, "unknown", PVE_REQ) == 403
+
+
+def test_a_large_body_of_an_agent_does_not_use_the_limit_of_a_browser(console):
+    _, client = console
+    large = b" " * (MAX_REQUEST_BODY_BYTES + 1)
+    url = "/v1/broker/requests/unknown/denial"
+    # The size check comes first. The call counts for this identity on this route.
+    assert [client.post(url, content=large, headers=PVE_REQ).status_code for _ in range(4)] == [413, 413, 413, 429]
+    assert _deny(client, "unknown", PVE_REQ) == 403
+    assert [_deny(client, "unknown", {}) for _ in range(4)] == [409, 409, 409, 429]
+
+    # Without an identity, the call does not use the limit of an agent.
+    url = "/v1/broker/requests/unknown/cancel"
+    assert [client.post(url, content=large).status_code for _ in range(61)] == [413] * 60 + [429]
+    assert client.post(url, headers=PVE_REQ).status_code == 409

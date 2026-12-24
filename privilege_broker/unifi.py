@@ -9,7 +9,7 @@ import json
 import secrets
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal, NoReturn
 from uuid import UUID, uuid4
 
 from fastapi import BackgroundTasks, Depends, HTTPException, Request, Response
@@ -670,14 +670,18 @@ def install_unifi_routes(
     signer: SigningKey,
     verifier: AssertionVerifier,
     limiter: Limiter,
+    refuse: Callable[[Request, str], NoReturn],
     policy: UniFiPolicy,
     operator_token: str,
     rp_id: str,
     origin: str,
     template: str,
     notify: Callable[[str, str], None] | None,
-) -> None:
-    """Bind the provider to the shared passkey and audit database."""
+) -> tuple[TrustedProxyMtlsExtractor, ...]:
+    """Bind the provider to the shared passkey and audit database.
+
+    Return the extractors that know the agents of this provider.
+    """
     if len(operator_token) < 32:
         raise ValueError("the UniFi operator proxy token must be configured")
     requesters = TrustedProxyMtlsExtractor(policy.requesters)
@@ -797,7 +801,7 @@ def install_unifi_routes(
         try:
             client = extractor.extract(request)
         except PermissionError:
-            raise HTTPException(403, "UniFi broker client is not authorized") from None
+            refuse(request, "UniFi broker client is not authorized")
         bind_identity(request, client)
         return client
 
@@ -1208,6 +1212,8 @@ def install_unifi_routes(
                 )
                 append_event(store, str(request_id), "unifi_execution_result", f"{body.state}: {body.code}", now)
             return _view(_row(request_id), now)
+
+    return requesters, executor
 
 
 def load_unifi_policy(path: Path) -> UniFiPolicy:

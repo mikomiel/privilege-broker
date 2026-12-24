@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
+from callers import without_certificate_in_the_browser
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import (
@@ -109,7 +110,8 @@ class FixedIdentityExtractor:
     def __init__(self, source_ip: str, identity: str = "agent-demo") -> None:
         self._client = broker.VerifiedClient(identity=identity, source_ip=source_ip)
 
-    def extract(self, request: object = None) -> object:  # noqa: ARG002
+    def extract(self, request: object = None) -> object:
+        without_certificate_in_the_browser(request)
         return self._client
 
 
