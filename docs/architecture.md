@@ -91,6 +91,26 @@ the next status call:
 - `null` in every other state, because the client does not have to wait. A late
   UniFi result can still replace `uncertain`.
 
+A client that loses the reply to a PVE create call can repeat the call without
+a second request. For that, it sends an `Idempotency-Key` header with a new UUID
+for each operation, and the same UUID with the same body when it repeats the
+call:
+
+- The reply to a repeated call has the status 200 instead of 201. It contains
+  the first request with its present status and its unchanged deadline. The
+  operator gets no second notification.
+- A repeated call also finds the first request when the policy has changed or
+  when the identity has too many pending requests. It counts against the
+  request limit of the route.
+- A different body or source address gets 409 with the code
+  `idempotency_conflict`.
+- A key belongs to one mTLS identity. Another identity with the same key gets
+  its own request.
+- A client must not repeat a key more than one hour after the first call. After
+  that time, the broker can have deleted the request.
+
+Without the header, each call creates a request.
+
 A PVE or UniFi request has two separate time limits. The operator must decide
 within 300 seconds of creation. After approval, the executor must pick up the
 request before a second deadline, or the approval ends unused:

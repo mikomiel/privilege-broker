@@ -129,6 +129,7 @@ Each JSON refusal has a text for a person in `detail` and a `code` for a program
 | `certificate_already_fetched` | 409 | The one certificate of this request is already issued |
 | `connection_closed` | 400 | The client closed the connection before the end of the body |
 | `digest_mismatch` | 409 | The stored proposal does not match its digest |
+| `idempotency_conflict` | 409 | The `Idempotency-Key` belongs to a request with different input |
 | `internal_error` | 409 | An error in the broker. The operator of the broker must check it, not the agent |
 | `invalid_request` | 400, 409, 422 | A value is not valid; `fields` names it, if present |
 | `key_mismatch` | 409 | The SSH key is not the key of this request |

@@ -48,6 +48,9 @@ Protect the backup in the same way as the database.
 Release 0.7.0 and earlier accept every row in `broker_passkeys`. A passkey that
 was removed stays removed there, because its row is deleted.
 
+Release 0.7.0 and earlier ignore the `Idempotency-Key` of a create call. During
+the use of such a release, a repeated call creates a second request.
+
 Release 0.4.0 and earlier do not store the creation time of a request. If you
 use such a release and then upgrade again, the operator history estimates this
 time from the deadline and shows these requests last.

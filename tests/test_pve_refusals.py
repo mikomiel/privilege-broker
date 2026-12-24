@@ -47,12 +47,11 @@ def _app(store, **options) -> TestClient:
         extractor=_PveExtractor(),
         rp_id="broker.example.test",
         origin=ORIGIN,
-        policy=Policy({"ct.reboot": frozenset({9001})}, 7),
         verifier=_Verifier(),
         registration_verifier=_Registration(),
         cert_signer=_Signer(),
         enrollment_key=BOOTSTRAP,
-        **{"enrollment_enabled": True, **options},
+        **{"enrollment_enabled": True, "policy": Policy({"ct.reboot": frozenset({9001})}, 7), **options},
     )
     return TestClient(app, base_url=ORIGIN, headers={"origin": ORIGIN}, client=("127.0.0.1", 40000))
 
