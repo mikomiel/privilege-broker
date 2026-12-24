@@ -127,8 +127,8 @@ request before a second deadline, or the approval ends unused:
 `pickup_deadline` in a status response is this second deadline. It is `null`
 without an approval, and also for a request that an earlier version approved.
 `pickup_state` is `waiting`, `picked_up`, `expired_unused` or `null`; `picked_up`
-is not execution evidence. Only the PVE status for the agent also returns
-`expires_at`: the decision deadline, and after approval the pickup deadline.
+is not execution evidence. The status reply of both providers for the agent also
+has `expires_at`: the decision deadline, and after approval the pickup deadline.
 
 ## Supported interfaces
 
