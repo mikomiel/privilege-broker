@@ -2,29 +2,13 @@
 
 from __future__ import annotations
 
-from enum import StrEnum
-
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import JSONResponse
 from slowapi.errors import RateLimitExceeded
 from starlette.exceptions import HTTPException as RouterException
 
-
-class Code(StrEnum):
-    """The reasons that a client can use. A published value never changes its meaning.
-
-    ``docs/configuration.md`` has the same list. A code must not tell a caller
-    more than the status and the text of the refusal.
-    """
-
-    ACCESS_DENIED = "access_denied"
-    BODY_TOO_LARGE = "body_too_large"
-    CONNECTION_CLOSED = "connection_closed"
-    INVALID_REQUEST = "invalid_request"
-    METHOD_NOT_ALLOWED = "method_not_allowed"
-    RATE_LIMITED = "rate_limited"
-    ROUTE_NOT_FOUND = "route_not_found"
+from .codes import Code
 
 
 class Refusal(HTTPException):

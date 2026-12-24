@@ -244,7 +244,8 @@ def test_a_certificate_request_ignores_other_fields_and_needs_a_key(console):
     url = f"{PVE_PREFIX}/{UNKNOWN_ID}/certificate"
     for body in ({}, {"ssh_public_key": ""}, {MARK: [MARK], "serial": 7}):
         response = client.post(url, json=body, headers=PVE_REQ)
-        assert (response.status_code, response.json()) == (400, {"detail": "ssh_public_key is required"})
+        expected = {"detail": "ssh_public_key is required", "code": "invalid_request"}
+        assert (response.status_code, response.json()) == (400, expected)
     assert client.post(url, json={"ssh_public_key": _ssh_pubkey(), "serial": 7}, headers=PVE_REQ).status_code == 409
 
 

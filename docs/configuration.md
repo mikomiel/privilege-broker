@@ -123,16 +123,26 @@ also have a `code` for a program:
 
 | Code | Status | Reason |
 | --- | --- | --- |
-| `access_denied` | 403 | The identity, its source or its role is not accepted |
+| `access_denied` | 403, 409 | The identity, its source, its role or the origin is not accepted |
+| `authentication_required` | 401 | The enrollment key is missing or wrong |
 | `body_too_large` | 413 | The request body is above the size limit |
+| `certificate_already_fetched` | 409 | The one certificate of this request is already issued |
 | `connection_closed` | 400 | The client closed the connection before the end of the body |
-| `invalid_request` | 422 | The request is not valid; see `fields` |
+| `invalid_request` | 400, 409, 422 | A value is not valid; with 422, see `fields` |
+| `key_mismatch` | 409 | The SSH key is not the key of this request |
 | `method_not_allowed` | 405 | The path does not accept this method |
+| `no_passkey` | 409 | No passkey is registered |
+| `passkey_refused` | 409 | The passkey check failed; the code does not say why |
+| `pending_limit_reached` | 429 | The identity has too many pending requests |
+| `policy_refused` | 409 | The policy does not permit this action or target |
 | `rate_limited` | 429 | The request limit of the route is reached |
-| `route_not_found` | 404 | The path does not exist |
+| `request_expired` | 409 | The time of this request or its lease is over |
+| `request_not_found` | 404, 409 | No request has this ID |
+| `request_state_conflict` | 409 | The state of the request or enrollment does not permit this call |
+| `route_not_found` | 404 | The path does not exist or is not available |
 
-A code never gets another meaning, but a text can change. The other refusals do
-not have a code yet. A client must decide from the HTTP status when `code` is
+A code never gets another meaning, but a text can change. The refusals of the
+UniFi and operator routes do not all have a code yet. A client must decide from the HTTP status when `code` is
 missing or unknown. A `rate_limited` reply also has the text in `error`, as in
 earlier releases. An unhandled error (HTTP 500) and a refusal by the TLS frontend
 do not use this format.
@@ -600,13 +610,26 @@ command once, sends one frame through stdin and reads one reply.
 
 | Environment variable | Requirement |
 | --- | --- |
-| `PVE_MCP_COMMAND` | Required JSON list of strings that starts `privilege-broker-bridge`, for example `["/usr/local/lib/privilege-broker/bin/privilege-broker-bridge"]`. The first item is an absolute path. No shell reads the list |
+| `PVE_MCP_COMMAND` | Required JSON list of strings that starts `privilege-broker-bridge`, directly or through `sudo` or `ssh`, for example `["/usr/local/lib/privilege-broker/bin/privilege-broker-bridge"]`. The first item is an absolute path. No shell reads the list |
 | `PVE_BROKER_PUBLIC_URL` | Required `https://` base URL of the approval pages, the same value as for the bridge command. The server refuses a reply with another approval URL |
+
+The list selects one of three placements; the server itself does not change:
+
+| Placement | `PVE_MCP_COMMAND` | The agent account can |
+| --- | --- | --- |
+| Separate account, recommended | `["/usr/bin/sudo", "-n", "-u", "privilege-broker-agent", "/usr/local/libexec/privilege-broker-bridge"]` | Only request and read status |
+| Other host | `["/usr/bin/ssh", "-T", "-F", "/etc/privilege-broker/bridge-ssh.conf", "bridge"]` | Only request and read status |
+| Same account | `["/usr/local/lib/privilege-broker/bin/privilege-broker-bridge"]` | Also read the broker credential and the ephemeral keys |
+
+The [bridge command](#bridge-command) describes the wrapper, the sudo rule and
+the authorized key for the first two placements. In the example, the alias
+`bridge` and the SSH options are in the file that `-F` names.
 
 The command gets the environment of the server and the working directory `/`.
 The server runs one command at a time and stops it after 30 seconds or 1 MiB of
 output. It cannot stop a process of another account, for example after `sudo`.
-Then the call returns, and the next call waits until that process ends.
+Then the call returns after about 34 seconds. The next call waits at most 30
+seconds for that process, and then reports that another call still runs.
 
 A create call without a valid reply is reported as unknown and is never repeated.
 The agent must not repeat it before the operator checks the pending requests. The

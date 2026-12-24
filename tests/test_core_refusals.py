@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from test_operator_ui import ORIGIN, PVE_REQ, _make_app
 from test_unifi import REQUESTER, app_at
 
-from privilege_broker.core.refusals import Code
+from privilege_broker.core.codes import Code
 from privilege_broker.pve.authorization import LeaseSigner
 from privilege_broker.unifi import API_PREFIX
 

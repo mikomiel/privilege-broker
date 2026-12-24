@@ -14,7 +14,8 @@ from fastapi.routing import APIRoute
 from pydantic import JsonValue, ValidationError, ValidatorFunctionWrapHandler, WrapValidator
 from starlette.requests import ClientDisconnect
 
-from .refusals import Code, Refusal
+from .codes import Code
+from .refusals import Refusal
 
 #: A UniFi proposal has at most 32 KiB in canonical JSON. The same proposal is at
 #: most six times as long when a client escapes each character as ``\\uXXXX``.

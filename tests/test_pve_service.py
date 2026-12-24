@@ -887,7 +887,7 @@ class TestAgentStatusContract:
         )
         resp = client_factory(app2).get(f"/v1/broker/requests/{request_id}")
         assert resp.status_code == 403
-        assert resp.json() == {"detail": "access denied"}
+        assert resp.json() == {"detail": "access denied", "code": "access_denied"}
 
     def test_status_view_fails_closed_on_unknown_state(self, client: TestClient, store: _BrokerStore) -> None:
         request_id = self._create(client)

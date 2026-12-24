@@ -10,8 +10,9 @@ from fastapi import Request
 from slowapi import Limiter
 from slowapi.util import get_remote_address
 
+from .codes import Code, RefusedError
 from .identity import VerifiedClient
-from .refusals import Code, Refusal
+from .refusals import Refusal
 
 #: Undecided requests that one mTLS identity can have at the same time.
 MAX_PENDING_REQUESTS_PER_IDENTITY = 10
@@ -20,11 +21,15 @@ MAX_PENDING_REQUESTS_PER_IDENTITY = 10
 CLIENT_ADDRESS_HEADER = "X-Broker-Client-Address"
 
 
-class PendingLimitError(ValueError):
+class PendingLimitError(RefusedError):
     """The caller already has the maximum number of undecided requests."""
 
     def __init__(self) -> None:
-        super().__init__("too many pending requests for this identity; wait for a decision or for expiry")
+        # Clients of earlier releases know this case only by its text.
+        super().__init__(
+            "too many pending requests for this identity; wait for a decision or for expiry",
+            Code.PENDING_LIMIT_REACHED,
+        )
 
 
 def bind_identity(request: Request, client: VerifiedClient) -> None:
