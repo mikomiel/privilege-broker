@@ -2216,7 +2216,8 @@ def _assert_no_approval_commit(store, request_id):
     assert "request_approved" not in events
 
 
-def test_approval_refuses_expiry_during_genuine_lease_signing(store, signer, extractor, monkeypatch):
+@pytest.mark.parametrize("first_to_expire", ["request", "challenge"])
+def test_approval_refuses_expiry_during_genuine_lease_signing(store, signer, extractor, monkeypatch, first_to_expire):
     _, request_id, deadline = store.create_broker_request(
         "ct.reboot",
         9001,
@@ -2228,7 +2229,12 @@ def test_approval_refuses_expiry_during_genuine_lease_signing(store, signer, ext
         policy=_POLICY,
         now=1_000_000,
     )
-    challenge, _ = store.begin_authentication(request_id, now=deadline - 10)
+    if first_to_expire == "challenge":
+        monkeypatch.setattr(svc, "CHALLENGE_TTL_SECONDS", 5)
+        deadline -= 5
+        challenge, _ = store.begin_authentication(request_id, now=deadline - 5)
+    else:
+        challenge, _ = store.begin_authentication(request_id, now=deadline - 10)
     clock = [deadline - 1]
     monkeypatch.setattr(svc.time, "time", lambda: clock[0])
     signed = []
@@ -2658,13 +2664,17 @@ class TestRequestExpiry:
                     if len(transactions) == 2:
                         other.deny_no_auth(request_id, now=now)
 
+            class NoLease(broker.LeaseFactory):
+                def create_lease(self, **_):
+                    pytest.fail("a denied request must not get a signed lease")
+
             store.connection.set_trace_callback(deny_after_the_challenge_was_used)
             with pytest.raises(ValueError, match="not awaiting approval"):
                 store.approve(
                     request_id,
                     _assertion(challenge),
                     FakeVerifier(),
-                    broker.LeaseFactory(signer, _POLICY),
+                    NoLease(signer, _POLICY),
                     now=now,
                 )
             store.connection.set_trace_callback(None)
