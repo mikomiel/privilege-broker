@@ -40,7 +40,23 @@ It uses the shared release actions of
   to the highest release of `main`.
 - The image gets its tag only after it is attested and both platforms can be
   pulled without an account.
-- The GitHub Release is published last.
+- The GitHub Release is published last. It holds the wheel, the sdist, the MCP
+  server and `SHA256SUMS`, all with a provenance attestation. The project does
+  not publish to a package index.
+- `privilege-broker-mcp_X.Y.Z_OS_ARCH.tar.gz` holds the MCP server for `linux` or
+  `darwin` on `amd64` or `arm64`, with the licenses of the code in it.
+
+To verify a downloaded file, for example the wheel, run:
+
+```sh
+gh release download vX.Y.Z --repo mikomiel/privilege-broker --pattern '*.whl'
+gh attestation verify privilege_broker-X.Y.Z-py3-none-any.whl \
+    --repo mikomiel/privilege-broker \
+    --signer-workflow mikomiel/privilege-broker/.github/workflows/release.yml \
+    --source-ref refs/tags/vX.Y.Z
+```
+
+Releases that were published before these steps do not have all of these files.
 
 Pin deployments to the verified digest. Deployment remains a separate
 maintainer decision.
@@ -59,9 +75,30 @@ When that run is gone, start a new one on the same tag:
 gh workflow run release.yml --ref vX.Y.Z
 ```
 
-A second run does not build an image version that the registry already has, and
-it only checks a release that is already published. When the code is wrong,
-release the next version.
+A second run does not build an image version that the registry already has. It
+builds the files again and replaces the files of a draft. The build is
+reproducible, so for a published release the run only checks that the files are
+equal. When the code is wrong, release the next version.
+
+## Registry retention and deprecation
+
+The repository maintainer administers `ghcr.io/mikomiel/privilege-broker` and
+owns these rules.
+
+- Released version tags and their digests are kept indefinitely. There is no
+  scheduled garbage collection.
+- Never run an "untagged versions" cleanup. The per-platform manifests and the
+  attestations of a release can appear as untagged.
+- A version tag is never moved or rebuilt. `latest` follows the highest release
+  of `main`. Old `sha-*` tags stay.
+- To replace a broken release, publish the next patch version. Edit the GitHub
+  Release notes of the broken version so that they start with a deprecation line
+  that names the digest and the replacement. For a security defect, also
+  publish a GitHub security advisory with the affected versions.
+- Delete a package version only when keeping the image is itself the harm, such
+  as a published secret or a legal requirement, and say so in the release notes.
+  GitHub does not delete a public package version with more than 5,000
+  downloads without its support, so rotate a published secret first.
 
 ## Release-please labels and tags
 

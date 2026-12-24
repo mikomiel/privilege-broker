@@ -51,10 +51,10 @@ The bridge keeps the mTLS client, the ephemeral key, the input file for the work
 | --- | --- | --- |
 | Python stdio server for each session | 61 MiB proportional set size | measured: Python 3.12, MCP Python SDK 2.4.1 |
 | One shared Python HTTP instance, 60 clients | 55 MiB proportional set size in total | measured, same setup |
-| Go stdio server for each session | about 4 MiB proportional set size | reference only: another released server with the official Go SDK, 10 processes after `tools/list` |
+| Go stdio server for each session | about 3 MiB proportional set size with 10 idle servers; 9 MiB for one server, 13 MiB after 50 calls | measured: the finished server, Go 1.27.5, Go SDK 1.9.1, after `tools/list` |
 | Bridge command, only during a call | 30 MiB resident, 0.04 s to start | measured: Python 3.15, import only, without a broker call |
 
-At 60 sessions the Go servers need about 0.2 GiB, and the Python stdio servers about 3.6 GiB. Task 2.4 measures the finished server.
+At 60 idle sessions the Go servers need about 0.2 GiB, and the Python stdio servers about 3.6 GiB. After many calls a Go server keeps some MiB more.
 
 Rejected alternatives:
 
@@ -150,13 +150,13 @@ The Go code is a separate module in `mcp-server/`, with the official MCP SDK as 
 
 The cost is permanent: a pinned toolchain, `go vet`, the tests, a vulnerability check, CodeQL for Go, Dependabot for Go modules, and reviewers who read both languages. New releases of the SDK support only maintained Go versions, so the toolchain needs regular updates. The thin server limits this cost: it has no cryptography, no broker protocol and no file format.
 
-A release has one binary for each of Linux amd64, Linux arm64 and macOS arm64, built without cgo. The Linux binaries are static. The macOS binary uses the system library and has no Apple notarization. The existing release job can attach each `release-*` artifact, write `SHA256SUMS` and attest the files.
+A release has one binary for each of Linux amd64, Linux arm64, macOS amd64 and macOS arm64, built without cgo. The Linux binaries are static. The macOS binaries use the system library and have no Apple notarization. The existing release job can attach each `release-*` artifact, write `SHA256SUMS` and attest the files.
 
 Workflow changes are separate pull requests that the operator merges. The first one adds the Go checks before the server code, so that no Go code enters without a check.
 
 ## Risks / Trade-offs
 
-- A direct install of the service without the extra fails after the upgrade. The error names the extra and the install documentation, the release notes name the extra, and the change is marked as breaking.
+- A direct install of the service without the extra fails after the upgrade. The import of the service module names the extra and the install documentation. A missing `uvicorn` command has the same cause, and the configuration page says so. The release notes name the extra, and the change is marked as breaking.
 - All callers of one wrapper share one broker identity, one requester name and one rate limit. The broker cannot tell them apart. The documentation states this.
 - In the same-account placement, a process of the agent account can read the broker credential and can change the status files. It cannot approve. The documentation recommends the separate account.
 - Each call starts a process, and in the remote placement also an SSH connection. The tool text asks the agent to wait at least 5 seconds between status calls.

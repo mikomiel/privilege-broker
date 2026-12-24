@@ -34,6 +34,22 @@ uv run python scripts/check_estate_identifiers.py
 git diff --check
 ```
 
+For a change in `mcp-server/`, also run the Go checks there. `go.mod` names the
+toolchain. `go test -race` needs a C compiler:
+
+```sh
+cd mcp-server
+gofmt -l .
+go mod tidy -diff
+go vet ./...
+go test -race ./...
+CGO_ENABLED=0 go build -trimpath -o /dev/null .
+go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+```
+
+The last command reads the public Go vulnerability database, which can be
+unavailable. CI does not run it on pull requests.
+
 Ruff configuration has one owner, `ruff.toml`. The locked toolchain follows
 the other public Python projects: uv, Ruff, pytest and a wheel build.
 Tests use temporary state, synthetic identities and no private services.
@@ -54,14 +70,19 @@ Run from this repository with a clean, committed task branch:
 ```sh
 set -euo pipefail
 gitleaks git --config .gitleaks.toml --redact --no-banner --log-opts='--all' .
-git ls-tree --name-only -r -z HEAD | while IFS= read -r -d '' path; do
-  git show "HEAD:$path"
+git ls-tree --name-only -r -z HEAD | while IFS= read -r -d '' file; do
+  git show "HEAD:$file"
   printf '\n'
 done | gitleaks stdin --config .gitleaks.toml --redact --no-banner
 git log --all --format=%B | gitleaks stdin --config .gitleaks.toml --redact --no-banner
 git log --all --format= --patch | uv run python scripts/check_estate_identifiers.py --stdin
 git log --all --format=%B | uv run python scripts/check_estate_identifiers.py --stdin
 ```
+
+Each Gitleaks command prints how much it scanned, and that size must be
+plausible. The tracked-file scan reads the whole tree, more than a megabyte. A
+few hundred bytes means that the loop did not read the files, and then
+"no leaks found" proves nothing.
 
 Keep deployment-specific forbidden-name patterns in a local, git-ignored
 `.estate-identifiers` file, one regular expression per line. The scanner

@@ -13,6 +13,8 @@ from fastapi import Body, FastAPI
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from pydantic import AfterValidator, BaseModel, JsonValue
+from slowapi import Limiter
+from slowapi.util import get_remote_address
 from test_operator_ui import ORIGIN, PVE_REQ, UNIFI_OP, _make_app, _ssh_pubkey
 from test_unifi import OPERATOR, REQUESTER, app_at, proposal
 
@@ -100,7 +102,10 @@ def test_every_route_refuses_a_large_body_before_it_uses_the_store(console, chun
         size = MAX_REQUEST_BODY_BYTES + 1
         content = _chunks(size) if chunked else b" " * size
         response = client.request(method, path, content=content, headers={**UNIFI_OP, **JSON})
-        assert (response.status_code, response.json()) == (413, {"detail": "the request body is too large"}), path
+        assert (response.status_code, response.json()) == (
+            413,
+            {"detail": "the request body is too large", "code": "body_too_large"},
+        ), path
         assert ("content-length" in response.request.headers) is not chunked
     assert statements == []
 
@@ -123,9 +128,50 @@ def test_a_large_body_counts_against_the_limit_of_the_route(console):
     assert client.post(PVE_PREFIX, json=_pve_body(), headers=PVE_REQ).status_code == 429
 
     # The default limit applies here, and one call is one count.
-    url = f"{API_PREFIX}/{UNKNOWN_ID}/approval"
-    refused = [client.post(url, content=large, headers=UNIFI_OP) for _ in range(2)]
+    url = f"/v1/broker/enrollments/{UNKNOWN_ID}/complete"
+    refused = [client.post(url, content=large) for _ in range(2)]
     assert [response.headers["x-ratelimit-remaining"] for response in refused] == ["59", "58"]
+
+
+INVALID_BODIES = {
+    "syntax": b"{",
+    "utf-8": b'{"reason": "\xff"}',
+    "long number": b'{"ct_id": ' + b"1" * 5000 + b"}",
+    "deep nesting": b"[" * 100_000,
+    "not finite": b'{"ct_id": NaN}',
+    "unknown field": b'{"x": 1}',
+    "no body": b"",
+}
+
+
+@pytest.mark.parametrize("raw", INVALID_BODIES.values(), ids=INVALID_BODIES)
+def test_a_body_that_is_not_valid_counts_against_the_limit_of_the_route(console, raw):
+    _, client = console
+
+    def send(url: str, headers: dict, count: int) -> list[int]:
+        return [client.post(url, content=raw, headers={**headers, **JSON}).status_code for _ in range(count)]
+
+    # A browser route and an mTLS route with their own limits.
+    assert send(f"{PVE_PREFIX}/{UNKNOWN_ID}/approval", {}, 6) == [422] * 5 + [429]
+    assert send(PVE_PREFIX, PVE_REQ, 10) == [422] * 10
+    assert client.post(PVE_PREFIX, json=_pve_body(), headers=PVE_REQ).status_code == 429
+
+
+def test_one_invalid_call_is_one_count_with_the_default_limit(console):
+    _, client = console
+    url = f"/v1/broker/enrollments/{UNKNOWN_ID}/complete"
+    refused = [client.post(url, content=raw, headers=JSON) for raw in INVALID_BODIES.values()]
+    assert [response.status_code for response in refused] == [422] * len(refused)
+    remaining = [response.headers["x-ratelimit-remaining"] for response in refused]
+    assert remaining == [str(59 - index) for index in range(len(refused))]
+
+
+def test_an_invalid_call_of_an_agent_does_not_use_the_limit_of_a_browser(console):
+    _, client = console
+    url = f"{PVE_PREFIX}/{UNKNOWN_ID}/approval"
+    sent = [client.post(url, content=b"{", headers={**PVE_REQ, **JSON}).status_code for _ in range(6)]
+    assert sent == [422] * 5 + [429]
+    assert client.post(url, content=b"{", headers=JSON).status_code == 422
 
 
 @pytest.mark.parametrize("value", ["NaN", "-Infinity", "1e999", '"\\ud800"', '{"\\udfff": 1}', '["\\ud800x"]'])
@@ -140,10 +186,12 @@ def test_values_that_are_not_valid_json_text_get_422_on_every_route(console, val
     for route in routes:
         url = re.sub(r"\{\w+\}", UNKNOWN_ID, route.path)
         for field in fields:
+            client.app.state.limiter.reset()
             response = client.post(url, content=f'{{"{field}": {value}}}', headers=JSON)
             assert response.status_code == 422, (url, field, response.text)
             assert response.json() == {
                 "detail": "the request is not valid",
+                "code": "invalid_request",
                 "fields": [{"location": ["body", 0], "type": "json_invalid", "message": reason}],
             }
     assert store.connection.total_changes == changes
@@ -196,7 +244,8 @@ def test_a_certificate_request_ignores_other_fields_and_needs_a_key(console):
     url = f"{PVE_PREFIX}/{UNKNOWN_ID}/certificate"
     for body in ({}, {"ssh_public_key": ""}, {MARK: [MARK], "serial": 7}):
         response = client.post(url, json=body, headers=PVE_REQ)
-        assert (response.status_code, response.json()) == (400, {"detail": "ssh_public_key is required"})
+        expected = {"detail": "ssh_public_key is required", "code": "invalid_request"}
+        assert (response.status_code, response.json()) == (400, expected)
     assert client.post(url, json={"ssh_public_key": _ssh_pubkey(), "serial": 7}, headers=PVE_REQ).status_code == 409
 
 
@@ -217,6 +266,10 @@ def test_a_client_that_disconnects_gets_400_and_no_traceback(console):
     changes = store.connection.total_changes
     asyncio.run(client.app(scope, receive, send))
     assert sent[0]["status"] == 400
+    assert json.loads(sent[1]["body"]) == {
+        "detail": "the client closed the connection",
+        "code": "connection_closed",
+    }
     assert store.connection.total_changes == changes
 
 
@@ -252,7 +305,7 @@ def test_a_refusal_does_not_repeat_the_input(unifi, console):
         assert response.status_code == 422
         assert MARK not in response.text
         body = response.json()
-        assert set(body) == {"detail", "fields"}
+        assert set(body) == {"detail", "code", "fields"}
         assert isinstance(body["detail"], str)
         assert 1 <= len(body["fields"]) <= 20
         assert all(set(field) == {"location", "type"} for field in body["fields"][1:])
@@ -275,6 +328,7 @@ def test_a_refusal_gives_the_fixed_reason_of_an_own_check(unifi):
         422,
         {
             "detail": "the request is not valid",
+            "code": "invalid_request",
             "fields": [
                 {
                     "location": ["body", "reorder"],
@@ -292,6 +346,7 @@ def test_only_an_input_error_shows_its_text(error, shown):
         raise error("the text of the check")
 
     app = FastAPI()
+    app.state.limiter = Limiter(key_func=get_remote_address)
     install_request_body_rules(app)
 
     def route(body) -> None: ...

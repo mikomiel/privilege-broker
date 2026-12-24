@@ -11,7 +11,7 @@ The broker can enrol one passkey, once. A lost authenticator locks the operator 
 - Add recovery that starts and finishes on the broker host. No network route can start it.
 - Audit every change with its evidence and notify the operators.
 - Require browser hardening on every operator page before the feature can be enabled.
-- Record the algorithm of each passkey and set the offered algorithms explicitly: ML-DSA first, then ES384. P-256 and EdDSA need an opt-in for added and invited passkeys.
+- Show the algorithm of each passkey and set the offered algorithms explicitly: ML-DSA first, then ES384. P-256 and EdDSA need an opt-in for added and invited passkeys.
 
 ## Capabilities
 
@@ -35,4 +35,4 @@ The broker can enrol one passkey, once. A lost authenticator locks the operator 
 
 ## Impact
 
-The change adds tables, routes under `/v1/operator/`, a page, a `privilege-broker-admin` command and two settings. It depends on the service core split and on `webauthn` 3.1.0. Deployers must take a database backup before the upgrade and must keep shell access to the broker host. The change is a trust boundary: each implementation pull request needs independent review and a human merge. Tracked in [issue #95](https://github.com/mikomiel/privilege-broker/issues/95); this design in [issue #94](https://github.com/mikomiel/privilege-broker/issues/94).
+The change adds tables, routes under `/v1/operator/`, a page, a `privilege-broker-admin` command and two settings. It depends on the service core split and on `webauthn` 3.1.0, which are in the source, and on the maintenance task of `add-service-observability`. Deployers must take a database backup before the upgrade and must keep shell access to the broker host. The change is a trust boundary: each implementation pull request needs independent review and a human merge. Tracked in [issue #95](https://github.com/mikomiel/privilege-broker/issues/95); this design in [issue #94](https://github.com/mikomiel/privilege-broker/issues/94).
