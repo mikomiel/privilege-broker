@@ -14,6 +14,7 @@ import pytest
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat, load_ssh_private_key
 
 from privilege_broker.pve import bridge_command
+from privilege_broker.pve.authorization import _public_key_fingerprint
 from privilege_broker.pve.bridge_command import FrameError, answer, load_configuration, main, parse_frame
 from privilege_broker.pve.client import BrokerHTTPError, BrokerUnavailable
 from privilege_broker.text import visible_text
@@ -36,7 +37,9 @@ class FakeBroker:
         self.calls.append(call)
         if isinstance(self.reply, Exception):
             raise self.reply
-        return self.reply
+        if len(call) == 2:
+            return {"status": "cancelled"}
+        return {"ssh_fingerprint": _public_key_fingerprint(call[2]["ssh_public_key"]), **self.reply}
 
 
 @pytest.fixture
@@ -127,6 +130,14 @@ def test_only_a_clear_refusal_is_certain(broker_reply, outcome, environ) -> None
     assert reply["outcome"] == outcome
     assert len(broker.calls) == 1
     assert reply.keys() == ({"outcome", "message"} if outcome == "refused" else {"outcome"})
+    assert _files(environ, "keys") == _files(environ, "input") == []
+
+
+def test_a_request_with_another_key_has_no_link_and_an_unknown_outcome(environ, capsys) -> None:
+    broker = FakeBroker({**CREATED, "ssh_fingerprint": "SHA256:synthetic"})
+    assert answer("request", CREATE, environ, lambda _config: broker) == {"outcome": "unknown"}
+    assert [call[1] for call in broker.calls[1:]] == [f"/v1/broker/requests/{REQUEST_ID}/cancel"]
+    assert "was cancelled" in capsys.readouterr().err
     assert _files(environ, "keys") == _files(environ, "input") == []
 
 
