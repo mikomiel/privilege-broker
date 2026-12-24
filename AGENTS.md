@@ -25,7 +25,7 @@ git diff --check
 - Run these commands without asking. The tests use temporary state and
   synthetic identities. No test contacts PVE or a notification provider.
 - A change is ready for a pull request when every command passes.
-  `docs/repository-standards.md` "Review and merge" owns the contexts that
+  `docs/maintenance/repository-standards.md` "Review and merge" owns the contexts that
   `main` requires on the exact head.
 - Before a push, run the Gitleaks commands in `CONTRIBUTING.md`
   "Public-content check before every push". They cover tracked blobs, the
@@ -64,13 +64,13 @@ git diff --check
 - `scripts/pr_policy.py` owns the merge policy. When the repository variable
   `MERGE_GUARD_ACTIVE` is `true`, `.github/merge-guard.toml` owns it instead, and
   an approval must end with the line `Reviewed-Head: <full head SHA>`; see
-  `docs/repository-standards.md` "Review and merge". Only the root README and
+  `docs/maintenance/repository-standards.md` "Review and merge". Only the root README and
   CHANGELOG, direct `docs/*.md` files and the named OpenSpec change documents
   can be ordinary paths. Every other path is sensitive: broker code,
   identity, policy, cryptography, execution, workflows, scripts, tests,
   dependencies, packaging, licences, these instructions and every unknown
   path. A person merges it, or a delegated maintainer session that is not the
-  author. `docs/repository-standards.md` "Review and merge" owns the
+  author. `docs/maintenance/repository-standards.md` "Review and merge" owns the
   conditions and the paths that always stay with a person.
 - A source change does not authorize a tag, a release, a package or image
   publication, an infrastructure write, a production probe or a deployment.
@@ -92,7 +92,7 @@ git diff --check
 ## Where to read more
 
 - For the sensitive-path policy, the trusted automation and the required
-  checks, read `docs/repository-standards.md`.
+  checks, read `docs/maintenance/repository-standards.md`.
 - For the implemented boundary and the extraction status, read
   `docs/architecture.md`.
 - For the product security boundaries and the private reporting route, read
