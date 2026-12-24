@@ -25,6 +25,8 @@ The maintainer decided the admin model: several equal admins, named passkeys, th
 | `broker_identity_pending` | One proposed change per session: canonical document, digest, deadline |
 | `broker_identity_events` | Applied changes, append-only: sequence number, time, kind, actor, target, canonical document, reference to the authorizing passkey, assertion evidence, notice state |
 
+Each table comes with the task that first uses it, in its own schema step, because a released step never changes: the admins and the passkey records in task 2.1, the pending changes and the events in task 2.3, and the registrations in task 3.2.
+
 Both request tables gain nullable `approved_admin_id` and `approved_passkey` columns. All released versions insert into them with named columns, so they continue to work. `approved_by` stays the display name at the time of approval.
 
 - An admin is active while `removed_at` is null. A passkey is active while its row is in `broker_passkeys` and its admin is active.
@@ -39,10 +41,10 @@ Both request tables gain nullable `approved_admin_id` and `approved_passkey` col
 
 ### 2. Migration of the existing passkey
 
-One numbered migration runs in one transaction. For each distinct `operator` value it creates one admin, and for each passkey it creates one record.
+The schema step of task 2.1 migrates the passkeys in one transaction. For each distinct `operator` value it creates one admin, and for each passkey it creates one record.
 
 - The admin keeps the user handle that enrolment used, `SHA-256("pve-broker:" + operator)`. A discoverable passkey returns that handle, so a new random one would fail the user-handle check. The handle is a hash of a name and is weaker for privacy than a random one; it stays until that admin is replaced.
-- The record gets the name `Passkey 1`, and unknown creation and last-use times. The migration does not invent dates. It does not read the public key, because a schema step runs only SQL and calls no other module.
+- The record gets the name `Passkey 1`, and unknown creation and last-use times. The migration does not invent dates. It does not read the public key, because a schema step calls no other module of the broker or of a dependency.
 - `broker_operator_sessions` gains nullable `session_id`, `admin_id` and `credential_id` columns. Existing sessions are deleted, so operators sign in again. A session without an `admin_id` is not valid.
 - The migration keeps existing names as they are, even when they break the new name rules.
 - If any passkey exists, the migration records bootstrap as consumed. It never reopens enrolment.
@@ -189,7 +191,7 @@ The core split owns the shared parts, and its own change defines them. This chan
 | Seam | Contract used here |
 | --- | --- |
 | Store | A public write transaction; no access to private members |
-| Migrations | Numbered; the step and the number commit together; a newer number refuses to start; a step runs only SQL |
+| Migrations | Numbered; the step and the number commit together; a newer number refuses to start; a step calls no other module of the broker or of a dependency |
 | Audit | Append inside the caller's transaction |
 | Ceremony | Purpose and digest-bound challenge; one challenge per ceremony, not per request; expired challenges are deleted, and a request has at most 20 open ones, after which a new one replaces the oldest and that admin starts again; sign-in keeps its global limit; consumption commits before verification; returns the passkey that signed |
 | Credential read | One function that every sign-in and approval uses |
