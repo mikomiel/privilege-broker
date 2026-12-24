@@ -1268,24 +1268,13 @@ def create_broker_app(
         return {key: req[key] for key in ("status", "pickup_state", "pickup_deadline")}
 
     if unifi_policy is not None:
-
         def notify_unifi(request_id: str, message: str) -> None:
             if notifier is not None:
                 _notify(notifier, store, request_id, message)
 
         agent_extractors += install_unifi_routes(
-            app,
-            store,
-            signer,
-            verifier,
-            limiter,
-            refuse,
-            unifi_policy,
-            unifi_operator_token,
-            rp_id,
-            origin,
-            APPROVAL_HTML_TEMPLATE,
-            notify_unifi,
+            app, store, signer, verifier, limiter, refuse, unifi_policy, unifi_operator_token,
+            rp_id, origin, APPROVAL_HTML_TEMPLATE, notify_unifi,
         )
     install_operator_ui(
         app,
