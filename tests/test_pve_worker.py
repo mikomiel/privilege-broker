@@ -510,8 +510,7 @@ def test_a_failed_key_cleanup_keeps_the_input_that_names_the_key(config: WorkerC
 
     with monkeypatch.context() as fault:
         fault.setattr(Path, "unlink", fail_key)
-        with pytest.raises(OSError, match="synthetic unlink failure"):
-            process_pending_once(FakeBroker("denied"), config, now=NOW, ssh_runner=ScriptedSsh([]))
+        process_pending_once(FakeBroker("denied"), config, now=NOW, ssh_runner=ScriptedSsh([]))
     assert input_file.exists()
 
     process_pending_once(FakeBroker("denied"), config, now=NOW, ssh_runner=ScriptedSsh([]))
@@ -630,8 +629,7 @@ def test_result_publication_failure_keeps_input_and_key(config, monkeypatch) -> 
         raise OSError("synthetic result write failure")
 
     monkeypatch.setattr(json, "dump", fail_dump)
-    with pytest.raises(OSError, match="synthetic result write failure"):
-        process_pending_once(FakeBroker("denied"), config, now=NOW, ssh_runner=ScriptedSsh([]))
+    process_pending_once(FakeBroker("denied"), config, now=NOW, ssh_runner=ScriptedSsh([]))
     assert input_file.exists()
     assert _key_and_cert_exist(config)
     assert list((config.state_dir / "results").iterdir()) == []
@@ -764,7 +762,88 @@ def test_an_old_input_with_a_read_failure_is_kept_and_diagnosed_safely(config, m
     with caplog.at_level(logging.WARNING, logger="privilege_broker.pve.worker"):
         process_pending_once(FakeBroker("approved"), config, now=NOW, ssh_runner=ScriptedSsh([]))
     assert "SYNTHETIC_INPUT_READ_DETAIL" not in caplog.text
+    assert "request req-1: a state file cannot be used (OSError)" in caplog.text
     assert input_file.exists()
+
+
+def _write_two_inputs(config) -> None:
+    """``req-1`` comes first in each poll; both have their own key."""
+    second = _write_input(config, "req-2")
+    second.write_text(second.read_text().replace("key-1", "key-2"))
+    (config.state_dir / "keys" / "key-2.key").write_text(FAKE_KEY_CONTENT)
+    _write_input(config)
+
+
+@pytest.mark.parametrize("step", ["read the result", "read the key directory", "write the report", "delete the key"])
+def test_a_bad_file_of_one_request_does_not_stop_the_others(config, monkeypatch, step) -> None:
+    _write_two_inputs(config)
+    if step != "read the key directory":
+        results = config.state_dir / "results"
+        results.mkdir()
+        (results / "req-1.json").write_text(json.dumps({"status": "expired"}))
+    real_read, real_exists, real_unlink, real_write = Path.read_text, Path.exists, Path.unlink, worker.write_state_json
+
+    def fail(when: bool) -> None:
+        if when:
+            raise PermissionError("synthetic detail")
+
+    def read(path, *args, **kwargs):
+        fail(step == "read the result" and path.match("results/req-1.json"))
+        return real_read(path, *args, **kwargs)
+
+    def exists(path, *args, **kwargs):
+        fail(step == "read the key directory" and path.name == "key-1-cert.pub")
+        return real_exists(path, *args, **kwargs)
+
+    def unlink(path, *args, **kwargs):
+        fail(step == "delete the key" and path.name == "key-1.key")
+        return real_unlink(path, *args, **kwargs)
+
+    def write(path, data):
+        fail(step == "write the report" and path.match("reports/req-1.json"))
+        return real_write(path, data)
+
+    ssh = ScriptedSsh([(0, _reply())])
+    with monkeypatch.context() as fault:
+        fault.setattr(Path, "read_text", read)
+        fault.setattr(Path, "exists", exists)
+        fault.setattr(Path, "unlink", unlink)
+        fault.setattr(worker, "write_state_json", write)
+        process_pending_once(FakeBroker("approved"), config, now=NOW, ssh_runner=ssh)
+    assert [path.stem for path in (config.state_dir / "input").iterdir()] == ["req-1"]
+    assert _result(config, "req-2")["status"] == "succeeded"
+    assert len(ssh.calls) == 1
+
+    process_pending_once(FakeBroker("denied"), config, now=NOW, ssh_runner=ssh)
+    assert list((config.state_dir / "input").iterdir()) == []
+
+
+def test_a_result_that_cannot_be_written_never_causes_a_second_dispatch(config, monkeypatch) -> None:
+    _write_two_inputs(config)
+    real_write = worker.write_state_json
+
+    def write(path, data):
+        if path.match("results/req-1.json"):
+            raise PermissionError("synthetic detail")
+        real_write(path, data)
+
+    ssh = ScriptedSsh([(0, _reply()), (0, _reply())])
+    with monkeypatch.context() as fault:
+        fault.setattr(worker, "write_state_json", write)
+        for _ in range(2):
+            process_pending_once(FakeBroker("approved"), config, now=NOW, ssh_runner=ssh)
+    assert _result(config, "req-2")["status"] == "succeeded"
+    process_pending_once(FakeBroker("approved"), config, now=NOW, ssh_runner=ssh)
+    assert _result(config)["status"] == "unknown"
+    assert len(ssh.calls) == 2
+
+
+def test_an_input_with_an_unusable_key_name_does_not_stop_the_others(config) -> None:
+    _write_two_inputs(config)
+    first = config.state_dir / "input" / "req-1.json"
+    first.write_text(json.dumps({**json.loads(first.read_text()), "key_id": "key\0"}))
+    process_pending_once(FakeBroker("denied"), config, now=NOW, ssh_runner=ScriptedSsh([]))
+    assert _result(config, "req-2")["status"] == "denied"
 
 
 def test_lifted_dispatcher_fields_are_bounded_scalars(config) -> None:
@@ -886,6 +965,17 @@ def _report(state: str, code: str) -> dict[str, dict]:
         (1, json.dumps({"error": 7, "exit_code": 1}), "uncertain", "NO_VALID_REPLY"),
         (2, json.dumps({"error": "x", "exit_code": 2}), "uncertain", "NO_VALID_REPLY"),
         (1, _NOT_HERE, "uncertain", "NO_VALID_REPLY"),
+        # Only the exact reply for a wrong node permits a dispatch to the next one.
+        (3, _reply(exit_code=3, error="not_on_this_node"), "uncertain", "NO_VALID_REPLY"),
+        (3, json.dumps({"error": "not_on_this_node", "exit_code": 0}), "uncertain", "NO_VALID_REPLY"),
+        (3, json.dumps({"error": "not_on_this_node", "exit_code": 3.0}), "uncertain", "NO_VALID_REPLY"),
+        (3, json.dumps({"error": "not_on_this_node"}), "uncertain", "NO_VALID_REPLY"),
+        (
+            3,
+            json.dumps({"error": "not_on_this_node", "exit_code": 3, "outcome": "unknown"}),
+            "uncertain",
+            "DISPATCHER_UNKNOWN",
+        ),
     ],
 )
 def test_only_a_valid_reply_for_this_lease_is_clear(config: WorkerConfig, returncode, stdout, state, code) -> None:
