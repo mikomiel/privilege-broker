@@ -132,11 +132,18 @@ needs the same token as `/ready`, and hides itself in the same way.
 | --- | --- | --- |
 | `privilege_broker_ready` | Gauge | 1 for each readiness `check` that passes or is not required, or 0 |
 | `privilege_broker_database_free_bytes` | Gauge | Free bytes on the file system of the database |
+| `privilege_broker_http_replies_total` | Counter | HTTP replies for each `route`, `method` and `status` |
 | `privilege_broker_audit_events_total` | Counter | Audit events for each `event` name |
 
 A request for the metrics also runs the readiness check, so the monitoring
 system does not need to call `/ready`. If the database does not answer, the
 reply has no event totals, but it still shows the failed check.
+
+The HTTP replies start at zero with each start of the service. `route` is the
+template of the route, such as `/v1/broker/requests/{request_id}`. All paths
+that match no route count together as `unmatched`, which includes `/ready` and
+`/metrics` without the correct token. A method that HTTP seldom uses counts as
+`other`. The status 500 is always present for each route.
 
 The event totals are in the database and stay after a restart. Each name is
 always present, also with the value 0. The name `other` counts events that this
