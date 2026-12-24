@@ -1608,9 +1608,12 @@ def create_broker_app_from_env() -> FastAPI:
         )
 
     # A path, never the URL itself: the webhook URL is a credential.
-    notifier = DiscordNotifier.from_file(os.environ.get("PVE_BROKER_NOTIFY_WEBHOOK_FILE", ""))
+    try:
+        notifier = DiscordNotifier.from_file(os.environ.get("PVE_BROKER_NOTIFY_WEBHOOK_FILE", ""))
+    except ValueError as exc:
+        raise RuntimeError(f"PVE_BROKER_NOTIFY_WEBHOOK_FILE is invalid: {exc}") from None
     if notifier is None:
-        _LOG.info("approval notifications disabled: no webhook file")
+        _LOG.info("approval notifications disabled: PVE_BROKER_NOTIFY_WEBHOOK_FILE is not set")
 
     pve_labels_path = os.environ.get("PVE_BROKER_LABELS_FILE", "")
     pve_labels: PveDisplayLabels | None = None

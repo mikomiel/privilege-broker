@@ -73,13 +73,26 @@ def test_the_image_entry_point_shows_each_line_once(tmp_path: Path) -> None:
             process.communicate()
     log = "".join(lines) + err + out
     assert re.search(
-        r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d{3} INFO privilege_broker\.pve\.service: approval notifications disabled",
+        r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d{3} INFO privilege_broker\.pve\.service: approval notifications disabled: "
+        r"PVE_BROKER_NOTIFY_WEBHOOK_FILE is not set$",
         log,
         re.MULTILINE,
     ), log
     for text in ("approval notifications disabled", "Application startup complete", "GET /health"):
         assert log.count(text) == 1, log
     assert ENROLLMENT_KEY not in log
+
+
+def test_the_image_entry_point_stops_for_an_unusable_webhook_file(tmp_path: Path) -> None:
+    webhook_path = tmp_path / "webhook"
+    webhook_path.write_bytes(b"https://notify.example.test/synthetic-secret\xff")
+    environment = _environment(tmp_path) | {"PVE_BROKER_NOTIFY_WEBHOOK_FILE": str(webhook_path)}
+    result = subprocess.run(_entrypoint(), cwd=ROOT, env=environment, capture_output=True, text=True, timeout=60)
+    log = result.stderr + result.stdout
+    assert result.returncode != 0
+    assert "PVE_BROKER_NOTIFY_WEBHOOK_FILE is invalid: the webhook file cannot be read as UTF-8 text" in log
+    assert "synthetic-secret" not in log
+    assert str(webhook_path) not in log
 
 
 @contextmanager
