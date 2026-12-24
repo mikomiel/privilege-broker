@@ -102,8 +102,8 @@ before you request the same operation again.
 
 The same report again changes nothing. A different report makes the outcome
 `uncertain` with the code `CONFLICTING_REPORTS`, and the reply is 409
-`result_conflict`. No later report changes this. The audit log keeps both
-reports.
+`result_conflict`. No later report changes this. `reported_at` is then the time
+of the conflict. The audit log keeps both reports with their times.
 
 A worker that will report sends the header `Execution-Report: expected` with its
 certificate request. The header has no effect on the certificate. Without it, a
