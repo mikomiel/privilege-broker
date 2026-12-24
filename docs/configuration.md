@@ -295,10 +295,11 @@ providers. They count each address and each request ID on its own:
 | Approval | 5 |
 | Denial | 3 |
 
-An open approval page asks for the status every 3 seconds until the pickup, so it
-uses 20 of the 30 status calls. After the pickup, a PVE page asks every 15 seconds,
-and only while a report that the worker announced is missing. A route without its own limit has the default limit: 60 per
-minute for each address and URL path.
+An open approval page asks for the status every 3 seconds until the pickup, so
+it uses 20 of the 30 status calls. After the pickup, a PVE page asks every 15
+seconds, and only while a report that the worker announced is missing. A route
+without its own limit has the default limit: 60 per minute for each address and
+URL path.
 
 The PVE approval page, its options and status, the approval and the denial are
 for the browser of an operator. The broker refuses a caller with a configured
