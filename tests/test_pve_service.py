@@ -792,6 +792,7 @@ class TestAgentStatusContract:
             "reason",
             "status",
             "execution_state",
+            "execution_report",
             "expires_at",
             "ssh_fingerprint",
             "digest",
@@ -808,7 +809,9 @@ class TestAgentStatusContract:
         # Approval states and execution states never overlap, so an approved
         # request can never be relabelled as an execution outcome.
         assert svc.APPROVAL_STATES == frozenset({"pending", "approved", "denied", "expired", "cancelled"})
-        assert svc.EXECUTION_STATES == frozenset({"not_executed", "executing", "succeeded", "failed", "uncertain"})
+        assert svc.EXECUTION_STATES == frozenset(
+            {"not_executed", "awaiting_report", "executing", "succeeded", "failed", "refused", "uncertain"}
+        )
         assert not svc.APPROVAL_STATES & svc.EXECUTION_STATES
 
     def test_approved_is_authorized_but_not_executed(self, client: TestClient) -> None:
@@ -908,7 +911,7 @@ class TestAgentStatusContract:
         row["certificate_fetched"] = 1
         view = svc._agent_status_view(row)
         assert view["status"] == "approved"
-        assert view["execution_state"] == "not_executed"
+        assert (view["execution_state"], view["execution_report"]) == ("awaiting_report", None)
 
 
 # ===================================================================
@@ -2578,6 +2581,8 @@ class TestRequestExpiry:
         for table, index in (("broker", "broker"), ("unifi_broker", "unifi")):
             store.connection.execute(f"DROP INDEX idx_{index}_requests_idempotency")
             store.connection.execute(f"ALTER TABLE {table}_requests DROP COLUMN idempotency_key")
+        for column in ("result_state", "result_code", "reported_at", "report_expected"):
+            store.connection.execute(f"ALTER TABLE broker_requests DROP COLUMN {column}")
         store.connection.execute("DROP TABLE broker_ceremonies")
         store.connection.execute("PRAGMA user_version = 0")
 

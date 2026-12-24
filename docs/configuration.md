@@ -166,7 +166,8 @@ worker, which asks for the status of each request every 5 seconds:
 | Read the status of a request | 300 | 300 |
 | Lease | 120 | - |
 | Certificate, cancel and lease public key, each | 60 | - |
-| Work, claim, result and recovery, each | - | 120 |
+| Result | 120 | 120 |
+| Work, claim and recovery, each | - | 120 |
 
 A client that waits for `poll_after_seconds` between two status calls of a
 request stays below the status limit, also with 10 pending requests and a worker

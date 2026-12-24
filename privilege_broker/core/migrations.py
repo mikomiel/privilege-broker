@@ -262,8 +262,20 @@ def _add_unifi_idempotency(execute: Execute) -> None:
     )
 
 
+def _add_pve_result(execute: Execute) -> None:
+    """Add the report of the worker. A present row has none and expects none."""
+    for column in ("result_state TEXT", "result_code TEXT", "reported_at INTEGER", "report_expected INTEGER"):
+        execute(f"ALTER TABLE broker_requests ADD COLUMN {column}")
+
+
 #: Step 1 is the first entry. Only append: a released step never changes.
-STEPS: tuple[Callable[[Execute], None], ...] = (_step_1, _step_2, _add_pve_idempotency, _add_unifi_idempotency)
+STEPS: tuple[Callable[[Execute], None], ...] = (
+    _step_1,
+    _step_2,
+    _add_pve_idempotency,
+    _add_unifi_idempotency,
+    _add_pve_result,
+)
 
 
 def migrate(store: Store) -> None:
