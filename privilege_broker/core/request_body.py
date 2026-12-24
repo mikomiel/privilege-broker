@@ -7,12 +7,15 @@ import math
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from typing import Annotated, Any
 
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from pydantic import JsonValue, ValidationError, ValidatorFunctionWrapHandler, WrapValidator
 from starlette.requests import ClientDisconnect
+
+from .codes import Code
+from .refusals import Refusal
 
 #: A UniFi proposal has at most 32 KiB in canonical JSON. The same proposal is at
 #: most six times as long when a client escapes each character as ``\\uXXXX``.
@@ -43,13 +46,26 @@ class _BoundedRequest(Request):
             yield chunk
 
     async def json(self) -> Any:
-        body = await super().json()
         try:
+            body = await super().json()
             _check_json(body)
-        except InputError as reason:
-            # FastAPI answers any other error from here with 400 and not with 422.
+        except json.JSONDecodeError:
+            raise
+        except (ValueError, RecursionError) as reason:
+            # Bytes that are not UTF-8, a very long number or very deep nesting, and our
+            # own checks. FastAPI answers any other error from here with 400 and not with 422.
             raise json.JSONDecodeError(reason, "", 0) from None  # type: ignore[arg-type]
         return body
+
+
+def _count(request: Request, endpoint: Callable[..., Any]) -> None:
+    """Count a call that is refused before its route runs, or raise the refusal for the limit.
+
+    The decorator of the route counts a call only when the route runs. A route
+    without a decorator was already counted by the middleware.
+    """
+    if not hasattr(request.state, "view_rate_limit"):
+        request.app.state.limiter._check_request_limit(request, endpoint, False)
 
 
 class _BoundedBodyRoute(APIRoute):
@@ -67,14 +83,15 @@ class _BoundedBodyRoute(APIRoute):
             try:
                 await request.body()
             except _BodyTooLarge:
-                # The decorator of the route counts a call only when the route runs.
-                # A route without a decorator was already counted by the middleware.
-                if not hasattr(request.state, "view_rate_limit"):
-                    request.app.state.limiter._check_request_limit(request, self.endpoint, False)
-                raise HTTPException(413, "the request body is too large") from None
+                _count(request, self.endpoint)
+                raise Refusal(413, Code.BODY_TOO_LARGE, "the request body is too large") from None
             except ClientDisconnect:
-                raise HTTPException(400, "the client closed the connection") from None
-            return await handle(request)
+                raise Refusal(400, Code.CONNECTION_CLOSED, "the client closed the connection") from None
+            try:
+                return await handle(request)
+            except RequestValidationError:
+                _count(request, self.endpoint)
+                raise
 
         return bounded
 
@@ -92,7 +109,9 @@ async def _refuse_invalid(request: Request, exc: Exception) -> JSONResponse:
         if isinstance(reason, InputError):
             field["message"] = str(reason)
         fields.append(field)
-    return JSONResponse({"detail": "the request is not valid", "fields": fields}, status_code=422)
+    return JSONResponse(
+        {"detail": "the request is not valid", "code": Code.INVALID_REQUEST, "fields": fields}, status_code=422
+    )
 
 
 def install_request_body_rules(app: FastAPI) -> None:

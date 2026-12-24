@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from privilege_broker.pve import bridge as bridge_module
+from privilege_broker.pve.authorization import _public_key_fingerprint
 from privilege_broker.pve.bridge import ApprovalBridge, BridgeConfig
 from privilege_broker.pve.client import BrokerHTTPError, BrokerUnavailable
 
@@ -22,11 +23,7 @@ class FakeBroker:
     """Records requests and answers with a scripted create response or error."""
 
     def __init__(self, response: object = None, error: Exception | None = None) -> None:
-        self._response = (
-            {"request_id": VALID_ID, "status": "pending", "expires_at": 1_800_000_000}
-            if response is None
-            else response
-        )
+        self._response = response
         self._error = error
         self.calls: list[tuple[str, str, object]] = []
 
@@ -34,9 +31,12 @@ class FakeBroker:
         self.calls.append((method, path, payload))
         if self._error is not None:
             raise self._error
-        if not isinstance(self._response, dict):
-            return self._response
-        return dict(self._response)
+        if self._response is None:
+            fingerprint = _public_key_fingerprint(payload["ssh_public_key"])
+            created = {"request_id": VALID_ID, "status": "pending", "expires_at": 1_800_000_000}
+            return {**created, "ssh_fingerprint": fingerprint}
+        # A callable makes a reply from the payload.
+        return self._response(payload) if callable(self._response) else self._response
 
 
 @pytest.fixture
@@ -171,24 +171,62 @@ def test_broker_failure_removes_the_private_key(
 
 
 @pytest.mark.parametrize(
-    "response",
+    "changed",
     [
-        ["not", "an", "object"],
-        {},
-        {"request_id": "not-a-uuid", "status": "pending", "expires_at": 1},
-        {"request_id": VALID_ID + "\n", "status": "pending", "expires_at": 1},
-        {"request_id": "../../etc/passwd", "status": "pending", "expires_at": 1},
-        {"request_id": VALID_ID, "status": "approved", "expires_at": 1},
-        {"request_id": VALID_ID, "status": "pending"},
-        {"request_id": VALID_ID, "status": "pending", "expires_at": "1"},
-        {"request_id": VALID_ID, "status": "pending", "expires_at": True},
+        None,
+        {"request_id": None},
+        {"request_id": "not-a-uuid"},
+        {"request_id": VALID_ID + "\n"},
+        {"request_id": "../../etc/passwd"},
+        {"status": "approved"},
+        {"expires_at": None},
+        {"expires_at": "1"},
+        {"expires_at": True},
     ],
 )
 def test_invalid_create_response_rejects_and_cleans_up(
-    bridge: ApprovalBridge, config: BridgeConfig, response: object
+    bridge: ApprovalBridge, config: BridgeConfig, changed: dict | None
 ) -> None:
+    def reply(payload: dict) -> object:
+        fingerprint = _public_key_fingerprint(payload["ssh_public_key"])
+        created = {"request_id": VALID_ID, "status": "pending", "expires_at": 1, "ssh_fingerprint": fingerprint}
+        return ["not", "an", "object"] if changed is None else {**created, **changed}
+
+    broker = FakeBroker(response=reply)
     with pytest.raises(ValueError):
-        bridge.request_mutation("ct.reboot", 9001, "reason", FakeBroker(response=response))
+        bridge.request_mutation("ct.reboot", 9001, "reason", broker)
+    assert len(broker.calls) == 1
+    assert _key_files(config) == []
+    assert _input_files(config) == []
+
+
+@pytest.mark.parametrize("fingerprint", [None, "SHA256:synthetic", 7, "absent"])
+@pytest.mark.parametrize(
+    ("cancel_error", "named"),
+    [
+        (None, "was cancelled"),
+        (BrokerHTTPError(409, "synthetic-detail"), "could not be cancelled"),
+        (BrokerUnavailable("synthetic-detail"), "could not be cancelled"),
+        (RuntimeError("synthetic-detail"), "could not be cancelled"),
+    ],
+)
+def test_a_request_with_another_key_is_cancelled_and_leaves_nothing(
+    fingerprint: object, cancel_error: Exception | None, named: str, bridge, config
+) -> None:
+    def reply(payload: dict | None) -> object:
+        if payload is not None:
+            created = {"request_id": VALID_ID, "status": "pending", "expires_at": 1_800_000_000}
+            return created if fingerprint == "absent" else {**created, "ssh_fingerprint": fingerprint}
+        if cancel_error is not None:
+            raise cancel_error
+        return {"status": "cancelled"}
+
+    broker = FakeBroker(response=reply)
+    with pytest.raises(ValueError, match=f"does not name the key of this call; {VALID_ID} {named}") as raised:
+        bridge.request_mutation("ct.reboot", 9001, "reason", broker)
+    assert "synthetic-detail" not in str(raised.value)
+    assert "/approval" not in str(raised.value)
+    assert broker.calls[1:] == [("POST", f"/v1/broker/requests/{VALID_ID}/cancel", None)]
     assert _key_files(config) == []
     assert _input_files(config) == []
 

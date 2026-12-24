@@ -14,6 +14,7 @@ from email.message import Message
 
 import pytest
 
+from privilege_broker.core.codes import Code
 from privilege_broker.pve.client import BrokerClient, BrokerClientConfig, BrokerHTTPError, BrokerUnavailable
 
 CONFIG = BrokerClientConfig(
@@ -161,6 +162,62 @@ def test_final_http_status_is_broker_http_error_with_status() -> None:
     assert excinfo.value.status == 409
 
 
+def _refusal(status: int, body: bytes) -> BrokerHTTPError | BrokerUnavailable:
+    error = urllib.error.HTTPError("https://broker.example.test/x", status, "err", None, io.BytesIO(body))
+    with pytest.raises((BrokerHTTPError, BrokerUnavailable)) as excinfo:
+        _client(_FakeOpener([error])).request("GET", "/x")
+    assert isinstance(excinfo.value, BrokerUnavailable) is (status in {429, 503})
+    assert excinfo.value.status == status
+    return excinfo.value
+
+
+@pytest.mark.parametrize("status", [409, 429, 503])
+@pytest.mark.parametrize("code", [Code.REQUEST_EXPIRED, "code_of_a_later_release", "x" * 64])
+def test_a_refusal_carries_a_known_or_unknown_code(status: int, code: str) -> None:
+    refusal = _refusal(status, json.dumps({"detail": "text", "code": code}).encode())
+    assert refusal.code == code
+    assert "text" in str(refusal)
+
+
+@pytest.mark.parametrize("status", [409, 429, 503])
+@pytest.mark.parametrize(
+    "body",
+    [
+        b'{"detail": "text"}',
+        b'{"detail": "text", "code": null}',
+        b'{"detail": "text", "code": 7}',
+        b'{"detail": "text", "code": ["request_expired"]}',
+        b'{"detail": "text", "code": ""}',
+        b'{"detail": "text", "code": "Request expired"}',
+        b'{"detail": "text", "code": "request_expired\\n"}',
+        json.dumps({"detail": "text", "code": "x" * 65}).encode(),
+        b'{"detail": "text", "code": "request_exp',
+        b'["request_expired"]',
+        b"<html>text</html>",
+        b"\xff\xfe",
+        b"[" * 10000,
+        b"",
+    ],
+    ids=lambda body: repr(body[:45]),
+)
+def test_a_missing_or_damaged_code_leaves_only_the_status(status: int, body: bytes) -> None:
+    assert _refusal(status, body).code is None
+
+
+def test_a_long_refusal_keeps_its_code() -> None:
+    """The message is cut, but a list of invalid fields must not hide the code."""
+    fields = [{"location": ["body", "proposal", index], "type": "missing"} for index in range(20)]
+    refusal = _refusal(422, json.dumps({"detail": "text", "fields": fields, "code": Code.INVALID_REQUEST}).encode())
+    assert refusal.code == Code.INVALID_REQUEST
+    assert len(str(refusal)) == len("broker HTTP 422: ") + 1024 + 3
+
+
+def test_no_answer_has_no_code() -> None:
+    with pytest.raises(BrokerUnavailable) as excinfo:
+        _client(_FakeOpener([TimeoutError("timed out")])).request("GET", "/x")
+    assert (excinfo.value.status, excinfo.value.code) == (None, None)
+
+
 def test_http_error_detail_is_truncated() -> None:
     error = urllib.error.HTTPError("https://broker.example.test/x", 400, "err", None, io.BytesIO(b"x" * 5000))
     with pytest.raises(BrokerHTTPError) as excinfo:
@@ -219,12 +276,12 @@ def test_default_opener_rejects_redirects_before_contacting_the_destination(stat
 def test_error_body_read_is_bounded_and_response_is_closed(status: int) -> None:
     class ErrorBody(io.BytesIO):
         def __init__(self):
-            super().__init__(b"x" * 5000)
+            super().__init__(b"x" * 50000)
             self.read_sizes = []
 
         def read(self, size=-1):
             self.read_sizes.append(size)
-            assert 0 < size <= 1025, "error body must never be read without a finite detail limit"
+            assert 0 < size <= 16384, "error body must never be read without a finite limit"
             return super().read(size)
 
     body = ErrorBody()
@@ -232,7 +289,7 @@ def test_error_body_read_is_bounded_and_response_is_closed(status: int) -> None:
     expected = BrokerHTTPError if status == 409 else BrokerUnavailable
     with pytest.raises(expected, match=f"broker HTTP {status}") as excinfo:
         _client(_FakeOpener([error])).request("GET", "/x")
-    assert body.read_sizes == [1025]
+    assert body.read_sizes == [16384]
     assert body.closed
     assert len(str(excinfo.value)) <= len(f"broker HTTP {status}: ") + 1024 + 3
 
