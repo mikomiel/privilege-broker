@@ -69,6 +69,10 @@ Release 0.4.0 and earlier do not store the creation time of a request. If you
 use such a release and then upgrade again, the operator history estimates this
 time from the deadline and shows these requests last.
 
+Release 0.7.0 and earlier do not count audit events. If you use such a release
+and then upgrade again, the event totals in the [metrics](configuration.md#metrics)
+do not contain the events from that time.
+
 ## Restore a backup
 
 A restored database does not contain the decisions that were made after the
