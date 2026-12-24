@@ -86,12 +86,14 @@ def test_an_unknown_request_is_not_an_unknown_path(tmp_path):
 # the configuration is wrong, or the caller turns the error into a refusal.
 PLAIN_ERRORS = {
     "core/identity.py": {"__init__", "extract"},
+    "core/monitoring.py": {"_require_token", "load_token"},
     "pve/service.py": {"create_broker_app", "create_broker_app_from_env", "verify"},
     "ui/operator.py": {"validate_session_ttl"},
     "unifi.py": {"_operation_capability", "check_identities", "install_unifi_routes"},
 }
-#: The modules that build the replies with a code.
-FORMAT = {"core/refusals.py", "core/request_body.py"}
+#: The modules that build the replies with a code, and the one whose 503 reply is
+#: a readiness report for the operator and not a refusal.
+FORMAT = {"core/refusals.py", "core/request_body.py", "core/monitoring.py"}
 
 
 def _refusals_without_a_code(source: str) -> tuple[list[int], set[str]]:
