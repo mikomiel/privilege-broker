@@ -73,6 +73,7 @@ from ..core.passkeys import (
     RegistrationVerifier,
 )
 from ..core.pickup import pickup_view, pve_pickup_deadline
+from ..core.request_body import JsonObject, install_request_body_rules
 from ..notifications import DiscordNotifier, approval_message, describe_error
 from ..ui.labels import PveDisplayLabels, load_pve_labels
 from ..ui.operator import (
@@ -157,8 +158,14 @@ class CreateBrokerRequest(BaseModel):
     self_reported_hostname: str = Field(default="", max_length=255)
 
 
+class CertificateRequest(BaseModel):
+    """Other fields, such as a "serial", are ignored: the broker assigns the serial."""
+
+    ssh_public_key: str = ""
+
+
 class CompleteAssertion(BaseModel):
-    credential: dict[str, Any]
+    credential: JsonObject
 
 
 class BeginEnrollment(BaseModel):
@@ -166,7 +173,7 @@ class BeginEnrollment(BaseModel):
 
 
 class CompleteRegistration(BaseModel):
-    credential: dict[str, Any]
+    credential: JsonObject
 
 
 # ---------------------------------------------------------------------------
@@ -1035,6 +1042,7 @@ def create_broker_app(
     registration_verifier = registration_verifier or WebAuthnRegistrationVerifier(rp_id, origin)
 
     app = FastAPI(title="PVE approval service", docs_url=None, redoc_url=None, lifespan=lifespan)
+    install_request_body_rules(app)
     limiter = Limiter(
         key_func=client_address_key,
         default_limits=["60/minute"],
@@ -1157,18 +1165,16 @@ def create_broker_app(
         request_id: str,
         request: Request,
         response: Response,
-        body: dict[str, str],
+        body: CertificateRequest,
         client: VerifiedClient = mtls_client,
     ) -> dict[str, Any]:
-        ssh_public_key = body.get("ssh_public_key", "")
-        if not ssh_public_key:
+        if not body.ssh_public_key:
             raise HTTPException(status_code=400, detail="ssh_public_key is required")
-        # A "serial" in the body is ignored: the broker assigns it.
         try:
             certificate = store.fetch_certificate_gate(
                 request_id,
                 client,
-                ssh_public_key,
+                body.ssh_public_key,
                 cert_signer=cert_signer,
             )
         except ValueError as exc:
