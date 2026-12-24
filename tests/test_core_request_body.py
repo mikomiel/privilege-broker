@@ -102,7 +102,10 @@ def test_every_route_refuses_a_large_body_before_it_uses_the_store(console, chun
         size = MAX_REQUEST_BODY_BYTES + 1
         content = _chunks(size) if chunked else b" " * size
         response = client.request(method, path, content=content, headers={**UNIFI_OP, **JSON})
-        assert (response.status_code, response.json()) == (413, {"detail": "the request body is too large"}), path
+        assert (response.status_code, response.json()) == (
+            413,
+            {"detail": "the request body is too large", "code": "body_too_large"},
+        ), path
         assert ("content-length" in response.request.headers) is not chunked
     assert statements == []
 
@@ -188,6 +191,7 @@ def test_values_that_are_not_valid_json_text_get_422_on_every_route(console, val
             assert response.status_code == 422, (url, field, response.text)
             assert response.json() == {
                 "detail": "the request is not valid",
+                "code": "invalid_request",
                 "fields": [{"location": ["body", 0], "type": "json_invalid", "message": reason}],
             }
     assert store.connection.total_changes == changes
@@ -240,7 +244,8 @@ def test_a_certificate_request_ignores_other_fields_and_needs_a_key(console):
     url = f"{PVE_PREFIX}/{UNKNOWN_ID}/certificate"
     for body in ({}, {"ssh_public_key": ""}, {MARK: [MARK], "serial": 7}):
         response = client.post(url, json=body, headers=PVE_REQ)
-        assert (response.status_code, response.json()) == (400, {"detail": "ssh_public_key is required"})
+        expected = {"detail": "ssh_public_key is required", "code": "invalid_request"}
+        assert (response.status_code, response.json()) == (400, expected)
     assert client.post(url, json={"ssh_public_key": _ssh_pubkey(), "serial": 7}, headers=PVE_REQ).status_code == 409
 
 
@@ -261,6 +266,10 @@ def test_a_client_that_disconnects_gets_400_and_no_traceback(console):
     changes = store.connection.total_changes
     asyncio.run(client.app(scope, receive, send))
     assert sent[0]["status"] == 400
+    assert json.loads(sent[1]["body"]) == {
+        "detail": "the client closed the connection",
+        "code": "connection_closed",
+    }
     assert store.connection.total_changes == changes
 
 
@@ -296,7 +305,7 @@ def test_a_refusal_does_not_repeat_the_input(unifi, console):
         assert response.status_code == 422
         assert MARK not in response.text
         body = response.json()
-        assert set(body) == {"detail", "fields"}
+        assert set(body) == {"detail", "code", "fields"}
         assert isinstance(body["detail"], str)
         assert 1 <= len(body["fields"]) <= 20
         assert all(set(field) == {"location", "type"} for field in body["fields"][1:])
@@ -319,6 +328,7 @@ def test_a_refusal_gives_the_fixed_reason_of_an_own_check(unifi):
         422,
         {
             "detail": "the request is not valid",
+            "code": "invalid_request",
             "fields": [
                 {
                     "location": ["body", "reorder"],

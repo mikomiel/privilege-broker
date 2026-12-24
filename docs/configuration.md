@@ -104,17 +104,48 @@ A request that is not valid gets HTTP 422. This refusal also counts against the
 request limit of the route. The reply never repeats the input:
 
 ```json
-{"detail": "the request is not valid", "fields": [{"location": ["body", "ct_id"], "type": "int_type"}]}
+{"detail": "the request is not valid", "code": "invalid_request", "fields": [{"location": ["body", "ct_id"], "type": "int_type"}]}
 ```
 
 `detail` is text. `fields` has at most 20 entries. An entry also has a `message`
 when the service has its own fixed text for the reason, for example `reorder
 must change the current ordering`. When a request has a field that the service
 does not know, `location` names the object that contains it. Some refusals that
-need the stored request have only `detail`. `NaN`, infinite numbers, numbers with
+need the stored request have no `fields`. `NaN`, infinite numbers, numbers with
 thousands of digits, very deep nesting, and text with a lone surrogate or invalid
 UTF-8 are not valid in any JSON body. For these, `location` is `["body", 0]` and
 does not name the field.
+
+### Refusal codes
+
+A JSON refusal has a text for a person in `detail`. The refusals in this table
+also have a `code` for a program:
+
+| Code | Status | Reason |
+| --- | --- | --- |
+| `access_denied` | 403, 409 | The identity, its source, its role or the origin is not accepted |
+| `authentication_required` | 401 | The enrollment key is missing or wrong |
+| `body_too_large` | 413 | The request body is above the size limit |
+| `certificate_already_fetched` | 409 | The one certificate of this request is already issued |
+| `connection_closed` | 400 | The client closed the connection before the end of the body |
+| `invalid_request` | 400, 409, 422 | A value is not valid; with 422, see `fields` |
+| `key_mismatch` | 409 | The SSH key is not the key of this request |
+| `method_not_allowed` | 405 | The path does not accept this method |
+| `no_passkey` | 409 | No passkey is registered |
+| `passkey_refused` | 409 | The passkey check failed; the code does not say why |
+| `pending_limit_reached` | 429 | The identity has too many pending requests |
+| `policy_refused` | 409 | The policy does not permit this action or target |
+| `rate_limited` | 429 | The request limit of the route is reached |
+| `request_expired` | 409 | The time of this request or its lease is over |
+| `request_not_found` | 404, 409 | No request has this ID |
+| `request_state_conflict` | 409 | The state of the request or enrollment does not permit this call |
+| `route_not_found` | 404 | The path does not exist or is not available |
+
+A code never gets another meaning, but a text can change. The refusals of the
+UniFi and operator routes do not all have a code yet. A client must decide from the HTTP status when `code` is
+missing or unknown. A `rate_limited` reply also has the text in `error`, as in
+earlier releases. An unhandled error (HTTP 500) and a refusal by the TLS frontend
+do not use this format.
 
 ### Request limits
 
@@ -608,6 +639,9 @@ for example `⟦U+200B⟧`; line feeds and tabs in `stdout` and `stderr` stay.
 
 An accepted tool call in the MCP client is not an approval. Only the passkey
 decision at the broker approves a request.
+
+The [agent skill](../skills/pve-approval/SKILL.md) tells an agent how to request,
+wait and verify. Copy its directory to the skill directory of the agent.
 
 ### Worker command
 

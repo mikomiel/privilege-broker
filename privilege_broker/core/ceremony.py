@@ -18,6 +18,7 @@ from typing import Any, Literal, Protocol
 
 from .audit import append_event
 from .canonical import b64decode, b64encode, canonical_json
+from .codes import Code, RefusedError
 from .passkeys import BrokerPasskey, PasskeyStore
 
 #: Open approvals of one request. One more replaces the oldest.
@@ -32,8 +33,14 @@ class Purpose(StrEnum):
     UNIFI_APPROVAL = "unifi-approval"
 
 
-class CeremonyError(ValueError):
-    """A refusal with a fixed text, which is safe for the browser and the audit log."""
+class CeremonyError(RefusedError):
+    """A refusal with a fixed text, which is safe for the browser and the audit log.
+
+    Each failure of the passkey check itself has the same code.
+    """
+
+    def __init__(self, detail: str, code: Code = Code.PASSKEY_REFUSED) -> None:
+        super().__init__(detail, code)
 
 
 class AssertionVerifier(Protocol):
