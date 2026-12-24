@@ -21,6 +21,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat, PublicFormat
 
 from ._state import write_state_json
+from .authorization import _public_key_fingerprint
 from .client import BrokerClient
 from .common import TYPED_ACTIONS
 
@@ -84,13 +85,24 @@ class ApprovalBridge:
     def _keys_dir(self) -> Path:
         return self._config.state_dir / "keys"
 
-    def _validated_create_response(self, response: object) -> tuple[str, int]:
-        """Validate the broker create response before any filesystem publication."""
+    def _validated_create_response(self, response: object, fingerprint: str, client: BrokerClient) -> tuple[str, int]:
+        """Validate the broker create response before any filesystem publication.
+
+        A request with another key must not get an approval, so cancel it.
+        """
         if not isinstance(response, dict):
             raise ValueError("broker create response must be an object")
         request_id = response.get("request_id")
         if not isinstance(request_id, str) or not _UUID_RE.fullmatch(request_id):
             raise ValueError("broker create response request_id must be a canonical UUID")
+        if response.get("ssh_fingerprint") != fingerprint:
+            try:
+                client.request("POST", f"/v1/broker/requests/{request_id}/cancel")
+            except Exception as exc:
+                cancelled = f"could not be cancelled ({type(exc).__name__})"
+            else:
+                cancelled = "was cancelled"
+            raise ValueError(f"broker create response does not name the key of this call; {request_id} {cancelled}")
         if response.get("status") != "pending":
             raise ValueError("broker create response status must be pending")
         expires_at = response.get("expires_at")
@@ -131,7 +143,8 @@ class ApprovalBridge:
                     "ssh_public_key": public_key,
                 },
             )
-            request_id, expires_at = self._validated_create_response(response)
+            fingerprint = _public_key_fingerprint(public_key)
+            request_id, expires_at = self._validated_create_response(response, fingerprint, client)
             self._input_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
             input_data = {
                 "request_id": request_id,
