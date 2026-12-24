@@ -127,13 +127,23 @@ class AsgiBrokerClient:
         self.calls: list[str] = []
 
     def request(
-        self, method: str, path: str, payload: dict | None = None, *, idempotency_key: str | None = None, timeout=None
+        self,
+        method: str,
+        path: str,
+        payload: dict | None = None,
+        *,
+        idempotency_key: str | None = None,
+        timeout: float | None = None,
+        report_expected: bool = False,
     ) -> dict:
         self.calls.append(f"{method} {path}")
         headers = {} if idempotency_key is None else {"Idempotency-Key": idempotency_key}
+        if report_expected:
+            headers["Execution-Report"] = "expected"
         response = self._client.request(method, path, json=payload, headers=headers)
         if response.status_code >= 400:
-            raise BrokerHTTPError(response.status_code, f"broker HTTP {response.status_code}")
+            code = response.json().get("code")
+            raise BrokerHTTPError(response.status_code, f"broker HTTP {response.status_code}", code)
         return response.json()
 
 

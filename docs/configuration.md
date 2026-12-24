@@ -541,7 +541,8 @@ scrubber: the trusted executor must not emit credentials.
 
 The worker also makes a report for the broker from each stored result, except for
 `denied` and `cancelled`. `reports/{request_id}.json` has a fixed `state` and `code`
-and the deadline of the request. This version does not send or delete it.
+and the deadline of the request. The worker sends only the state and the code. It
+never sends output, a node name or an error text.
 
 | Local result | `state` | `code` |
 | --- | --- | --- |
@@ -558,6 +559,32 @@ A valid reply is one complete JSON object with the lease ID, the same exit statu
 both outputs. A refusal has only an error and exit status 1. The result of a dispatch
 to a node is `succeeded` for `succeeded`, `failed` for `failed` and `refused`, and
 `unknown` for `uncertain`. Its member `report` has the same state and code.
+
+Each poll sends the reports after the pending requests. A failed report never changes
+the local result and never repeats an operation:
+
+| Answer of the broker | What the worker does |
+| --- | --- |
+| 200 | Deletes the report file |
+| Network error, 429, 502, 503 or 504 | Keeps all reports and tries one of them again later |
+| 404 without the code `request_not_found`, from a broker without this route | The same |
+| Other 5xx or an unusable reply | Tries this report again later and continues with the others |
+| 409 `result_conflict` or any other refusal | Logs it once and deletes the report file |
+
+The wait starts at 5 seconds, or at 60 seconds after 429, and doubles up to 5 minutes.
+It continues after a restart. The worker tries each report at least once. It stops one
+day after the deadline of the request, logs that the report was not delivered and
+deletes the report file.
+
+A poll sends at most ten reports and starts no further report after 5 seconds. A
+report call waits at most 5 seconds for each step of the connection, or for the
+timeout of the client when that is shorter. A broker that does not answer thus delays
+the next poll by about 5 seconds, and by about 10 seconds when it stops during a round.
+The worker command holds its lock on the state directory all the time.
+
+Upgrade the broker first, then the bridge and the worker. A new worker also works with
+an older broker, but the reports then stay in `reports/` until the upgrade or the time
+limit. An older worker ignores `reports/`.
 
 The default SSH adapter requires POSIX nonblocking pipes and retains at most
 64 KiB combined stdout/stderr bytes. It reads at most one additional byte to
