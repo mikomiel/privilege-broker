@@ -1689,9 +1689,9 @@ def _unifi_change_snippet(proposal: Mapping[str, Any], labels: UniFiDisplayLabel
         severity = "warning"
     if len(changed) == 1:
         item = changed[0]
-        change_text = f"{item['field']}: {item['before_text']} → {item['after_text']}"
+        change_text = f"{_key_text(item['field'])}: {item['before_text']} → {item['after_text']}"
     elif changed:
-        names = ", ".join(item["field"] for item in changed[:3])
+        names = ", ".join(_key_text(item["field"]) for item in changed[:3])
         if len(changed) > 3:
             names += f" +{len(changed) - 3}"
         change_text = f"{len(changed)} changes: {names}"
@@ -1828,7 +1828,7 @@ def summarize_unifi_notification(proposal: Mapping[str, Any], labels: UniFiDispl
             json.dumps(text, ensure_ascii=False) if isinstance(value, str) else text
             for value, text in zip(values, _clip_pair(*shown))
         )
-        return f"{_token(key)} is now {new} (was {old})"
+        return f"{_key_text(key)} is now {new} (was {old})"
 
     changed = {item["field"]: item for item in _compute_policy_diff(before, after, labels)["changed"]}
     parts = [change_text(changed.pop(key)) for key in ("enabled", "action") if key in changed]
@@ -1839,5 +1839,5 @@ def summarize_unifi_notification(proposal: Mapping[str, Any], labels: UniFiDispl
         parts.extend(change_text(item) for item in changed.values())
     elif changed:
         more = ", …" if len(changed) > 4 else ""
-        parts.append(f"changes {len(changed)} fields ({', '.join(_token(key) for key in list(changed)[:4])}{more})")
+        parts.append(f"changes {len(changed)} fields ({', '.join(map(_key_text, list(changed)[:4]))}{more})")
     return target_summary, "; ".join([*(parts or ["no field changes"]), f"rule {rule_name}"])

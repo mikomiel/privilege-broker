@@ -1416,6 +1416,29 @@ def test_an_unusual_key_is_shown_in_quotes():
     assert any('Removes from the source: "x; enabled".' in d for d in _dangers(_policy_update(before, _rule("ip"))))
 
 
+# The first key starts with a Cyrillic letter. A dot in a key must not look like a nested path.
+_UNUSUAL_KEYS = [("\u0430ction", '"\\u0430ction"'), ("a.b", '"a.b"')]
+
+
+@pytest.mark.parametrize(("key", "shown"), _UNUSUAL_KEYS)
+def test_console_subtitle_shows_an_unusual_key_in_quotes(key, shown):
+    def subtitle(after):
+        row = _row(request_id="r", status="pending", proposal=json.dumps(_policy_proposal(_rule(), after)))
+        return build_unifi_history_item(
+            row, _labels(), 1_800_000_010, request_ttl_seconds=REQUEST_TTL, grant_ttl_seconds=GRANT_TTL
+        )["subtitle"]
+
+    assert f"· {shown}: " in subtitle({**_rule(), key: 1})
+    assert shown in subtitle({**_rule(), key: 1, "name": "New"}).split(" changes: ")[1].split(", ")
+
+
+@pytest.mark.parametrize(("key", "shown"), _UNUSUAL_KEYS)
+def test_policy_notification_shows_an_unusual_key_in_quotes(key, shown):
+    assert _policy_change(_rule(), {**_rule(), key: 1}).startswith(f"{shown} is now 1 (was ")
+    text = _policy_change(_rule(), {**_rule(), key: 1, "name": "New"})
+    assert text.startswith("changes 2 fields (") and shown in text
+
+
 @pytest.mark.parametrize(
     ("state", "pve_text", "unifi_text"),
     [
