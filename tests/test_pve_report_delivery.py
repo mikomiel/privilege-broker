@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from test_pve_worker import NOW, FakeBroker, ScriptedSsh, _reply, _write_input
 
-from privilege_broker.pve import _report_delivery
+from privilege_broker.pve import _report_delivery, worker
 from privilege_broker.pve._report import REPORTS, SUCCEEDED
 from privilege_broker.pve.client import BrokerHTTPError, BrokerUnavailable
 from privilege_broker.pve.worker import WorkerConfig, process_pending_once
@@ -280,6 +280,7 @@ def test_a_report_that_was_never_sent_gets_one_try_after_the_time_limit(config) 
         json.dumps({"state": "succeeded", "code": "OTHER_TEXT", "expires_at": EXPIRES}),
         json.dumps({"state": "failed", "code": "OPERATION_SUCCEEDED", "expires_at": EXPIRES}),
         json.dumps({**SUCCEEDED, "expires_at": EXPIRES, "tries": "1"}),
+        json.dumps({**SUCCEEDED, "expires_at": EXPIRES, "tries": -(10**400)}),
         json.dumps({**SUCCEEDED, "expires_at": EXPIRES, "next_try_at": None}),
     ],
 )
@@ -300,8 +301,12 @@ def test_a_clock_that_was_set_back_does_not_stop_the_delivery(config) -> None:
     assert broker.names == ["req-1"] * 2
 
 
-@pytest.mark.parametrize("answer", [None, DOWN, CONFLICT], ids=["accepted", "network", "conflict"])
-def test_a_storage_failure_does_not_stop_the_worker(config, monkeypatch, answer) -> None:
+@pytest.mark.parametrize(
+    ("answer", "sent"),
+    [(None, ["req-1", "req-2"]), (DOWN, ["req-1"]), (CONFLICT, ["req-1", "req-2"])],
+    ids=["accepted", "network", "conflict"],
+)
+def test_a_storage_failure_does_not_stop_the_worker(config, monkeypatch, answer, sent) -> None:
     def refuse(*_args, **_options):
         raise PermissionError("synthetic detail")
 
@@ -311,8 +316,138 @@ def test_a_storage_failure_does_not_stop_the_worker(config, monkeypatch, answer)
         fault.setattr(Path, "unlink", refuse)
         fault.setattr(_report_delivery, "write_state_json", refuse)
         _poll(broker, config)
-    assert broker.names == ["req-1"]
+    assert broker.names == sent
     assert _left(config) == ["req-1", "req-2"]
+
+
+def test_a_report_file_that_cannot_be_deleted_does_not_stop_the_others(config, monkeypatch) -> None:
+    unlink = Path.unlink
+
+    def refuse_one(path, *args, **kwargs):
+        if path.name == "req-1.json":
+            raise PermissionError("synthetic detail")
+        unlink(path, *args, **kwargs)
+
+    _store(config, "req-1", "req-2")
+    monkeypatch.setattr(Path, "unlink", refuse_one)
+    _poll(ResultBroker(), config)
+    assert _left(config) == ["req-1"]
+
+
+@pytest.fixture(params=["keys/key-1.key", "keys/key-1-cert.pub", "input/req-1.json"])
+def undeletable(request, config, monkeypatch):
+    """Finish an operation, but keep one of its files until the test ends the fault."""
+    unlink = Path.unlink
+    fault = [True]
+
+    def refuse_one(path, *args, **kwargs):
+        if fault and path == config.state_dir / request.param:
+            raise PermissionError("synthetic detail")
+        unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", refuse_one)
+    _write_input(config, expires_at=EXPIRES)
+    return fault
+
+
+def _operate(broker, config) -> None:
+    ssh = ScriptedSsh([(0, _reply())])
+    _poll(broker, config, ssh=ssh)
+    assert len(ssh.calls) == 1
+
+
+def _end_fault(broker, config, fault) -> None:
+    """The files go at the next poll, without another call or report."""
+    calls = list(broker.log)
+    fault.clear()
+    _poll(broker, config, NOW + 3 * DAY)
+    assert broker.log == calls
+    assert _left(config) == []
+    assert [path for name in ("input", "keys") for path in (config.state_dir / name).iterdir()] == []
+
+
+def test_a_failed_deletion_does_not_change_the_delivery_during_an_outage(config, undeletable) -> None:
+    broker = ResultBroker(*[DOWN] * 500, status="approved")
+    _operate(broker, config)
+    sent_at = [NOW]
+    for now in range(NOW + 1, NOW + 1000):
+        _poll(broker, config, now)
+        if len(broker.sent) > len(sent_at):
+            sent_at.append(now)
+    waits = [later - earlier for earlier, later in zip(sent_at, sent_at[1:], strict=False)]
+    assert waits == [5, 10, 20, 40, 80, 160, 300, 300]
+    tries = len(broker.sent)
+    for now in range(EXPIRES + DAY + 1, EXPIRES + DAY + 1000, 100):
+        _poll(broker, config, now)
+    assert len(broker.sent) == tries
+    _end_fault(broker, config, undeletable)
+
+
+@pytest.mark.parametrize("answer", [None, CONFLICT], ids=["accepted", "refused"])
+def test_a_failed_deletion_does_not_repeat_a_finished_report(config, undeletable, answer) -> None:
+    broker = ResultBroker(answer, status="approved")
+    _operate(broker, config)
+    for now in (NOW + 1, NOW + 600, NOW + 2 * DAY):
+        _poll(broker, config, now)
+    assert broker.sent == [("req-1", SUCCEEDED)]
+    _end_fault(broker, config, undeletable)
+
+
+@pytest.mark.parametrize("name", ["a b", "a?b", "a#b", "a%2Fb", "a.b", "a\nb", "\u0105", "\u0661"], ids=ascii)
+@pytest.mark.parametrize("directory", ["reports", "input"])
+def test_a_file_with_a_foreign_name_is_never_used_or_deleted(config, caplog, directory, name) -> None:
+    _write_input(config, "req-2")
+    _store(config, "req-3")
+    foreign = config.state_dir / directory / f"{name}.json"
+    foreign.write_bytes((config.state_dir / directory / f"req-{2 if directory == 'input' else 3}.json").read_bytes())
+    before = foreign.read_bytes()
+    broker = ResultBroker(status="denied")
+    _poll(broker, config)
+    assert broker.log == ["req-2", "req-3/result"]
+    assert [path.stem for path in (config.state_dir / "results").iterdir()] == ["req-2"]
+    assert foreign.read_bytes() == before
+    assert f"{directory}: {foreign.name!a} is not the name of a request" in caplog.text
+
+
+@pytest.mark.parametrize("directory", ["reports", "input"])
+def test_only_an_unreadable_request_directory_stops_the_worker(config, monkeypatch, caplog, directory) -> None:
+    _write_input(config, "req-1")
+    iterdir = Path.iterdir
+
+    def refuse(path):
+        if path.name == directory:
+            raise PermissionError("synthetic detail")
+        return iterdir(path)
+
+    monkeypatch.setattr(Path, "iterdir", refuse)
+    if directory == "input":
+        with pytest.raises(PermissionError):
+            _poll(ResultBroker(status="denied"), config)
+    else:
+        _poll(ResultBroker(status="denied"), config)
+        assert (config.state_dir / "results" / "req-1.json").exists()
+        assert "the directory of the reports cannot be read" in caplog.text
+
+
+def test_an_older_worker_leaves_the_reports_and_a_newer_one_sends_them(config, monkeypatch) -> None:
+    """The older worker reads only input/ and knows neither step for the reports."""
+    _store(config, "req-1")
+    before = (config.state_dir / "reports" / "req-1.json").read_bytes()
+    _write_input(config, "req-2")
+    ssh = ScriptedSsh([(0, _reply())])
+    broker = ResultBroker(status="approved")
+    with monkeypatch.context() as older:
+        older.setattr(worker, "send_reports", lambda *_args: None)
+        older.setattr(worker, "_store_report", lambda *_args: None)
+        _poll(broker, config, ssh=ssh)
+    assert not any("req-1" in call for call in broker.log)
+    assert [path.stem for path in (config.state_dir / "results").iterdir()] == ["req-2"]
+    assert (config.state_dir / "reports" / "req-1.json").read_bytes() == before
+    assert _left(config) == ["req-1"]
+
+    _poll(broker, config, ssh=ssh)
+    assert broker.names == ["req-1"]
+    assert len(ssh.calls) == 1
 
 
 def test_a_report_after_a_long_operation_uses_the_present_time(config, monkeypatch) -> None:

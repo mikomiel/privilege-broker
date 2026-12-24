@@ -78,6 +78,7 @@ from ..core.limits import (
     identity_key,
     refusal,
 )
+from ..core.maintenance import Maintenance
 from ..core.metrics import metrics_reply
 from ..core.migrations import migrate
 from ..core.passkeys import (
@@ -111,6 +112,7 @@ from ..unifi import (
     UniFiPolicy,
     install_unifi_routes,
     load_unifi_policy,
+    retention_job,
 )
 from .authorization import (
     EXCLUDED_ACTIONS,
@@ -991,6 +993,22 @@ def _agent_status_view(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _browser_status(row: dict[str, Any]) -> dict[str, Any]:
+    """Return what the approval page compares to find a change, and when to ask again."""
+    return {
+        "status": row["status"],
+        "pickup_state": row["pickup_state"],
+        "pickup_deadline": row["pickup_deadline"],
+        "report_state": row["result_state"],
+        "poll_after_seconds": poll_after_seconds(
+            row["status"],
+            row["result_state"] or "awaiting_report",
+            picked_up=bool(row["certificate_fetched"]),
+            report_expected=bool(row["report_expected"]),
+        ),
+    }
+
+
 # ---------------------------------------------------------------------------
 # App factory
 # ---------------------------------------------------------------------------
@@ -1068,7 +1086,9 @@ def create_broker_app(
         a delivery failure does not approve or invalidate the request.
     lifespan:
         Optional FastAPI lifespan for caller-owned resource cleanup. The
-        environment factory uses it to close its store at shutdown.
+        environment factory uses it to close its store at shutdown. The
+        maintenance task runs only inside the lifespan and stops before this
+        cleanup.
     trust_client_address:
         Count browser routes per ``X-Broker-Client-Address``. Enable it only
         when the frontend overwrites that header on every request.
@@ -1086,7 +1106,15 @@ def create_broker_app(
     verifier = verifier or WebAuthnAssertionVerifier(rp_id, origin)
     registration_verifier = registration_verifier or WebAuthnRegistrationVerifier(rp_id, origin)
 
-    app = FastAPI(title="PVE approval service", docs_url=None, redoc_url=None, lifespan=lifespan)
+    maintenance = Maintenance([retention_job(store, unifi_policy)] if unifi_policy is not None else [])
+
+    @asynccontextmanager
+    async def with_maintenance(app: FastAPI):
+        async with lifespan(app) if lifespan is not None else nullcontext() as state:
+            with maintenance.running():
+                yield state
+
+    app = FastAPI(title="PVE approval service", docs_url=None, redoc_url=None, lifespan=with_maintenance)
     install_request_body_rules(app)
     install_refusal_format(app)
     limiter = Limiter(
@@ -1423,6 +1451,7 @@ def create_broker_app(
             now=now,
             grant_ttl_seconds=BROKER_GRANT_TTL_SECONDS,
         )
+        view_model |= _browser_status(req)
         return html_page(
             APPROVAL_HTML_TEMPLATE,
             {
@@ -1445,7 +1474,7 @@ def create_broker_app(
             req = store.get_broker_request(request_id)
         except ValueError as exc:
             raise Refusal(404, Code.REQUEST_NOT_FOUND, "not found") from exc
-        return {key: req[key] for key in ("status", "pickup_state", "pickup_deadline")}
+        return _browser_status(req)
 
     if unifi_policy is not None:
         def notify_unifi(request_id: str, message: str) -> None:
@@ -1477,7 +1506,10 @@ def create_broker_app(
         app.add_middleware(
             monitoring.MonitoringLayer,
             token=monitoring_token,
-            pages={"/ready": readiness.reply, "/metrics": lambda: metrics_reply(store, readiness, replies)},
+            pages={
+                "/ready": readiness.reply,
+                "/metrics": lambda: metrics_reply(store, readiness, replies, maintenance),
+            },
         )
         app.add_middleware(ReplyCounterLayer, replies=replies)
     return app

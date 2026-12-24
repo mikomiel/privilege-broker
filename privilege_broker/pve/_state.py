@@ -1,12 +1,32 @@
-"""Private atomic JSON publication shared by the bridge and worker."""
+"""Private state files shared by the bridge and worker."""
 
 from __future__ import annotations
 
 import json
+import logging
 import os
+import re
 import tempfile
 from pathlib import Path
 from typing import Any
+
+
+def request_files(directory: Path, log: logging.Logger) -> list[Path]:
+    """Return the JSON files of requests in order.
+
+    The name goes into a URL and the log, so skip and name any other file.
+    """
+    if not directory.is_dir():
+        return []
+    files = []
+    for path in sorted(directory.iterdir()):
+        if path.suffix != ".json":
+            continue
+        if re.fullmatch(r"[A-Za-z0-9-]+", path.stem):
+            files.append(path)
+        else:
+            log.warning("%s: %a is not the name of a request; skipped", directory.name, path.name)
+    return files
 
 
 def write_state_json(path: Path, data: dict[str, Any]) -> None:
