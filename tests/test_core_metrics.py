@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 import privilege_broker
 from privilege_broker.core import metrics, monitoring
 from privilege_broker.core.audit import EVENTS, append_event, event_totals, list_events
+from privilege_broker.core.maintenance import Maintenance
 from privilege_broker.core.migrations import STEPS, migrate
 from privilege_broker.core.replies import HttpReplies
 from privilege_broker.core.store import Store
@@ -161,7 +162,7 @@ def test_name_of_another_release_counts_as_other(store, client) -> None:
 
 def test_not_required_check_counts_as_passed(store) -> None:
     readiness = monitoring.Readiness({"demo": lambda: monitoring.NOT_REQUIRED, "other": lambda: "busy"})
-    samples = _samples(metrics.metrics_reply(store, readiness, HttpReplies(())).body.decode())
+    samples = _samples(metrics.metrics_reply(store, readiness, HttpReplies(()), Maintenance([])).body.decode())
     assert samples["privilege_broker_ready", "demo"] == 1
     assert samples["privilege_broker_ready", "other"] == 0
 

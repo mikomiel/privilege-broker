@@ -14,7 +14,7 @@ Product source, tests, documentation and examples MUST build and validate withou
 - **THEN** checks do not require a private service, private checkout or production secret
 
 ### Requirement: GitHub publication requires exact-head evidence
-After the authorized empty-main bootstrap, changes MUST use protected-main PRs with successful required CI and independent current-head approval. Executable and sensitive paths MUST require human merge. Missing review coverage or unavailable evidence MUST block merge rather than weaken protection.
+After the authorized empty-main bootstrap, changes MUST use protected-main PRs with successful required CI and independent current-head approval. The automated workflow MUST NOT merge executable or sensitive paths. Only a person or the delegated maintainer session of `docs/repository-standards.md` MAY merge them. Missing review coverage or unavailable evidence MUST block merge rather than weaken protection.
 
 #### Scenario: Reviewer App is not installed
 - **WHEN** independent App review cannot run for a product PR

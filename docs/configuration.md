@@ -50,8 +50,11 @@ This command is a deployment reference, not authorization to start a service.
 parser when one is installed.
 Use one worker and one store per process. Importing the module does not start
 an app, open a database or load private keys. The legacy autostart environment
-flag is not an entrypoint. A normal ASGI lifespan closes the factory-owned
-SQLite connection at shutdown.
+flag is not an entrypoint. The ASGI lifespan runs the
+[maintenance task](#maintenance) and closes the factory-owned SQLite connection
+at shutdown. Do not turn it off, for example with `--lifespan off`. An application
+that mounts the broker application must run the lifespan of the broker
+application, because a mount does not do this.
 
 The factory writes the log lines of the service to standard error, from level
 `INFO`, with time, level and logger name. To use your own format, give uvicorn a
@@ -142,12 +145,14 @@ needs the same token as `/ready`, and hides itself in the same way.
 | `privilege_broker_database_free_bytes` | Gauge | Free bytes on the file system of the database |
 | `privilege_broker_http_replies_total` | Counter | HTTP replies for each `route`, `method` and `status` |
 | `privilege_broker_audit_events_total` | Counter | Audit events for each `event` name |
+| `privilege_broker_maintenance_last_success_timestamp_seconds` | Gauge | Time of the last complete [maintenance](#maintenance) run, or 0 before the first one |
+| `privilege_broker_maintenance_failures_total` | Counter | Failed maintenance runs |
 
 A request for the metrics also runs the readiness check, so the monitoring
 system does not need to call `/ready`. If the database does not answer, the
 reply has no event totals, but it still shows the failed check.
 
-The HTTP replies start at zero with each start of the service. `route` is the
+The HTTP replies and the maintenance values start at zero with each start of the service. `route` is the
 template of the route, such as `/v1/broker/requests/{request_id}`. All paths
 that match no route count together as `unmatched`, which includes `/ready` and
 `/metrics` without the correct token. A method that HTTP seldom uses counts as
@@ -157,6 +162,19 @@ The event totals are in the database and stay after a restart. Each name is
 always present, also with the value 0. The name `other` counts events that this
 release does not know. A restored backup also restores its earlier totals. No
 label contains a request ID, reason, target, identity or address.
+
+### Maintenance
+
+The service does its regular work on the database at the start and then 60 seconds
+after the end of each run. Today this is only the
+[retention of UniFi requests](#unifi-firewall-approvals). The work runs in
+transactions of at most 100 rows with a pause between them, so that a decision does
+not wait for the whole run. At shutdown, the service completes the present
+transaction and does the remaining work after the next start.
+
+A failed run writes a warning with the class of the error to the log and does not stop
+the service. The next run tries again. No decision depends on this work, because each
+one checks its own deadline.
 
 ### Alerts
 
@@ -380,9 +398,11 @@ providers. They count each address and each request ID on its own:
 | Approval | 5 |
 | Denial | 3 |
 
-An open approval page asks for the status every 3 seconds, so it uses 20 of the
-30 status calls. A route without its own limit has the default limit: 60 per
-minute for each address and URL path.
+An open approval page asks for the status every 3 seconds until the pickup, so
+it uses 20 of the 30 status calls. After the pickup, a PVE page asks every 15
+seconds, and only while a report that the worker announced is missing. A route
+without its own limit has the default limit: 60 per minute for each address and
+URL path.
 
 The PVE approval page, its options and status, the approval and the denial are
 for the browser of an operator. The broker refuses a caller with a configured
@@ -479,7 +499,9 @@ certificate fetch. Altered keys, other identities, expired requests and replay
 fail. Only valid Ed25519 SSH request keys are accepted; this is separate from
 the operator's WebAuthn key algorithm.
 
-The browser status endpoint reports request authorization, not execution.
+The browser status endpoint reports the state of the authorization. For PVE it
+also returns `report_state`, the result that the worker claims. This is not proof
+of an execution.
 Recipients of an opaque approval URL can deny a pending request without a
 passkey; denial grants no authority. Approval, denial and the completion of an
 enrollment require an `Origin` header that matches the configured origin. A
@@ -517,10 +539,16 @@ The session grants **read-only history access only**. Approving any request
 still requires a fresh per-request, digest-bound passkey assertion, and direct
 approval URLs remain reachable without signing in first. A PVE row shows the
 state and the code that the worker reported, with the words `reported by the
-worker, not verified`. Without a report, it shows only that the certificate was
-fetched. The approval page shows the same. A report never has the colour of
-success, because the broker does not observe a PVE execution. UniFi rows report
-approval status separately from executor-reported execution outcomes.
+worker, not verified`. Without a report, it shows `no report yet` when the worker
+announced one, or `no report, and the worker did not announce one`. The approval
+page shows the same. A report never has the colour of success, because the broker
+does not observe a PVE execution. UniFi rows report approval status separately
+from executor-reported execution outcomes.
+
+An open approval page shows a report that arrives after the pickup, when the
+worker announced it. The page asks every 15 seconds while it is visible, until
+the first report or until 30 minutes after the page was loaded. Load the page
+again to see a later change, for example two reports that differ.
 
 `PVE_BROKER_LABELS_FILE` uses the shape
 `{"version": 1, "containers": {"9001": "app-example"}}`. Unreadable files,
@@ -594,16 +622,16 @@ original requester. The executor can retrieve such a proposal through the
 read-back-only recovery route. The recovery route returns the proposal without
 an execution grant.
 
-Bounded retention runs at startup and at most once per 60 seconds during
-request creation or work polling, deleting at most 100 rows per pass from
-`unifi_broker_requests`. Eligible rows are strictly at least
+The [maintenance task](#maintenance) deletes old rows from
+`unifi_broker_requests`, at most 100 in each transaction, until no eligible row
+is left. Eligible rows are strictly at least
 `request_retention_seconds` past their deadline: unclaimed rows in `pending`,
 `approved`, `denied`, or `expired` with `expires_at <= now - retention`, and
 claimed rows with a recorded `result` and
 `max(expires_at, claimed_at + 90) <= now - retention`. Active rows, recently
 terminal rows, unknown statuses, and unreconciled claims (`claimed_at IS NOT
 NULL AND result IS NULL`) are never deleted. Matching `broker_audit_events`
-rows are preserved, and each non-empty prune pass appends one
+rows are preserved, and each transaction that deletes rows appends one
 `unifi_requests_pruned` audit record under `unifi-retention`.
 
 ## Agent bridge and worker
@@ -714,8 +742,11 @@ request that was approved close to its decision deadline. The library accepts a
 smaller value; the worker command refuses it. An input
 file that is not a JSON object ends as `error` when it is older than
 `expiry_grace`, counted from its modification time. Such a file names no key, so
-an ephemeral key that belonged to it stays in `keys/`. A file that cannot be
-read because of an I/O error stays for the next poll. Transient
+an ephemeral key that belonged to it stays in `keys/`. When a
+state file of one request cannot be read, written or deleted, the worker logs the
+request and tries it again at the next poll. The other requests continue. In
+`input/` and `reports/`, the worker skips a JSON file whose name has other characters
+than ASCII letters, digits and hyphens. It logs the name and does not delete the file. Transient
 broker failures (network, timeout, HTTP 429/502/503/504) before dispatch keep
 the request for the next poll. Final status-poll refusals, including HTTP
 401/403/404, finish as `error` and remove the pending input and key rather than
@@ -725,9 +756,9 @@ and never requests a second certificate. Dispatch uses fixed non-interactive SSH
 (`BatchMode`, `IdentitiesOnly`, no TTY, pinned known hosts, configured port) and
 sends `{"action", "ct_id", "lease", "signature"}` on stdin, preserving the
 dispatcher wire contract. A node that does not host the target answers exit 3
-with `not_on_this_node` and the next configured node is tried with the same
-certificate. A transport timeout, capture-limit abort, capture I/O failure, an
-outcome that the dispatcher marked as unknown, or any exit status without a valid
+with exactly `{"error": "not_on_this_node", "exit_code": 3}`, and the next configured
+node is tried with the same certificate. A transport timeout, capture-limit abort,
+capture I/O failure, an outcome that the dispatcher marked as unknown, or any exit status without a valid
 dispatcher reply is `unknown`: the remote
 operation may have run, so no failover or redispatch is attempted. A request
 whose certificate file exists without a result, because the worker stopped
@@ -775,9 +806,9 @@ the local result and never repeats an operation:
 | Network error, 429, 502, 503 or 504 | Keeps all reports and tries one of them again later |
 | 404 `route_not_found`, from a broker without this route | The same |
 | 403, because the broker got no client identity | The same. Correct the proxy configuration |
-| Any other refusal without a `code`, for example from a proxy | The same |
-| Other 5xx or an unusable reply | Tries this report again later and continues with the others |
-| 409 `result_conflict` or any other refusal with a `code` | Logs it once and deletes the report file |
+| Any other 4xx without a `code`, for example from a proxy | The same |
+| Other 5xx, with or without a `code`, or an unusable reply | Tries this report again later and continues with the others |
+| 409 `result_conflict` or any other 4xx with a `code` | Logs it once and deletes the report file |
 
 The wait starts at 5 seconds, or at 60 seconds after 429, and doubles up to 5 minutes.
 It continues after a restart. The worker tries each report at least once. It stops one
@@ -789,6 +820,9 @@ report call waits at most 5 seconds for each step of the connection, or for the
 timeout of the client when that is shorter. A broker that does not answer thus delays
 the next poll by about 5 seconds, and by about 10 seconds when it stops during a round.
 The worker command holds its lock on the state directory all the time.
+
+While the key or the input of a request cannot be deleted, the worker keeps the file of
+a finished report and marks it as `done`, so that it does not make the report again.
 
 Upgrade the broker first, then the bridge and the worker. A new worker also works with
 an older broker, but the reports then stay in `reports/` until the upgrade or the time

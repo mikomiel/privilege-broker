@@ -9,7 +9,7 @@ Notification delivery is separate and never an authorization decision.
 This list is the module map. The PVE service, the UniFi provider and the operator
 console import their shared parts from `privilege_broker.core`.
 
-- `privilege_broker.core`: the parts that do not depend on a provider. `ceremony` controls every approval and sign-in with a passkey: it binds a challenge to one purpose, one subject and one document, and uses it once. The other modules are the SQLite store (`store`), its numbered schema steps (`migrations`), registered passkeys (`passkeys`), the audit log (`audit`), the verified identity of an agent (`identity`), request limits (`limits`) and body rules (`request_body`), refusal codes (`codes`) and their HTTP format (`refusals`), the pickup deadline (`pickup`), canonical encoding (`canonical`), the signing key (`signing`), the readiness report (`monitoring`), the metrics (`metrics`) and their counter of HTTP replies (`replies`), and the `privilege-broker-audit` command (`audit_command`).
+- `privilege_broker.core`: the parts that do not depend on a provider. `ceremony` controls every approval and sign-in with a passkey: it binds a challenge to one purpose, one subject and one document, and uses it once. The other modules are the SQLite store (`store`), its numbered schema steps (`migrations`), registered passkeys (`passkeys`), the audit log (`audit`), the verified identity of an agent (`identity`), request limits (`limits`) and body rules (`request_body`), refusal codes (`codes`) and their HTTP format (`refusals`), the pickup deadline (`pickup`), canonical encoding (`canonical`), the signing key (`signing`), the readiness report (`monitoring`), the metrics (`metrics`) and their counter of HTTP replies (`replies`), the regular work on the database (`maintenance`), and the `privilege-broker-audit` command (`audit_command`).
 - `privilege_broker.text`: makes hidden characters in requester text visible, for pages and notifications.
 - `privilege_broker.pve.common`: versioned target policy and the digest of the execution arguments.
 - `privilege_broker.pve.authorization`: immutable requests, signed leases and restricted certificate argv.
@@ -225,7 +225,7 @@ ordering (`reorder`), or an opted-in site traffic-matching list
 (`traffic_list_create`, `traffic_list_update`, `traffic_list_delete`). The
 configured UniFi executor atomically claims an approved request and receives a
 signed grant for that proposal. A result is accepted from that executor and
-shown to the original requester. Bounded retention prunes expired, denied,
+shown to the original requester. The maintenance task prunes expired, denied,
 and completed rows past `request_retention_seconds` from
 `unifi_broker_requests` while preserving `broker_audit_events` and never
 deleting unreconciled claims without a stored result. See the deployment
@@ -242,7 +242,8 @@ service requirements.
 
 Standalone adaptations remove the implicit shared temporary database,
 ephemeral default signer, import-time autostart and private certificate-source
-default. The factory closes its store through ASGI lifespan. FastAPI owns
+default. The factory closes its store through ASGI lifespan, after the
+maintenance task has stopped. FastAPI owns
 notification tasks instead of untracked daemon threads. The sender uses
 standard-library HTTP, English labels and UTC expiry, not a private HTTP
 helper or deployment-specific locale.
