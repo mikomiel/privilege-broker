@@ -2882,6 +2882,19 @@ class TestFactoryFromEnv:
         with pytest.raises(RuntimeError, match="PVE_BROKER_CERT_SOURCE is required"):
             svc.create_broker_app_from_env()
 
+    def test_monitoring_token_file(self, complete_env, monkeypatch, client_factory):
+        token_path = complete_env.with_name("monitoring-token")
+        monkeypatch.setenv("PVE_BROKER_MONITORING_TOKEN_FILE", str(token_path))
+        with pytest.raises(RuntimeError, match="PVE_BROKER_MONITORING_TOKEN_FILE is invalid") as error:
+            svc.create_broker_app_from_env()
+        assert str(token_path) not in str(error.value)
+        assert not complete_env.with_name("broker.sqlite3").exists()
+        token_path.write_text("t" * 32 + "\n")
+        client = client_factory(svc.create_broker_app_from_env())
+        assert client.get("/ready").status_code == 404
+        reply = client.get("/ready", headers={"Authorization": "Bearer " + "t" * 32})
+        assert reply.json()["checks"]["certificate_authority"] == "missing"
+
     def test_missing_policy_file_setting_is_incomplete(
         self, complete_env: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

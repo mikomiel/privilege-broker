@@ -53,6 +53,7 @@ SQLite connection at shutdown.
 | `PVE_BROKER_LABELS_FILE` | Optional version-1 JSON file mapping positive container ID strings to deployer-owned display labels (never grants authority; PVE `policy.json` remains unchanged) |
 | `PVE_BROKER_OPERATOR_SESSION_TTL_SECONDS` | Optional integer lifetime for read-only operator console sessions on `/` (default `28800` / 8 hours, bounds `300` to `86400`) |
 | `PVE_BROKER_TRUST_CLIENT_ADDRESS_HEADER` | Defaults to disabled; only the value `true` makes the broker read `X-Broker-Client-Address` (see [request limits](#request-limits)) |
+| `PVE_BROKER_MONITORING_TOKEN_FILE` | Optional private file with the bearer token for [`GET /ready`](#readiness): at least 32 printable ASCII characters without spaces. The service does not start when it cannot use the file |
 
 The factory does not create keys, install a TLS frontend, populate a target
 policy or provision credentials. Protect secret files and process access with
@@ -72,6 +73,39 @@ alone does not authenticate a local caller. Disable Uvicorn proxy-header
 rewriting as shown above so the peer remains the actual local frontend, not an
 address from `X-Forwarded-For`. Deployers also own TLS, browser origin, request
 size limits and isolation. The Python app cannot establish these host facts.
+
+### Readiness
+
+`GET /health` only shows that the process replies. `GET /ready` shows if the
+broker can store a decision and issue a certificate. It needs the token from
+`PVE_BROKER_MONITORING_TOKEN_FILE` as `Authorization: Bearer TOKEN`. Without
+the setting, or with a wrong token, the reply is the same as for a path that
+does not exist. The service reads the file only at start, so a new token needs a
+restart. An empty setting counts as no setting.
+
+The reply has status 200, or 503 when a check fails, with one code for each
+check:
+
+| Check | Passes when | Codes of a failure |
+| --- | --- | --- |
+| `database` | A small write commits in the broker database | `busy`, `read_only`, `full`, `error` |
+| `storage` | The file system of the database has at least 16 MiB free | `low`, `error` |
+| `certificate_authority` | `ssh-keygen` can load the key in `PVE_BROKER_CA_KEY_PATH` | `missing`, `unusable` |
+| `temporary_directory` | A file can be written in the temporary directory | `unusable` |
+
+The last two checks have the code `not_required` when the policy grants no PVE
+operation. The check signs nothing, issues no certificate and sends no
+notification. It ends in less than 10 seconds, and a result stays valid for 5
+seconds.
+
+Do not use `/ready` as a restart signal. A restart does not repair a full disk
+or a missing key. Use a reply of 503 for several minutes as an alert, because
+another process or a certificate that is being signed can hold the database for a
+short time. The check does not show that a notification or an executor works.
+
+Refuse `/ready` in the TLS frontend, on the listeners for browsers and for
+agents. The monitoring system must reach the loopback port on the broker host,
+or a separate listener that you protect.
 
 ### Request bodies
 
