@@ -616,7 +616,8 @@ def test_ci_and_the_release_build_the_mcp_server_with_one_script() -> None:
     script = "scripts/build_mcp_server.sh"
     ci = "\n".join(step.get("run", "") for step in workflow("ci.yml")["jobs"]["go"]["steps"])
     assert f"../{script} 0.0.0 " in ci
-    assert "PRIVILEGE_BROKER_MCP=" in ci
+    # An empty value skips the end-to-end tests without a failure.
+    assert re.search(r'PRIVILEGE_BROKER_MCP="\$RUNNER_TEMP/[\w-]+"', ci)
     assert "tests/test_mcp_server.py" in ci
     job = workflow("release.yml")["jobs"]["mcp-server"]
     assert job["env"] == {"GOTOOLCHAIN": "local"}

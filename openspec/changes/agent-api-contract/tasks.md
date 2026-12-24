@@ -2,10 +2,10 @@ Each task is one pull request of at most about 400 net lines, with its tests and
 
 ## 1. Refusal codes
 
-- [ ] 1.1 Add the list of codes, the refusal class and one format for the body limit, validation, the request limiter, identity refusals, unknown paths and unknown methods. Document the list. Test each of these refusals, that the status and `detail` or `error` of today stay, and that the document equals the source. [Issue #155](https://github.com/mikomiel/privilege-broker/issues/155)
-- [ ] 1.2 Add the codes to the PVE and enrollment routes. Test each refusal of each route, the unchanged status, and one code for each passkey failure. [Issue #155](https://github.com/mikomiel/privilege-broker/issues/155)
-- [ ] 1.3 Add the codes to the UniFi and operator routes. Test each refusal, and add a test that fails when a refusal in the source has no code. [Issue #155](https://github.com/mikomiel/privilege-broker/issues/155)
-- [ ] 1.4 Give the broker client the code of a refusal. Test a known, an unknown, a missing and a damaged code, and a body that is not JSON. [Issue #155](https://github.com/mikomiel/privilege-broker/issues/155)
+- [x] 1.1 Add the list of codes, the refusal class and one format for the body limit, validation, the request limiter, identity refusals, unknown paths and unknown methods. Document the list. Test each of these refusals, that the status and `detail` or `error` of today stay, and that the document equals the source. [Issue #155](https://github.com/mikomiel/privilege-broker/issues/155)
+- [x] 1.2 Add the codes to the PVE and enrollment routes. Test each refusal of each route, the unchanged status, and one code for each passkey failure. [Issue #155](https://github.com/mikomiel/privilege-broker/issues/155)
+- [x] 1.3 Add the codes to the UniFi and operator routes. Test each refusal, and add a test that fails when a refusal in the source has no code. [Issue #155](https://github.com/mikomiel/privilege-broker/issues/155)
+- [x] 1.4 Give the broker client the code of a refusal. Test a known, an unknown, a missing and a damaged code, and a body that is not JSON. [Issue #155](https://github.com/mikomiel/privilege-broker/issues/155)
 
 ## 2. Link, interval and key check
 

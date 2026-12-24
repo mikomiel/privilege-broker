@@ -150,7 +150,7 @@ The Go code is a separate module in `mcp-server/`, with the official MCP SDK as 
 
 The cost is permanent: a pinned toolchain, `go vet`, the tests, a vulnerability check, CodeQL for Go, Dependabot for Go modules, and reviewers who read both languages. New releases of the SDK support only maintained Go versions, so the toolchain needs regular updates. The thin server limits this cost: it has no cryptography, no broker protocol and no file format.
 
-A release has one binary for each of Linux amd64, Linux arm64 and macOS arm64, built without cgo. The Linux binaries are static. The macOS binary uses the system library and has no Apple notarization. The existing release job can attach each `release-*` artifact, write `SHA256SUMS` and attest the files.
+A release has one binary for each of Linux amd64, Linux arm64, macOS amd64 and macOS arm64, built without cgo. The Linux binaries are static. The macOS binaries use the system library and have no Apple notarization. The existing release job can attach each `release-*` artifact, write `SHA256SUMS` and attest the files.
 
 Workflow changes are separate pull requests that the operator merges. The first one adds the Go checks before the server code, so that no Go code enters without a check.
 
