@@ -88,17 +88,38 @@ A request that is not valid gets HTTP 422. This refusal also counts against the
 request limit of the route. The reply never repeats the input:
 
 ```json
-{"detail": "the request is not valid", "fields": [{"location": ["body", "ct_id"], "type": "int_type"}]}
+{"detail": "the request is not valid", "code": "invalid_request", "fields": [{"location": ["body", "ct_id"], "type": "int_type"}]}
 ```
 
 `detail` is text. `fields` has at most 20 entries. An entry also has a `message`
 when the service has its own fixed text for the reason, for example `reorder
 must change the current ordering`. When a request has a field that the service
 does not know, `location` names the object that contains it. Some refusals that
-need the stored request have only `detail`. `NaN`, infinite numbers, numbers with
+need the stored request have no `fields`. `NaN`, infinite numbers, numbers with
 thousands of digits, very deep nesting, and text with a lone surrogate or invalid
 UTF-8 are not valid in any JSON body. For these, `location` is `["body", 0]` and
 does not name the field.
+
+### Refusal codes
+
+A JSON refusal has a text for a person in `detail`. The refusals in this table
+also have a `code` for a program:
+
+| Code | Status | Reason |
+| --- | --- | --- |
+| `access_denied` | 403 | The identity, its source or its role is not accepted |
+| `body_too_large` | 413 | The request body is above the size limit |
+| `connection_closed` | 400 | The client closed the connection before the end of the body |
+| `invalid_request` | 422 | The request is not valid; see `fields` |
+| `method_not_allowed` | 405 | The path does not accept this method |
+| `rate_limited` | 429 | The request limit of the route is reached |
+| `route_not_found` | 404 | The path does not exist |
+
+A code never gets another meaning, but a text can change. The other refusals do
+not have a code yet. A client must decide from the HTTP status when `code` is
+missing or unknown. A `rate_limited` reply also has the text in `error`, as in
+earlier releases. An unhandled error (HTTP 500) and a refusal by the TLS frontend
+do not use this format.
 
 ### Request limits
 

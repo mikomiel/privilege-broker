@@ -31,8 +31,7 @@ from cryptography.hazmat.primitives.serialization import (
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field
-from slowapi import Limiter, _rate_limit_exceeded_handler
-from slowapi.errors import RateLimitExceeded
+from slowapi import Limiter
 from slowapi.middleware import SlowAPIASGIMiddleware
 from webauthn import (
     generate_authentication_options,
@@ -77,6 +76,7 @@ from ..core.passkeys import (
     RegistrationVerifier,
 )
 from ..core.pickup import pickup_view, pve_pickup_deadline
+from ..core.refusals import install_refusal_format
 from ..core.request_body import JsonObject, install_request_body_rules
 from ..notifications import DiscordNotifier, approval_message, describe_error
 from ..ui.labels import PveDisplayLabels, load_pve_labels
@@ -906,6 +906,7 @@ def create_broker_app(
 
     app = FastAPI(title="PVE approval service", docs_url=None, redoc_url=None, lifespan=lifespan)
     install_request_body_rules(app)
+    install_refusal_format(app)
     limiter = Limiter(
         key_func=client_address_key,
         default_limits=["60/minute"],
@@ -913,10 +914,6 @@ def create_broker_app(
     )
     app.state.limiter = limiter
     app.state.trust_client_address = trust_client_address
-    # slowapi's handler is typed narrowly for RateLimitExceeded only, which is
-    # contravariant with Starlette's generic ExceptionHandler(Exception) — this
-    # is the documented slowapi usage pattern, not a bug.
-    app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)  # type: ignore[arg-type]
     app.add_middleware(SlowAPIASGIMiddleware)
 
     refuse = refusal(limiter)

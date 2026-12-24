@@ -263,7 +263,7 @@ def test_an_agent_is_refused_on_a_browser_route_and_a_browser_keeps_its_limit(co
     store.connection.set_trace_callback(statements.append)
     refused = [call(request_id, agent) for request_id in (known, "unknown") * 30]
     assert {(r.status_code, r.text) for r in refused} == {
-        (403, '{"detail":"an agent identity cannot use the operator routes"}')
+        (403, '{"detail":"an agent identity cannot use the operator routes","code":"access_denied"}')
     }
     limited = call(known, agent)
     assert limited.status_code == 429
