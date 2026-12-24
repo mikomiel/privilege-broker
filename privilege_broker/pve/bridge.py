@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,10 +23,15 @@ from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption,
 
 from ._state import write_state_json
 from .authorization import _public_key_fingerprint
-from .client import BrokerClient
+from .client import BrokerClient, BrokerUnavailable
 from .common import TYPED_ACTIONS
 
 _UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
+#: The MCP server stops the bridge command after 30 seconds. All broker calls of
+#: one request must end before that, also a cancellation.
+_TOTAL_SECONDS = 25.0
+_CALL_SECONDS = 12.0
 
 
 def validate_mutation(action: object, ct_id: object, reason: object) -> None:
@@ -41,6 +47,10 @@ def validate_mutation(action: object, ct_id: object, reason: object) -> None:
 def validate_request_id(request_id: object) -> None:
     if not isinstance(request_id, str) or not _UUID_RE.fullmatch(request_id):
         raise ValueError("request_id must be a canonical UUID")
+
+
+def _time_left(deadline: float) -> float:
+    return min(_CALL_SECONDS, max(1.0, deadline - time.monotonic()))
 
 
 @dataclass(frozen=True)
@@ -85,7 +95,33 @@ class ApprovalBridge:
     def _keys_dir(self) -> Path:
         return self._config.state_dir / "keys"
 
-    def _validated_create_response(self, response: object, fingerprint: str, client: BrokerClient) -> tuple[str, int]:
+    def _create(self, payload: dict[str, Any], client: BrokerClient, deadline: float) -> tuple[object, bool]:
+        """Send the create call, and repeat it once with the same key when the reply is lost.
+
+        Returns the reply and whether the call was repeated. After a lost reply,
+        no refusal of the second call proves that the broker has no request.
+        """
+        key = str(uuid.uuid4())
+
+        def call() -> object:
+            return client.request(
+                "POST", "/v1/broker/requests", payload, idempotency_key=key, timeout=_time_left(deadline)
+            )
+
+        try:
+            return call(), False
+        except BrokerUnavailable as exc:
+            if exc.status == 429 or time.monotonic() >= deadline:
+                raise
+            lost = exc
+        try:
+            return call(), True
+        except RuntimeError as exc:
+            raise BrokerUnavailable(f"{lost}; the repeated call also failed: {exc}", lost.status) from exc
+
+    def _validated_create_response(
+        self, response: object, repeated: bool, fingerprint: str, client: BrokerClient, deadline: float
+    ) -> tuple[str, int]:
         """Validate the broker create response before any filesystem publication.
 
         A request with another key must not get an approval, so cancel it.
@@ -97,13 +133,14 @@ class ApprovalBridge:
             raise ValueError("broker create response request_id must be a canonical UUID")
         if response.get("ssh_fingerprint") != fingerprint:
             try:
-                client.request("POST", f"/v1/broker/requests/{request_id}/cancel")
+                client.request("POST", f"/v1/broker/requests/{request_id}/cancel", timeout=_time_left(deadline))
             except Exception as exc:
                 cancelled = f"could not be cancelled ({type(exc).__name__})"
             else:
                 cancelled = "was cancelled"
             raise ValueError(f"broker create response does not name the key of this call; {request_id} {cancelled}")
-        if response.get("status") != "pending":
+        # The operator can approve the first request before the call is repeated.
+        if response.get("status") not in (("pending", "approved") if repeated else ("pending",)):
             raise ValueError("broker create response status must be pending")
         expires_at = response.get("expires_at")
         if type(expires_at) is not int:
@@ -114,8 +151,13 @@ class ApprovalBridge:
         """Request an approval-gated typed operation; nothing runs until approved.
 
         Returns ``request_id``, ``status``, ``expires_at`` and the
-        ``approval_url`` to hand to the operator. On failure, remove the key
-        and temporary input created by this attempt. Publish complete JSON only.
+        ``approval_url`` to hand to the operator. ``pending`` means that the
+        worker has no result yet. On failure, remove the key and temporary input
+        created by this attempt. Publish complete JSON only.
+
+        When the reply of the broker is lost, the call is sent once more with the
+        same idempotency key. A broker that does not know this key can then have
+        two requests. The worker uses only the one that is returned here.
         """
         validate_mutation(action, ct_id, reason)
         private_key = Ed25519PrivateKey.generate()
@@ -132,19 +174,19 @@ class ApprovalBridge:
                 key_file.flush()
                 os.fsync(key_file.fileno())
             public_key = private_key.public_key().public_bytes(Encoding.OpenSSH, PublicFormat.OpenSSH).decode("ascii")
-            response = client.request(
-                "POST",
-                "/v1/broker/requests",
-                {
-                    "action": action,
-                    "ct_id": ct_id,
-                    "reason": reason,
-                    "requester": self._config.requester,
-                    "ssh_public_key": public_key,
-                },
-            )
+            payload = {
+                "action": action,
+                "ct_id": ct_id,
+                "reason": reason,
+                "requester": self._config.requester,
+                "ssh_public_key": public_key,
+            }
+            deadline = time.monotonic() + _TOTAL_SECONDS
+            response, repeated = self._create(payload, client, deadline)
             fingerprint = _public_key_fingerprint(public_key)
-            request_id, expires_at = self._validated_create_response(response, fingerprint, client)
+            request_id, expires_at = self._validated_create_response(
+                response, repeated, fingerprint, client, deadline
+            )
             self._input_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
             input_data = {
                 "request_id": request_id,

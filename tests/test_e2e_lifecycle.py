@@ -37,7 +37,7 @@ from fastapi.testclient import TestClient
 from privilege_broker.pve import authorization as broker
 from privilege_broker.pve import service as svc
 from privilege_broker.pve.bridge import ApprovalBridge, BridgeConfig
-from privilege_broker.pve.client import BrokerHTTPError
+from privilege_broker.pve.client import BrokerHTTPError, BrokerUnavailable
 from privilege_broker.pve.dispatcher import DispatchConfig
 from privilege_broker.pve.worker import WorkerConfig, process_pending_once
 
@@ -126,9 +126,12 @@ class AsgiBrokerClient:
         self._client = client
         self.calls: list[str] = []
 
-    def request(self, method: str, path: str, payload: dict | None = None) -> dict:
+    def request(
+        self, method: str, path: str, payload: dict | None = None, *, idempotency_key: str | None = None, timeout=None
+    ) -> dict:
         self.calls.append(f"{method} {path}")
-        response = self._client.request(method, path, json=payload)
+        headers = {} if idempotency_key is None else {"Idempotency-Key": idempotency_key}
+        response = self._client.request(method, path, json=payload, headers=headers)
         if response.status_code >= 400:
             raise BrokerHTTPError(response.status_code, f"broker HTTP {response.status_code}")
         return response.json()
@@ -332,6 +335,39 @@ def test_allowed_request_is_approved_dispatched_and_reported(environment) -> Non
     status = environment["client"].get(f"/v1/broker/requests/{request_id}")
     assert status.json()["status"] == "approved"
     assert status.json()["execution_state"] == "not_executed"
+
+
+class LostReplyClient(AsgiBrokerClient):
+    """The broker handles the first create call, but its reply does not arrive."""
+
+    def __init__(self, env: dict, *, approve: bool) -> None:
+        super().__init__(env["client"])
+        self._env = env
+        self._approve = approve
+
+    def request(self, method: str, path: str, payload: dict | None = None, **options) -> dict:
+        reply = super().request(method, path, payload, **options)
+        if len(self.calls) > 1:
+            return reply
+        if self._approve:
+            _approve(self._env, reply["request_id"])
+        raise BrokerUnavailable("broker unavailable: TimeoutError")
+
+
+@pytest.mark.parametrize("approve_between", [False, True])
+def test_a_lost_create_reply_makes_one_request_and_one_operation(environment, approve_between) -> None:
+    pytest.importorskip("privilege_broker.core.idempotency", reason="the broker does not know the key yet")
+    transport = LostReplyClient(environment, approve=approve_between)
+    request_id = _create(environment, client=transport)
+    assert transport.calls == ["POST /v1/broker/requests"] * 2
+    rows = environment["store"].connection.execute("SELECT request_id FROM broker_requests").fetchall()
+    assert [row["request_id"] for row in rows] == [request_id]
+    if not approve_between:
+        _approve(environment, request_id)
+    ssh = DispatcherSsh(environment["dispatch"], env={"FAKE_PCT_LOG": str(environment["log"])})
+    process_pending_once(transport, environment["worker"], ssh_runner=ssh)
+    assert _result(environment, request_id)["status"] == "succeeded"
+    assert _pct_calls(environment["log"]) == [["start", str(CT_ID)]]
 
 
 @pytest.mark.parametrize(("approved_after", "busy_seconds"), [(10, 65), (10, 180), (290, 45)])

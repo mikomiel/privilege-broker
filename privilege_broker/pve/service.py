@@ -30,11 +30,10 @@ from cryptography.hazmat.primitives.serialization import (
 )
 
 try:
-    from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Request
+    from fastapi import BackgroundTasks, Depends, FastAPI, Header, Request
     from fastapi.responses import HTMLResponse, Response
     from pydantic import BaseModel, Field
-    from slowapi import Limiter, _rate_limit_exceeded_handler
-    from slowapi.errors import RateLimitExceeded
+    from slowapi import Limiter
     from slowapi.middleware import SlowAPIASGIMiddleware
     from webauthn import (
         generate_authentication_options,
@@ -60,6 +59,7 @@ except ModuleNotFoundError as exc:
 from ..core.audit import append_event, list_events
 from ..core.canonical import b64decode, b64encode
 from ..core.ceremony import AssertionVerifier, CeremonyError, Purpose, begin, decision
+from ..core.codes import Code, RefusedError
 from ..core.identity import (
     MtlsIdentityExtractor,
     RejectingExtractor,
@@ -85,6 +85,7 @@ from ..core.passkeys import (
     RegistrationVerifier,
 )
 from ..core.pickup import pickup_view, pve_pickup_deadline
+from ..core.refusals import Refusal, install_refusal_format
 from ..core.request_body import JsonObject, install_request_body_rules
 from ..notifications import DiscordNotifier, approval_message, describe_error
 from ..ui.labels import PveDisplayLabels, load_pve_labels
@@ -337,6 +338,14 @@ def _safe_unlink(path: str) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _request_key(public_key: str) -> str:
+    """Return the normalized SSH key of a caller, or refuse it."""
+    try:
+        return normalize_public_key(public_key)
+    except ValueError as exc:
+        raise RefusedError(str(exc), Code.INVALID_REQUEST) from exc
+
+
 class BrokerStore(PasskeyStore):
     """Persists the broker request lifecycle next to passkeys and audit.
 
@@ -390,17 +399,20 @@ class BrokerStore(PasskeyStore):
             (canonical_request, request_id, expires_at).
         """
         if action in EXCLUDED_ACTIONS:
-            raise ValueError(f"action '{action}' is excluded")
+            raise RefusedError(f"action '{action}' is excluded", Code.POLICY_REFUSED)
         if not policy.allows(action, ct_id):
-            raise ValueError(f"action '{action}' on CT {ct_id} is not permitted by the operate policy")
+            raise RefusedError(
+                f"action '{action}' on CT {ct_id} is not permitted by the operate policy", Code.POLICY_REFUSED
+            )
 
         normalized_reason = reason.strip()
         if not 1 <= len(normalized_reason) <= 500:
-            raise ValueError("reason must contain 1 to 500 characters")
+            raise RefusedError("reason must contain 1 to 500 characters", Code.INVALID_REQUEST)
         normalized_requester = requester.strip()
         if not 1 <= len(normalized_requester) <= 100:
-            raise ValueError("requester must contain 1 to 100 characters")
+            raise RefusedError("requester must contain 1 to 100 characters", Code.INVALID_REQUEST)
 
+        ssh_public_key = _request_key(ssh_public_key)
         now = now or int(time.time())
         canonical = broker_create_request(
             action=action,
@@ -476,7 +488,7 @@ class BrokerStore(PasskeyStore):
                 (request_id,),
             ).fetchone()
             if row is None:
-                raise ValueError("request not found")
+                raise RefusedError("request not found", Code.REQUEST_NOT_FOUND)
             request = dict(row)
             if request["expires_at"] < now and (
                 request["status"] == "pending"
@@ -508,7 +520,9 @@ class BrokerStore(PasskeyStore):
     @staticmethod
     def _require_original_client(request: dict[str, Any], client: VerifiedClient) -> None:
         if request["mtls_identity"] != client.identity or request["observed_source_ip"] != client.source_ip:
-            raise ValueError("only the original requester identity and source can access this request")
+            raise RefusedError(
+                "only the original requester identity and source can access this request", Code.ACCESS_DENIED
+            )
 
     def begin_authentication(self, request_id: str, now: int | None = None) -> tuple[bytes, list[BrokerPasskey]]:
         """Create a WebAuthn authentication challenge for a pending request.
@@ -519,10 +533,10 @@ class BrokerStore(PasskeyStore):
             now = now if now is not None else int(time.time())
             request = self.get_broker_request(request_id, now)
             if request["status"] != "pending":
-                raise ValueError("request is not awaiting approval")
+                raise RefusedError("request is not awaiting approval", Code.REQUEST_STATE_CONFLICT)
             passkeys = self.list_passkeys()
             if not passkeys:
-                raise ValueError("no registered passkeys")
+                raise RefusedError("no registered passkeys", Code.NO_PASSKEY)
             _, challenge = begin(
                 self,
                 Purpose.PVE_APPROVAL,
@@ -561,17 +575,20 @@ class BrokerStore(PasskeyStore):
             checked_at = now if now is not None else int(time.time())
             request = self.get_broker_request(request_id, checked_at)
             if request["status"] != "pending":
-                raise CeremonyError("request is not awaiting approval")
+                raise CeremonyError("request is not awaiting approval", Code.REQUEST_STATE_CONFLICT)
             canonical = self._reconstruct_canonical(request)
             operator = ceremony.verify(self, credential, canonical.digest(), verifier).operator
-            lease = lease_factory.create_lease(
-                request=canonical,
-                profile=CapabilityProfile.OPERATE,
-                action_classes=[request["action"]],
-                target_cts=[request["ct_id"]],
-                approval_id=request_id,
-                now=checked_at,
-            )
+            try:
+                lease = lease_factory.create_lease(
+                    request=canonical,
+                    profile=CapabilityProfile.OPERATE,
+                    action_classes=[request["action"]],
+                    target_cts=[request["ct_id"]],
+                    approval_id=request_id,
+                    now=checked_at,
+                )
+            except ValueError as exc:
+                raise RefusedError(str(exc), Code.POLICY_REFUSED) from exc
             lease_json = json.dumps(
                 {
                     "lease_id": lease.lease_id,
@@ -595,9 +612,9 @@ class BrokerStore(PasskeyStore):
             # own deadline before the commit.
             now = now if now is not None else int(time.time())
             if self.get_broker_request(request_id, now)["status"] != "pending":
-                raise CeremonyError("request is not awaiting approval")
+                raise CeremonyError("request is not awaiting approval", Code.REQUEST_STATE_CONFLICT)
             if lease.expires_at < now:
-                raise CeremonyError("lease has expired")
+                raise CeremonyError("lease has expired", Code.REQUEST_EXPIRED)
             pickup_deadline = pve_pickup_deadline(request["expires_at"], now, lease.expires_at)
             self._connection.execute(
                 """UPDATE broker_requests SET
@@ -620,7 +637,7 @@ class BrokerStore(PasskeyStore):
         with self._decision(request_id, now):
             now = now if now is not None else int(time.time())
             if self.get_broker_request(request_id, now)["status"] != "pending":
-                raise ValueError("request is not awaiting approval")
+                raise RefusedError("request is not awaiting approval", Code.REQUEST_STATE_CONFLICT)
             self._connection.execute(
                 "UPDATE broker_requests SET status = 'denied' WHERE request_id = ?",
                 (request_id,),
@@ -640,7 +657,7 @@ class BrokerStore(PasskeyStore):
             request = self.get_broker_request(request_id, now)
             self._require_original_client(request, client)
             if request["status"] != "pending":
-                raise ValueError("request cannot be cancelled")
+                raise RefusedError("request cannot be cancelled", Code.REQUEST_STATE_CONFLICT)
             self._connection.execute(
                 "UPDATE broker_requests SET status = 'cancelled' WHERE request_id = ?",
                 (request_id,),
@@ -663,16 +680,16 @@ class BrokerStore(PasskeyStore):
             request = self.get_broker_request(request_id, now)
             self._require_original_client(request, client)
             if request["status"] == "expired":
-                raise ValueError("request has expired")
+                raise RefusedError("request has expired", Code.REQUEST_EXPIRED)
             if request["status"] != "approved":
-                raise ValueError("request is not approved")
+                raise RefusedError("request is not approved", Code.REQUEST_STATE_CONFLICT)
             if request["expires_at"] < now:
-                raise ValueError("lease has expired")
+                raise RefusedError("lease has expired", Code.REQUEST_EXPIRED)
             if request["lease_json"] is None:
-                raise ValueError("no lease available")
+                raise RefusedError("no lease available", Code.REQUEST_STATE_CONFLICT)
             lease_data = json.loads(request["lease_json"])
             if lease_data["expires_at"] < now:
-                raise ValueError("lease has expired")
+                raise RefusedError("lease has expired", Code.REQUEST_EXPIRED)
             append_event(
                 self,
                 request_id,
@@ -702,7 +719,7 @@ class BrokerStore(PasskeyStore):
         """
         # Parse untrusted key material before taking the issuance lock. Every
         # authority decision and the production clock sample belong inside it.
-        submitted_key = normalize_public_key(ssh_public_key)
+        submitted_key = _request_key(ssh_public_key)
         with self._decision(request_id, now):
             checked_at = now if now is not None else int(time.time())
             request = self.get_broker_request(request_id, checked_at)
@@ -710,18 +727,18 @@ class BrokerStore(PasskeyStore):
             if request["status"] == "expired" or (
                 request["status"] == "approved" and request["expires_at"] < checked_at
             ):
-                raise ValueError("request has expired")
+                raise RefusedError("request has expired", Code.REQUEST_EXPIRED)
             if request["status"] != "approved":
-                raise ValueError("request is not approved")
+                raise RefusedError("request is not approved", Code.REQUEST_STATE_CONFLICT)
             if request["lease_json"] is None:
-                raise ValueError("no active lease")
+                raise RefusedError("no active lease", Code.REQUEST_STATE_CONFLICT)
             if json.loads(request["lease_json"])["expires_at"] < checked_at:
-                raise ValueError("lease has expired")
+                raise RefusedError("lease has expired", Code.REQUEST_EXPIRED)
             stored_fingerprint = request["ssh_fingerprint"]
             # Rows from an earlier version may still hold a key comment.
             approved_key = normalize_public_key(request["ssh_public_key"])
             if submitted_key != approved_key:
-                raise ValueError("public key fingerprint does not match the original request")
+                raise RefusedError("public key fingerprint does not match the original request", Code.KEY_MISMATCH)
 
             if cert_signer is None:
                 append_event(
@@ -733,7 +750,7 @@ class BrokerStore(PasskeyStore):
                 )
                 return "not_ready"
             if request["certificate_fetched"]:
-                raise ValueError("certificate has already been fetched")
+                raise RefusedError("certificate has already been fetched", Code.CERTIFICATE_ALREADY_FETCHED)
 
             # 63 bits keeps the value inside SQLite's signed INTEGER and
             # ssh-keygen's uint64, and unpredictable to the requester.
@@ -741,9 +758,9 @@ class BrokerStore(PasskeyStore):
             certificate = cert_signer.sign(approved_key, str(serial))
             now = now if now is not None else int(time.time())
             if request["expires_at"] < now:
-                raise ValueError("request has expired")
+                raise RefusedError("request has expired", Code.REQUEST_EXPIRED)
             if json.loads(request["lease_json"])["expires_at"] < now:
-                raise ValueError("lease has expired")
+                raise RefusedError("lease has expired", Code.REQUEST_EXPIRED)
             self._connection.execute(
                 "UPDATE broker_requests SET certificate_fetched = 1, certificate_serial = ? WHERE request_id = ?",
                 (serial, request_id),
@@ -782,9 +799,13 @@ class BrokerStore(PasskeyStore):
 # ---------------------------------------------------------------------------
 
 
-def _http_error(exc: ValueError) -> HTTPException:
-    status_code = 429 if isinstance(exc, PendingLimitError) else 409
-    return HTTPException(status_code=status_code, detail=str(exc))
+def _http_error(exc: ValueError) -> Refusal:
+    if isinstance(exc, PendingLimitError):
+        return Refusal(429, exc.code, str(exc))
+    if isinstance(exc, RefusedError):
+        return Refusal(409, exc.code, str(exc))
+    # Not a refusal: an error inside the service, for example in the certificate policy.
+    return Refusal(409, Code.INTERNAL_ERROR, str(exc))
 
 
 def _agent_status_view(row: dict[str, Any]) -> dict[str, Any]:
@@ -798,10 +819,10 @@ def _agent_status_view(row: dict[str, Any]) -> dict[str, Any]:
     """
     status = row["status"]
     if status not in APPROVAL_STATES:
-        raise ValueError("unknown broker request state")
+        raise RefusedError("unknown broker request state", Code.REQUEST_STATE_CONFLICT)
     execution_state = BROKER_EXECUTION_STATE
     if execution_state not in EXECUTION_STATES:
-        raise ValueError("broker execution state is outside the status contract")
+        raise RefusedError("broker execution state is outside the status contract", Code.REQUEST_STATE_CONFLICT)
     return {
         "request_id": row["request_id"],
         "action": row["action"],
@@ -914,6 +935,7 @@ def create_broker_app(
 
     app = FastAPI(title="PVE approval service", docs_url=None, redoc_url=None, lifespan=lifespan)
     install_request_body_rules(app)
+    install_refusal_format(app)
     limiter = Limiter(
         key_func=client_address_key,
         default_limits=["60/minute"],
@@ -921,10 +943,6 @@ def create_broker_app(
     )
     app.state.limiter = limiter
     app.state.trust_client_address = trust_client_address
-    # slowapi's handler is typed narrowly for RateLimitExceeded only, which is
-    # contravariant with Starlette's generic ExceptionHandler(Exception) — this
-    # is the documented slowapi usage pattern, not a bug.
-    app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)  # type: ignore[arg-type]
     app.add_middleware(SlowAPIASGIMiddleware)
 
     refuse = refusal(limiter)
@@ -959,7 +977,7 @@ def create_broker_app(
     def require_origin(request: Request) -> None:
         """Refuse a browser decision that another site could have sent."""
         if request.headers.get("origin") != origin:
-            raise HTTPException(status_code=403, detail="valid origin header is required")
+            raise Refusal(403, Code.ACCESS_DENIED, "valid origin header is required")
 
     # -------------------------------------------------------------------
     # Health
@@ -1027,7 +1045,7 @@ def create_broker_app(
         except ValueError as exc:
             raise _http_error(exc) from exc
         if row["mtls_identity"] != client.identity or row["observed_source_ip"] != client.source_ip:
-            raise HTTPException(status_code=403, detail="access denied")
+            raise Refusal(403, Code.ACCESS_DENIED, "access denied")
         try:
             return _agent_status_view(row)
         except ValueError as exc:
@@ -1057,7 +1075,7 @@ def create_broker_app(
         client: VerifiedClient = mtls_client,
     ) -> dict[str, Any]:
         if not body.ssh_public_key:
-            raise HTTPException(status_code=400, detail="ssh_public_key is required")
+            raise Refusal(400, Code.INVALID_REQUEST, "ssh_public_key is required")
         try:
             certificate = store.fetch_certificate_gate(
                 request_id,
@@ -1116,16 +1134,16 @@ def create_broker_app(
         x_broker_enrollment_key: str | None = Header(default=None),
     ) -> dict[str, str]:
         if not enrollment_enabled:
-            raise HTTPException(status_code=404, detail="not found")
+            raise Refusal(404, Code.ROUTE_NOT_FOUND, "not found")
         if store.has_passkey():
             store.audit_bootstrap_rejection("bootstrap attempted after a passkey existed")
-            raise HTTPException(status_code=404, detail="not found")
+            raise Refusal(404, Code.ROUTE_NOT_FOUND, "not found")
         if not enrollment_key or not x_broker_enrollment_key:
             store.audit_bootstrap_rejection("enrollment key was missing")
-            raise HTTPException(status_code=401, detail="enrollment authentication required")
+            raise Refusal(401, Code.AUTHENTICATION_REQUIRED, "enrollment authentication required")
         if not secrets.compare_digest(enrollment_key, x_broker_enrollment_key):
             store.audit_bootstrap_rejection("enrollment key did not match")
-            raise HTTPException(status_code=401, detail="enrollment authentication failed")
+            raise Refusal(401, Code.AUTHENTICATION_REQUIRED, "enrollment authentication failed")
         try:
             enrollment_id, _, _ = store.begin_enrollment(body.operator)
         except ValueError as exc:
@@ -1218,7 +1236,7 @@ def create_broker_app(
         try:
             req = store.get_broker_request(request_id)
         except ValueError as exc:
-            raise HTTPException(status_code=404, detail="request not found") from exc
+            raise Refusal(404, Code.REQUEST_NOT_FOUND, "request not found") from exc
         now = int(time.time())
         view_model, shown = build_pve_approval_view(
             request_id=request_id,
@@ -1249,7 +1267,7 @@ def create_broker_app(
         try:
             req = store.get_broker_request(request_id)
         except ValueError as exc:
-            raise HTTPException(status_code=404, detail="not found") from exc
+            raise Refusal(404, Code.REQUEST_NOT_FOUND, "not found") from exc
         return {key: req[key] for key in ("status", "pickup_state", "pickup_deadline")}
 
     if unifi_policy is not None:

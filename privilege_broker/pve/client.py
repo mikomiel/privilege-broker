@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import re
 import ssl
 import urllib.error
 import urllib.request
@@ -25,26 +26,40 @@ _MAX_BODY_BYTES = 1024 * 1024
 #: Error detail kept in exceptions; the broker's own message, truncated.
 _DETAIL_LIMIT = 1024
 
+#: Bytes read from an error body. A refusal that names 20 fields is longer than
+#: the detail, and its code must still be readable.
+_MAX_ERROR_BYTES = 16 * 1024
+
+_CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
+
 
 class BrokerUnavailable(RuntimeError):
     """The broker was not reached, or asked the caller to come back later.
 
     A network or timeout failure, or HTTP 429, 502, 503 or 504. The same call
     may be repeated later. ``status`` is ``None`` without a complete HTTP
-    answer, which includes a truncated body after HTTP 200.
+    answer, which includes a truncated body after HTTP 200. ``code`` is the
+    same as in ``BrokerHTTPError``.
     """
 
-    def __init__(self, message: str, status: int | None = None) -> None:
+    def __init__(self, message: str, status: int | None = None, code: str | None = None) -> None:
         super().__init__(message)
         self.status = status
+        self.code = code
 
 
 class BrokerHTTPError(RuntimeError):
-    """The broker refused the call with any other HTTP status."""
+    """The broker refused the call with any other HTTP status.
 
-    def __init__(self, status: int | None, message: str) -> None:
+    ``code`` is the reason from the broker, or ``None`` when the answer has no
+    usable code. It can be a code that this release does not know; decide from
+    ``status`` then.
+    """
+
+    def __init__(self, status: int | None, message: str, code: str | None = None) -> None:
         super().__init__(message)
         self.status = status
+        self.code = code
 
 
 @dataclass(frozen=True)
@@ -77,6 +92,15 @@ class BrokerClientConfig:
 
 def _truncate(text: str, limit: int = _DETAIL_LIMIT) -> str:
     return text if len(text) <= limit else text[:limit] + "..."
+
+
+def _refusal_code(raw: bytes) -> str | None:
+    try:
+        body = json.loads(raw)
+    except (ValueError, RecursionError):
+        return None
+    code = body.get("code") if isinstance(body, dict) else None
+    return code if isinstance(code, str) and _CODE.fullmatch(code) else None
 
 
 class _RejectRedirects(urllib.request.HTTPRedirectHandler):
@@ -118,8 +142,19 @@ class BrokerClient:
         self._opener = opener
         self._broker_url = config.broker_url.rstrip("/")
 
-    def request(self, method: str, path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    def request(
+        self,
+        method: str,
+        path: str,
+        payload: dict[str, Any] | None = None,
+        *,
+        idempotency_key: str | None = None,
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
         """Send one JSON request and return the decoded object.
+
+        ``idempotency_key`` is one UUID for a create call and its repetition.
+        ``timeout`` can only make the configured timeout shorter.
 
         Raises ``BrokerUnavailable`` for transient failures, ``BrokerHTTPError``
         for final HTTP refusals and ``RuntimeError`` for unusable bodies.
@@ -127,14 +162,13 @@ class BrokerClient:
         if not path.startswith("/"):
             raise ValueError("path must start with '/'")
         body = json.dumps(payload).encode("utf-8") if payload is not None else None
-        request = urllib.request.Request(
-            f"{self._broker_url}{path}",
-            method=method,
-            data=body,
-            headers={"Content-Type": "application/json"} if body else {},
-        )
+        headers = {"Content-Type": "application/json"} if body else {}
+        if idempotency_key is not None:
+            headers["Idempotency-Key"] = idempotency_key
+        request = urllib.request.Request(f"{self._broker_url}{path}", method=method, data=body, headers=headers)
+        limit = self._config.timeout if timeout is None else min(self._config.timeout, timeout)
         try:
-            with self._opener.open(request, timeout=self._config.timeout) as response:
+            with self._opener.open(request, timeout=limit) as response:
                 expected_length = None
                 declared_length = response.headers.get("Content-Length")
                 # Match the transport's chunked framing decision. A bounded
@@ -154,17 +188,19 @@ class BrokerClient:
                     raise BrokerUnavailable("broker unavailable: incomplete response body")
         except urllib.error.HTTPError as exc:
             try:
-                detail = exc.read(_DETAIL_LIMIT + 1).decode("utf-8", errors="replace")
+                raw = exc.read(_MAX_ERROR_BYTES)
             except (OSError, http.client.HTTPException):
                 # The status is authoritative even when its detail stream is
                 # truncated or malformed; do not reclassify a final refusal.
-                detail = ""
+                raw = b""
             finally:
                 exc.close()
+            detail = raw[: _DETAIL_LIMIT + 1].decode("utf-8", errors="replace")
+            code = _refusal_code(raw)
             message = f"broker HTTP {exc.status}: {_truncate(detail)}"
             if exc.status in _RETRYABLE_STATUSES:
-                raise BrokerUnavailable(message, exc.status) from exc
-            raise BrokerHTTPError(exc.status, message) from exc
+                raise BrokerUnavailable(message, exc.status, code) from exc
+            raise BrokerHTTPError(exc.status, message, code) from exc
         except (urllib.error.URLError, TimeoutError, OSError, http.client.IncompleteRead) as exc:
             raise BrokerUnavailable(f"broker unavailable: {type(exc).__name__}") from exc
         except http.client.HTTPException as exc:
