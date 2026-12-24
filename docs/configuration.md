@@ -42,10 +42,12 @@ is the following. Provide the explicit configuration below first.
 ```sh
 uv sync --frozen --extra server
 uv run uvicorn privilege_broker.pve.service:create_broker_app_from_env \
-  --factory --host 127.0.0.1 --port 8000 --no-proxy-headers
+  --factory --host 127.0.0.1 --port 8000 --http h11 --no-proxy-headers
 ```
 
 This command is a deployment reference, not authorization to start a service.
+`--http h11` selects the tested HTTP parser; without it, uvicorn uses another
+parser when one is installed.
 Use one worker and one store per process. Importing the module does not start
 an app, open a database or load private keys. The legacy autostart environment
 flag is not an entrypoint. A normal ASGI lifespan closes the factory-owned
@@ -53,7 +55,7 @@ SQLite connection at shutdown.
 
 | Environment variable | Requirement |
 | --- | --- |
-| `PVE_BROKER_DATABASE` | Required private SQLite state path; protect the database, WAL and shared-memory files together |
+| `PVE_BROKER_DATABASE` | Required private SQLite state path; protect the database, WAL and shared-memory files together. Before an upgrade, make a [backup](database.md#upgrade) |
 | `PVE_BROKER_LEASE_KEY_PATH` | Required persistent Ed25519 PKCS#8 PEM private-key file, readable only by its owner |
 | `PVE_BROKER_POLICY_FILE` | Required version-2 JSON policy path |
 | `PVE_BROKER_RP_ID` | Required WebAuthn relying-party hostname, without a scheme or path |
@@ -87,6 +89,31 @@ rewriting as shown above so the peer remains the actual local frontend, not an
 address from `X-Forwarded-For`. Deployers also own TLS, browser origin, request
 size limits and isolation. The Python app cannot establish these host facts.
 
+### Request bodies
+
+The service refuses a request body above 256 KiB (262,144 bytes) with HTTP 413,
+on every route of the broker and before it reads a passkey, a session or the
+database. The refusal counts against the request limit of the route. The schema
+route `GET /openapi.json` does not read a body, so it has no such limit.
+
+A UniFi proposal has a smaller limit of 32 KiB, measured in its canonical JSON
+form. Set the limit of the frontend to 256 KiB or more; a smaller one can refuse
+a valid proposal.
+
+A request that is not valid gets HTTP 422. The reply never repeats the input:
+
+```json
+{"detail": "the request is not valid", "fields": [{"location": ["body", "ct_id"], "type": "int_type"}]}
+```
+
+`detail` is text. `fields` has at most 20 entries. An entry also has a `message`
+when the service has its own fixed text for the reason, for example `reorder
+must change the current ordering`. When a request has a field that the service
+does not know, `location` names the object that contains it. Some refusals that
+need the stored request have only `detail`. `NaN`, infinite numbers and text
+with a lone surrogate are not valid in any JSON body. For these, `location` is
+`["body", 0]` and does not name the field.
+
 ### Request limits
 
 Agent routes check the caller's mTLS role first and then count the call against
@@ -105,7 +132,27 @@ worker, which asks for the status of each request every 5 seconds:
 | Certificate, cancel and lease public key, each | 60 | - |
 | Work, claim, result and recovery, each | - | 120 |
 
-Browser routes never count against an mTLS identity, also when the frontend
+The PVE approval page, its options and status, the approval and the denial are
+for the browser of an operator. The broker refuses a caller with a configured
+mTLS identity, of either provider, on these five routes with HTTP 403. It does
+this before it reads the request. An agent reads
+`GET /v1/broker/requests/{request_id}` and withdraws its own pending request with
+`POST /v1/broker/requests/{request_id}/cancel`. An operator must thus not use a
+browser with a client certificate of an agent. This rule separates roles; it is
+not a barrier. A caller without a certificate that can reach these routes counts
+as a browser, and an approval always needs a passkey.
+
+Calls that the broker refuses because of the role have their own count: 60 per
+minute for each identity, or for each address without a configured identity, for
+all these routes and the agent routes of both providers together. They do not use
+the limits of valid calls. The next refused call gets HTTP 429.
+
+The service reads the body before it checks the role. An agent that sends a body
+above the size limit to one of the five routes gets HTTP 413. This call counts
+against the limit of the route, but for the identity of the agent and not for the
+address of a browser. A body that is not valid JSON gets HTTP 422 first.
+
+Other browser routes never count against an mTLS identity, also when the frontend
 sends one. Routes with a request ID count each ID on its own, because browsers
 can share one address: one caller must not stop the approval of all requests.
 
@@ -158,6 +205,15 @@ restarts or key rotation do not create another initial-enrollment entitlement.
 Disable enrollment after provisioning. General passkey administration and
 recovery are not implemented.
 
+Each click on an approval page starts a new challenge. It is valid for at most
+5 minutes, and only for that request with its content at that time. A request
+has at most 20 open challenges, so two operators can open the same page. A
+challenge for the sign-in to the console is valid for 2 minutes. It cannot
+approve a request, and a challenge for an approval cannot start a session. The
+first attempt with a challenge uses it up, also if the broker refuses the
+attempt. The operator then clicks again. The audit log keeps an event
+`passkey_ceremony_refused` with a fixed reason, and no data of the passkey.
+
 Agent requests use `POST /v1/broker/requests`; identity is not taken from its
 body. Browser approval returns only `{"status":"approved"}`, never a lease
 or certificate. The same authenticated agent can fetch its lease and make one
@@ -167,8 +223,9 @@ the operator's WebAuthn key algorithm.
 
 The browser status endpoint reports request authorization, not execution.
 Recipients of an opaque approval URL can deny a pending request without a
-passkey; denial grants no authority. The denial route requires an `Origin`
-header that matches the configured origin, for both providers. Protect these
+passkey; denial grants no authority. Approval, denial and the completion of an
+enrollment require an `Origin` header that matches the configured origin. A
+browser sends it, and a proxy must not remove it. Protect these
 URLs against unwanted cancellation and metadata disclosure. There is no
 authenticated generic execution-outcome API yet.
 
@@ -254,8 +311,8 @@ least 32 characters. The frontend authenticates the operator before routing a
 UniFi approval page, status poll, or passkey request. It strips incoming
 `x-unifi-broker-operator` values and supplies its own header from the shared
 secret on those authenticated routes. Serve the pages on the configured
-WebAuthn origin. Apply an inbound body size limit; the provider accepts an
-encoded proposal up to 32 KiB.
+WebAuthn origin. The provider accepts an encoded proposal up to 32 KiB; see
+[request bodies](#request-bodies) for the limit of the complete request.
 
 Requester routes start at `/v1/unifi/requests`. An executor can list approved
 IDs at `/v1/unifi/work`, then claim a request once through
@@ -458,10 +515,24 @@ has no valid `id`.
 | `PVE_BROKER_PUBLIC_URL` | Required `https://` base URL of the approval pages |
 | `PVE_BRIDGE_REQUESTER` | Required requester name, 1-100 characters |
 
-The command must use the worker's account.
+The command must use the worker's account. Start it from that account, or let
+another account start only the root-owned
+[wrapper](../examples/bridge/privilege-broker-bridge), which holds the
+configuration and ignores everything except stdin:
 
-All callers of one configuration share its broker identity, requester name and
-request limit, and each caller can read the result of a request whose ID it knows.
+- On the same host, the [sudo rule](../examples/bridge/sudoers) permits this
+  wrapper without arguments. The caller runs
+  `sudo -n -u privilege-broker-agent /usr/local/libexec/privilege-broker-bridge`.
+- From another host, the [authorized key](../examples/bridge/authorized_keys)
+  permits only the wrapper, from one address, without a terminal or forwarding.
+  Use a separate SSH key, `ssh -T`, `BatchMode=yes`, `StrictHostKeyChecking=yes`
+  and a pinned known-hosts file. The worker account needs a login shell such as
+  `/bin/sh`, because `sshd` starts a forced command through it. It also needs the
+  password value `*` (`usermod --password '*'`): it permits no password login,
+  but `sshd` without PAM refuses an account that is locked with `!`.
+
+All callers of one wrapper share its broker identity, requester name and request
+limit, and each caller can read the result of a request whose ID it knows.
 
 The bridge and the worker share two files, both readable only by their owner.
 `keys/{key_id}.key` is an unencrypted Ed25519 private key in OpenSSH format, and

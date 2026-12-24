@@ -1,0 +1,289 @@
+"""The numbered schema steps of the broker database.
+
+``PRAGMA user_version`` holds the number of the last step that ran. This module
+is the only place that creates or changes a table or an index of the broker.
+To add a step, follow "Add a schema step" in ``docs/database.md``.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+import time
+from collections.abc import Callable
+
+from .store import Store
+
+#: How long a start waits for another process that holds the database.
+WAL_WAIT_SECONDS = 5.0
+_WAL_RETRY_SECONDS = 0.05
+
+#: Runs one SQL statement. A step gets only this and not the connection, because
+#: ``executescript`` would commit the transaction of the step.
+Execute = Callable[..., sqlite3.Cursor]
+
+
+class SchemaVersionError(RuntimeError):
+    """The database was written by a release with more schema steps."""
+
+
+_STEP_1_TABLES = (
+    """
+    CREATE TABLE IF NOT EXISTS broker_passkeys (
+        credential_id TEXT PRIMARY KEY,
+        operator TEXT NOT NULL,
+        public_key BLOB NOT NULL,
+        sign_count INTEGER NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS broker_enrollments (
+        enrollment_id TEXT PRIMARY KEY,
+        operator TEXT NOT NULL,
+        challenge BLOB NOT NULL,
+        expires_at INTEGER NOT NULL,
+        status TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS broker_bootstrap_state (
+        state TEXT PRIMARY KEY,
+        consumed_at INTEGER NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS broker_requests (
+        request_id TEXT PRIMARY KEY,
+        action TEXT NOT NULL,
+        ct_id INTEGER NOT NULL,
+        reason TEXT NOT NULL,
+        requester TEXT NOT NULL,
+        self_reported_hostname TEXT NOT NULL,
+        mtls_identity TEXT NOT NULL,
+        observed_source_ip TEXT NOT NULL,
+        ssh_public_key TEXT NOT NULL,
+        ssh_fingerprint TEXT NOT NULL,
+        request_nonce TEXT NOT NULL,
+        canonical TEXT NOT NULL,
+        digest TEXT NOT NULL,
+        status TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        approved_by TEXT,
+        lease_id TEXT,
+        lease_json TEXT,
+        certificate_fetched INTEGER DEFAULT 0
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS broker_challenges (
+        request_id TEXT PRIMARY KEY,
+        challenge BLOB NOT NULL,
+        expires_at INTEGER NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS broker_audit_events (
+        event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+        created_at INTEGER NOT NULL,
+        request_id TEXT NOT NULL,
+        event TEXT NOT NULL,
+        summary TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS unifi_broker_requests (
+        request_id TEXT PRIMARY KEY,
+        proposal TEXT NOT NULL,
+        digest TEXT NOT NULL,
+        requester TEXT NOT NULL,
+        source TEXT NOT NULL,
+        status TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        challenge BLOB,
+        challenge_expires INTEGER,
+        approved_by TEXT,
+        claimed_at INTEGER,
+        claimed_by TEXT,
+        result TEXT,
+        scope_key TEXT
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS unifi_broker_meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS broker_operator_challenges (
+        challenge_id TEXT PRIMARY KEY,
+        challenge BLOB NOT NULL,
+        expires_at INTEGER NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS broker_operator_sessions (
+        token_hash TEXT PRIMARY KEY,
+        operator TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL
+    )
+    """,
+)
+
+#: Columns that releases before 0.7.0 did not create.
+_STEP_1_COLUMNS = (
+    ("broker_requests", "certificate_serial", "INTEGER"),
+    ("broker_requests", "created_at", "INTEGER"),
+    ("broker_requests", "pickup_deadline", "INTEGER"),
+    ("unifi_broker_requests", "scope_key", "TEXT"),
+    ("unifi_broker_requests", "created_at", "INTEGER"),
+    ("unifi_broker_requests", "pickup_deadline", "INTEGER"),
+)
+
+_STEP_1_INDEXES = (
+    """
+    CREATE INDEX IF NOT EXISTS idx_broker_requests_created
+        ON broker_requests (created_at DESC, request_id)
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_broker_requests_pending
+        ON broker_requests (expires_at, request_id)
+        WHERE status = 'pending'
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_unifi_requests_created
+        ON unifi_broker_requests (created_at DESC, request_id)
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_unifi_requests_pending
+        ON unifi_broker_requests (expires_at, request_id)
+        WHERE status = 'pending'
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_unifi_work_approved
+        ON unifi_broker_requests (status, claimed_at, scope_key, expires_at, request_id)
+        WHERE claimed_at IS NULL AND scope_key IS NOT NULL
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_unifi_work_recover
+        ON unifi_broker_requests (claimed_by, result, scope_key, claimed_at, request_id, expires_at)
+        WHERE result IS NULL AND scope_key IS NOT NULL
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_unifi_prune_unclaimed
+        ON unifi_broker_requests (expires_at, request_id)
+        WHERE claimed_at IS NULL AND status IN ('pending', 'approved', 'denied', 'expired')
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_unifi_prune_terminal
+        ON unifi_broker_requests (claimed_at, expires_at, request_id)
+        WHERE claimed_at IS NOT NULL AND result IS NOT NULL
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_unifi_scope_key_missing
+        ON unifi_broker_requests (request_id)
+        WHERE scope_key IS NULL
+    """,
+)
+
+
+def _step_1(execute: Execute) -> None:
+    """Create the schema of release 0.7.0, or complete the one of an earlier release.
+
+    No release up to 0.7.0 stored a number, so this step accepts an empty
+    database and the tables of each of them. Later steps do not need to.
+    """
+    for statement in _STEP_1_TABLES:
+        execute(statement)
+    for table, column, kind in _STEP_1_COLUMNS:
+        if column not in {row["name"] for row in execute(f"PRAGMA table_info({table})")}:
+            execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+    for table, event in (
+        ("broker_requests", "request_created"),
+        ("unifi_broker_requests", "unifi_request_created"),
+    ):
+        # Without an audit event, the deadline of 300 seconds gives the time.
+        execute(
+            f"""
+            UPDATE {table}
+            SET created_at = COALESCE(
+                (
+                    SELECT MIN(e.created_at) FROM broker_audit_events e
+                    WHERE e.request_id = {table}.request_id AND e.event = ?
+                ),
+                MAX(0, expires_at - 300)
+            )
+            WHERE created_at IS NULL
+            """,
+            (event,),
+        )
+    for statement in _STEP_1_INDEXES:
+        execute(statement)
+
+
+def _step_2(execute: Execute) -> None:
+    """Add the open passkey ceremonies. The earlier challenge tables stay for release 0.7.0."""
+    execute(
+        """
+        CREATE TABLE broker_ceremonies (
+            sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+            ceremony_id TEXT NOT NULL UNIQUE,
+            purpose TEXT NOT NULL,
+            subject TEXT NOT NULL,
+            challenge BLOB NOT NULL UNIQUE,
+            nonce BLOB NOT NULL,
+            expires_at INTEGER NOT NULL
+        )
+        """
+    )
+
+
+#: Step 1 is the first entry. Only append: a released step never changes.
+STEPS: tuple[Callable[[Execute], None], ...] = (_step_1, _step_2)
+
+
+def migrate(store: Store) -> None:
+    """Bring the database of *store* to the last step, or change nothing.
+
+    All missing steps and the new number commit together. A second process waits
+    and then finds nothing to do. A database with the last number is only read.
+    """
+    with store.lock:
+        number = _read_number(store.connection)
+        _enable_wal(store.connection)
+        if number == len(STEPS):
+            return
+        with store.transaction():
+            # Another process can have run the steps before this one got the lock.
+            number = _read_number(store.connection)
+            for step in STEPS[number:]:
+                step(store.connection.execute)
+            store.connection.execute(f"PRAGMA user_version = {len(STEPS)}")
+
+
+def _read_number(connection: sqlite3.Connection) -> int:
+    number = connection.execute("PRAGMA user_version").fetchone()[0]
+    if number > len(STEPS):
+        raise SchemaVersionError(
+            f"the broker database has schema number {number}, but this release knows only {len(STEPS)}; "
+            "start the newer release again, or restore the backup from before its upgrade"
+        )
+    return number
+
+
+def _enable_wal(connection: sqlite3.Connection) -> None:
+    """Set the journal mode, which SQLite cannot do inside a transaction.
+
+    SQLite does not wait for a lock on this statement, so it is repeated here.
+    """
+    if connection.execute("PRAGMA journal_mode").fetchone()[0] == "wal":
+        return
+    deadline = time.monotonic() + WAL_WAIT_SECONDS
+    while True:
+        try:
+            connection.execute("PRAGMA journal_mode=WAL")
+            return
+        except sqlite3.OperationalError as exc:
+            if exc.sqlite_errorcode & 0xFF != sqlite3.SQLITE_BUSY or time.monotonic() >= deadline:
+                raise
+        time.sleep(_WAL_RETRY_SECONDS)

@@ -102,7 +102,8 @@ It is a library demonstration, not an authorization service.
 ## Documentation
 
 Read [architecture and extraction status](docs/architecture.md),
-[configuration](docs/configuration.md), [repository tooling](docs/repository-standards.md)
+[configuration](docs/configuration.md), [broker database](docs/database.md),
+[repository tooling](docs/repository-standards.md)
 and [the release process](docs/releases.md).
 The [GitHub issue backlog](https://github.com/mikomiel/privilege-broker/issues)
 tracks remaining repository work. The specifications under `openspec/specs/`

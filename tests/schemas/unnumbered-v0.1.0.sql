@@ -1,0 +1,6 @@
+CREATE TABLE broker_passkeys (credential_id TEXT PRIMARY KEY, operator TEXT NOT NULL, public_key BLOB NOT NULL, sign_count INTEGER NOT NULL);
+CREATE TABLE broker_enrollments (enrollment_id TEXT PRIMARY KEY, operator TEXT NOT NULL, challenge BLOB NOT NULL, expires_at INTEGER NOT NULL, status TEXT NOT NULL);
+CREATE TABLE broker_bootstrap_state (state TEXT PRIMARY KEY, consumed_at INTEGER NOT NULL);
+CREATE TABLE broker_requests (request_id TEXT PRIMARY KEY, action TEXT NOT NULL, ct_id INTEGER NOT NULL, reason TEXT NOT NULL, requester TEXT NOT NULL, self_reported_hostname TEXT NOT NULL, mtls_identity TEXT NOT NULL, observed_source_ip TEXT NOT NULL, ssh_public_key TEXT NOT NULL, ssh_fingerprint TEXT NOT NULL, request_nonce TEXT NOT NULL, canonical TEXT NOT NULL, digest TEXT NOT NULL, status TEXT NOT NULL, expires_at INTEGER NOT NULL, approved_by TEXT, lease_id TEXT, lease_json TEXT, certificate_fetched INTEGER DEFAULT 0, certificate_serial INTEGER);
+CREATE TABLE broker_challenges (request_id TEXT PRIMARY KEY, challenge BLOB NOT NULL, expires_at INTEGER NOT NULL);
+CREATE TABLE broker_audit_events (event_id INTEGER PRIMARY KEY AUTOINCREMENT, created_at INTEGER NOT NULL, request_id TEXT NOT NULL, event TEXT NOT NULL, summary TEXT NOT NULL);

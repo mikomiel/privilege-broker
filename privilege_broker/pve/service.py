@@ -14,13 +14,12 @@ import json
 import logging
 import os
 import secrets
-import sqlite3
 import time
 import uuid
 from contextlib import asynccontextmanager, contextmanager, nullcontext, suppress
 from importlib.resources import files
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any
 
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives.serialization import (
@@ -60,6 +59,7 @@ except ModuleNotFoundError as exc:
 
 from ..core.audit import append_event, list_events
 from ..core.canonical import b64decode, b64encode
+from ..core.ceremony import AssertionVerifier, CeremonyError, Purpose, begin, decision
 from ..core.identity import (
     MtlsIdentityExtractor,
     RejectingExtractor,
@@ -72,7 +72,11 @@ from ..core.limits import (
     agent_limit,
     bind_identity,
     client_address_key,
+    has_identity,
+    identity_key,
+    refusal,
 )
+from ..core.migrations import migrate
 from ..core.passkeys import (
     CHALLENGE_TTL_SECONDS,
     BrokerPasskey,
@@ -81,6 +85,7 @@ from ..core.passkeys import (
     RegistrationVerifier,
 )
 from ..core.pickup import pickup_view, pve_pickup_deadline
+from ..core.request_body import JsonObject, install_request_body_rules
 from ..notifications import DiscordNotifier, approval_message, describe_error
 from ..ui.labels import PveDisplayLabels, load_pve_labels
 from ..ui.operator import (
@@ -165,8 +170,14 @@ class CreateBrokerRequest(BaseModel):
     self_reported_hostname: str = Field(default="", max_length=255)
 
 
+class CertificateRequest(BaseModel):
+    """Other fields, such as a "serial", are ignored: the broker assigns the serial."""
+
+    ssh_public_key: str = ""
+
+
 class CompleteAssertion(BaseModel):
-    credential: dict[str, Any]
+    credential: JsonObject
 
 
 class BeginEnrollment(BaseModel):
@@ -174,18 +185,12 @@ class BeginEnrollment(BaseModel):
 
 
 class CompleteRegistration(BaseModel):
-    credential: dict[str, Any]
+    credential: JsonObject
 
 
 # ---------------------------------------------------------------------------
 # WebAuthn verifier protocols
 # ---------------------------------------------------------------------------
-
-
-class AssertionVerifier(Protocol):
-    """Verifies a WebAuthn assertion for an existing passkey."""
-
-    def verify(self, credential: dict[str, Any], challenge: bytes, passkey: BrokerPasskey) -> tuple[str, int]: ...
 
 
 class WebAuthnAssertionVerifier:
@@ -340,12 +345,15 @@ class BrokerStore(PasskeyStore):
     per process.
     """
 
-    # Former private name, until every caller uses the public one.
-    _transaction = PasskeyStore.transaction
-
     @contextmanager
     def _decision(self, request_id: str, now: int | None):
-        """Run one request decision in a write transaction.
+        """Run one request decision in a write transaction."""
+        with self._stored_expiry(request_id, now), self.transaction():
+            yield
+
+    @contextmanager
+    def _stored_expiry(self, request_id: str, now: int | None):
+        """Store the expiry of a request also when its decision is refused.
 
         A refusal rolls back everything, also an expiry that the decision
         found. The expiry is then stored on its own, so that a clock that moves
@@ -353,108 +361,11 @@ class BrokerStore(PasskeyStore):
         """
         with self._lock:
             try:
-                with self.transaction():
-                    yield
+                yield
             except ValueError:
                 with suppress(ValueError):
                     self.get_broker_request(request_id, now)
                 raise
-
-    def _setup_schema(self) -> None:
-        self._connection.executescript(
-            """
-            PRAGMA journal_mode=WAL;
-            CREATE TABLE IF NOT EXISTS broker_passkeys (
-              credential_id TEXT PRIMARY KEY,
-              operator TEXT NOT NULL,
-              public_key BLOB NOT NULL,
-              sign_count INTEGER NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS broker_enrollments (
-              enrollment_id TEXT PRIMARY KEY,
-              operator TEXT NOT NULL,
-              challenge BLOB NOT NULL,
-              expires_at INTEGER NOT NULL,
-              status TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS broker_bootstrap_state (
-              state TEXT PRIMARY KEY,
-              consumed_at INTEGER NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS broker_requests (
-              request_id TEXT PRIMARY KEY,
-              action TEXT NOT NULL,
-              ct_id INTEGER NOT NULL,
-              reason TEXT NOT NULL,
-              requester TEXT NOT NULL,
-              self_reported_hostname TEXT NOT NULL,
-              mtls_identity TEXT NOT NULL,
-              observed_source_ip TEXT NOT NULL,
-              ssh_public_key TEXT NOT NULL,
-              ssh_fingerprint TEXT NOT NULL,
-              request_nonce TEXT NOT NULL,
-              canonical TEXT NOT NULL,
-              digest TEXT NOT NULL,
-              status TEXT NOT NULL,
-              expires_at INTEGER NOT NULL,
-              approved_by TEXT,
-              lease_id TEXT,
-              lease_json TEXT,
-              certificate_fetched INTEGER DEFAULT 0
-            );
-            CREATE TABLE IF NOT EXISTS broker_challenges (
-              request_id TEXT PRIMARY KEY,
-              challenge BLOB NOT NULL,
-              expires_at INTEGER NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS broker_audit_events (
-              event_id INTEGER PRIMARY KEY AUTOINCREMENT,
-              created_at INTEGER NOT NULL,
-              request_id TEXT NOT NULL,
-              event TEXT NOT NULL,
-              summary TEXT NOT NULL
-            );
-            """
-        )
-        # Added after deployment: every database, new or old, gains the column
-        # here so there is one schema path. The writer lock covers the check and
-        # the change, because two processes can open the same database together.
-        with self.transaction():
-            columns = {row["name"] for row in self._connection.execute("PRAGMA table_info(broker_requests)")}
-            if "certificate_serial" not in columns:
-                self._connection.execute("ALTER TABLE broker_requests ADD COLUMN certificate_serial INTEGER")
-            if "created_at" not in columns:
-                self._connection.execute("ALTER TABLE broker_requests ADD COLUMN created_at INTEGER")
-            if "pickup_deadline" not in columns:
-                self._connection.execute("ALTER TABLE broker_requests ADD COLUMN pickup_deadline INTEGER")
-            self._connection.execute(
-                """
-                UPDATE broker_requests
-                SET created_at = COALESCE(
-                    (
-                        SELECT MIN(e.created_at) FROM broker_audit_events e
-                        WHERE e.request_id = broker_requests.request_id
-                          AND e.event = 'request_created'
-                    ),
-                    MAX(0, expires_at - ?)
-                )
-                WHERE created_at IS NULL
-                """,
-                (BROKER_GRANT_TTL_SECONDS,),
-            )
-            self._connection.execute(
-                """
-                CREATE INDEX IF NOT EXISTS idx_broker_requests_created
-                    ON broker_requests (created_at DESC, request_id)
-                """
-            )
-            self._connection.execute(
-                """
-                CREATE INDEX IF NOT EXISTS idx_broker_requests_pending
-                    ON broker_requests (expires_at, request_id)
-                    WHERE status = 'pending'
-                """
-            )
 
     # -- Broker request lifecycle ------------------------------------------
 
@@ -604,18 +515,21 @@ class BrokerStore(PasskeyStore):
 
         Returns (challenge, list_of_registered_passkeys).
         """
-        challenge = secrets.token_bytes(32)
-        with self._lock:
+        with self._decision(request_id, now):
             now = now if now is not None else int(time.time())
             request = self.get_broker_request(request_id, now)
-            if request["status"] != "pending" or request["expires_at"] < now:
+            if request["status"] != "pending":
                 raise ValueError("request is not awaiting approval")
             passkeys = self.list_passkeys()
             if not passkeys:
                 raise ValueError("no registered passkeys")
-            self._connection.execute(
-                "INSERT OR REPLACE INTO broker_challenges VALUES (?, ?, ?)",
-                (request_id, challenge, now + CHALLENGE_TTL_SECONDS),
+            _, challenge = begin(
+                self,
+                Purpose.PVE_APPROVAL,
+                request_id,
+                self._reconstruct_canonical(request).digest(),
+                now=now,
+                expires_at=now + CHALLENGE_TTL_SECONDS,
             )
             append_event(
                 self,
@@ -625,13 +539,6 @@ class BrokerStore(PasskeyStore):
                 now,
             )
         return challenge, passkeys
-
-    def _approval_rows(self, request_id: str, credential_id: str) -> tuple[sqlite3.Row | None, BrokerPasskey | None]:
-        """Return the stored challenge and passkey that an approval depends on."""
-        challenge = self._connection.execute(
-            "SELECT * FROM broker_challenges WHERE request_id = ?", (request_id,)
-        ).fetchone()
-        return challenge, self.get_passkey(credential_id)
 
     def approve(
         self,
@@ -647,31 +554,16 @@ class BrokerStore(PasskeyStore):
         must be fetched separately through the mTLS lease endpoint. The pickup
         deadline is set here and never outlasts the lease.
         """
-        credential_id = credential.get("id")
-        if not isinstance(credential_id, str):
-            raise ValueError("credential ID is invalid")
-        with self._lock:
+        with (
+            self._stored_expiry(request_id, now),
+            decision(self, Purpose.PVE_APPROVAL, request_id, credential, now) as ceremony,
+        ):
             checked_at = now if now is not None else int(time.time())
             request = self.get_broker_request(request_id, checked_at)
-            challenge_row, passkey = self._approval_rows(request_id, credential_id)
-            if request["status"] != "pending" or request["expires_at"] < checked_at:
-                raise ValueError("request is not awaiting approval")
-            if challenge_row is None or challenge_row["expires_at"] < checked_at:
-                raise ValueError("challenge is expired or missing")
-            if passkey is None:
-                raise ValueError("credential is not registered")
-
+            if request["status"] != "pending":
+                raise CeremonyError("request is not awaiting approval")
             canonical = self._reconstruct_canonical(request)
-            operator, new_sign_count = verifier.verify(credential, challenge_row["challenge"], passkey)
-            if operator != passkey.operator:
-                raise ValueError("credential operator mismatch")
-            checked_at = now if now is not None else int(time.time())
-            if request["expires_at"] < checked_at:
-                self.get_broker_request(request_id, checked_at)
-                raise ValueError("request is not awaiting approval")
-            if challenge_row["expires_at"] < checked_at:
-                raise ValueError("challenge is expired or missing")
-
+            operator = ceremony.verify(self, credential, canonical.digest(), verifier).operator
             lease = lease_factory.create_lease(
                 request=canonical,
                 profile=CapabilityProfile.OPERATE,
@@ -698,41 +590,30 @@ class BrokerStore(PasskeyStore):
                 }
             )
 
-            with self._decision(request_id, now):
-                # Lease signing, serialization and SQLite writer acquisition
-                # can all outlast the earlier checks. Decide immediately before
-                # authority writes, inside the acquired transaction.
-                now = now if now is not None else int(time.time())
-                if self.get_broker_request(request_id, now)["status"] != "pending":
-                    raise ValueError("request is not awaiting approval")
-                stored_challenge, stored_passkey = self._approval_rows(request_id, credential_id)
-                if stored_challenge != challenge_row or challenge_row["expires_at"] < now:
-                    raise ValueError("challenge is expired or missing")
-                if stored_passkey != passkey:
-                    raise ValueError("credential changed during the approval")
-                if lease.expires_at < now:
-                    raise ValueError("lease has expired")
-                pickup_deadline = pve_pickup_deadline(request["expires_at"], now, lease.expires_at)
-                self._connection.execute(
-                    """UPDATE broker_requests SET
-                        status = 'approved', approved_by = ?,
-                        lease_id = ?, lease_json = ?,
-                        expires_at = ?, pickup_deadline = ?
-                    WHERE request_id = ?""",
-                    (operator, lease.lease_id, lease_json, pickup_deadline, pickup_deadline, request_id),
-                )
-                self.set_sign_count(credential_id, new_sign_count)
-                self._connection.execute(
-                    "DELETE FROM broker_challenges WHERE request_id = ?",
-                    (request_id,),
-                )
-                append_event(
-                    self,
-                    request_id,
-                    "request_approved",
-                    f"approved by {operator}, lease {lease.lease_id}, fingerprint {canonical.ssh_fingerprint}",
-                    now,
-                )
+            # Verification and lease signing can outlast each deadline. Decide
+            # immediately before the authority writes. The ceremony checks its
+            # own deadline before the commit.
+            now = now if now is not None else int(time.time())
+            if self.get_broker_request(request_id, now)["status"] != "pending":
+                raise CeremonyError("request is not awaiting approval")
+            if lease.expires_at < now:
+                raise CeremonyError("lease has expired")
+            pickup_deadline = pve_pickup_deadline(request["expires_at"], now, lease.expires_at)
+            self._connection.execute(
+                """UPDATE broker_requests SET
+                    status = 'approved', approved_by = ?,
+                    lease_id = ?, lease_json = ?,
+                    expires_at = ?, pickup_deadline = ?
+                WHERE request_id = ?""",
+                (operator, lease.lease_id, lease_json, pickup_deadline, pickup_deadline, request_id),
+            )
+            append_event(
+                self,
+                request_id,
+                "request_approved",
+                f"approved by {operator}, lease {lease.lease_id}, fingerprint {canonical.ssh_fingerprint}",
+                now,
+            )
 
     def deny_no_auth(self, request_id: str, now: int | None = None) -> None:
         """Deny a pending request without requiring WebAuthn verification."""
@@ -897,19 +778,6 @@ class BrokerStore(PasskeyStore):
 
 
 # ---------------------------------------------------------------------------
-# mTLS integration helpers
-# ---------------------------------------------------------------------------
-
-
-def _require_mtls(extractor: MtlsIdentityExtractor, http_request: Request) -> VerifiedClient:
-    """Extract verified mTLS identity or raise 403."""
-    try:
-        return extractor.extract(http_request)
-    except PermissionError as exc:
-        raise HTTPException(status_code=403, detail=str(exc)) from exc
-
-
-# ---------------------------------------------------------------------------
 # HTTP error helper
 # ---------------------------------------------------------------------------
 
@@ -997,7 +865,8 @@ def create_broker_app(
     ----------
     store:
         Explicit SQLite-backed store. The caller owns its lifetime unless
-        it transfers cleanup through the FastAPI lifespan.
+        it transfers cleanup through the FastAPI lifespan. This function
+        brings its schema up to date before anything else uses it.
     signer:
         Explicit Ed25519 lease signer; no implicit ephemeral production key.
     extractor:
@@ -1035,6 +904,7 @@ def create_broker_app(
     """
     if store is None or signer is None:
         raise ValueError("an explicit store and lease signer are required")
+    migrate(store)
     effective_pve_labels = pve_labels if pve_labels is not None else PveDisplayLabels()
     validate_session_ttl(operator_session_ttl_seconds)
     extractor = extractor or RejectingExtractor()
@@ -1043,6 +913,7 @@ def create_broker_app(
     registration_verifier = registration_verifier or WebAuthnRegistrationVerifier(rp_id, origin)
 
     app = FastAPI(title="PVE approval service", docs_url=None, redoc_url=None, lifespan=lifespan)
+    install_request_body_rules(app)
     limiter = Limiter(
         key_func=client_address_key,
         default_limits=["60/minute"],
@@ -1056,22 +927,39 @@ def create_broker_app(
     app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)  # type: ignore[arg-type]
     app.add_middleware(SlowAPIASGIMiddleware)
 
+    refuse = refusal(limiter)
+    agent_extractors = [extractor]
+
     @app.middleware("http")
     async def attach_mtls_identity(request: Request, call_next: Any) -> Any:
-        """Expose an already-verified mTLS subject to the rate-limit key function."""
-        try:
-            client = extractor.extract(request)
-        except PermissionError:
-            pass
-        else:
-            bind_identity(request, client)
+        """Expose the verified identity of an agent, of any provider, to the checks and limits."""
+        for known in agent_extractors:
+            try:
+                bind_identity(request, known.extract(request))
+            except PermissionError:
+                continue
+            break
         return await call_next(request)
 
     async def verified_client(request: Request) -> VerifiedClient:
         """Refuse an unverified caller before the route limit counts the call."""
-        return _require_mtls(extractor, request)
+        try:
+            return extractor.extract(request)
+        except PermissionError as exc:
+            refuse(request, str(exc))
+
+    async def operator_browser(request: Request) -> None:
+        """Refuse an agent before the route reads the request, so 403 does not show if it exists."""
+        if has_identity(request):
+            refuse(request, "an agent identity cannot use the operator routes")
 
     mtls_client = Depends(verified_client)
+    operator_only = [Depends(operator_browser)]
+
+    def require_origin(request: Request) -> None:
+        """Refuse a browser decision that another site could have sent."""
+        if request.headers.get("origin") != origin:
+            raise HTTPException(status_code=403, detail="valid origin header is required")
 
     # -------------------------------------------------------------------
     # Health
@@ -1165,18 +1053,16 @@ def create_broker_app(
         request_id: str,
         request: Request,
         response: Response,
-        body: dict[str, str],
+        body: CertificateRequest,
         client: VerifiedClient = mtls_client,
     ) -> dict[str, Any]:
-        ssh_public_key = body.get("ssh_public_key", "")
-        if not ssh_public_key:
+        if not body.ssh_public_key:
             raise HTTPException(status_code=400, detail="ssh_public_key is required")
-        # A "serial" in the body is ignored: the broker assigns it.
         try:
             certificate = store.fetch_certificate_gate(
                 request_id,
                 client,
-                ssh_public_key,
+                body.ssh_public_key,
                 cert_signer=cert_signer,
             )
         except ValueError as exc:
@@ -1269,7 +1155,8 @@ def create_broker_app(
         return json.loads(options_to_json(options))
 
     @app.post("/v1/broker/enrollments/{enrollment_id}/complete")
-    def complete_enrollment(enrollment_id: str, body: CompleteRegistration) -> dict[str, str]:
+    def complete_enrollment(enrollment_id: str, body: CompleteRegistration, request: Request) -> dict[str, str]:
+        require_origin(request)
         try:
             passkey = store.complete_enrollment(
                 enrollment_id,
@@ -1287,8 +1174,8 @@ def create_broker_app(
 
     # -- Approval ---------------------------------------------------------
 
-    @app.get("/v1/broker/requests/{request_id}/approval/options")
-    @limiter.limit("30/minute")
+    @app.get("/v1/broker/requests/{request_id}/approval/options", dependencies=operator_only)
+    @limiter.limit("30/minute", key_func=identity_key)
     def broker_approval_options(request_id: str, request: Request, response: Response) -> dict[str, Any]:
         try:
             challenge, passkeys = store.begin_authentication(request_id)
@@ -1302,11 +1189,12 @@ def create_broker_app(
         )
         return json.loads(options_to_json(options))
 
-    @app.post("/v1/broker/requests/{request_id}/approval")
-    @limiter.limit("5/minute")
+    @app.post("/v1/broker/requests/{request_id}/approval", dependencies=operator_only)
+    @limiter.limit("5/minute", key_func=identity_key)
     def broker_approve(
         request_id: str, body: CompleteAssertion, request: Request, response: Response
     ) -> dict[str, str]:
+        require_origin(request)
         try:
             store.approve(request_id, body.credential, verifier, lease_factory)
         except ValueError as exc:
@@ -1314,19 +1202,18 @@ def create_broker_app(
         # Browser receives status only — never the lease or certificate data.
         return {"status": "approved"}
 
-    @app.post("/v1/broker/requests/{request_id}/denial")
-    @limiter.limit("3/minute")
+    @app.post("/v1/broker/requests/{request_id}/denial", dependencies=operator_only)
+    @limiter.limit("3/minute", key_func=identity_key)
     def broker_deny(request_id: str, request: Request, response: Response) -> dict[str, str]:
-        if request.headers.get("origin") != origin:
-            raise HTTPException(status_code=403, detail="valid origin header is required")
+        require_origin(request)
         try:
             store.deny_no_auth(request_id)
         except ValueError as exc:
             raise _http_error(exc) from exc
         return {"status": "denied"}
 
-    @app.get("/v1/broker/requests/{request_id}/approval", response_class=HTMLResponse)
-    @limiter.limit("30/minute")
+    @app.get("/v1/broker/requests/{request_id}/approval", response_class=HTMLResponse, dependencies=operator_only)
+    @limiter.limit("30/minute", key_func=identity_key)
     def broker_approval_page(request_id: str, request: Request, response: Response) -> HTMLResponse:
         try:
             req = store.get_broker_request(request_id)
@@ -1356,8 +1243,8 @@ def create_broker_app(
 
     # -- Browser status poll -----------------------------------------------
 
-    @app.get("/v1/broker/requests/{request_id}/status")
-    @limiter.limit("30/minute")
+    @app.get("/v1/broker/requests/{request_id}/status", dependencies=operator_only)
+    @limiter.limit("30/minute", key_func=identity_key)
     def broker_request_status_browser(request_id: str, request: Request, response: Response) -> dict[str, Any]:
         try:
             req = store.get_broker_request(request_id)
@@ -1370,8 +1257,8 @@ def create_broker_app(
             if notifier is not None:
                 _notify(notifier, store, request_id, message)
 
-        install_unifi_routes(
-            app, store, signer, verifier, limiter, unifi_policy, unifi_operator_token,
+        agent_extractors += install_unifi_routes(
+            app, store, signer, verifier, limiter, refuse, unifi_policy, unifi_operator_token,
             rp_id, origin, APPROVAL_HTML_TEMPLATE, notify_unifi,
         )
     install_operator_ui(

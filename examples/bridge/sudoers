@@ -1,0 +1,6 @@
+# Install as /etc/sudoers.d/privilege-broker-bridge, owner root, mode 0440.
+# Replace coding-agent with the account of the agent sessions. It can start one
+# command as the worker account. The empty string at the end forbids arguments.
+Defaults:coding-agent !requiretty
+
+coding-agent ALL=(privilege-broker-agent) NOPASSWD: /usr/local/libexec/privilege-broker-bridge ""

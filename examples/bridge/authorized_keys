@@ -1,0 +1,7 @@
+# Install as /etc/privilege-broker/bridge_authorized_keys, owner root, mode 0644,
+# and set it in sshd_config for the worker account only:
+#   Match User privilege-broker-agent
+#       AuthorizedKeysFile /etc/privilege-broker/bridge_authorized_keys
+#       AuthenticationMethods publickey
+# Set the caller's address and the public key of a key pair with no other use.
+restrict,from="198.51.100.20",command="/usr/local/libexec/privilege-broker-bridge" ssh-ed25519 REPLACE_WITH_PUBLIC_KEY bridge-caller
