@@ -149,6 +149,11 @@ from the HTTP status when `code` is missing or unknown. A `rate_limited` reply
 also has the text in `error`, as in earlier releases. An unhandled error (HTTP
 500) and a refusal by the TLS frontend do not use this format.
 
+The Python client `BrokerClient` gives the code in the `code` attribute of
+`BrokerHTTPError` and `BrokerUnavailable`. The attribute is `None` when the reply
+has no usable code, and it can have a code that the installed release does not
+know. The class of the error depends only on the HTTP status.
+
 ### Request limits
 
 Agent routes check the caller's mTLS role first and then count the call against
