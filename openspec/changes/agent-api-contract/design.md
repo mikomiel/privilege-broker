@@ -141,7 +141,7 @@ The report comes only from the stored local result. No unclear result becomes `s
 | Any other error or a local expiry | `uncertain` | `WORKER_ERROR` |
 | Request denied or cancelled | No report | - |
 
-`failed` means that the command ran and returned an error. It does not mean that nothing changed. The local result file keeps its present values, with one exception: exit status 0 without a valid dispatcher reply becomes `unknown`, so that the file and the broker agree ([issue #181](https://github.com/mikomiel/privilege-broker/issues/181)). The bridge and the MCP server know this value and do not change.
+`failed` means that the command ran and returned an error. It does not mean that nothing changed. The local result file keeps its present values, with one exception: when the report of a dispatch to a node is `uncertain`, the local status is `unknown`, for each exit status. The local status `failed` stays only for `OPERATION_FAILED` and `DISPATCHER_REFUSED`. The file and the broker then agree on what is unclear ([issue #181](https://github.com/mikomiel/privilege-broker/issues/181)). The bridge and the MCP server know this value and do not change.
 
 ### 8. Delivery of the report
 
