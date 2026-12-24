@@ -617,7 +617,7 @@ const startPolling = () => {
       if (!r.ok) return;
       const data = await r.json();
       if (data.status === view.status && (data.pickup_state ?? null) === view.pickup_state) {
-        if (unknownDecision) offerRetry(unknownDecision, 'the broker did not record this attempt');
+        if (unknownDecision) offerRetry(unknownDecision, stillPending[unknownDecision]);
         return;
       }
       // Other parts of the page changed too, so load all of it again. This text stays while the page is not available.
@@ -658,6 +658,11 @@ const watchPending = () => {
 };
 
 const retryTexts = {approval: ['Not approved', 'Approve with passkey'], denial: ['Not denied', 'Deny']};
+// The broker can have refused the attempt whose answer was lost, so say only what the status shows.
+const stillPending = {
+  approval: 'the request is still pending, and a new attempt needs a new challenge',
+  denial: 'the request is still pending'
+};
 
 // Each approval starts with a new challenge, so the operator can repeat a refused attempt.
 const offerRetry = (decision, detail) => {
