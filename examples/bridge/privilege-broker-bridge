@@ -1,0 +1,14 @@
+#!/bin/sh
+# Install as /usr/local/libexec/privilege-broker-bridge, owner root, mode 0755.
+# The sudo rule and the SSH key name this path. It takes no argument and ignores
+# the command that an SSH client asked for; the bridge command reads one frame
+# from standard input. "env -i" drops everything the caller could set.
+exec /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 \
+    PVE_BROKER_URL=https://broker.example.test \
+    PVE_BROKER_MTLS_CERT_PATH=/etc/privilege-broker/agent-cert.pem \
+    PVE_BROKER_MTLS_KEY_PATH=/etc/privilege-broker/agent-key.pem \
+    PVE_BROKER_TLS_CA_PATH=/etc/privilege-broker/broker-ca.pem \
+    PVE_BROKER_STATE_DIR=/var/lib/privilege-broker-agent \
+    PVE_BROKER_PUBLIC_URL=https://broker.example.test \
+    PVE_BRIDGE_REQUESTER=example-agent \
+    /usr/local/lib/privilege-broker/bin/privilege-broker-bridge

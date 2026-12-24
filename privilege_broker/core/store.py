@@ -14,6 +14,9 @@ class Store:
 
     Two processes can share a database for a short time, so every decision
     belongs in :meth:`transaction`. The lock alone protects only one process.
+
+    Opening a store does not create or change the schema, so a host command can
+    read a database of an earlier release. ``core.migrations.migrate`` does it.
     """
 
     def __init__(self, database: Path) -> None:
@@ -24,13 +27,9 @@ class Store:
             # Passkeys, challenges and audit must remain private under any umask.
             os.chmod(database, 0o600)
             self._connection.row_factory = sqlite3.Row
-            self._setup_schema()
         except Exception:
             self._connection.close()
             raise
-
-    def _setup_schema(self) -> None:
-        """Create the tables; the subclass that knows them overrides this."""
 
     @property
     def lock(self) -> threading.RLock:

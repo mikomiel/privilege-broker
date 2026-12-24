@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import ipaddress
 from collections.abc import Callable
-from typing import Any
+from typing import Any, NoReturn
 
-from fastapi import Request
+from fastapi import HTTPException, Request
 from slowapi import Limiter
 from slowapi.util import get_remote_address
 
@@ -31,6 +31,10 @@ def bind_identity(request: Request, client: VerifiedClient) -> None:
     request.state.rate_limit_identity = client.identity
 
 
+def has_identity(request: Request) -> bool:
+    return getattr(request.state, "rate_limit_identity", None) is not None
+
+
 def identity_key(request: Request) -> str:
     """Return the verified identity, or the browser address without one."""
     return getattr(request.state, "rate_limit_identity", None) or client_address_key(request)
@@ -50,6 +54,21 @@ def agent_limit(limiter: Limiter, limit: str) -> Callable[[Callable[..., Any]], 
         return limiter.shared_limit(limit, scope=scope, key_func=identity_key)(route)
 
     return decorate
+
+
+def refusal(limiter: Limiter) -> Callable[[Request, str], NoReturn]:
+    """Return the function that refuses a caller with the wrong role.
+
+    A refused call has its own count, one for all routes, so it never uses the
+    limit of a valid caller. Call this once for each limiter: a second call would
+    count each refusal twice.
+    """
+
+    @limiter.shared_limit("60/minute", scope="refused", key_func=identity_key)
+    def refuse(request: Request, detail: str) -> NoReturn:
+        raise HTTPException(403, detail)
+
+    return refuse
 
 
 def client_address_key(request: Request) -> str:

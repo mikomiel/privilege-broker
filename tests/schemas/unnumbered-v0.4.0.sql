@@ -1,0 +1,11 @@
+CREATE TABLE broker_passkeys (credential_id TEXT PRIMARY KEY, operator TEXT NOT NULL, public_key BLOB NOT NULL, sign_count INTEGER NOT NULL);
+CREATE TABLE broker_enrollments (enrollment_id TEXT PRIMARY KEY, operator TEXT NOT NULL, challenge BLOB NOT NULL, expires_at INTEGER NOT NULL, status TEXT NOT NULL);
+CREATE TABLE broker_bootstrap_state (state TEXT PRIMARY KEY, consumed_at INTEGER NOT NULL);
+CREATE TABLE broker_requests (request_id TEXT PRIMARY KEY, action TEXT NOT NULL, ct_id INTEGER NOT NULL, reason TEXT NOT NULL, requester TEXT NOT NULL, self_reported_hostname TEXT NOT NULL, mtls_identity TEXT NOT NULL, observed_source_ip TEXT NOT NULL, ssh_public_key TEXT NOT NULL, ssh_fingerprint TEXT NOT NULL, request_nonce TEXT NOT NULL, canonical TEXT NOT NULL, digest TEXT NOT NULL, status TEXT NOT NULL, expires_at INTEGER NOT NULL, approved_by TEXT, lease_id TEXT, lease_json TEXT, certificate_fetched INTEGER DEFAULT 0, certificate_serial INTEGER);
+CREATE TABLE broker_challenges (request_id TEXT PRIMARY KEY, challenge BLOB NOT NULL, expires_at INTEGER NOT NULL);
+CREATE TABLE broker_audit_events (event_id INTEGER PRIMARY KEY AUTOINCREMENT, created_at INTEGER NOT NULL, request_id TEXT NOT NULL, event TEXT NOT NULL, summary TEXT NOT NULL);
+CREATE TABLE unifi_broker_requests (request_id TEXT PRIMARY KEY, proposal TEXT NOT NULL, digest TEXT NOT NULL, requester TEXT NOT NULL, source TEXT NOT NULL, status TEXT NOT NULL, expires_at INTEGER NOT NULL, challenge BLOB, challenge_expires INTEGER, approved_by TEXT, claimed_at INTEGER, claimed_by TEXT, result TEXT, scope_key TEXT);
+CREATE TABLE unifi_broker_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE INDEX idx_unifi_work_approved ON unifi_broker_requests (status, claimed_at, scope_key, expires_at, request_id) WHERE claimed_at IS NULL AND scope_key IS NOT NULL;
+CREATE INDEX idx_unifi_work_recover ON unifi_broker_requests (claimed_by, result, scope_key, claimed_at, request_id, expires_at) WHERE result IS NULL AND scope_key IS NOT NULL;
+CREATE INDEX idx_unifi_scope_key_missing ON unifi_broker_requests (request_id) WHERE scope_key IS NULL;

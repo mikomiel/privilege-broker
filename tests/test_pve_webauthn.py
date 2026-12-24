@@ -11,6 +11,7 @@ from contextlib import closing
 
 import cbor2
 import pytest
+from callers import without_certificate_in_the_browser
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -78,6 +79,7 @@ class TestFrontend:
     """A test-only substitute for the independently verified TLS frontend."""
 
     def extract(self, request):
+        without_certificate_in_the_browser(request)
         return VerifiedClient(identity="agent-demo", source_ip="192.0.2.10")
 
 
@@ -94,7 +96,7 @@ def service(tmp_path):
             enrollment_enabled=True,
             enrollment_key=BOOTSTRAP,
         )
-        with TestClient(app) as client:
+        with TestClient(app, headers={"Origin": ORIGIN}) as client:
             yield client, store
 
 
@@ -247,6 +249,8 @@ def test_counter_rollback_and_wrong_signing_key_are_refused(service):
         ).status_code
         == 409
     )
+    # The refused attempt used up the challenge, so the page asks for a new one.
+    challenge = client.get(f"/v1/broker/requests/{request_id}/approval/options").json()["challenge"]
     other = SoftwareAuthenticator()
     other.credential_id = authenticator.credential_id
     assert (

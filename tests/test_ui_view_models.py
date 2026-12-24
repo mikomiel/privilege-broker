@@ -14,6 +14,8 @@ from pydantic import ValidationError
 from privilege_broker.pve.service import BROKER_GRANT_TTL_SECONDS
 from privilege_broker.ui.labels import PveDisplayLabels, UniFiDisplayLabels, load_pve_labels
 from privilege_broker.ui.view_models import (
+    _ID_SELECTORS,
+    _SINGLE_ID_KEYS,
     build_pve_approval_view,
     build_pve_history_item,
     build_unifi_approval_view,
@@ -702,6 +704,20 @@ _SELECTORS = {
     "mac": {"type": "MAC_ADDRESS", "macAddressFilter": _MAC_FILTER},
     "vpn": {"type": "VPN_SERVER", "vpnServerFilter": {"matchOpposite": True, "vpnServerIds": [RULE_3]}},
     "port": {"type": "PORT", "portFilter": _PORT_FILTER},
+    "ipv6-iid": {
+        "type": "IPV6_IID",
+        "ipv6IidFilter": {"matchOpposite": True, "ipv6Iid": "2001:db8::1/::ffff:ffff:ffff:ffff"},
+        "macAddressFilter": _MAC,
+        "portFilter": _PORT_FILTER,
+    },
+    "region": {"type": "REGION", "regionFilter": {"regions": ["AQ", "BV"]}, "portFilter": None},
+    "tunnel": {
+        "type": "SITE_TO_SITE_VPN_TUNNEL",
+        "siteToSiteVpnTunnelFilter": {"siteToSiteVpnTunnelId": RULE_2},
+    },
+    "application": {"type": "APPLICATION", "applicationFilter": {"applicationIds": [1, 2]}},
+    "category": {"type": "APPLICATION_CATEGORY", "applicationCategoryFilter": {"applicationCategoryIds": [1, 2]}},
+    "domain": {"type": "DOMAIN", "domainFilter": {"type": "DOMAINS", "domains": ["example.com", "example.net"]}},
 }
 _TIME = {"startTime": "08:00", "stopTime": "17:00"}
 _PROTOCOLS = {
@@ -715,9 +731,21 @@ _PROTOCOLS = {
         "ipVersion": "IPV4_AND_IPV6",
         "protocolFilter": {"type": "PROTOCOL_NUMBER", "matchOpposite": True, "protocolNumber": 47},
     },
+    **{
+        f"{name.lower()}-{icmp_type}": {
+            "ipVersion": version,
+            "protocolFilter": {
+                "type": "NAMED_PROTOCOL",
+                "matchOpposite": False,
+                "protocol": {"name": name, "typenameFilter": icmp_type},
+            },
+        }
+        for version, name, icmp_type in (("IPV4", "ICMP", "ECHO_REQUEST"), ("IPV6", "ICMPV6", None))
+    },
 }
 _SCHEDULES = {
     "daily": {"mode": "EVERY_DAY", "timeFilter": _TIME},
+    "all-day": {"mode": "EVERY_DAY", "timeFilter": None},
     "weekly": {"mode": "EVERY_WEEK", "repeatOnDays": ["MONDAY", "FRIDAY"], "timeFilter": _TIME},
     "once": {"mode": "ONE_TIME_ONLY", "date": "2030-01-02", "timeFilter": _TIME},
     "custom": {
@@ -801,6 +829,7 @@ def _shown_rule(view):
     keys = (
         "name",
         "description",
+        "description_note",
         "enabled",
         "protocol_text",
         "protocol_negated",
@@ -932,6 +961,80 @@ def test_an_explicit_false_negation_is_decoded(args, path):
     assert "(not negated)" in view["diff"]["changed"][0]["after_text"]
 
 
+@pytest.mark.parametrize(
+    ("args", "shown"),
+    [
+        ({"selector": "ipv6-iid"}, f"EXCEPT 2001:db8::1/::ffff:ffff:ffff:ffff · MAC: {_MAC}"),
+        ({"selector": "region"}, "Regions: AQ, BV"),
+        ({"selector": "tunnel"}, f"Site-to-site VPN tunnel: {RULE_2}"),
+        ({"selector": "application"}, "Applications: 1, 2"),
+        ({"selector": "category"}, "Application categories: 1, 2"),
+        ({"selector": "domain"}, "Domains: example.com, example.net"),
+        ({"protocol": "icmp-ECHO_REQUEST"}, "IPv4 · ICMP · type ECHO_REQUEST"),
+        ({"protocol": "icmpv6-None"}, "IPv6 · ICMPV6 · all types (null)"),
+        ({"schedule": "all-day"}, "Every day, all day (null)"),
+    ],
+)
+def test_documented_filters_are_decoded(args, shown):
+    rule = _policy_update(_rule(), _rule(**args))["rule"]
+    assert any(shown in text for text in (rule["source"]["target_text"], rule["protocol_text"], rule["schedule_text"]))
+    assert rule["extra_fields"] == {}
+
+
+@pytest.mark.parametrize(
+    ("args", "path", "value"),
+    [
+        ({"selector": "ipv6-iid"}, ("source", "trafficFilter", "ipv6IidFilter", "ipv6Iid"), ""),
+        ({"selector": "domain"}, ("source", "trafficFilter", "domainFilter", "type"), "OTHER"),
+        ({"selector": "region"}, ("source", "trafficFilter", "regionFilter", "regions"), "AQ"),
+        ({"protocol": "icmp-ECHO_REQUEST"}, ("ipProtocolScope", "protocolFilter", "protocol", "typenameFilter"), ""),
+        ({"protocol": "named"}, ("ipProtocolScope", "protocolFilter", "protocol", "typenameFilter"), "ECHO_REQUEST"),
+        ({"schedule": "all-day"}, ("schedule", "timeFilter"), 0),
+    ],
+)
+def test_an_unexpected_value_in_a_documented_filter_has_a_callout(args, path, value):
+    rule = _changed_at(_rule(**args), path[:-1], operator.setitem, path[-1], value)
+    view = _policy_update(_rule(**args), rule)
+    field = ".".join(path)
+    assert view["rule"]["extra_fields"] == {field: json.dumps(value)}
+    assert any("does not decode" in c["text"] and field in c["text"] for c in view["callouts"])
+
+
+@pytest.mark.parametrize(("value", "note"), [("", "(empty string)"), (None, "(null)")])
+def test_a_description_without_text_has_a_note_and_no_callout(value, note):
+    rule = {**_rule(), "description": value}
+    view = _policy_update(rule, rule)
+    assert (view["rule"]["description"], view["rule"]["description_note"]) == (None, note)
+    assert view["rule"]["extra_fields"] == {}
+    assert not any("does not decode" in c["text"] for c in view["callouts"])
+
+
+@pytest.mark.parametrize(
+    ("value", "shown", "extra"),
+    [
+        (True, " · configurable · ", {}),
+        (False, " · not configurable · ", {}),
+        ("no", "USER_DEFINED", {"metadata.configurable": '"no"'}),
+    ],
+)
+def test_a_deletion_shows_whether_the_rule_is_configurable(value, shown, extra):
+    metadata = {"origin": "USER_DEFINED", "configurable": value}
+    view = _view(
+        {
+            "operation": "delete",
+            "target": {"site_id": SITE, "source_zone": SRC, "destination_zone": DST},
+            "policy_id": RULE_1,
+            "before": {**_rule(), "id": RULE_1, "index": 7, "metadata": metadata},
+            "after": None,
+            "order": {"beforeSystemDefined": [RULE_1], "afterSystemDefined": []},
+            "reason": "Synthetic change",
+        }
+    )
+    assert shown in view["subtitle"]
+    assert view["rule"]["extra_fields"] == extra
+    assert any("does not decode" in c["text"] for c in view["callouts"]) == bool(extra)
+
+
 def test_a_removed_field_is_shown_as_removed_when_its_old_value_has_the_same_text():
     before = {**_rule(), "description": "— (removed)"}
     after = _rule()
@@ -943,6 +1046,24 @@ def test_a_removed_field_is_shown_as_removed_when_its_old_value_has_the_same_tex
 def test_the_order_of_connection_states_is_not_a_change():
     after = {**_rule(), "connectionStateFilter": ["ESTABLISHED", "NEW"]}
     assert _policy_update(_rule(), after)["diff"]["changed"] == []
+
+
+@pytest.mark.parametrize(
+    "selector_type", [name for name, (*_, ids_key, _) in _ID_SELECTORS.items() if ids_key not in _SINGLE_ID_KEYS]
+)
+def test_the_order_of_a_selector_list_is_not_a_change(selector_type):
+    filter_key, _, _, ids_key, _ = _ID_SELECTORS[selector_type]
+
+    def rule(*ids):
+        selector = {"type": selector_type, filter_key: {"matchOpposite": False, ids_key: list(ids)}}
+        return {**_rule(), "source": {"zoneId": SRC, "trafficFilter": selector}}
+
+    def changed(*ids):
+        return [row["field"] for row in _policy_update(rule("a", "b"), rule(*ids))["diff"]["changed"]]
+
+    assert changed("b", "a") == []
+    for ids in (("b", "a", "c"), ("b",), ("b", "c"), ("b", "a", "a")):
+        assert changed(*ids) == ["source"]
 
 
 @pytest.mark.parametrize(
@@ -1313,6 +1434,29 @@ def test_an_unusual_key_is_shown_in_quotes():
     text = _policy_change(before, _rule(selector="ip"))
     assert text.startswith('removes source "x; enabled"; ')
     assert any('Removes from the source: "x; enabled".' in d for d in _dangers(_policy_update(before, _rule("ip"))))
+
+
+# The first key starts with a Cyrillic letter. A dot in a key must not look like a nested path.
+_UNUSUAL_KEYS = [("\u0430ction", '"\\u0430ction"'), ("a.b", '"a.b"')]
+
+
+@pytest.mark.parametrize(("key", "shown"), _UNUSUAL_KEYS)
+def test_console_subtitle_shows_an_unusual_key_in_quotes(key, shown):
+    def subtitle(after):
+        row = _row(request_id="r", status="pending", proposal=json.dumps(_policy_proposal(_rule(), after)))
+        return build_unifi_history_item(
+            row, _labels(), 1_800_000_010, request_ttl_seconds=REQUEST_TTL, grant_ttl_seconds=GRANT_TTL
+        )["subtitle"]
+
+    assert f"· {shown}: " in subtitle({**_rule(), key: 1})
+    assert shown in subtitle({**_rule(), key: 1, "name": "New"}).split(" changes: ")[1].split(", ")
+
+
+@pytest.mark.parametrize(("key", "shown"), _UNUSUAL_KEYS)
+def test_policy_notification_shows_an_unusual_key_in_quotes(key, shown):
+    assert _policy_change(_rule(), {**_rule(), key: 1}).startswith(f"{shown} is now 1 (was ")
+    text = _policy_change(_rule(), {**_rule(), key: 1, "name": "New"})
+    assert text.startswith("changes 2 fields (") and shown in text
 
 
 @pytest.mark.parametrize(
