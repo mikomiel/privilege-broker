@@ -105,10 +105,9 @@ Read [architecture and extraction status](docs/architecture.md),
 [configuration](docs/configuration.md), [repository tooling](docs/repository-standards.md)
 and [the release process](docs/releases.md).
 The [GitHub issue backlog](https://github.com/mikomiel/privilege-broker/issues)
-tracks remaining repository work. The active
-[archived OpenSpec change](openspec/changes/archive/2026-11-15-extract-pve-foundation/proposal.md) recorded the
-technical design and acceptance criteria for the agent interfaces, execution
-components and end-to-end acceptance.
+tracks remaining repository work. The specifications under `openspec/specs/`
+state the current requirements, and the archived changes under
+`openspec/changes/archive/` record the designs that led to them.
 See [configuration](docs/configuration.md#approval-service) for the explicit
 service factory and its TLS-frontend requirements. This is not a production-ready
 executor; local tests do not establish live deployment acceptance.

@@ -12,9 +12,12 @@ import html
 import ipaddress
 import json
 import re
+import unicodedata
+from collections import Counter
 from collections.abc import Mapping
 from typing import Any
 
+from ..text import visible_text
 from .labels import PveDisplayLabels, UniFiDisplayLabels
 
 _READONLY_POLICY_KEYS = frozenset({"id", "index", "metadata"})
@@ -101,6 +104,48 @@ def render_template(template: str, replacements: Mapping[str, str]) -> str:
     return pattern.sub(lambda match: replacements[match.group(0)], template)
 
 
+_SPECIAL_CHARACTERS_NOTE = (
+    "This request contains special characters that are normally invisible or change how text reads. "
+    "The page shows each one as a code point, for example ⟦U+200B⟧."
+)
+
+
+def _visible(value: Any) -> Any:
+    """Apply visible_text to every string in *value*, keys included."""
+    if isinstance(value, str):
+        return visible_text(value)
+    if isinstance(value, dict):
+        return {_visible(key): _visible(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_visible(item) for item in value]
+    return value
+
+
+def _without_ordinary_layout(reason: str) -> str:
+    """Drop the special characters that an ordinary reason contains: line breaks, no-break spaces and emoji parts."""
+    return "".join(
+        char
+        for before, char in zip(" " + reason, reason)
+        if char not in "\n\u00a0\u202f" and not (char in "\ufe0f\u200d" and unicodedata.category(before) == "So")
+    )
+
+
+def _visible_page(
+    view: dict[str, Any], details: dict[str, Any], request: Mapping[str, Any]
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Make the text of an approval page visible, with a callout when *request* needs one."""
+    # The raw sections are ASCII JSON, which already escapes these characters and has its own line breaks.
+    page = {**_visible(view), "raw_sections": view["raw_sections"]}
+    details = _visible(details)
+    # A line break in the reason is ordinary layout, so show it as one.
+    reason = str(request["reason"])
+    page["requester_context"]["reason"] = details["reason"] = "\n".join(map(visible_text, reason.split("\n")))
+    checked = {**request, "reason": _without_ordinary_layout(reason)}
+    if _visible(checked) != checked:
+        page["callouts"].append({"level": "warning", "text": _SPECIAL_CHARACTERS_NOTE})
+    return page, details
+
+
 def _pretty_json(value: object) -> str:
     return json.dumps(value, indent=2, sort_keys=True, ensure_ascii=True)
 
@@ -178,7 +223,7 @@ def _clip_pair(new: str, old: str) -> tuple[str, str]:
 
 def _quoted(text: str) -> str:
     """Quote a text of the requester for a notification, so that it cannot look like other text."""
-    return json.dumps(_clip(text), ensure_ascii=False)
+    return json.dumps(_clip(visible_text(text)), ensure_ascii=False)
 
 
 def _tokens(values: list[Any]) -> str:
@@ -187,6 +232,11 @@ def _tokens(values: list[Any]) -> str:
 
 _NOT_SET = "(not set)"
 _Notes = list[tuple[str, str]]
+
+
+def _key_text(key: str) -> str:
+    """Show a plain ASCII key as it is, and any other key in quotes."""
+    return key if key.isascii() and key.isidentifier() else _compact_json(key)
 
 
 class _Fields:
@@ -247,7 +297,7 @@ class _Fields:
         own = [
             # Quote an unusual key, so that a dot in a key cannot look like a nested path.
             (
-                f"{self._path}{key if key.isidentifier() else _compact_json(key)}",
+                f"{self._path}{_key_text(key)}",
                 _compact_json(self._value[key]) if key in self._value else _NOT_SET,
             )
             for key in sorted(self._left)
@@ -264,6 +314,9 @@ def _format_traffic_item(item: Any) -> str:
     if not isinstance(item, dict) or set(item) != _ITEM_KEYS.get(str(item.get("type"))):
         return _compact_json(item)
     if _traffic_item_span(item) is None:
+        return _compact_json(item)
+    # The zone index of an IPv6 address is free text.
+    if any("%" in str(value) for value in item.values()):
         return _compact_json(item)
     item_type = item["type"]
     if item_type == "SUBNET" and "/" not in item["value"]:
@@ -343,14 +396,15 @@ def _widest_first(items: list[Any]) -> list[Any]:
 
 
 def _breadth_findings(items: list[Any], *, negated: bool = False) -> list[str]:
-    """Describe each selector space where the combined entries match a very broad range."""
+    """Describe entries of unknown size, and each selector space where the entries together are very broad."""
     spans: dict[str, list[tuple[int, int]]] = {}
     for item in items:
         span = _traffic_item_span(item)
         if span is not None:
             spans.setdefault(span[0], []).append(span[1:])
 
-    findings: list[str] = []
+    unknown = sum(_traffic_item_span(item) is None for item in items)
+    findings = [f"a range of unknown size ({unknown} {'entry' if unknown == 1 else 'entries'})"] if unknown else []
     for space, ranges in sorted(spans.items()):
         noun, total, broad = _SELECTOR_SPACES[space]
         covered = 0
@@ -752,7 +806,7 @@ def _compute_policy_diff(
         changed.append(
             {
                 "field": key,
-                "label": _POLICY_FIELD_LABELS.get(key, key),
+                "label": _POLICY_FIELD_LABELS.get(key, _key_text(key)),
                 "before_text": before_text,
                 "after_text": after_text,
                 "is_activation": key == "enabled" and b_val is False and a_val is True,
@@ -841,7 +895,8 @@ def _removed_filters(before: Any, after: Any) -> list[dict[str, str]]:
             if isinstance(after.get(side), dict) and after[side].get("trafficFilter") is None:
                 scope = f" The {side} then has no filter and matches any address and port in its zone."
         level = "warning" if added else "danger"
-        found.append({"level": level, "text": f"Removes from the {side}: {', '.join(removed)}.{scope}"})
+        keys = ", ".join(map(_key_text, removed))
+        found.append({"level": level, "text": f"Removes from the {side}: {keys}.{scope}"})
     return found
 
 
@@ -962,10 +1017,16 @@ def _compute_reorder_diff(before_order: Mapping[str, Any], after_order: Mapping[
     }
 
 
-def _normalized_items(items: list[Any], list_type: str) -> dict[str, Any]:
-    """Map each canonical entry key to its canonical entry. Equal spellings share one key."""
-    normalized = [_normalize_traffic_item(item, list_type) for item in items]
-    return {_compact_json(item): item for item in normalized}
+def _split_items(items: list[Any], other: list[Any]) -> tuple[list[Any], list[Any]]:
+    """Return the entries of *items* that *other* does not have, and those that it has. Repeated entries count."""
+    left = Counter(_compact_json(item) for item in other)
+    missing: list[Any] = []
+    common: list[Any] = []
+    for item in items:
+        key = _compact_json(item)
+        (common if left[key] else missing).append(item)
+        left[key] -= left[key] > 0
+    return missing, common
 
 
 def _item_texts(items: list[Any]) -> list[str]:
@@ -986,11 +1047,10 @@ def _compute_traffic_list_view(
     before_raw = before.get("items", []) if isinstance(before, dict) and isinstance(before.get("items"), list) else []
     after_raw = after.get("items", []) if isinstance(after, dict) and isinstance(after.get("items"), list) else []
 
-    before_norm = _normalized_items(before_raw, list_type)
-    after_norm = _normalized_items(after_raw, list_type)
-    added = [item for key, item in after_norm.items() if key not in before_norm]
-    removed = [item for key, item in before_norm.items() if key not in after_norm]
-    unchanged = [item for key, item in after_norm.items() if key in before_norm]
+    before_norm = [_normalize_traffic_item(item, list_type) for item in before_raw]
+    after_norm = [_normalize_traffic_item(item, list_type) for item in after_raw]
+    added, unchanged = _split_items(after_norm, before_norm)
+    removed, _ = _split_items(before_norm, after_norm)
     if operation == "traffic_list_create":
         listed = added
     elif operation == "traffic_list_delete":
@@ -1143,7 +1203,7 @@ def build_unifi_approval_view(
                 "reorder": reorder,
             }
         )
-        return base_view, ordered_details, page_title, page_heading
+        return *_visible_page(base_view, ordered_details, proposal), page_title, page_heading
 
     if operation in _TRAFFIC_LIST_OPS:
         page_title = "UniFi traffic list approval"
@@ -1202,7 +1262,7 @@ def build_unifi_approval_view(
                 "traffic_list": tlist,
             }
         )
-        return base_view, ordered_details, page_title, page_heading
+        return *_visible_page(base_view, ordered_details, proposal), page_title, page_heading
 
     # Policy create / update / delete
     page_title = "UniFi firewall policy approval"
@@ -1335,7 +1395,7 @@ def build_unifi_approval_view(
             },
         }
     )
-    return base_view, ordered_details, page_title, page_heading
+    return *_visible_page(base_view, ordered_details, proposal), page_title, page_heading
 
 
 def build_pve_approval_view(
@@ -1389,7 +1449,7 @@ def build_pve_approval_view(
     try:
         canonical_pretty = _pretty_json(json.loads(raw_canonical_str))
     except (TypeError, ValueError):
-        canonical_pretty = str(raw_canonical_str)
+        canonical_pretty = _pretty_json(raw_canonical_str)
 
     view: dict[str, Any] = {
         "kind": "pve_operation",
@@ -1428,7 +1488,7 @@ def build_pve_approval_view(
         "raw_sections": [{"title": "Canonical request", "content": canonical_pretty}],
         "now": now,
     }
-    return view, ordered_details
+    return _visible_page(view, ordered_details, view["requester_context"])
 
 
 def build_pve_history_item(
@@ -1454,7 +1514,7 @@ def build_pve_history_item(
         else max(0, expires_at - grant_ttl_seconds)
     )
     target_text = f"CT {ct_id} ({ct_label})" if ct_label else f"CT {ct_id}"
-    return {
+    item = {
         "request_id": request_id,
         "provider": "pve",
         "operation": action,
@@ -1488,6 +1548,8 @@ def build_pve_history_item(
             if part
         ).lower(),
     }
+    # A search must match the stored text.
+    return {**_visible(item), "search_text": item["search_text"]}
 
 
 def _unifi_change_snippet(proposal: Mapping[str, Any], labels: UniFiDisplayLabels) -> tuple[str, str, str, str]:
@@ -1617,7 +1679,7 @@ def build_unifi_history_item(
     reason = str(proposal.get("reason", ""))
     severity, title, subtitle, search_extra = _unifi_change_snippet(proposal, labels)
 
-    return {
+    item = {
         "request_id": request_id,
         "provider": "unifi",
         "operation": operation,
@@ -1651,6 +1713,8 @@ def build_unifi_history_item(
             if part
         ).lower(),
     }
+    # A search must match the stored text.
+    return {**_visible(item), "search_text": item["search_text"]}
 
 
 def summarize_unifi_notification(proposal: Mapping[str, Any], labels: UniFiDisplayLabels) -> tuple[str, str]:
@@ -1669,14 +1733,21 @@ def summarize_unifi_notification(proposal: Mapping[str, Any], labels: UniFiDispl
         site_ref = _format_ref(site_id, labels.site_label(site_id))
         tlist = _compute_traffic_list_view(operation, proposal.get("before"), proposal.get("after"))
         name = tlist["after_name"] or tlist["before_name"] or _short_id(proposal.get("list_id"))
+        # As for a policy, the counts come first and the name of the current list comes last.
+        name = _quoted(str(tlist["before_name"] or name))
         target_summary = f"Site {site_ref['label'] or site_ref['short_id']} (site-wide)"
         if operation == "traffic_list_create":
-            return target_summary, f"Create {tlist['list_type']} list {name} ({tlist['after_count']} items)"
+            return target_summary, f"Create {tlist['list_type']} list ({tlist['after_count']} items): {name}"
         if operation == "traffic_list_delete":
-            return target_summary, f"Delete {tlist['list_type']} list {name}"
+            return target_summary, f"Delete {tlist['list_type']} list ({tlist['before_count']} items): {name}"
         added = len(tlist["added"])
         removed = len(tlist["removed"])
-        return target_summary, f"Update {tlist['list_type']} list {name} (+{added} / -{removed})"
+        renamed = ""
+        if tlist["name_changed"]:
+            names = _clip_pair(visible_text(str(tlist["after_name"])), visible_text(str(tlist["before_name"])))
+            new, old = (json.dumps(text, ensure_ascii=False) for text in names)
+            renamed = f"; name is now {new} (was {old})"
+        return target_summary, f"Update {tlist['list_type']} list (+{added} / -{removed}){renamed}; list {name}"
 
     target = proposal.get("target") if isinstance(proposal.get("target"), dict) else {}
     _, src_ref, dst_ref = _zone_pair_refs(target, labels)
@@ -1698,14 +1769,18 @@ def summarize_unifi_notification(proposal: Mapping[str, Any], labels: UniFiDispl
         key = item["field"]
         values = ((after or {}).get(key), (before or {}).get(key))
         texts = (item["after_text"], item["before_text"])
-        clipped = _clip_pair(*(value if isinstance(value, str) else text for value, text in zip(values, texts)))
-        new, old = (_quoted(text) if isinstance(value, str) else text for value, text in zip(values, clipped))
+        shown = (visible_text(value if isinstance(value, str) else text) for value, text in zip(values, texts))
+        new, old = (
+            json.dumps(text, ensure_ascii=False) if isinstance(value, str) else text
+            for value, text in zip(values, _clip_pair(*shown))
+        )
         return f"{_token(key)} is now {new} (was {old})"
 
     changed = {item["field"]: item for item in _compute_policy_diff(before, after, labels)["changed"]}
     parts = [change_text(changed.pop(key)) for key in ("enabled", "action") if key in changed]
     for side, removed_keys, _, remains in _removed_filter_keys(before, after):
-        parts.append(f"removes {side} {', '.join(removed_keys)}{'' if remains else ' (no filter remains)'}")
+        keys = ", ".join(map(_key_text, removed_keys))
+        parts.append(f"removes {side} {keys}{'' if remains else ' (no filter remains)'}")
     if len(changed) == 1:
         parts.extend(change_text(item) for item in changed.values())
     elif changed:

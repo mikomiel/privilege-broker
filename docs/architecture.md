@@ -6,6 +6,9 @@ Notification delivery is separate and never an authorization decision.
 
 ## Implemented source boundary
 
+This list is the module map. The UniFi provider and the operator console import
+shared identity, store and passkey types from `privilege_broker.pve`.
+
 - `privilege_broker.pve.common`: versioned target policy and canonical wire helpers.
 - `privilege_broker.pve.authorization`: immutable requests, proxy identity extraction, signed leases and restricted certificate argv.
 - `privilege_broker.pve.service`: SQLite approval state, real WebAuthn registration/authentication, and one-time certificate fetch.
@@ -14,7 +17,11 @@ Notification delivery is separate and never an authorization decision.
 - `privilege_broker.pve.client`: mTLS broker HTTP client; the endpoint and trust material are explicit constructor input and transient failures classify separately from final refusals.
 - `privilege_broker.pve.bridge`: agent-side request creation with an ephemeral Ed25519 key, strict response validation and pending-input publication.
 - `privilege_broker.pve.worker`: poll-and-dispatch worker that fetches the lease and the one-time certificate, tries the configured nodes in order and writes terminal result files.
+- `privilege_broker.pve.worker_command`: the `privilege-broker-worker` command; checks the configured files, holds one lock per state directory and runs the worker.
+- `privilege_broker.pve.environment`: maps environment variables to explicit configuration for the installed commands and names every missing or invalid variable. The libraries do not use it.
 - `privilege_broker.pve.dispatcher`: target-side typed dispatcher that re-verifies the lease and target policy, atomically claims it in a durable SQLite store and runs one fixed argv or the policy-bounded snapshot prune.
+- `privilege_broker.pve._ssh_capture` and `privilege_broker.pve._state`: internal helpers for bounded SSH output capture and private atomic JSON publication.
+- `privilege_broker.unifi`: optional UniFi firewall provider with its models, policy, SQLite state, HTTP routes and execution grants. It has no executor.
 
 The approval service requires explicitly supplied store, signer and target
 policy. Its environment factory requires private deployment configuration;
@@ -127,7 +134,7 @@ library call whose configuration is explicit constructor input.
 ### Known limits
 
 - Follow-up: the generic execution-outcome API (task 5.1's follow-on) is not
-  designed yet, and no consumer has been cut over.
+  designed yet.
 - At-most-once dispatch is bound to one host and one claim database; a
   migration-capable target needs broker-side executor binding first.
 - The default dispatcher capture adapter requires POSIX pipes, and `pct`,
@@ -158,8 +165,8 @@ requirements in [configuration](configuration.md#unifi-firewall-approvals).
 The wire versions remain `pve-operate-v1`, `pve-approval-v1` and
 `pve-execution-v1`. Existing approval tables and PVE canonical payloads are
 retained. New columns are added at startup and are nullable, so the previous
-version can still use the database. There is no consumer source-owner cutover.
-See [configuration](configuration.md) for the exact service requirements.
+version can still use the database. See [configuration](configuration.md) for
+the exact service requirements.
 
 Standalone adaptations remove the implicit shared temporary database,
 ephemeral default signer, import-time autostart and private certificate-source
@@ -213,10 +220,10 @@ the stored result with `replayed`; a claim left `CLAIMED` by a dead process
 becomes `UNKNOWN` and is never re-executed. `ct.snapshot_prune` deletes only broker-owned snapshots older than the policy
 retention and reports what it deleted, kept, failed or deferred.
 
-The archived [OpenSpec change](../openspec/changes/archive/2026-11-15-extract-pve-foundation/proposal.md)
-owns the outcome interfaces and
-end-to-end acceptance. Consumer pinning, deployment and live
-PVE acceptance are separate gates. No current consumer has switched.
+The specifications under `openspec/specs/` state the current requirements. The
+archived [PVE extraction change](../openspec/changes/archive/2026-11-15-extract-pve-foundation/proposal.md)
+records how they were reached. Consumer pinning, deployment and live PVE
+acceptance belong to the deployer, and this repository is not evidence of them.
 
 PVE is the default provider. The UniFi firewall provider is enabled by
 configuration and uses a separate executor. Each provider keeps notification,
@@ -239,5 +246,5 @@ The extraction uses the owned ai-agents snapshot
 | `MCPs/tests/test_pve_broker_mcp.py`, `MCPs/tests/test_pve_broker_worker.py` | Ported synthetic bridge and worker tests |
 
 Private source history, deployment configuration, trust roots, credentials
-and runbooks are not copied. Existing consumers retain their current source
-until separately authorized parity, pinning and cutover gates hold.
+and runbooks are not copied. The deployer decides when a consumer uses this
+package; this repository is not evidence of it.
