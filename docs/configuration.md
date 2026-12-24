@@ -556,8 +556,9 @@ worker_config = WorkerConfig(
 The client connects directly to the configured HTTPS endpoint with environment
 proxies disabled. It rejects every redirect, including same-origin redirects,
 rather than forwarding the mTLS context or accepting a downgrade to HTTP.
-HTTP error bodies are read only up to the detail limit and closed, including
-when a body read fails; producing an error message does not drain the response.
+The client reads at most 16 KiB of an HTTP error body to find the code of the
+refusal, and the error message contains at most 1024 characters of it. It then
+closes the response without reading the rest, also when a body read fails.
 Interrupted response framing is a transient availability failure. For fixed
 lengths, the client checks `Content-Length` against the body actually read;
 chunked framing remains the transport's responsibility. Invalid lengths and
@@ -579,6 +580,26 @@ Before it returns the link, the bridge compares `ssh_fingerprint` in the reply w
 the key that it made. If the fingerprint is different or missing, the bridge tries
 once to cancel the request and raises an error. It writes no input file, so the
 worker never uses this request.
+
+The bridge sends a new `Idempotency-Key` with each create call. When the reply is
+lost (a network error, a timeout or HTTP 502, 503 or 504), it repeats the call
+once with the same key and the same SSH key. The reply can then be a request that
+the operator has already approved. When the second call also fails, the bridge
+raises `BrokerUnavailable`, also after a refusal such as 403 or 429: the first call
+can have created a request. A clear refusal of the first call is not repeated.
+
+A broker that does not know the key ignores it. The repeated call can then create a
+second request with the same content. The bridge cannot see this. It returns the
+link of the second request, and the worker never uses the first one, which expires.
+Upgrade the broker before the bridge to avoid this. If the operator sees two equal
+requests, only the link from the bridge leads to the operation.
+
+The bridge gives each call at most 12 seconds, and starts no repetition when 25
+seconds are over. The timeout of the client applies when it is shorter. It limits
+each wait for the network, not the sum of all waits in one call. The bridge does
+not store the key and never uses it again after this one repetition. A key is safe
+for [one hour](architecture.md#implemented-source-boundary), because the broker can
+delete the first request after that.
 
 If creation or publication fails, cleanup removes the key and temporary input
 created by that attempt. An existing key is neither overwritten nor removed.
@@ -760,7 +781,9 @@ output. It cannot stop a process of another account, for example after `sudo`.
 Then the call returns after about 34 seconds. The next call waits at most 30
 seconds for that process, and then reports that another call still runs.
 
-A create call without a valid reply is reported as unknown and is never repeated.
+A create call without a valid reply is reported as unknown, and the server never
+repeats it. Only the bridge can repeat a call to the broker, as described for the
+[bridge](#agent-bridge-and-worker).
 The agent must not repeat it before the operator checks the pending requests. The
 stderr of the command goes only to the stderr of the server, at most 4 KiB for
 each call. Control and invisible characters in replies are shown as code points,
