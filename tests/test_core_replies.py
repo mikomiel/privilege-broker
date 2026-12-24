@@ -157,7 +157,8 @@ def test_no_text_of_a_request_is_in_the_metrics(client) -> None:
     request_id = created.json()["request_id"]
     client.get(f"{REQUESTS}/{request_id}?marker=1")
     client.get('/marker"} 1')
-    text = _page(client)
+    # The number of free bytes can contain any digits, so it is not a part of the search.
+    text = re.sub(r"(?m)^privilege_broker_database_free_bytes \d+$", "", _page(client))
     assert _replies(client)[REQUESTS, "POST", 201] == 1
     for secret in ("marker", request_id, "4242", "203.0.113", key.split()[1], TOKEN):
         assert secret not in text
