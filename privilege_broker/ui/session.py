@@ -74,12 +74,18 @@ class OperatorSessions:
         )
 
 
-def passkey_options(rp_id: str, challenge: bytes, passkeys: Sequence[BrokerPasskey]) -> dict[str, Any]:
-    """Return the WebAuthn options that permit only *passkeys* and require user verification."""
+def passkey_options(
+    rp_id: str, challenge: bytes, passkeys: Sequence[BrokerPasskey], *, lifetime_seconds: int
+) -> dict[str, Any]:
+    """Return the WebAuthn options that permit only *passkeys* and require user verification.
+
+    *lifetime_seconds* is the lifetime of the challenge. The browser gets it as the timeout.
+    """
     options = generate_authentication_options(
         rp_id=rp_id,
         challenge=challenge,
         allow_credentials=[PublicKeyCredentialDescriptor(id=b64decode(key.credential_id)) for key in passkeys],
         user_verification=UserVerificationRequirement.REQUIRED,
+        timeout=lifetime_seconds * 1000,
     )
     return json.loads(options_to_json(options))

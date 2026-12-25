@@ -838,6 +838,13 @@ cancel it and make another one. The setting does not change the
 [enrollment or a recovery](#enrollment-and-approval), which always offer ES256 and EdDSA,
 or a present passkey.
 
+A password manager that creates only ES256 passkeys cannot add a passkey on the Security
+page, or register one with an invitation, without
+`PVE_BROKER_PASSKEY_LEGACY_ALGORITHMS=true`. The Bitwarden browser extension is such a
+password manager by default, according to its
+[public source](https://github.com/bitwarden/clients), read on 2026-12-25. The installed
+version can differ.
+
 The browser trial of the page, [`scripts/browser_admin_flow.py`](../scripts/browser_admin_flow.py),
 also runs in CI. It uses only Chromium with virtual authenticators. It does not show that a physical
 authenticator, a password manager or another browser works. Test yours.

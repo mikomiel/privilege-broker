@@ -98,7 +98,22 @@ def flow(lab: Lab, _: argparse.Namespace) -> None:
     a.says("No passkey is enrolled yet", "#signin-msg")
     a.key("A-key")
     a.open(lab.enrollment("Admin A"))
+    # An authenticator that cannot verify the user refuses the ceremony.
+    verification = {"authenticatorId": a.plugged[0], "isUserVerified": False}
+    a.cdp.send("WebAuthn.setUserVerified", verification)
+    a.page.evaluate("""() => {
+      const create = navigator.credentials.create.bind(navigator.credentials);
+      navigator.credentials.create = options => {
+        window.disabledInAttempt = document.getElementById('enroll').disabled;
+        return create(options);
+      };
+    }""")
+    a.press("Enroll passkey", "Passkey enrollment was not completed (NotAllowedError)")
+    check("the button is disabled while an attempt runs", a.page.evaluate("window.disabledInAttempt"))
+    check("the button is active after a failure", a.page.is_enabled("#enroll"))
+    a.cdp.send("WebAuthn.setUserVerified", verification | {"isUserVerified": True})
     a.press("Enroll passkey", "Passkey enrolled")
+    check("the button stays disabled after success", a.page.is_disabled("#enroll"))
     a.sign_in()
     a.says("Signed in: Admin A", "#operator-label")
     [cookie] = a.page.context.cookies()

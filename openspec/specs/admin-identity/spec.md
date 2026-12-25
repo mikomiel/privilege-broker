@@ -168,7 +168,7 @@ The broker MUST offer an explicit list for new passkeys with ML-DSA first. It MU
 
 #### Scenario: Authenticator supports only ES256
 - **WHEN** registration fails because the deployer has not enabled ES256
-- **THEN** the page says that the authenticator may not support the permitted algorithms and names the setting
+- **THEN** the page says that the authenticator supports none of the offered algorithms, or may not support the permitted algorithms, and names the setting
 
 #### Scenario: Algorithm was not offered
 - **WHEN** a registration returns a key with an algorithm that the broker did not offer

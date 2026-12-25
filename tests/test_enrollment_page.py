@@ -21,7 +21,17 @@ CLOSED = (
     "The first enrollment of this broker is closed. A new one is not possible. "
     "If a passkey is enrolled, sign in with it."
 )
-OTHER_AUTHENTICATOR = "Passkey enrollment was not completed. Try again. If it fails again, use another authenticator."
+OTHER_AUTHENTICATOR = (
+    "Passkey enrollment was not completed (NotAllowedError). It was cancelled, or the time ran out. "
+    "Try again. If it fails again, use another authenticator."
+)
+ADVICE = {
+    "AbortError": "It was cancelled, or the time ran out. Try again. If it fails again, use another authenticator.",
+    "InvalidStateError": "The authenticator already has a passkey for this broker. Use another authenticator.",
+    "NotSupportedError": "The authenticator supports none of the offered algorithms. Use another authenticator.",
+    "SecurityError": "Try again. If it fails again, use another authenticator.",
+    "<b>Error</b>": "Try again. If it fails again, use another authenticator.",
+}
 NEUTRAL = "Passkey enrollment could not be confirmed. Try again."
 STORED = {"status": 200, "body": '{"status": "enrolled", "operator": "operator-demo"}'}
 UNUSABLE_REPLIES = {
@@ -32,7 +42,7 @@ UNUSABLE_REPLIES = {
 
 _HARNESS = """
 const input = JSON.parse(require('fs').readFileSync(0, 'utf8'));
-const elements = {state: {textContent: ''}, enroll: {}};
+const elements = {state: {textContent: ''}, enroll: {disabled: true}};
 const document = {body: {dataset: {enrollmentId: '"demo-id"'}}, getElementById: name => elements[name]};
 const calls = [];
 const fetch = async url => {
@@ -43,12 +53,14 @@ const fetch = async url => {
 };
 const buffer = new Uint8Array([1]).buffer;
 const navigator = {credentials: {create: async () => {
-  calls.push('create');
-  if (input.create_fails) throw new DOMException('', 'NotAllowedError');
+  calls.push(elements.enroll.disabled ? 'create' : 'create with an active button');
+  if (input.create_fails) throw new DOMException('', input.create_fails);
   return {id: 'AQ', rawId: buffer, type: 'public-key', response: {attestationObject: buffer, clientDataJSON: buffer}};
 }}};
 new Function('document', 'navigator', 'fetch', input.script)(document, navigator, fetch);
-elements.enroll.onclick().then(() => console.log(JSON.stringify([elements.state.textContent, calls])));
+const atStart = elements.enroll.disabled;
+elements.enroll.onclick().then(() => console.log(JSON.stringify(
+  [elements.state.textContent, calls, [atStart, elements.enroll.disabled]])));
 """
 
 
@@ -69,15 +81,20 @@ def _reply(response) -> dict:
     return {"status": response.status_code, "body": response.text}
 
 
-def _click(client, *, options, complete=None, create_fails=False) -> tuple[str, list[str]]:
+def _click(client, *, options, complete=None, create_fails="") -> tuple[str, list[str]]:
     """Return the text after a click on the button, and the calls that the script made."""
+    return _press(client, options=options, complete=complete, create_fails=create_fails)[:2]
+
+
+def _press(client, *, options, complete=None, create_fails="") -> tuple[str, list[str], list[bool]]:
+    """Also return whether the button is disabled at the start and after the click."""
     page = client.get("/v1/broker/enroll/demo-id").text
     data = {"script": _Script(page).text, "options": options, "complete": complete, "create_fails": create_fails}
     result = subprocess.run(
         ["node", "-e", _HARNESS], input=json.dumps(data), capture_output=True, text=True, timeout=30, check=True
     )
-    text, calls = json.loads(result.stdout)
-    return text, calls
+    text, calls, disabled = json.loads(result.stdout)
+    return text, calls, disabled
 
 
 @pytest.fixture
@@ -118,7 +135,31 @@ def test_dead_link_asks_for_a_new_enrollment_only_if_it_can_help(opened, state, 
 
 def test_failed_authenticator_gets_the_advice_to_use_another_one(opened) -> None:
     client, _, _, options = opened
-    assert _click(client, options=options, create_fails=True) == (OTHER_AUTHENTICATOR, ["options", "create"])
+    assert _click(client, options=options, create_fails="NotAllowedError") == (
+        OTHER_AUTHENTICATOR,
+        ["options", "create"],
+    )
+
+
+@pytest.mark.parametrize("name", ADVICE)
+def test_failed_ceremony_shows_the_name_of_the_browser_error_as_text(opened, name) -> None:
+    client, _, _, options = opened
+    text, _ = _click(client, options=options, create_fails=name)
+    assert text == f"Passkey enrollment was not completed ({name}). {ADVICE[name]}"
+
+
+def test_button_is_disabled_after_success_and_active_again_after_a_failure(opened) -> None:
+    client, _, _, options = opened
+    assert _press(client, options=options, complete=STORED)[2] == [False, True]
+    refused = {"status": 409, "body": '{"detail": "enrollment is not pending"}'}
+    for failure in (
+        {"options": refused},
+        {"options": None},
+        {"options": options, "create_fails": "NotAllowedError"},
+        {"options": options, "complete": refused},
+        {"options": options},
+    ):
+        assert _press(client, **failure)[2] == [False, False]
 
 
 def test_refused_passkey_shows_the_reason_of_the_server(opened) -> None:

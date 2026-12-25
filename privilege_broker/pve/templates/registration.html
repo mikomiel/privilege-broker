@@ -40,6 +40,15 @@ const showRefusal = async reply => {
   }
 };
 const SETTING = 'The authenticator may not support the permitted algorithms. Use another one, or ask the admin who invited you about the setting PVE_BROKER_PASSKEY_LEGACY_ALGORITHMS.';
+const advice = (name, invitation) => {
+  if (name === 'InvalidStateError') return 'The authenticator already has a passkey for this broker. Use another authenticator.';
+  if (name === 'NotSupportedError') {
+    return `The authenticator supports none of the offered algorithms. Use another one${invitation ? ', or ask the admin who invited you about the setting PVE_BROKER_PASSKEY_LEGACY_ALGORITHMS' : ''}.`;
+  }
+  // Some browsers report an authenticator without a permitted algorithm only as a general error.
+  const cause = name === 'NotAllowedError' || name === 'AbortError' ? 'It was cancelled, or the time ran out. ' : '';
+  return `${cause}Try again. ${invitation ? `If it fails again: ${SETTING}` : 'If it fails again, use another authenticator.'}`;
+};
 // Return true when the passkey is registered.
 const register = async () => {
   const opened = await send('options');
@@ -50,8 +59,7 @@ const register = async () => {
   try {
     credential = await navigator.credentials.create({publicKey: options});
   } catch (error) {
-    // Some browsers report an authenticator without a permitted algorithm only as a general error.
-    state.textContent = `Passkey registration was not completed. Try again. ${invitation ? `If it fails again: ${SETTING}` : 'If it fails again, use another authenticator.'}`;
+    state.textContent = `Passkey registration was not completed (${error.name}). ${advice(error.name, invitation)}`;
     return false;
   }
   const result = await send('complete', {credential: {id: credential.id, rawId: b64(credential.rawId), type: credential.type, response: {

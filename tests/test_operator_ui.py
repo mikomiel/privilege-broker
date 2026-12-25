@@ -89,6 +89,8 @@ def _make_app(tmp_path: Path, *, with_unifi: bool = True, with_passkey: bool = T
 def _sign_in(client: TestClient) -> dict:
     opt = client.post("/v1/operator/session/options", headers={"origin": ORIGIN})
     assert opt.status_code == 200, opt.text
+    # Milliseconds: the lifetime of a sign-in challenge.
+    assert opt.json()["options"]["timeout"] == 120_000
     challenge_id = opt.json()["challenge_id"]
     challenge = opt.json()["options"]["challenge"]
     resp = client.post(

@@ -416,7 +416,12 @@ def install_operator_ui(
                 limit=_MAX_ACTIVE_CHALLENGES,
             )
         return JSONResponse(
-            {"challenge_id": challenge_id, "options": passkey_options(rp_id, challenge, passkeys)},
+            {
+                "challenge_id": challenge_id,
+                "options": passkey_options(
+                    rp_id, challenge, passkeys, lifetime_seconds=OPERATOR_CHALLENGE_TTL_SECONDS
+                ),
+            },
             headers=NO_STORE_HEADERS,
         )
 

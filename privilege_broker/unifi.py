@@ -1131,6 +1131,9 @@ def install_unifi_routes(
             challenge=challenge,
             allow_credentials=[PublicKeyCredentialDescriptor(id=b64decode(key.credential_id)) for key in passkeys],
             user_verification=UserVerificationRequirement.REQUIRED,
+            # Milliseconds: the longest lifetime of a request. Less time can be left, and then the service
+            # refuses the late answer.
+            timeout=REQUEST_TTL * 1000,
         )
         return json.loads(options_to_json(options))
 

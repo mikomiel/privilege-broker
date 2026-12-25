@@ -83,6 +83,7 @@ def test_added_passkey_gets_authority_only_with_the_confirmation(admins, name) -
     store, first, second, transport = admins  # noqa: F811
     key, opened = Authenticator(name), _begin(first)
     options = opened["options"]
+    assert options["timeout"] == 300_000
     assert [entry["alg"] for entry in options["pubKeyCredParams"]] == [NUMBERS[known] for known in OFFER]
     selection = options["authenticatorSelection"]
     assert (selection["userVerification"], selection["residentKey"]) == ("required", "preferred")
@@ -93,6 +94,7 @@ def test_added_passkey_gets_authority_only_with_the_confirmation(admins, name) -
     assert (done.json(), done.headers["cache-control"]) == ({"status": "registered"}, "no-store")
     registration = opened["registration_id"]
     proposal = first.propose("passkey.add", registration=registration, name=" Desk ").json()
+    assert proposal["options"]["timeout"] == 300_000
     # Neither the candidate nor the proposal gives authority.
     assert _start_session(second.client, key).status_code == 409
     credential = key.credential(proposal["options"]["challenge"])
@@ -131,7 +133,9 @@ def test_added_passkey_gets_authority_only_with_the_confirmation(admins, name) -
     # It signs in and approves with the name of its admin.
     assert _start_session(second.client, key, count=2).status_code == 200
     _, url, _ = _create(second.client, "pve")
-    challenge = second.client.get(f"{url}/options").json()["challenge"]
+    approval = second.client.get(f"{url}/options").json()
+    assert approval["timeout"] == 300_000
+    challenge = approval["challenge"]
     approved = second.client.post(url, json={"credential": key.credential(challenge, count=3)})
     assert approved.json() == {"status": "approved"}
     # The candidate was used once.
@@ -424,9 +428,25 @@ def test_page_explains_a_new_passkey_that_failed(admins) -> None:  # noqa: F811
     completed = _complete(first, registered.json(), Authenticator("ES384"))
     add = ("click", "add")
     for replies, steps, texts in (
-        ([opened], [("cancel passkey", "NotAllowedError"), add], ["was cancelled, or it failed", "may not", SETTING]),
-        ([opened], [("cancel passkey", "NotSupportedError"), add], ["may not support the permitted", SETTING]),
-        ([opened], [("cancel passkey", "InvalidStateError"), add], ["This authenticator already has a passkey"]),
+        *(
+            (
+                [opened],
+                [("cancel passkey", name), add],
+                [f"({name})", "cancelled, or the time ran out", "may not", SETTING],
+            )
+            for name in ("NotAllowedError", "AbortError")
+        ),
+        (
+            [opened],
+            [("cancel passkey", "NotSupportedError"), add],
+            ["(NotSupportedError)", "supports none of the offered algorithms", SETTING],
+        ),
+        (
+            [opened],
+            [("cancel passkey", "InvalidStateError"), add],
+            ["(InvalidStateError)", "This authenticator already has a passkey"],
+        ),
+        ([opened], [("cancel passkey", "<b>Error</b>"), add], ["(<b>Error</b>)", "may not", SETTING]),
         ([opened, unsupported], [add], [UNSUPPORTED, "may not support the permitted algorithms", SETTING, LEFT_OVER]),
         ([opened, missing], [add], ["new passkey: challenge is expired or missing.", LEFT_OVER]),
         ([opened, None], [add], ["The broker did not answer. Nothing changed.", LEFT_OVER]),
