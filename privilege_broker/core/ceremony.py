@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import secrets
 import time
 import uuid
@@ -21,6 +22,8 @@ from .audit import append_event
 from .canonical import b64decode, b64encode, canonical_json
 from .codes import Code, RefusedError
 from .passkeys import BrokerPasskey, PasskeyStore, RegistrationResult, RegistrationVerifier
+
+_LOG = logging.getLogger(__name__)
 
 #: Open approvals of one request. One more replaces the oldest.
 MAX_OPEN_CEREMONIES = 20
@@ -109,7 +112,9 @@ class Ceremony:
             result = verifier.verify(credential, self.challenge(digest), algorithms)
         except RefusedError as exc:
             raise CeremonyError(str(exc), exc.code) from None
-        except ValueError:
+        except ValueError as exc:
+            # Do not log the repr of the exception: a codec error has the complete text in it.
+            _LOG.warning("passkey registration failed: %s: %r", type(exc).__name__, str(exc))
             raise CeremonyError("passkey registration verification failed") from None
         self.verified = True
         return result

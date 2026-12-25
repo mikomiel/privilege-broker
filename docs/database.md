@@ -73,9 +73,13 @@ the public key verifies the earlier events.
 
 Schema step 10 adds the empty table `broker_registrations`. It is for a new passkey
 that waits for its confirmation. Such a passkey has no row in `broker_passkeys`, so
-it cannot sign in or approve in any release. No route or command of this release
-writes to the table yet. Release 0.7.0 and earlier keep the table but do not use it.
+it cannot sign in or approve in any release. Only the bootstrap enrollment uses
+the table so far. It stores the first admin and its passkey in one transaction, without
+a separate confirmation. Release 0.7.0 and earlier keep the table but do not use it.
 A release that knows only 9 steps does not start on this database.
+
+The table `broker_enrollments` stays for earlier releases. This release does not
+use it, so an enrollment that was open during the upgrade must start again.
 
 If such a release enrolls the first passkey, the next start of a newer release
 creates its admin and writes the audit event `passkey_adopted`. That is possible

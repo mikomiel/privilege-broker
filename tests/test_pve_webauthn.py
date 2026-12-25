@@ -199,7 +199,8 @@ def test_registration_rejects_a_validly_encoded_but_wrong_ceremony(service, chan
     response = client.post(f"/v1/broker/enrollments/{enrollment_id}/complete", json={"credential": credential})
     assert response.status_code == 409
     assert not store.has_passkey()
-    # A rejected ceremony must not consume either the bootstrap or challenge.
+    # A rejected ceremony must not consume the bootstrap. The next attempt needs a new challenge.
+    challenge = client.get(f"/v1/broker/enrollments/{enrollment_id}/options").json()["challenge"]
     valid = client.post(
         f"/v1/broker/enrollments/{enrollment_id}/complete",
         json={"credential": authenticator.credential(challenge, registration=True, count=0)},
@@ -216,6 +217,7 @@ def test_registration_refuses_an_algorithm_that_was_not_offered(service):
     unsupported = "this authenticator cannot be used; use another authenticator"
     assert (response.status_code, response.json()["detail"]) == (409, unsupported)
     assert not store.has_passkey()
+    challenge = client.get(f"/v1/broker/enrollments/{enrollment_id}/options").json()["challenge"]
     offered = SoftwareAuthenticator().credential(challenge, registration=True, count=0)
     assert client.post(url, json={"credential": offered}).json()["status"] == "enrolled"
 

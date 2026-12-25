@@ -133,9 +133,10 @@ def test_other_key_is_refused_before_anything_is_stored(service, caplog, name, l
 
 def test_registration_without_a_readable_key_gets_the_general_text(service) -> None:  # noqa: F811
     client, _ = service
-    enrollment_id, challenge = begin_enrollment(client)
-    credential = Authenticator("ES256").credential(challenge, registration=True, count=0)
+    enrollment_id, _ = begin_enrollment(client)
     for value in (None, "", b64encode(b"\xff"), b64encode(encode_cbor({"fmt": "none"}))):
+        challenge = client.get(f"/v1/broker/enrollments/{enrollment_id}/options").json()["challenge"]
+        credential = Authenticator("ES256").credential(challenge, registration=True, count=0)
         credential["response"]["attestationObject"] = value
         refused = client.post(f"/v1/broker/enrollments/{enrollment_id}/complete", json={"credential": credential})
         assert (refused.status_code, refused.json()["detail"]) == (409, "passkey registration verification failed")
