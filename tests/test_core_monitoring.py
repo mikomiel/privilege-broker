@@ -176,17 +176,19 @@ def test_read_only_database_is_found_and_recovers(store) -> None:
     assert monitoring.check_database(store) == "ok"
 
 
-def _fill_database(store) -> None:
+def _fill_database(store, trigger: str = "") -> None:
     store.connection.execute("CREATE TABLE filler (data BLOB)")
+    # Before the limit, because the trigger itself can need a new page.
+    store.connection.execute(trigger)
     pages = store.connection.execute("PRAGMA page_count").fetchone()[0]
     store.connection.execute(f"PRAGMA max_page_count = {pages}")
 
 
 def test_full_database_is_found(store) -> None:
-    _fill_database(store)
     # The trigger makes the write of the check need new pages, so that SQLite itself reports the error.
-    store.connection.execute(
-        "CREATE TRIGGER grow AFTER INSERT ON broker_readiness BEGIN INSERT INTO filler VALUES (zeroblob(100000)); END"
+    _fill_database(
+        store,
+        "CREATE TRIGGER grow AFTER INSERT ON broker_readiness BEGIN INSERT INTO filler VALUES (zeroblob(100000)); END",
     )
     assert monitoring.check_database(store) == "full"
     assert store.connection.execute("SELECT COUNT(*) FROM broker_readiness").fetchone()[0] == 0

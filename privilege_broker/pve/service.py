@@ -83,9 +83,10 @@ from ..core.limits import (
     identity_key,
     refusal,
 )
-from ..core.maintenance import Maintenance
+from ..core.maintenance import Job, Maintenance
 from ..core.metrics import metrics_reply
 from ..core.migrations import migrate
+from ..core.outcomes import open_case, open_cases_job
 from ..core.passkeys import (
     CHALLENGE_TTL_SECONDS,
     BrokerPasskey,
@@ -162,6 +163,18 @@ _EXPIRED_SQL = """
     UNION ALL
     SELECT request_id, status, expires_at FROM broker_requests
     WHERE status = 'approved' AND COALESCE(certificate_fetched, 0) = 0 AND expires_at < :now
+    LIMIT :batch
+"""
+
+#: The worker sends its report until 86400 seconds after the first deadline of the request, which is never after
+#: ``expires_at``. The other hour is for a clock difference, and for the lease and the certificate, which can end
+#: some minutes after ``expires_at``.
+_REPORT_WAIT_SECONDS = 90_000
+#: The announced reports that are missing. The partial index has only these and those that can still arrive.
+_MISSING_REPORT_SQL = """
+    SELECT request_id, 'no report ' || :wait || ' seconds after the deadline at ' || expires_at AS summary
+    FROM broker_requests
+    WHERE report_expected = 1 AND result_state IS NULL AND outcome_unknown_at IS NULL AND expires_at <= :now - :wait
     LIMIT :batch
 """
 
@@ -997,6 +1010,8 @@ class BrokerStore(PasskeyStore):
                 summary = f"{stored[0]}: {stored[1]}, then {state}: {code}"
                 append_event(self, request_id, "execution_report_conflict", summary, now)
             request = self.get_broker_request(request_id, now)
+            if request["result_state"] == "uncertain":
+                open_case(self, "pve", request_id, f"the stored result is uncertain: {request['result_code']}", now)
         if conflict:
             raise RefusedError("the report differs from an earlier report", Code.RESULT_CONFLICT)
         return request
@@ -1119,6 +1134,11 @@ def _notify(notifier: DiscordNotifier, store: BrokerStore, request_id: str, cont
         append_event(store, request_id, "notification_sent", "discord", int(time.time()))
 
 
+def missing_report_job(store: BrokerStore) -> Job:
+    """Open the case of one batch of requests whose announced report did not arrive in each step."""
+    return open_cases_job(store, "pve", _MISSING_REPORT_SQL, wait=_REPORT_WAIT_SECONDS)
+
+
 def create_broker_app(
     store: BrokerStore,
     signer: LeaseSigner,
@@ -1216,7 +1236,13 @@ def create_broker_app(
     registration_verifier = registration_verifier or WebAuthnRegistrationVerifier(rp_id, origin)
 
     # Before the retention, so that a request is not deleted without its event.
-    jobs = [expiry_job(store), store.expire_requests, request_expiry_job(store), unknown_outcome_job(store)]
+    jobs = [
+        expiry_job(store),
+        store.expire_requests,
+        request_expiry_job(store),
+        missing_report_job(store),
+        unknown_outcome_job(store),
+    ]
     if unifi_policy is not None:
         jobs.append(retention_job(store, unifi_policy))
     if audit_retention_seconds is not None:

@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, StringConstraints
 from ..core.audit import append_event
 from ..core.ceremony import CeremonyError, Purpose, begin, decision
 from ..core.codes import Code
+from ..core.outcomes import close_case
 from ..core.pickup import pickup_view
 from ..core.refusals import Refusal
 from ..core.request_body import JsonObject
@@ -55,7 +56,7 @@ _UNIFI_EFF_STATUS = (
 _PVE_HISTORY_COLS = (
     "request_id, action, ct_id, reason, requester, mtls_identity, "
     "status, expires_at, approved_by, certificate_fetched, created_at, pickup_deadline, "
-    "result_state, result_code, reported_at, report_expected"
+    "result_state, result_code, reported_at, report_expected, outcome_unknown_at"
 )
 _UNIFI_HISTORY_COLS = (
     "request_id, proposal, requester, status, expires_at, approved_by, claimed_at, result, created_at, "
@@ -211,15 +212,21 @@ def install_operator_ui(
             )[:_PENDING_INBOX_LIMIT]
 
             # Also without a UniFi policy, because the alert does not depend on it. The newest case comes first.
-            open_cases = table.execute(
-                f"SELECT {_UNIFI_HISTORY_COLS} FROM unifi_broker_requests "
-                "WHERE outcome_unknown_at IS NOT NULL AND outcome_checked_at IS NULL "
-                "ORDER BY outcome_unknown_at DESC, request_id ASC LIMIT ?",
-                (_OPEN_CASES_LIMIT,),
-            ).fetchall()
             unknown_outcomes = [
-                _unifi_item(row, now) | {"outcome_unknown_at": row["outcome_unknown_at"]} for row in open_cases
+                item(row, now) | {"outcome_unknown_at": row["outcome_unknown_at"]}
+                for table_name, cols, item in (
+                    ("broker_requests", _PVE_HISTORY_COLS, _pve_item),
+                    ("unifi_broker_requests", _UNIFI_HISTORY_COLS, _unifi_item),
+                )
+                for row in table.execute(
+                    f"SELECT {cols} FROM {table_name} "
+                    "WHERE outcome_unknown_at IS NOT NULL AND outcome_checked_at IS NULL "
+                    "ORDER BY outcome_unknown_at DESC, request_id ASC LIMIT ?",
+                    (_OPEN_CASES_LIMIT,),
+                ).fetchall()
             ]
+            unknown_outcomes.sort(key=lambda entry: (-entry["outcome_unknown_at"], entry["request_id"]))
+            del unknown_outcomes[_OPEN_CASES_LIMIT:]
 
             pve_clauses: list[str] = []
             pve_params: list[Any] = []
@@ -520,15 +527,9 @@ def install_operator_ui(
         key = str(request_id)
         now = int(time.time())
         with store.transaction():
-            closed = table.execute(
-                "UPDATE unifi_broker_requests SET outcome_checked_at = ?, outcome_checked_by = ? "
-                "WHERE request_id = ? AND outcome_unknown_at IS NOT NULL AND outcome_checked_at IS NULL",
-                (now, session["admin_id"], key),
-            ).rowcount
-            if not closed:
-                if not _fetch_by_ids("unifi_broker_requests", "request_id", [key]):
+            if not close_case(store, key, session["admin_id"], session["operator"], now):
+                tables = ("broker_requests", "unifi_broker_requests")
+                if not any(_fetch_by_ids(name, "request_id", [key]) for name in tables):
                     raise Refusal(404, Code.REQUEST_NOT_FOUND, "request not found")
                 raise Refusal(409, Code.REQUEST_STATE_CONFLICT, "the request has no open unknown outcome")
-            summary = f"operator {session['operator']} checked the target"
-            append_event(store, key, "unifi_outcome_checked", summary, now)
         return JSONResponse({"request_id": key, "outcome_checked_at": now}, headers=NO_STORE_HEADERS)

@@ -210,7 +210,7 @@ label contains a request ID, reason, target, identity or address.
 The service does its regular work on the database at the start and then 60 seconds
 after the end of each run. This is the
 [stored expiry of requests](#stored-expiry), the
-[unknown outcomes](#unknown-outcomes) of UniFi operations, the
+[unknown outcomes](#unknown-outcomes) of PVE and UniFi operations, the
 [retention of UniFi requests](#unifi-firewall-approvals), the
 [audit retention](#audit-retention), the deletion of expired passkey
 registrations, of which only a few exist, and the
@@ -244,19 +244,25 @@ their numbers. So no alert fires for an old approval.
 
 ### Unknown outcomes
 
-The outcome of a UniFi operation is unknown in two cases:
+The outcome of an operation is unknown in these cases:
 
-- The executor claimed the request, and there is no result when its grant ends. The
-  [maintenance](#maintenance) finds this case.
-- The executor reported `uncertain`.
+| Case | PVE | UniFi |
+| --- | --- | --- |
+| The result is `uncertain`. The case opens at once. | The worker reported it, or it sent two different reports | The executor reported it |
+| There is no result. The [maintenance](#maintenance) finds this case. | The worker announced a report, and none arrived until 90000 seconds (25 hours) after the last deadline of the request, `expires_at` | The executor claimed the request, and its grant ended |
 
-The broker then writes the audit event `unifi_execution_uncertain`, once for each
-request, and the [console](#operator-history-console-) shows the case as open.
+A PVE worker tries to send its report until 24 hours after the deadline. A worker that
+does not announce a report, such as one of an early release, opens no case when it
+sends none.
+
+The broker then writes the audit event `pve_execution_uncertain` or
+`unifi_execution_uncertain`, once for each request, and the
+[console](#operator-history-console-) shows the case as open.
 
 1. Check on the target whether the change was made. Do this before a new request.
 2. Select **Mark as checked** in the console. This needs a signed-in session, but no
    passkey. The broker stores who did it and when, and writes the audit event
-   `unifi_outcome_checked`. This cannot be undone.
+   `pve_outcome_checked` or `unifi_outcome_checked`. This cannot be undone.
 
 To mark a case as checked gives no authority, starts nothing and does not change the
 reported result. A result that arrives later is still stored, before and after this.
@@ -264,7 +270,7 @@ It does not close the case, and it does not open a checked case again.
 
 The retention of UniFi requests never deletes an open case. It can delete a checked
 case, also without a result. If the request is older than the limit, the next
-maintenance run deletes it. The audit events stay.
+maintenance run deletes it. The audit events stay. No PVE request is deleted.
 
 The first start with this function opens the cases that exist at that time. The console
 shows them, but there is no event for them, so no alert fires. If you
