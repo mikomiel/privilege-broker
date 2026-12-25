@@ -1,8 +1,8 @@
 """Command that runs the execution worker from environment configuration.
 
-It adds three things to the library: the environment mapping, logging to
-stderr and one lock per state directory. ``docs/configuration.md`` lists the
-variables.
+It adds four things to the library: the environment mapping, logging to
+stderr, one lock per state directory and a stop on SIGTERM.
+``docs/configuration.md`` lists the variables.
 """
 
 from __future__ import annotations
@@ -11,9 +11,10 @@ import argparse
 import fcntl
 import logging
 import os
+import signal
 import ssl
 import sys
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -110,6 +111,18 @@ def exclusive_state(state_dir: Path) -> Iterator[None]:
         os.close(descriptor)
 
 
+@contextmanager
+def _stop_on_sigterm() -> Iterator[Callable[[], bool]]:
+    """Record SIGTERM instead of ending the process; the worker asks for the record."""
+    # A plain list: a handler must not take a lock that the interrupted code can hold.
+    received: list[int] = []
+    previous = signal.signal(signal.SIGTERM, lambda number, frame: received.append(number))
+    try:
+        yield lambda: bool(received)
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run until the process is stopped; return 2 for a wrong configuration, 1 for an unusable path."""
     argparse.ArgumentParser(
@@ -123,7 +136,8 @@ def main(argv: list[str] | None = None) -> int:
             # ssh reads this file only after the one-time certificate is used.
             with _usable("PVE_WORKER_KNOWN_HOSTS"):
                 open(worker.known_hosts_path, "rb").close()
-            run(_open_client(client), worker)
+            with _stop_on_sigterm() as stopping:
+                run(_open_client(client), worker, stopping=stopping)
     except (ConfigurationError, StartupError) as exc:
         print(f"privilege-broker-worker: {exc}", file=sys.stderr)
         return 2 if isinstance(exc, ConfigurationError) else 1

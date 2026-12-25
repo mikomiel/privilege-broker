@@ -1465,6 +1465,20 @@ never repeats the operation. After an earlier stop, no operation ran. The next
 start continues with the request, or ends it as `error` if the broker already
 issued the certificate.
 
+On SIGTERM, for example from `systemctl stop` or `systemctl restart`, the command
+starts no further request and exits with status 0. An operation in progress ends
+first, and its real result is stored. A stop can thus take as long as
+`PVE_WORKER_SSH_TIMEOUT` plus the broker calls around it. The command then sends at
+most one more report; the others go after the next start. An idle worker exits within
+one second. A broker call in progress ends first. Ctrl-C does not wait: it ends the
+command with status 130.
+
+The unit must have `KillMode=mixed`, or systemd also ends `ssh` and the result stays
+`unknown`. `TimeoutStopSec` must be longer than the SSH timeout and the broker calls,
+or systemd kills the worker too early. To update an installation, copy both lines from
+the sample unit to your unit, run `systemctl daemon-reload`, and only then restart.
+A new worker with an old unit does not finish an operation correctly.
+
 ## Target dispatcher
 
 The target-side dispatcher runs on the PVE node and is reached only through the
