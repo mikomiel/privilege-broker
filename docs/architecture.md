@@ -26,8 +26,8 @@ console import their shared parts from `privilege_broker.core`.
 - `privilege_broker.pve.dispatcher`: target-side typed dispatcher that re-verifies the lease and target policy, atomically claims it in a durable SQLite store and runs one fixed argv or the policy-bounded snapshot prune.
 - `privilege_broker.pve._ssh_capture` and `privilege_broker.pve._state`: internal helpers for bounded SSH output capture and private atomic JSON publication.
 - `privilege_broker.unifi`: optional UniFi firewall provider with its models, policy, SQLite state, HTTP routes and execution grants. It has no executor.
-- `privilege_broker.updater`: the `privilege-broker-updater` command; `check` reads the approved image, compares it with the running release and verifies the attestation of a newer one. It imports only the standard library.
-- `privilege_broker.updater_storage`: the files of an update: the state, the lock, `closed-by-updater` and the backup. No command uses it yet. It imports only the standard library.
+- `privilege_broker.updater`: the `privilege-broker-updater` command; `check` reads the approved image, compares it with the running release and verifies the attestation of a newer one. It also has the first steps of an update and the way back to the earlier version, which no command calls yet. It imports only the standard library.
+- `privilege_broker.updater_storage`: the files of an update: the state, the lock, `closed-by-updater` and the backup. Only the steps in `updater` use it. It imports only the standard library.
 
 A module in `core` imports only other `core` modules, and a test checks this rule.
 Providers call `core` with normal function calls. There is no provider registry and
@@ -231,7 +231,8 @@ ordering (`reorder`), or an opted-in site traffic-matching list
 (`traffic_list_create`, `traffic_list_update`, `traffic_list_delete`). The
 configured UniFi executor atomically claims an approved request and receives a
 signed grant for that proposal. A result is accepted from that executor and
-shown to the original requester. The maintenance task prunes expired, denied,
+shown to the original requester. The maintenance task
+[stores the expiry](configuration.md#stored-expiry) of the requests of both providers. It also prunes expired, denied,
 and completed rows past `request_retention_seconds` from
 `unifi_broker_requests` without deleting `broker_audit_events` rows, and never
 deletes unreconciled claims without a stored result. Only the optional

@@ -70,6 +70,16 @@ _DEFAULT_REQUEST_RETENTION_SECONDS = 30 * 86400
 _MIN_REQUEST_RETENTION_SECONDS = 3600
 _MAX_REQUEST_RETENTION_SECONDS = 3650 * 86400
 _RETENTION_BATCH_SIZE = 100
+_EXPIRY_BATCH_SIZE = 100
+#: The rows for which ``unifi_expired`` is true. Each part has its partial index.
+_EXPIRED_SQL = """
+    SELECT request_id, status, expires_at FROM unifi_broker_requests
+    WHERE status = 'pending' AND claimed_at IS NULL AND expires_at <= :now
+    UNION ALL
+    SELECT request_id, status, expires_at FROM unifi_broker_requests
+    WHERE status = 'approved' AND claimed_at IS NULL AND expires_at <= :now
+    LIMIT :batch
+"""
 _PRUNE_UNCLAIMED_SQL = """
     SELECT request_id FROM unifi_broker_requests
     WHERE claimed_at IS NULL
@@ -689,6 +699,31 @@ def retention_job(store: BrokerStore, policy: UniFiPolicy) -> Job:
         return deleted == _RETENTION_BATCH_SIZE
 
     return prune
+
+
+def request_expiry_job(store: BrokerStore) -> Job:
+    """Store the expiry of one batch of requests in each step.
+
+    A read calculates the expiry, but does not store it. The select and the
+    updates are in one write transaction, so only one process writes each event.
+    """
+
+    def expire(now: int) -> bool:
+        with store.transaction():
+            rows = store.connection.execute(_EXPIRED_SQL, {"now": now, "batch": _EXPIRY_BATCH_SIZE}).fetchall()
+            for row in rows:
+                request_id = row["request_id"]
+                store.connection.execute(
+                    "UPDATE unifi_broker_requests SET status = 'expired' WHERE request_id = ?", (request_id,)
+                )
+                summary = f"{row['status']} request expired at {row['expires_at']}"
+                if row["status"] == "approved":
+                    append_event(store, request_id, "unifi_approval_not_picked_up", summary, now)
+                else:
+                    append_event(store, request_id, "unifi_request_expired", summary, now)
+        return len(rows) == _EXPIRY_BATCH_SIZE
+
+    return expire
 
 
 def install_unifi_routes(

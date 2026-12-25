@@ -19,12 +19,14 @@ from pathlib import Path
 import pytest
 
 from privilege_broker.core import migrations
+from privilege_broker.core.audit import event_totals
 from privilege_broker.core.migrations import SchemaVersionError, migrate
 from privilege_broker.core.passkeys import BrokerPasskey
 from privilege_broker.core.store import Store
 from privilege_broker.pve.authorization import LeaseSigner
 from privilege_broker.pve.common import Policy
 from privilege_broker.pve.service import BrokerStore, create_broker_app
+from privilege_broker.unifi import request_expiry_job
 
 SCHEMAS = Path(__file__).parent / "schemas"
 UNNUMBERED = [*sorted(path.stem for path in SCHEMAS.glob("unnumbered-*.sql")), "step-1"]
@@ -71,6 +73,11 @@ def _fill(path: Path) -> dict[str, list[dict]]:
         # Each release stores this together with the first passkey.
         connection.execute("INSERT INTO broker_bootstrap_state VALUES ('consumed', 400)")
         return _rows(connection)
+
+
+def _before_each_deadline(monkeypatch) -> None:
+    """Set the clock before the deadline of each request of :func:`_fill`, so that no request has ended."""
+    monkeypatch.setattr(migrations.time, "time", lambda: 999.0)
 
 
 def _rows(connection: sqlite3.Connection) -> dict[str, list[dict]]:
@@ -120,7 +127,8 @@ def test_each_step_gives_its_recorded_schema(tmp_path, monkeypatch, number) -> N
     ("schema", "number"),
     [*((name, 0) for name in UNNUMBERED), *((f"step-{number}", number) for number in range(1, LAST + 1))],
 )
-def test_database_of_each_release_is_upgraded_with_its_rows(tmp_path, schema, number) -> None:
+def test_database_of_each_release_is_upgraded_with_its_rows(tmp_path, monkeypatch, schema, number) -> None:
+    _before_each_deadline(monkeypatch)
     path = _create(tmp_path / "broker.sqlite3", schema, number)
     before = _fill(path)
     with closing(Store(path)) as store:
@@ -326,8 +334,9 @@ def test_two_active_admins_cannot_have_the_same_name(tmp_path) -> None:
             store.connection.execute(insert, ("3", b"3", None))
 
 
-def test_release_0_7_0_signs_in_and_approves_on_the_new_schema(tmp_path) -> None:
+def test_release_0_7_0_signs_in_and_approves_on_the_new_schema(tmp_path, monkeypatch) -> None:
     """These are the statements of that release. It names each column that it writes."""
+    _before_each_deadline(monkeypatch)
     path = _create(tmp_path / "broker.sqlite3", "step-1")
     _fill(path)
     with closing(Store(path)) as store:
@@ -347,3 +356,73 @@ def test_release_0_7_0_signs_in_and_approves_on_the_new_schema(tmp_path) -> None
             assert release.execute(
                 f"SELECT DISTINCT approved_admin_id, approved_passkey FROM {table}"
             ).fetchall() == [(None, None)]
+
+
+#: The status before and after step 12, with the other columns of the row. NOW is the time of the upgrade.
+NOW = 10_000
+PVE_ROWS = {
+    "pending-ended": ({"status": "pending", "expires_at": NOW - 1}, "expired"),
+    "pending-last-second": ({"status": "pending", "expires_at": NOW}, "pending"),
+    "approved-ended": ({"status": "approved", "expires_at": NOW - 1}, "expired"),
+    "approved-no-flag": ({"status": "approved", "expires_at": NOW - 1, "certificate_fetched": None}, "expired"),
+    "approved-waits": ({"status": "approved", "expires_at": NOW}, "approved"),
+    "approved-picked-up": ({"status": "approved", "expires_at": NOW - 1, "certificate_fetched": 1}, "approved"),
+    "denied": ({"status": "denied", "expires_at": NOW - 1}, "denied"),
+    "cancelled": ({"status": "cancelled", "expires_at": NOW - 1}, "cancelled"),
+    "expired": ({"status": "expired", "expires_at": NOW - 1}, "expired"),
+}
+UNIFI_ROWS = {
+    "pending-ended": ({"status": "pending", "expires_at": NOW}, "expired"),
+    "pending-waits": ({"status": "pending", "expires_at": NOW + 1}, "pending"),
+    "approved-ended": ({"status": "approved", "expires_at": NOW}, "expired"),
+    "approved-waits": ({"status": "approved", "expires_at": NOW + 1}, "approved"),
+    "approved-claimed": ({"status": "approved", "expires_at": NOW - 1, "claimed_at": 1}, "approved"),
+    "denied": ({"status": "denied", "expires_at": NOW - 1}, "denied"),
+    "expired": ({"status": "expired", "expires_at": NOW - 1}, "expired"),
+}
+OLD_ROWS = {"broker_requests": PVE_ROWS, "unifi_broker_requests": UNIFI_ROWS}
+
+
+def _add_requests(path: Path, rows_of: dict) -> None:
+    with closing(sqlite3.connect(path)) as connection, connection:
+        for table, rows in rows_of.items():
+            columns = connection.execute(f"PRAGMA table_info({table})").fetchall()
+            required = {name: 1 if kind == "INTEGER" else name for _, name, kind, notnull, _, key in columns
+                        if notnull or key}
+            for request_id, (given, _) in rows.items():
+                values = required | given | {"request_id": request_id}
+                connection.execute(
+                    f"INSERT INTO {table} ({', '.join(values)}) VALUES ({', '.join('?' * len(values))})",
+                    tuple(values.values()),
+                )
+
+
+@pytest.mark.parametrize("number", range(1, 12))
+def test_upgrade_stores_the_expiry_of_old_requests_with_one_event(tmp_path, monkeypatch, number) -> None:
+    monkeypatch.setattr(migrations.time, "time", lambda: float(NOW))
+    path = _create(tmp_path / "broker.sqlite3", f"step-{number}", number)
+    _add_requests(path, OLD_ROWS)
+    with closing(BrokerStore(path)) as store:
+        migrate(store)
+        for table, rows in OLD_ROWS.items():
+            stored = dict(store.connection.execute(f"SELECT request_id, status FROM {table}").fetchall())
+            assert stored == {request_id: after for request_id, (_, after) in rows.items()}
+        events = [tuple(row) for row in store.connection.execute(
+            "SELECT created_at, request_id, event, summary FROM broker_audit_events")]
+        summary = "stored the expiry of 3 PVE and 2 UniFi request(s) that ended before the upgrade"
+        assert events == [(NOW, "request-expiry", "request_expired", summary)]
+        assert event_totals(store) == {"request_expired": 1}
+        # The first maintenance run finds nothing, so that no alert fires for an old approval.
+        assert store.expire_requests(NOW) is False
+        assert request_expiry_job(store)(NOW) is False
+        assert store.connection.execute("SELECT COUNT(*) FROM broker_audit_events").fetchone()[0] == 1
+
+
+def test_upgrade_without_an_old_request_writes_no_event(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(migrations.time, "time", lambda: 999.0)
+    path = _create(tmp_path / "broker.sqlite3", "step-11", 11)
+    _fill(path)
+    with closing(Store(path)) as store:
+        before = store.connection.execute("SELECT COUNT(*) FROM broker_audit_events").fetchone()[0]
+        migrate(store)
+        assert store.connection.execute("SELECT COUNT(*) FROM broker_audit_events").fetchone()[0] == before

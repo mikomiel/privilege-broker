@@ -18,6 +18,7 @@ EVENTS = frozenset(
         "admin_signed_out",
         "all_sessions_ended",
         "approval_challenge_created",
+        "approval_not_picked_up",
         "audit_rows_pruned",
         "certificate_gate_checked",
         "certificate_issued",
@@ -51,10 +52,12 @@ EVENTS = frozenset(
         "request_expired",
         "session_ended",
         "unifi_execution_claimed",
+        "unifi_approval_not_picked_up",
         "unifi_execution_result",
         "unifi_request_approved",
         "unifi_request_created",
         "unifi_request_denied",
+        "unifi_request_expired",
         "unifi_requests_pruned",
     }
 )

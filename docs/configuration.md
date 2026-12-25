@@ -209,6 +209,7 @@ label contains a request ID, reason, target, identity or address.
 
 The service does its regular work on the database at the start and then 60 seconds
 after the end of each run. This is the
+[stored expiry of requests](#stored-expiry), the
 [retention of UniFi requests](#unifi-firewall-approvals), the
 [audit retention](#audit-retention), the deletion of expired passkey
 registrations, of which only a few exist, and the
@@ -220,6 +221,25 @@ transaction or attempt to send a notice, and does the remaining work after the n
 A failed run writes a warning with the class of the error to the log and does not stop
 the service. The next run tries again. No decision depends on this work, because each
 one checks its own deadline.
+
+### Stored expiry
+
+The [maintenance](#maintenance) stores the status `expired` for each PVE and
+UniFi request whose deadline for the decision or for the pickup is over, also
+when nobody reads the request. It writes one audit event for each request:
+
+| Request | PVE event | UniFi event |
+| --- | --- | --- |
+| Nobody decided it | `request_expired` | `unifi_request_expired` |
+| It was approved, and nobody picked it up | `approval_not_picked_up` | `unifi_approval_not_picked_up` |
+
+A read of a PVE request that finds it expired stores the same, and only one of
+the two writes the event. Each decision and each pickup still checks its own
+deadline, so no approval lasts longer if this work does not run.
+
+The first start with this function stores the expiry of the requests that ended
+before it, and writes one `request_expired` event under `request-expiry` with
+their numbers. So no alert fires for an old approval.
 
 ### Audit retention
 
@@ -293,12 +313,14 @@ this copy.
 | `PrivilegeBrokerNotificationFailed` | Open the operator console, because a request can wait there. Then check the webhook file and the egress of the service. |
 | `PrivilegeBrokerServerErrors` | Read the service log at the time of the error. |
 | `PrivilegeBrokerManyRefusedPasskeys` | Check the origin in the browser and the clock of the broker. If you find no cause, treat it as an attack and close the access to the frontend. |
+| `PrivilegeBrokerApprovalNotPickedUp` | Check that the PVE worker or the UniFi executor runs and can reach the service. The approval has ended, so the requester must send a new request. |
+| `PrivilegeBrokerMaintenanceDoesNotRun` | Call `/ready`, and read the service log for `maintenance failed`. |
 
 The rules have no severity and no receiver. Add the labels that your alert
 manager uses, and send one test alert to a person before you depend on them.
 
 After you restore a backup, the event totals are lower than before. Prometheus
-reads this as a new start of the counter, so the two alerts for events can fire
+reads this as a new start of the counter, so the three alerts for events can fire
 once without a new event.
 
 An alert never changes a request. It does not approve, deny or repeat one.

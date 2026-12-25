@@ -154,6 +154,14 @@ still `pending`. A release that knows only 10 steps does not start on this datab
 A restored backup can contain a notice as `pending` that was sent after the backup, so
 the operators can get it again.
 
+Schema step 12 adds two indexes for the approvals that wait, and
+[stores the expiry](configuration.md#stored-expiry) of the requests that ended before
+the upgrade. It changes their status to `expired`.
+Release 0.7.0 and earlier do not store the expiry of a UniFi request. If you use such a
+release and then upgrade again, the first maintenance run stores the expiry of the
+requests that ended in the meantime, and the alert for an approval that was not picked
+up can fire for them. A release that knows only 11 steps does not start on this database.
+
 The table `broker_enrollments` stays for earlier releases. This release does not
 use it, so an enrollment that was open during the upgrade must start again.
 
