@@ -356,8 +356,55 @@ def _step_8(execute: Execute) -> None:
     )
 
 
+def _step_9(execute: Execute) -> None:
+    """Add the proposed changes of the admins and the events of the applied ones.
+
+    The highest ``sequence`` is the revision of the admins. An event of the host
+    command has no document and no evidence.
+    """
+    execute(
+        """
+        CREATE TABLE broker_identity_pending (
+            session_id TEXT PRIMARY KEY,
+            change_id TEXT NOT NULL UNIQUE,
+            document TEXT NOT NULL,
+            expires_at INTEGER NOT NULL
+        )
+        """
+    )
+    execute(
+        """
+        CREATE TABLE broker_identity_events (
+            sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+            created_at INTEGER NOT NULL,
+            kind TEXT NOT NULL,
+            actor TEXT NOT NULL,
+            target TEXT NOT NULL,
+            document TEXT,
+            digest TEXT,
+            purpose TEXT,
+            nonce BLOB,
+            passkey TEXT,
+            authenticator_data BLOB,
+            client_data BLOB,
+            signature BLOB
+        )
+        """
+    )
+
+
 #: Step 1 is the first entry. Only append: a released step never changes.
-STEPS: tuple[Callable[[Execute], None], ...] = (_step_1, _step_2, _step_3, _step_4, _step_5, _step_6, _step_7, _step_8)
+STEPS: tuple[Callable[[Execute], None], ...] = (
+    _step_1,
+    _step_2,
+    _step_3,
+    _step_4,
+    _step_5,
+    _step_6,
+    _step_7,
+    _step_8,
+    _step_9,
+)
 
 
 def migrate(store: Store) -> None:
