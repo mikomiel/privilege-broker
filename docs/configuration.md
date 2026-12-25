@@ -139,11 +139,23 @@ the broker host, or a separate listener that you protect.
 While a file with the name `closed` is in the directory of the database, the
 service refuses each call with HTTP 503 and the code `service_closed`. Only
 `/ready` and `/metrics`, with their token, answer as usual. The state stays after
-a restart. To close and open the service:
+a restart.
+
+Run the commands where `PVE_BROKER_DATABASE` has the same value and the same
+directory as for the service, for example in its container. The account needs write
+access to the directory. If the variable is not set, the commands stop with an
+error and change nothing. To close the service:
 
 ```sh
-touch "$(dirname "$PVE_BROKER_DATABASE")/closed"
-rm "$(dirname "$PVE_BROKER_DATABASE")/closed"
+directory=$(dirname "${PVE_BROKER_DATABASE:?}") && touch "$directory/closed"
+```
+
+Then confirm that `GET /health` replies with status 503 and the code
+`service_closed`. With each other reply, do not assume that the service is closed.
+To open it:
+
+```sh
+directory=$(dirname "${PVE_BROKER_DATABASE:?}") && rm "$directory/closed"
 ```
 
 A call that already runs is completed. The [maintenance](#maintenance) also

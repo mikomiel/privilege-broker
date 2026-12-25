@@ -44,6 +44,8 @@ class SoftwareAuthenticator:
         up=True,
         count=1,
         client_data=None,
+        key_entries=None,
+        extensions=b"",
     ):
         client_data = json.dumps(
             {
@@ -55,7 +57,7 @@ class SoftwareAuthenticator:
             },
             separators=(",", ":"),
         ).encode()
-        flags = int(up) | (0x04 if uv else 0) | (0x40 if registration else 0)
+        flags = int(up) | (0x04 if uv else 0) | (0x40 if registration else 0) | (0x80 if extensions else 0)
         auth_data = hashlib.sha256(rp_id.encode()).digest() + bytes([flags]) + count.to_bytes(4, "big")
         response = {"clientDataJSON": b64encode(client_data)}
         if registration:
@@ -68,13 +70,16 @@ class SoftwareAuthenticator:
                     -1: curve,
                     -2: numbers.x.to_bytes(size, "big"),
                     -3: numbers.y.to_bytes(size, "big"),
+                    **(key_entries or {}),
                 }
             )
             auth_data += bytes(16) + len(self.credential_id).to_bytes(2, "big") + self.credential_id + cose_key
+            auth_data += extensions
             response["attestationObject"] = b64encode(
                 cbor2.dumps({"fmt": "none", "authData": auth_data, "attStmt": {}})
             )
         else:
+            auth_data += extensions
             response["authenticatorData"] = b64encode(auth_data)
             response["signature"] = b64encode(
                 self.key.sign(auth_data + hashlib.sha256(client_data).digest(), ec.ECDSA(hashes.SHA256()))
