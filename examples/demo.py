@@ -1,17 +1,21 @@
-"""Try privilege-broker on your own computer: approve or deny a request of an agent with your own passkey.
+"""Try privilege-broker on your own computer: make a passkey, then approve or deny a request of an agent.
 
     uv run --extra server python examples/demo.py
 
 You need Linux or macOS, git, uv, ssh-keygen and a browser on the same computer. Proxmox VE is not necessary.
+If the script runs on another computer over SSH, connect with: ssh -L 8765:localhost:8765 HOST
+
+An approval needs your passkey. A denial does not.
 
 The script starts the real service on http://localhost, on the loopback interface only. Browsers permit passkeys
 there without a certificate. All keys and names are new and synthetic, and all files are in a temporary directory.
 The script stops the service and deletes the files when it ends, also after Ctrl+C or an error.
 
-The script then plays the agent: it asks for the restart of a container, waits for your decision and shows what the
-agent gets. Without a Proxmox VE host the agent cannot use it, so no action runs.
+The script plays two programs. The agent asks for the restart of a container and reads only the status of its request.
+After your decision, the worker asks for the lease and the SSH certificate. The agent never holds them. Without a
+Proxmox VE host the worker cannot use them, so no action runs.
 
-Do not deploy the service in this way. In a deployment, a TLS proxy verifies the client certificate of the agent and
+Do not deploy the service in this way. In a deployment, a TLS proxy verifies the client certificate of the caller and
 sets the two identity headers. Here the script sets them itself. See docs/configuration.md.
 """
 
@@ -40,12 +44,14 @@ from cryptography.hazmat.primitives.serialization import (
     load_ssh_public_identity,
 )
 
+from privilege_broker.pve.authorization import CertificateCommandBuilder, CertificatePolicy
+
 POLICY = Path(__file__).with_name("pve-policy.json")
 COMMAND = "uv run --extra server python examples/demo.py"
 OPERATOR = "demo-operator"
 CONTAINER = 7001
-# What a TLS proxy sets after it verified the client certificate of the agent.
-AGENT = {"X-Pve-Broker-Mtls-Identity": "demo-agent", "X-Pve-Broker-Mtls-Source-Ip": "192.0.2.10"}
+# What a TLS proxy sets after it verified the client certificate. The agent and the worker share it.
+IDENTITY = {"X-Pve-Broker-Mtls-Identity": "demo-agent", "X-Pve-Broker-Mtls-Source-Ip": "192.0.2.10"}
 ENROLLMENT_SECONDS = 300  # The service closes an open enrollment after this time.
 POLL_SECONDS = 1
 STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
@@ -80,14 +86,14 @@ class Api:
         return json.loads(self.text(method, path, headers, body))
 
 
-def ignore_stop_signals() -> None:
+def on_stop_signals(handler) -> None:
     for number in STOP_SIGNALS:
-        signal.signal(number, signal.SIG_IGN)
+        signal.signal(number, handler)
 
 
 def stop(*_: object) -> None:
     """End the demo at the first signal. A second Ctrl+C must not interrupt the cleanup."""
-    ignore_stop_signals()
+    on_stop_signals(signal.SIG_IGN)
     raise KeyboardInterrupt
 
 
@@ -100,6 +106,16 @@ def port_in_use(port: int) -> bool:
     return True
 
 
+def usable_for_keys(directory: str) -> bool:
+    """Ask the rule of the service, which refuses for example a space in the path of a key."""
+    try:
+        policy = CertificatePolicy(source="192.0.2.10/32")
+        CertificateCommandBuilder(policy).build_argv(f"{directory}/ca", f"{directory}/key", "1")
+    except ValueError:
+        return False
+    return True
+
+
 def settings(state: Path, port: int, enrollment_key: str, monitoring_token: str) -> dict[str, str]:
     """Write the keys and files of a new broker and return its environment."""
     lease_key, ca_key = Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate()
@@ -107,7 +123,7 @@ def settings(state: Path, port: int, enrollment_key: str, monitoring_token: str)
     (state / "ca").write_bytes(ca_key.private_bytes(Encoding.PEM, PrivateFormat.OpenSSH, NoEncryption()))
     (state / "monitoring-token").write_text(monitoring_token)
     (state / "labels.json").write_text(json.dumps({"version": 1, "containers": {str(CONTAINER): "demo-web"}}))
-    agent, address = AGENT.values()
+    name, address = IDENTITY.values()
     # Nothing else, so that settings of your shell, for example a webhook, have no effect.
     return {
         "PATH": os.environ["PATH"],
@@ -122,7 +138,7 @@ def settings(state: Path, port: int, enrollment_key: str, monitoring_token: str)
         "PVE_BROKER_ORIGIN": f"http://localhost:{port}",
         "PVE_BROKER_ENROLLMENT_ENABLED": "true",
         "PVE_BROKER_ENROLLMENT_KEY": enrollment_key,
-        "PVE_BROKER_MTLS_CLIENTS_JSON": json.dumps({agent: address}),
+        "PVE_BROKER_MTLS_CLIENTS_JSON": json.dumps({name: address}),
         "PVE_BROKER_MONITORING_TOKEN_FILE": str(state / "monitoring-token"),
     }
 
@@ -135,12 +151,18 @@ def running_service(state: Path, port: int, environment: dict[str, str]):
                "--timeout-graceful-shutdown", "2"]  # fmt: skip
     api = Api(port)
     log = state / "service.log"
+    # A signal must wait until the cleanup below owns the process.
+    early_signals = []
+    on_stop_signals(lambda *_: early_signals.append(True))
     with log.open("w") as output:
         service = subprocess.Popen(
             command, cwd=state, env=environment, stdin=subprocess.DEVNULL, stdout=output, stderr=output
         )
     try:
         try:
+            on_stop_signals(stop)
+            if early_signals:
+                stop()
             deadline = time.monotonic() + 60
             while True:
                 try:
@@ -152,13 +174,15 @@ def running_service(state: Path, port: int, environment: dict[str, str]):
                     time.sleep(0.1)
             yield api
         finally:
-            ignore_stop_signals()
-            service.terminate()
             try:
-                service.wait(10)
-            except subprocess.TimeoutExpired:
-                service.kill()
-                service.wait()
+                on_stop_signals(signal.SIG_IGN)
+            finally:  # Also if a signal came in the line above.
+                service.terminate()
+                try:
+                    service.wait(10)
+                except subprocess.TimeoutExpired:
+                    service.kill()
+                    service.wait()
     except (OSError, Refused) as error:  # The log is complete only after the stop.
         lines = "\n".join(log.read_text(errors="replace").splitlines()[-15:])
         raise SystemExit(f"The service failed: {error}\nThe end of its log:\n{lines}") from None
@@ -174,6 +198,7 @@ STEP 1 of 3: make a passkey
 
     http://localhost:{port}/v1/broker/enroll/{enrollment["enrollment_id"]}
 
+  Then come back to this terminal.
   Waiting for your passkey, 5 minutes at most. Ctrl+C stops the demo.""")
     deadline = time.monotonic() + ENROLLMENT_SECONDS
     done = 'privilege_broker_audit_events_total{event="passkey_enrolled"} 1'
@@ -185,10 +210,10 @@ STEP 1 of 3: make a passkey
 
 
 def request_and_wait(api: Api) -> None:
-    """Ask for an operation as the agent, wait for the decision and show what the agent gets."""
-    # The agent keeps the private key. The certificate is valid only together with it.
+    """Ask for an operation as the agent, wait for the decision and show what the worker gets."""
+    # A deployment keeps the private key for the worker. The certificate is valid only together with it.
     public_key = Ed25519PrivateKey.generate().public_key().public_bytes(Encoding.OpenSSH, PublicFormat.OpenSSH)
-    request = api.json("POST", "/v1/broker/requests", AGENT, {
+    request = api.json("POST", "/v1/broker/requests", IDENTITY, {
         "action": "ct.reboot", "ct_id": CONTAINER, "requester": "Demo agent", "ssh_public_key": public_key.decode(),
         "reason": "The demo website does not answer. A restart of its container can repair it."})  # fmt: skip
     path = f"/v1/broker/requests/{request['request_id']}"
@@ -199,22 +224,28 @@ STEP 2 of 3: decide
 
     {request["approval_url"]}
 
+  Then come back to this terminal.
   Waiting for your decision, 5 minutes at most. Ctrl+C stops the demo.""")
-    while (view := api.json("GET", path, AGENT))["status"] == "pending":
+    while (view := api.json("GET", path, IDENTITY))["status"] == "pending":
         time.sleep(POLL_SECONDS)
 
     print(f"""
-STEP 3 of 3: what the agent gets
-  The agent reads its request:
+STEP 3 of 3: what happens after your decision
+  The agent reads only the status of its request:
     status: {view["status"]}
     execution_state: {view["execution_state"]}
-  The agent asks for its lease and its SSH certificate:""")
+
+  The worker is a separate program that does the approved work. In this demo, the
+  script plays both the agent and the worker, under one identity.
+  The worker asks for the lease and the SSH certificate:""")
     try:
-        lease = api.json("GET", f"{path}/lease", AGENT)
-        reply = api.json("POST", f"{path}/certificate", AGENT, {"ssh_public_key": public_key.decode()})
+        lease = api.json("GET", f"{path}/lease", IDENTITY)
+        reply = api.json("POST", f"{path}/certificate", IDENTITY, {"ssh_public_key": public_key.decode()})
     except Refused as refusal:
+        if view["status"] not in ("denied", "expired"):
+            raise  # After an approval, a refusal is a fault.
         print(f"    refused: {refusal}")
-        print("  Without them, the agent can do nothing.")
+        print("  The worker gets nothing, so nothing can run.")
         return
     certificate = load_ssh_public_identity(reply["certificate"].encode())
     limits = {name.decode(): value.decode() for name, value in certificate.critical_options.items()}
@@ -225,11 +256,11 @@ STEP 3 of 3: what the agent gets
       ends in {certificate.valid_before - int(time.time())} seconds
       only from {limits["source-address"]}
       only for the command {limits["force-command"]}
-  With a Proxmox VE host, the agent could now restart this one container, one time.""")
+  With a Proxmox VE host, the worker could now restart this one container, one time.""")
 
 
 def main(arguments: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Approve or deny the request of a demo agent with your own passkey.")
+    parser = argparse.ArgumentParser(description="Make a passkey, then approve or deny a request of an agent.")
     parser.add_argument("--port", type=int, default=8765, help="port on localhost (default: %(default)s)")
     port = parser.parse_args(arguments).port
     if not 1024 <= port <= 65535:
@@ -240,9 +271,11 @@ def main(arguments: list[str] | None = None) -> int:
         other = port + 1 if port < 65535 else port - 1
         sys.exit(f"Port {port} is in use. Use another one: {COMMAND} --port {other}")
 
+    if not usable_for_keys(tempfile.gettempdir()):
+        sys.exit(f"The path of the temporary directory has a space or special character. Use: TMPDIR=/tmp {COMMAND}")
+
     sys.stdout.reconfigure(line_buffering=True)
-    for number in STOP_SIGNALS:
-        signal.signal(number, stop)
+    on_stop_signals(stop)
     enrollment_key, monitoring_token = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
     os.umask(0o077)  # ssh-keygen accepts the key of the certificate authority only if no other account can read it.
     print("Starting the approval service on this computer. No action runs on any machine in this demo.")

@@ -108,7 +108,7 @@ def start(tmp_path):
 
 
 @pytest.mark.parametrize("decision", ["approved", "denied", "expired"])
-def test_the_terminal_shows_what_the_agent_gets(start, decision) -> None:
+def test_the_terminal_shows_what_happens_after_the_decision(start, decision) -> None:
     demo = start()
     demo.enroll()
     demo.decide(decision)
@@ -118,6 +118,7 @@ def test_the_terminal_shows_what_the_agent_gets(start, decision) -> None:
     output = demo.ends(0)
     assert f"status: {decision}\n    execution_state: not_executed\n" in output
     assert ("certificate: ssh-ed25519-cert-v01@openssh.com " in output) == (decision == "approved")
+    assert ("The worker gets nothing" in output) == (decision != "approved")
     assert ("refused: HTTP 4" in output) == (decision != "approved")
     assert "No action ran on any machine." in output
     assert 'site "localhost", name "demo-operator"' in output
@@ -145,6 +146,18 @@ def test_a_signal_to_the_script_alone_also_stops_the_service(start, number) -> N
     demo.ends(130)
 
 
+def test_a_signal_in_the_start_of_the_service_leaves_no_process(start) -> None:
+    code = f"""import os, signal, sys; sys.path[0] = {str(DEMO.parent)!r}; import demo
+start = demo.subprocess.Popen
+def interrupted(*arguments, **options):
+    service = start(*arguments, **options)
+    os.kill(os.getpid(), signal.SIGTERM)
+    return service
+demo.subprocess.Popen = interrupted
+sys.exit(demo.main())"""
+    assert "STEP 1" not in start("-c", code).ends(130)
+
+
 def test_an_enrollment_that_nobody_completes_ends_the_demo(start) -> None:
     code = f"import sys; sys.path[0] = {str(DEMO.parent)!r}; import demo; demo.ENROLLMENT_SECONDS = 0; demo.main()"
     assert "No passkey came in 5 minutes" in start("-c", code).ends(1)
@@ -162,6 +175,28 @@ def test_a_fault_of_the_service_is_not_shown_as_a_refusal(start) -> None:
     assert "The service failed: HTTP Error 500" in output
     assert "CA key not found" in output
     assert "refused" not in output
+
+
+def test_a_refusal_after_an_approval_is_a_fault(start) -> None:
+    demo = start()
+    demo.enroll()
+    demo.shows(DECIDE)
+    [database] = demo.temporary.glob("*/broker.sqlite3")
+    with closing(sqlite3.connect(database, timeout=10)) as connection, connection:
+        assert connection.execute("UPDATE broker_requests SET certificate_fetched = 1").rowcount == 1
+    demo.decide("approved")
+    output = demo.ends(1)
+    assert "The service failed: HTTP 409, certificate has already been fetched" in output
+    assert "The worker gets nothing" not in output
+
+
+def test_a_temporary_directory_that_the_service_refuses_is_named_before_the_start(start, tmp_path) -> None:
+    directory = tmp_path / "with space"
+    directory.mkdir()
+    output = start(TMPDIR=str(directory)).ends(1)
+    assert "Use: TMPDIR=/tmp uv run" in output
+    assert STARTED not in output
+    assert list(directory.iterdir()) == []
 
 
 def test_a_port_in_use_gives_the_command_for_another_port(tmp_path) -> None:
