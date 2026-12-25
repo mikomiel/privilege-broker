@@ -178,6 +178,25 @@ _MISSING_REPORT_SQL = """
     LIMIT :batch
 """
 
+#: No setting permits the deletion of a younger request. A worker sends its report until 86400 seconds after the
+#: deadline, and a client must not repeat an idempotency key more than one hour after the first call.
+MINIMUM_REQUEST_RETENTION_SECONDS = 2 * 24 * 60 * 60
+#: The part of the setting name that differs, and the smallest value.
+_RETENTION_MINIMUMS = {"request": MINIMUM_REQUEST_RETENTION_SECONDS, "audit": MINIMUM_RETENTION_SECONDS}
+_RETENTION_BATCH_SIZE = 100
+#: The old requests that nothing needs. No request ends before it was created, so the index of the creation time
+#: finds them. An announced report that is missing keeps its request: it can still arrive, or it becomes a case.
+_PRUNE_SQL = """
+    SELECT request_id FROM broker_requests
+    WHERE (created_at IS NULL OR created_at <= :cutoff) AND expires_at <= :cutoff
+      AND (status IN ('denied', 'cancelled', 'expired') OR (status = 'approved' AND certificate_fetched = 1))
+      AND (
+        outcome_checked_at IS NOT NULL
+        OR (outcome_unknown_at IS NULL AND (report_expected IS NOT 1 OR result_state IS NOT NULL))
+      )
+    LIMIT :batch
+"""
+
 #: Approval lifecycle states stored in ``broker_requests.status``. The
 #: agent-facing status view passes these through unchanged so existing
 #: pollers keep their wire values; any other stored value fails closed.
@@ -197,7 +216,6 @@ CONFLICTING_REPORTS = "CONFLICTING_REPORTS"
 
 #: A worker sends ``expected`` with its certificate request when it will report the result.
 EXECUTION_REPORT_HEADER = "Execution-Report"
-_AUDIT_RETENTION_TOO_SHORT = f"the audit retention must be at least {MINIMUM_RETENTION_SECONDS} seconds (90 days)"
 
 # ---------------------------------------------------------------------------
 # Pydantic models
@@ -1139,6 +1157,32 @@ def missing_report_job(store: BrokerStore) -> Job:
     return open_cases_job(store, "pve", _MISSING_REPORT_SQL, wait=_REPORT_WAIT_SECONDS)
 
 
+def request_retention_job(store: BrokerStore, retention_seconds: int) -> Job:
+    """Delete one batch of old requests that nothing needs in each step. Their audit events stay.
+
+    The caller refuses a retention below :data:`MINIMUM_REQUEST_RETENTION_SECONDS`.
+    """
+
+    def prune(now: int) -> bool:
+        cutoff = max(now - retention_seconds, 0)
+        with store.transaction():
+            rows = store.connection.execute(_PRUNE_SQL, {"cutoff": cutoff, "batch": _RETENTION_BATCH_SIZE}).fetchall()
+            if rows:
+                store.connection.executemany(
+                    "DELETE FROM broker_requests WHERE request_id = ?", [(row["request_id"],) for row in rows]
+                )
+                summary = f"deleted {len(rows)} request(s) with a deadline up to {cutoff}"
+                append_event(store, "pve-retention", "pve_requests_pruned", summary, now)
+        return len(rows) == _RETENTION_BATCH_SIZE
+
+    return prune
+
+
+def _retention_too_short(name: str) -> str:
+    minimum = _RETENTION_MINIMUMS[name]
+    return f"the {name} retention must be at least {minimum} seconds ({minimum // 86400} days)"
+
+
 def create_broker_app(
     store: BrokerStore,
     signer: LeaseSigner,
@@ -1160,6 +1204,7 @@ def create_broker_app(
     operator_session_ttl_seconds: int = DEFAULT_OPERATOR_SESSION_TTL_SECONDS,
     trust_client_address: bool = False,
     monitoring_token: str = "",
+    pve_request_retention_seconds: int | None = None,
     audit_retention_seconds: int | None = None,
     admin_management_enabled: bool = False,
     passkey_legacy_algorithms: bool = False,
@@ -1212,6 +1257,9 @@ def create_broker_app(
     monitoring_token:
         Bearer token for ``GET /ready`` and ``GET /metrics``. Without it, the
         paths do not exist.
+    pve_request_retention_seconds:
+        Time after the last deadline at which the maintenance task deletes a
+        PVE request that nothing needs, at least 2 days. ``None`` deletes none.
     audit_retention_seconds:
         Age at which the maintenance task deletes an audit row that no request
         needs, at least 90 days. ``None`` deletes no row.
@@ -1224,8 +1272,9 @@ def create_broker_app(
     """
     if store is None or signer is None:
         raise ValueError("an explicit store and lease signer are required")
-    if audit_retention_seconds is not None and audit_retention_seconds < MINIMUM_RETENTION_SECONDS:
-        raise ValueError(_AUDIT_RETENTION_TOO_SHORT)
+    for name, seconds in (("request", pve_request_retention_seconds), ("audit", audit_retention_seconds)):
+        if seconds is not None and seconds < _RETENTION_MINIMUMS[name]:
+            raise ValueError(_retention_too_short(name))
     migrate(store)
     store.adopt_passkeys()
     effective_pve_labels = pve_labels if pve_labels is not None else PveDisplayLabels()
@@ -1245,6 +1294,9 @@ def create_broker_app(
     ]
     if unifi_policy is not None:
         jobs.append(retention_job(store, unifi_policy))
+    if pve_request_retention_seconds is not None:
+        jobs.append(request_retention_job(store, pve_request_retention_seconds))
+    # After both, because an audit row can go only when its request is deleted.
     if audit_retention_seconds is not None:
         jobs.append(audit_retention_job(store, audit_retention_seconds))
     # The last job, because it can wait for the transport.
@@ -1865,17 +1917,20 @@ def create_broker_app_from_env() -> FastAPI:
         except ValueError as exc:
             raise RuntimeError(f"PVE_BROKER_OPERATOR_SESSION_TTL_SECONDS is invalid: {exc}") from exc
 
-    audit_retention = None
-    audit_retention_raw = os.environ.get("PVE_BROKER_AUDIT_RETENTION_SECONDS", "")
-    if audit_retention_raw:
+    retentions: dict[str, int] = {}
+    for name, minimum in _RETENTION_MINIMUMS.items():
+        variable = f"PVE_BROKER_{name.upper()}_RETENTION_SECONDS"
+        raw = os.environ.get(variable, "")
+        if not raw:
+            continue
         try:
-            audit_retention = int(audit_retention_raw)
-            if str(audit_retention) != audit_retention_raw.strip():
+            retentions[name] = int(raw)
+            if str(retentions[name]) != raw.strip():
                 raise ValueError("must be a plain integer")
-            if audit_retention < MINIMUM_RETENTION_SECONDS:
-                raise ValueError(_AUDIT_RETENTION_TOO_SHORT)
+            if retentions[name] < minimum:
+                raise ValueError(_retention_too_short(name))
         except ValueError as exc:
-            raise RuntimeError(f"PVE_BROKER_AUDIT_RETENTION_SECONDS is invalid: {exc}") from exc
+            raise RuntimeError(f"{variable} is invalid: {exc}") from exc
 
     monitoring_token = ""
     monitoring_token_path = os.environ.get("PVE_BROKER_MONITORING_TOKEN_FILE", "")
@@ -1917,7 +1972,8 @@ def create_broker_app_from_env() -> FastAPI:
             operator_session_ttl_seconds=operator_session_ttl,
             trust_client_address=trust_client_address,
             monitoring_token=monitoring_token,
-            audit_retention_seconds=audit_retention,
+            pve_request_retention_seconds=retentions.get("request"),
+            audit_retention_seconds=retentions.get("audit"),
             admin_management_enabled=admin_management,
             passkey_legacy_algorithms=legacy_algorithms,
         )
