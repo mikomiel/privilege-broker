@@ -49,7 +49,15 @@ EVENTS = frozenset(
 )
 
 #: The events that change who can approve. They are never deleted.
-IDENTITY_EVENTS = frozenset({"enrollment_bootstrap_completed", "passkey_adopted", "passkey_enrolled"})
+IDENTITY_EVENTS = frozenset(
+    {
+        "admin_removed",
+        "enrollment_bootstrap_completed",
+        "passkey_adopted",
+        "passkey_enrolled",
+        "passkey_revoked",
+    }
+)
 
 #: No setting permits the deletion of a younger event.
 MINIMUM_RETENTION_SECONDS = 90 * 24 * 60 * 60

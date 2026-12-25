@@ -313,8 +313,9 @@ broker host.
 Each line that starts with `FOUND` gives the IDs or the file of one finding:
 
 - A row in the database is different.
-- An event that changes who can approve (`passkey_enrolled`, `passkey_adopted` or
-  `enrollment_bootstrap_completed`) is missing in the database.
+- An event that changes who can approve (`passkey_enrolled`, `passkey_adopted`,
+  `passkey_revoked`, `admin_removed` or `enrollment_bootstrap_completed`) is
+  missing in the database.
 - Another row that is less than 90 days old is missing in the database. An older
   row can be missing, and the command does not report it.
 - The newest rows are missing in the database.
