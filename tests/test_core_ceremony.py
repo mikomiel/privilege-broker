@@ -19,11 +19,12 @@ from test_pve_webauthn import (  # noqa: F401 - service is a fixture
     service,
 )
 
-from privilege_broker.core import ceremony, passkeys
+from privilege_broker.core import ceremony, registrations
 from privilege_broker.core.canonical import b64decode, b64encode
 from privilege_broker.core.ceremony import MAX_OPEN_CEREMONIES, Ceremony, CeremonyError, Purpose, begin, decision
 from privilege_broker.core.migrations import migrate
 from privilege_broker.core.passkeys import BrokerPasskey, PasskeyStore
+from privilege_broker.core.registrations import open_bootstrap
 from privilege_broker.pve import service as pve
 
 NOW = 1_000_000
@@ -220,10 +221,14 @@ def test_start_and_its_audit_event_commit_together(service, monkeypatch, start) 
     def fail(*_):
         raise sqlite3.OperationalError("synthetic failure")
 
-    monkeypatch.setattr(pve if start == "approval" else passkeys, "append_event", fail)
+    monkeypatch.setattr(pve if start == "approval" else registrations, "append_event", fail)
     before = [*store.connection.iterdump()]
     with pytest.raises(sqlite3.OperationalError, match="synthetic"):
-        store.begin_authentication(request_id) if start == "approval" else store.begin_enrollment("operator")
+        if start == "approval":
+            store.begin_authentication(request_id)
+        else:
+            with store.transaction():
+                open_bootstrap(store, "operator", NOW)
     assert [*store.connection.iterdump()] == before
 
 
@@ -255,9 +260,9 @@ def _record_calls(monkeypatch, name: str) -> list:
     """Return the list of the calls of one function of the `webauthn` package."""
     calls, function = [], getattr(pve, name)
 
-    def record(**arguments):
-        calls.append(arguments)
-        return function(**arguments)
+    def record(*values, **arguments):
+        calls.append((values, arguments))
+        return function(*values, **arguments)
 
     monkeypatch.setattr(pve, name, record)
     return calls
@@ -296,13 +301,14 @@ def test_assertion_with_a_plain_extension_map_is_accepted(enrolled, monkeypatch,
 @pytest.mark.parametrize("place", ["extensions", "key"])
 def test_registration_with_a_tag_is_refused(broker, monkeypatch, place, value) -> None:  # noqa: F811
     store, client = broker
-    calls = _record_calls(monkeypatch, "verify_registration_response")
+    names = ("parse_attestation_object", "verify_registration_response")
+    calls = [_record_calls(monkeypatch, name) for name in names]
     changes = {"key_entries": {"demo": value}}
     if place == "extensions":
         changes = {"extensions": cbor2.dumps({"demo": value})}
     refused = _enroll(client, SoftwareAuthenticator(), **changes)
     assert (refused.status_code, refused.json()["detail"]) == (409, "passkey registration verification failed")
-    assert calls == []
+    assert calls == [[], []]
     assert not store.has_passkey()
 
 

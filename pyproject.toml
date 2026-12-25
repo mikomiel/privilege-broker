@@ -25,9 +25,11 @@ server = [
 ]
 
 [project.scripts]
+privilege-broker-admin = "privilege_broker.pve.admin_command:main"
 privilege-broker-audit = "privilege_broker.core.audit_command:main"
 privilege-broker-bridge = "privilege_broker.pve.bridge_command:main"
 privilege-broker-dispatcher = "privilege_broker.pve.dispatcher:main"
+privilege-broker-state = "privilege_broker.core.state_command:main"
 privilege-broker-worker = "privilege_broker.pve.worker_command:main"
 privilege-broker-updater = "privilege_broker.updater:main"
 

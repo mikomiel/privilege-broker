@@ -36,7 +36,7 @@ class _Signer:
 
 
 class _Registration:
-    def verify(self, credential, challenge) -> RegistrationResult:
+    def verify(self, credential, challenge, algorithms) -> RegistrationResult:
         if credential.get("id") != "new":
             raise ValueError("passkey registration verification failed")
         return RegistrationResult(PASSKEY_ID, b"pk-bytes", 0)
@@ -307,11 +307,17 @@ def _enroll(client, key: str | None = BOOTSTRAP, operator: str = "operator-demo"
     return client.post(ENROLLMENTS, headers=headers, json={"operator": operator})
 
 
+def _new_credential(client, url: str, credential_id: str = "new") -> dict:
+    challenge = client.get(f"{url}/options").json()["challenge"]
+    client_data = b64encode(json.dumps({"challenge": challenge}).encode())
+    return {"id": credential_id, "response": {"clientDataJSON": client_data}}
+
+
 def test_enrollment_start_refusals(broker):
     store, client = broker
     _check(_enroll(client, None), 401, "enrollment authentication required", Code.AUTHENTICATION_REQUIRED)
     _check(_enroll(client, "wrong"), 401, "enrollment authentication failed", Code.AUTHENTICATION_REQUIRED)
-    _check(_enroll(client, operator=" "), 409, "operator must contain 1 to 100 characters", Code.INVALID_REQUEST)
+    _check(_enroll(client, operator=" "), 409, "name must contain 1 to 100 characters", Code.INVALID_REQUEST)
 
 
 def test_enrollment_that_is_not_available_looks_the_same(broker):
@@ -326,18 +332,28 @@ def test_enrollment_completion_refusals(broker):
     store, client = broker
 
     def complete(url: str, credential_id: str = "new"):
-        return client.post(f"{url}/complete", json={"credential": {"id": credential_id}})
+        return client.post(f"{url}/complete", json={"credential": _new_credential(client, url, credential_id)})
 
     unknown = f"{ENROLLMENTS}/{UNKNOWN}"
     _check(client.get(f"{unknown}/options"), 409, NOT_PENDING, Code.REQUEST_STATE_CONFLICT)
-    _check(complete(unknown), 409, NOT_PENDING, Code.REQUEST_STATE_CONFLICT)
+    unknown_result = client.post(f"{unknown}/complete", json={"credential": {"id": "new"}})
+    _check(unknown_result, 409, NOT_PENDING, Code.REQUEST_STATE_CONFLICT)
     first, second = (f"{ENROLLMENTS}/{_enroll(client).json()['enrollment_id']}" for _ in range(2))
-    _check(complete(first, "bad"), 409, REGISTRATION_FAILED, Code.PASSKEY_REFUSED)
+    # The second enrollment replaced the first one.
+    _check(client.get(f"{first}/options"), 409, NOT_PENDING, Code.REQUEST_STATE_CONFLICT)
+    _check(complete(second, "bad"), 409, REGISTRATION_FAILED, Code.PASSKEY_REFUSED)
+    known, unused = (_new_credential(client, second) for _ in range(2))
     _passkey(store)
-    _check(complete(first), 409, "passkey is already registered", Code.PASSKEY_REFUSED)
+    result = client.post(f"{second}/complete", json={"credential": known})
+    _check(result, 409, "passkey is already registered", Code.PASSKEY_REFUSED)
     for table in ("broker_passkeys", "broker_passkey_records"):
         store.connection.execute(f"UPDATE {table} SET credential_id = 'other'")
-    _check(complete(second), 409, "enrollment bootstrap is unavailable", Code.REQUEST_STATE_CONFLICT)
+    for result in (
+        client.post(f"{second}/complete", json={"credential": unused}),
+        client.get(f"{second}/options"),
+        client.get(f"{unknown}/options"),
+    ):
+        _check(result, 409, "enrollment bootstrap is unavailable", Code.REQUEST_STATE_CONFLICT)
 
 
 @pytest.mark.parametrize(
@@ -353,10 +369,11 @@ def test_an_enrollment_reply_has_no_text_of_a_library(broker, monkeypatch, caplo
         raise error
 
     _, client = broker
-    url = f"{ENROLLMENTS}/{_enroll(client).json()['enrollment_id']}/complete"
+    url = f"{ENROLLMENTS}/{_enroll(client).json()['enrollment_id']}"
+    credential = _new_credential(client, url)
     monkeypatch.setattr(_Registration, "verify", fail)
-    _check(client.post(url, json={"credential": {}}), 409, detail, Code.PASSKEY_REFUSED)
-    messages = [record.getMessage() for record in caplog.records if record.name == "privilege_broker.core.passkeys"]
+    _check(client.post(f"{url}/complete", json={"credential": credential}), 409, detail, Code.PASSKEY_REFUSED)
+    messages = [record.getMessage() for record in caplog.records if record.name == "privilege_broker.core.ceremony"]
     assert [logged in message for message in messages] == ([True] if logged else [])
     assert "private text" not in caplog.text
 

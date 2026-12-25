@@ -36,6 +36,12 @@ from fastapi.testclient import TestClient
 from privilege_broker.core.canonical import b64decode, b64encode
 from privilege_broker.core.migrations import migrate
 from privilege_broker.core.pickup import PVE_PICKUP_WINDOW_SECONDS
+from privilege_broker.core.registrations import (
+    RegistrationKey,
+    begin_registration,
+    complete_bootstrap,
+    open_bootstrap,
+)
 from privilege_broker.pve import authorization as broker
 from privilege_broker.pve import service as svc
 
@@ -123,6 +129,19 @@ def _assertion(challenge: bytes, credential_id: str = "credential-1") -> dict[st
     return {"id": credential_id, "proof": "verified", "response": {"clientDataJSON": b64encode(client_data)}}
 
 
+def _registration(challenge: str) -> dict[str, object]:
+    """Return a fake new passkey with the client data of a browser."""
+    client_data = b64encode(json.dumps({"challenge": challenge}).encode())
+    return {"proof": "registered", "response": {"clientDataJSON": client_data}}
+
+
+def _begin_enrollment(store: _BrokerStore, now: int) -> tuple[RegistrationKey, dict[str, object]]:
+    """Open an enrollment and return its key and a passkey for its challenge."""
+    with store.transaction():
+        key = open_bootstrap(store, "operator", now)
+    return key, _registration(b64encode(begin_registration(store, key, now).challenge))
+
+
 def _approve_in_browser(client: TestClient, request_id: str) -> _Response:
     """Do what the approval page does on a click."""
     url = f"/v1/broker/requests/{request_id}/approval"
@@ -144,7 +163,7 @@ class FakeVerifier:
 class FakeRegistrationVerifier:
     """Fake WebAuthn registration verifier for tests."""
 
-    def verify(self, credential: dict[str, object], challenge: bytes) -> _RegistrationResult:
+    def verify(self, credential: dict[str, object], challenge: bytes, algorithms: object) -> _RegistrationResult:
         assert challenge
         if credential.get("proof") != "registered":
             raise ValueError("WebAuthn registration failed")
@@ -1062,13 +1081,14 @@ class TestPasskeyEnrollment:
         # Options
         opts_resp = client.get(f"/v1/broker/enrollments/{enrollment_id}/options")
         assert opts_resp.status_code == 200
-        # EdDSA, ES256, RS256: a new webauthn default must not extend this list.
-        assert [item["alg"] for item in opts_resp.json()["pubKeyCredParams"]] == [-8, -7, -257]
+        # ML-DSA-87, -65, -44, RS256, ES256, EdDSA: a new webauthn default must not extend this list.
+        assert [item["alg"] for item in opts_resp.json()["pubKeyCredParams"]] == [-50, -49, -48, -257, -7, -8]
 
         # Complete
+        credential = _registration(opts_resp.json()["challenge"])
         complete_resp = client.post(
             f"/v1/broker/enrollments/{enrollment_id}/complete",
-            json={"credential": {"proof": "registered"}},
+            json={"credential": credential},
             headers=_ORIGIN,
         )
         assert complete_resp.status_code == 200
@@ -1079,7 +1099,7 @@ class TestPasskeyEnrollment:
         # Second completion fails
         retry = client.post(
             f"/v1/broker/enrollments/{enrollment_id}/complete",
-            json={"credential": {"proof": "registered"}},
+            json={"credential": credential},
             headers=_ORIGIN,
         )
         assert retry.status_code == 409
@@ -2088,22 +2108,17 @@ def test_authority_decisions_sample_time_after_waiting_for_the_lock(store, signe
 @pytest.mark.parametrize("operation", ["registration", "enrollment-options"])
 def test_enrollment_expiry_is_checked_after_waiting_for_the_lock(empty_store, monkeypatch, operation):
     created = 1_000_000
-    enrollment_id, _, _ = empty_store.begin_enrollment("operator", now=created)
+    key, credential = _begin_enrollment(empty_store, created)
 
     def callback():
         if operation == "registration":
-            return empty_store.complete_enrollment(
-                enrollment_id,
-                {"proof": "registered"},
-                FakeRegistrationVerifier(),
-                _ENROLLMENT_KEY,
-            )
-        return empty_store.get_pending_enrollment(enrollment_id)
+            return complete_bootstrap(empty_store, key, credential, FakeRegistrationVerifier(), _ENROLLMENT_KEY)
+        return begin_registration(empty_store, key)
 
-    with pytest.raises(ValueError, match="not pending"):
+    with pytest.raises(ValueError, match="registration is expired"):
         _across_a_real_lock_wait(empty_store, monkeypatch, created + svc.CHALLENGE_TTL_SECONDS, callback)
     assert not empty_store.has_passkey()
-    events = [event["event"] for event in empty_store.audit_events(enrollment_id)]
+    events = [event["event"] for event in empty_store.audit_events(key.registration_id)]
     assert "passkey_enrolled" not in events
     assert "enrollment_bootstrap_completed" not in events
 
@@ -2136,7 +2151,7 @@ def test_expiry_during_verification_or_signing_cannot_commit_authority(
 ):
     created = 1_000_000
     if stage == "registration":
-        enrollment_id, _, _ = empty_store.begin_enrollment("operator", now=created)
+        key, credential = _begin_enrollment(empty_store, created)
         deadline = created + svc.CHALLENGE_TTL_SECONDS
     else:
         _, request_id, deadline = store.create_broker_request(
@@ -2182,12 +2197,7 @@ def test_expiry_during_verification_or_signing_cannot_commit_authority(
 
     with pytest.raises(ValueError):
         if stage == "registration":
-            empty_store.complete_enrollment(
-                enrollment_id,
-                {"proof": "registered"},
-                SlowRegistration(),
-                _ENROLLMENT_KEY,
-            )
+            complete_bootstrap(empty_store, key, credential, SlowRegistration(), _ENROLLMENT_KEY)
         elif stage == "approval":
             store.approve(
                 request_id,
@@ -2295,7 +2305,7 @@ def test_transaction_acquisition_rechecks_deadlines_before_authority_writes(
     else:
         target = empty_store
         database = tmp_path / "empty.sqlite3"
-        enrollment_id, _, _ = target.begin_enrollment("operator", now=1_000_000)
+        key, credential = _begin_enrollment(target, 1_000_000)
         deadline = 1_000_000 + svc.CHALLENGE_TTL_SECONDS
     clock = [deadline - 1]
     monkeypatch.setattr(svc.time, "time", lambda: clock[0])
@@ -2341,12 +2351,7 @@ def test_transaction_acquisition_rechecks_deadlines_before_authority_writes(
                 FakeVerifier(),
                 broker.LeaseFactory(signer, _POLICY),
             )
-        return target.complete_enrollment(
-            enrollment_id,
-            {"proof": "registered"},
-            FakeRegistrationVerifier(),
-            _ENROLLMENT_KEY,
-        )
+        return complete_bootstrap(target, key, credential, FakeRegistrationVerifier(), _ENROLLMENT_KEY)
 
     with ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(callback)
@@ -2368,7 +2373,8 @@ def test_transaction_acquisition_rechecks_deadlines_before_authority_writes(
     else:
         assert not target.has_passkey()
         assert target.connection.execute("SELECT COUNT(*) FROM broker_bootstrap_state").fetchone()[0] == 0
-        assert "enrollment_bootstrap_completed" not in [event["event"] for event in target.audit_events(enrollment_id)]
+        events = [event["event"] for event in target.audit_events(key.registration_id)]
+        assert "enrollment_bootstrap_completed" not in events
 
 
 class TestPublicKeyEndpoint:
@@ -2906,6 +2912,22 @@ class TestFactoryFromEnv:
         reply = client.get("/ready", headers={"Authorization": "Bearer " + "t" * 32})
         assert reply.json()["checks"]["certificate_authority"] == "missing"
 
+    @pytest.mark.parametrize("value", ["7775999", "0", "90d", "7_776_000"])
+    def test_wrong_audit_retention_refuses_to_start(self, complete_env, monkeypatch, value):
+        monkeypatch.setenv("PVE_BROKER_AUDIT_RETENTION_SECONDS", value)
+        with pytest.raises(RuntimeError, match="PVE_BROKER_AUDIT_RETENTION_SECONDS is invalid"):
+            svc.create_broker_app_from_env()
+        assert not complete_env.with_name("broker.sqlite3").exists()
+
+    @pytest.mark.parametrize(("value", "expected"), [(None, []), ("", []), ("7776000", [7776000])])
+    def test_audit_retention_setting(self, complete_env, monkeypatch, client_factory, value, expected):
+        if value is not None:
+            monkeypatch.setenv("PVE_BROKER_AUDIT_RETENTION_SECONDS", value)
+        given = []
+        monkeypatch.setattr(svc, "audit_retention_job", lambda _store, seconds: given.append(seconds))
+        client_factory(svc.create_broker_app_from_env())
+        assert given == expected
+
     @pytest.mark.parametrize("content", [None, "", " \n"], ids=["missing", "empty", "blank"])
     def test_unusable_webhook_file_refuses_to_start(self, complete_env, monkeypatch, content):
         webhook_path = complete_env.with_name("webhook")
@@ -3055,7 +3077,8 @@ class TestStoreDiscipline:
     def test_enrollment_options_refuses_an_unknown_enrollment(self, client: TestClient) -> None:
         response = client.get("/v1/broker/enrollments/does-not-exist/options")
         assert response.status_code == 409
-        assert response.json()["detail"] == "enrollment is not pending"
+        # This broker already has a passkey, so a new enrollment is not possible.
+        assert response.json()["detail"] == "enrollment bootstrap is unavailable"
 
 
 # ---------------------------------------------------------------------------

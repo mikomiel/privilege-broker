@@ -179,7 +179,7 @@ def test_values_that_are_not_valid_json_text_get_422_on_every_route(console, val
     store, client = console
     changes = store.connection.total_changes
     routes = [route for route in client.app.routes if isinstance(route, APIRoute) and route.dependant.body_params]
-    assert len(routes) == 10
+    assert len(routes) == 12
     reason = "text must be valid Unicode" if "ud" in value else "numbers must be finite"
     # The field is known on some routes, unknown on others, and always refused.
     fields = ("action", "ssh_public_key", "credential", "operator", "reason", "x")
@@ -234,7 +234,7 @@ def test_no_route_takes_an_open_object_that_is_not_a_json_object(console):
         if isinstance(route, APIRoute)
         for param in route.dependant.body_params
     ]
-    assert len(params) == 10
+    assert len(params) == 12
     for path, info in params:
         assert _open_objects(info.annotation, tuple(info.metadata)) == [], path
 

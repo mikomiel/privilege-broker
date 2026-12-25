@@ -117,8 +117,8 @@ def test_passkey_gets_a_new_name(admins) -> None:
     assert _apply(store, first, _propose(store, first, "Desk", "passkey.rename", passkey=own)) == 1
     names = store.connection.execute("SELECT name FROM broker_passkey_records ORDER BY 1").fetchall()
     assert [row[0] for row in names] == ["Desk", "Passkey 1"]
-    for reference in (other, "unknown"):
-        with pytest.raises(CeremonyError, match="not an active passkey of the admin"):
+    for reference, detail in ((other, "belongs to another admin"), ("unknown", "passkey is not active")):
+        with pytest.raises(CeremonyError, match=detail):
             _propose(store, first, "Desk 2", "passkey.rename", passkey=reference)
     store.add_passkey(BrokerPasskey("spare", "operator-demo", b"key", 0))
     spare = store.get_passkey("spare").reference
@@ -126,16 +126,14 @@ def test_passkey_gets_a_new_name(admins) -> None:
         _propose(store, first, "DESK", "passkey.rename", passkey=spare)
 
 
-def test_stored_evidence_is_enough_to_verify_the_change_again(admins) -> None:
-    store, first, _ = admins
-    _apply(store, first, _propose(store, first))
-    event = store.connection.execute("SELECT * FROM broker_identity_events").fetchone()
+def _verify_evidence(store, sequence: int, digest: str = "") -> None:
+    """Verify an event with only its row and the record. The rules are written again on purpose."""
+    event = store.connection.execute("SELECT * FROM broker_identity_events WHERE sequence = ?", (sequence,)).fetchone()
     records = store.connection.execute("SELECT * FROM broker_passkey_records").fetchall()
     document = json.loads(event["document"])
-    # Only the event and the record are used from here. The rules are written again on purpose.
     signed = {
         "deadline": document["expires_at"],
-        "digest": hashlib.sha256(event["document"].encode()).hexdigest(),
+        "digest": digest or hashlib.sha256(event["document"].encode()).hexdigest(),
         "nonce": b64encode(event["nonce"]),
         "purpose": event["purpose"],
         "subject": document["change_id"],
@@ -143,28 +141,30 @@ def test_stored_evidence_is_enough_to_verify_the_change_again(admins) -> None:
     text = json.dumps(signed, sort_keys=True, separators=(",", ":"))
     [record] = [r for r in records if hashlib.sha256(r["credential_id"].encode()).hexdigest() == event["passkey"]]
     evidence = {"authenticatorData": "authenticator_data", "clientDataJSON": "client_data", "signature": "signature"}
+    verify_authentication_response(
+        credential={
+            "id": record["credential_id"],
+            "rawId": record["credential_id"],
+            "type": "public-key",
+            "response": {name: b64encode(event[column]) for name, column in evidence.items()},
+        },
+        expected_challenge=hashlib.sha256(text.encode()).digest(),
+        expected_rp_id=RP_ID,
+        expected_origin=document["origin"],
+        credential_public_key=record["public_key"],
+        credential_current_sign_count=0,
+        require_user_verification=True,
+    )
+    assert (event["digest"], event["purpose"]) == (digest or signed["digest"], "identity-change")
+    assert event["actor"] == record["admin_id"] == document["actor"]
 
-    def verify(challenge: bytes) -> None:
-        verify_authentication_response(
-            credential={
-                "id": record["credential_id"],
-                "rawId": record["credential_id"],
-                "type": "public-key",
-                "response": {name: b64encode(event[column]) for name, column in evidence.items()},
-            },
-            expected_challenge=challenge,
-            expected_rp_id=RP_ID,
-            expected_origin=document["origin"],
-            credential_public_key=record["public_key"],
-            credential_current_sign_count=0,
-            require_user_verification=True,
-        )
 
-    verify(hashlib.sha256(text.encode()).digest())
+def test_stored_evidence_is_enough_to_verify_the_change_again(admins) -> None:
+    store, first, _ = admins
+    _apply(store, first, _propose(store, first))
+    _verify_evidence(store, 1)
     with pytest.raises(Exception, match="challenge"):
-        verify(hashlib.sha256(text.replace(signed["digest"], "0" * 64).encode()).digest())
-    assert (event["digest"], event["purpose"]) == (signed["digest"], "identity-change")
-    assert event["actor"] == event["target"] == record["admin_id"] == document["actor"]
+        _verify_evidence(store, 1, "0" * 64)
 
 
 # -- Refusals --------------------------------------------------------------

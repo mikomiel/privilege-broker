@@ -1,0 +1,206 @@
+"""Command for the broker host: find work in progress, copy the database, check the service.
+
+It only reads the database, also while the service runs, and never migrates it.
+``ready`` does not open the database. It calls the running service.
+``docs/database.md`` describes the commands and their status codes.
+"""
+
+from __future__ import annotations
+
+import argparse
+import http.client
+import json
+import os
+import signal
+import sqlite3
+import sys
+import time
+from collections.abc import Iterator, Mapping
+from contextlib import closing, contextmanager
+from pathlib import Path
+
+from .codes import Code
+from .migrations import SchemaVersionError, schema_number
+from .monitoring import load_token
+from .pickup import pve_expired, unifi_expired, unifi_grant_deadline
+from .store import DatabaseRefusedError, check_owner, has_table, open_read_only
+
+_FAILED = 1
+_IN_PROGRESS = 3
+_TOKEN_SETTING = "PVE_BROKER_MONITORING_TOKEN_FILE"
+#: Where the service listens in its image. ``ready`` runs in that container.
+_SERVICE = ("127.0.0.1", 8940)
+#: For the whole check. ``/ready`` ends in less than 10 seconds.
+_READY_SECONDS = 15.0
+#: More than the refusal of a closed service needs.
+_REPLY_BYTES = 1024
+
+
+class StateCommandError(RuntimeError):
+    """The command cannot do its work. The message is for the deployer."""
+
+
+def _open_database(path: Path) -> sqlite3.Connection:
+    """Open the database of this or an earlier release, only as its owner."""
+    check_owner(path, "--database")
+    connection = open_read_only(path)
+    try:
+        schema_number(connection)
+        if not has_table(connection, "broker_requests"):
+            raise StateCommandError("--database is not a database of the broker")
+    except BaseException:
+        connection.close()
+        raise
+    return connection
+
+
+def _pve_in_progress(row: sqlite3.Row, now: int) -> bool:
+    """A request that waits for its decision or for its pickup, until that deadline."""
+    picked_up = bool(row["certificate_fetched"])
+    waits = row["status"] == "pending" or (row["status"] == "approved" and not picked_up)
+    return waits and not pve_expired(row["status"], row["expires_at"], now, picked_up=picked_up)
+
+
+def _unifi_in_progress(row: sqlite3.Row, now: int) -> bool:
+    """The same, and a grant without a result until its deadline."""
+    if row["claimed_at"] is not None:
+        return row["result"] is None and now < unifi_grant_deadline(row["expires_at"], row["claimed_at"])
+    waits = row["status"] in ("pending", "approved")
+    return waits and not unifi_expired(row["status"], row["expires_at"], now, claimed=False)
+
+
+def in_progress(database: Path, now: int | None = None) -> tuple[int, int]:
+    """Return how many PVE and UniFi requests have a deadline that is not over."""
+    now = int(time.time()) if now is None else now
+    with closing(_open_database(database)) as connection:
+        rows = connection.execute("SELECT status, expires_at, certificate_fetched FROM broker_requests").fetchall()
+        unifi_rows = []
+        # A database of the first releases has no UniFi table.
+        if has_table(connection, "unifi_broker_requests"):
+            query = "SELECT status, expires_at, claimed_at, result FROM unifi_broker_requests"
+            unifi_rows = connection.execute(query).fetchall()
+    return (
+        sum(_pve_in_progress(row, now) for row in rows),
+        sum(_unifi_in_progress(row, now) for row in unifi_rows),
+    )
+
+
+def backup(database: Path) -> bytes:
+    """Return a complete copy that passed the integrity check.
+
+    The copy is in memory, so a failure leaves no file behind. SQLite includes
+    the changes of the WAL file.
+    """
+    with closing(_open_database(database)) as source, closing(sqlite3.connect(":memory:")) as copy:
+        source.backup(copy)
+        if [row[0] for row in copy.execute("PRAGMA integrity_check")] != ["ok"]:
+            raise StateCommandError("the database is damaged: its copy does not pass the integrity check")
+        return copy.serialize()
+
+
+def _write_output(data: bytes) -> None:
+    """Write all of *data* without a buffer, so that each failure comes before the status."""
+    rest = memoryview(data)
+    try:
+        while rest:
+            rest = rest[os.write(sys.stdout.fileno(), rest) :]
+    except OSError as exc:
+        raise StateCommandError(f"the copy is not complete: {exc.strerror}") from exc
+
+
+@contextmanager
+def _time_limit(seconds: float) -> Iterator[None]:
+    """Raise ``TimeoutError`` after *seconds*, also when a reply arrives byte by byte."""
+
+    def expire(*_: object) -> None:
+        raise TimeoutError
+
+    previous = signal.signal(signal.SIGALRM, expire)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+def _get(path: str, headers: Mapping[str, str]) -> tuple[int, bytes]:
+    """Call the service directly: ``http.client`` uses no proxy and follows no redirect."""
+    with closing(http.client.HTTPConnection(*_SERVICE)) as connection:
+        connection.request("GET", path, headers=headers)
+        with connection.getresponse() as reply:
+            return reply.status, reply.read(_REPLY_BYTES)
+
+
+def _is_closed_refusal(status: int, body: bytes) -> bool:
+    try:
+        reply = json.loads(body)
+    except (ValueError, RecursionError):
+        return False
+    return status == 503 and isinstance(reply, dict) and reply.get("code") == Code.SERVICE_CLOSED
+
+
+def ready(*, closed: bool) -> None:
+    """Return only when the service is ready and, with *closed*, also refuses calls.
+
+    No message contains the token or a text that the service sent.
+    """
+    token_file = os.environ.get(_TOKEN_SETTING, "")
+    if not token_file:
+        raise StateCommandError(f"{_TOKEN_SETTING} is not set")
+    try:
+        with _time_limit(_READY_SECONDS):
+            try:
+                token = load_token(Path(token_file))
+            except ValueError as exc:
+                raise StateCommandError(f"{_TOKEN_SETTING} is invalid: {exc}") from None
+            status, _ = _get("/ready", {"Authorization": f"Bearer {token}"})
+            if status != 200:
+                raise StateCommandError(f"/ready replied with status {status}, not 200")
+            if closed and not _is_closed_refusal(*_get("/health", {})):
+                raise StateCommandError("the service is not closed")
+    except TimeoutError:
+        raise StateCommandError("the service did not answer in time") from None
+    except (OSError, http.client.HTTPException):
+        raise StateCommandError("the service did not give a usable reply") from None
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Return 0 for success, 1 when the command cannot do its work, 3 with work in progress."""
+    parser = argparse.ArgumentParser(
+        prog="privilege-broker-state",
+        description="Find work in progress of the broker, copy its database and check its service.",
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name, text in (
+        ("in-progress", "end with status 3 while a deadline is not over"),
+        ("backup", "write a checked copy of the database to the standard output"),
+    ):
+        command = commands.add_parser(name, help=text)
+        command.add_argument("--database", type=Path, required=True, help="the database of the service; only read")
+    command = commands.add_parser("ready", help="end with status 0 only when the running service is ready")
+    command.add_argument("--closed", action="store_true", help="the service must also refuse calls as closed")
+    arguments = parser.parse_args(argv)
+    try:
+        if arguments.command == "ready":
+            ready(closed=arguments.closed)
+            return 0
+        if arguments.command == "backup":
+            # Without it, SQLite puts /dev/null in its place, and the copy would be lost without an error.
+            if sys.stdout is None:
+                raise StateCommandError("the standard output is closed")
+            _write_output(backup(arguments.database))
+            return 0
+        pve, unifi = in_progress(arguments.database)
+        print(f"in progress: {pve} PVE, {unifi} UniFi")
+        return _IN_PROGRESS if pve or unifi else 0
+    except (StateCommandError, DatabaseRefusedError, SchemaVersionError) as exc:
+        message = str(exc)
+    except sqlite3.Error as exc:
+        message = f"the database cannot be read: {exc}"
+    print(f"privilege-broker-state: {message}", file=sys.stderr)
+    return _FAILED
+
+
+if __name__ == "__main__":  # pragma: no cover - exercised through main()
+    sys.exit(main())
