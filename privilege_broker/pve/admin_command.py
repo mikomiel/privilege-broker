@@ -9,7 +9,6 @@ from __future__ import annotations
 import argparse
 import os
 import sqlite3
-import stat
 import sys
 import time
 from collections.abc import Iterator, Sequence
@@ -20,33 +19,17 @@ from pathlib import Path
 from ..core.admins import revoke_on_host, sign_out_on_host
 from ..core.migrations import SchemaVersionError, schema_number
 from ..core.passkeys import BrokerPasskey, PasskeyStore
+from ..core.store import DatabaseRefusedError, check_owner
 from ..core.text import visible_text
 from .environment import ConfigurationError, Environment, absolute_path
 
 try:
-    from webauthn.helpers import decode_credential_public_key
+    from ..core.algorithms import algorithm_name
 except ModuleNotFoundError as exc:
     raise ModuleNotFoundError(
         f"privilege-broker-admin needs the server extra ({exc.name} is not installed); see docs/configuration.md",
         name=exc.name,
     ) from exc
-
-#: Names from the COSE registry, for each algorithm that a release can have enrolled.
-_ALGORITHMS = {
-    -7: "ES256",
-    -8: "EdDSA",
-    -35: "ES384",
-    -36: "ES512",
-    -37: "PS256",
-    -38: "PS384",
-    -39: "PS512",
-    -48: "ML-DSA-44",
-    -49: "ML-DSA-65",
-    -50: "ML-DSA-87",
-    -257: "RS256",
-    -258: "RS384",
-    -259: "RS512",
-}
 
 # A passkey without a record or an active admin is in the list too, because an earlier release accepts it.
 _PASSKEYS = """
@@ -64,27 +47,13 @@ _SESSIONS = """
 """
 
 
-class CommandRefusedError(RuntimeError):
+class CommandRefusedError(DatabaseRefusedError):
     """The command does not open this database, or does not make this change."""
 
 
 def open_database(path: Path) -> PasskeyStore:
-    """Open the existing database of the broker without a migration.
-
-    Only its owner can do this. Another account, also root, could leave files
-    next to the database that the service cannot open.
-    """
-    try:
-        status = path.stat()
-    except OSError as exc:
-        raise CommandRefusedError(f"PVE_BROKER_DATABASE cannot be used: {exc.strerror}") from exc
-    if not stat.S_ISREG(status.st_mode):
-        raise CommandRefusedError("PVE_BROKER_DATABASE is not a file")
-    if status.st_uid != os.geteuid():
-        raise CommandRefusedError(
-            f"the database belongs to user ID {status.st_uid}, but this command runs as user ID {os.geteuid()}; "
-            "run it as the account of the service"
-        )
+    """Open the existing database of the broker without a migration. Only its owner can do this."""
+    check_owner(path, "PVE_BROKER_DATABASE")
     store = PasskeyStore(path)
     try:
         schema_number(store.connection)
@@ -94,14 +63,6 @@ def open_database(path: Path) -> PasskeyStore:
         store.close()
         raise
     return store
-
-
-def algorithm_name(public_key: bytes) -> str:
-    """Name the algorithm of a stored key, or return ``unknown``: a damaged key must stay in the list."""
-    try:
-        return _ALGORITHMS.get(decode_credential_public_key(public_key).alg, "unknown")
-    except Exception:
-        return "unknown"
 
 
 def _time(seconds: int | None) -> str:
@@ -257,7 +218,7 @@ def main(argv: list[str] | None = None) -> int:
     except ConfigurationError as exc:
         print(f"privilege-broker-admin: {exc}", file=sys.stderr)
         return 2
-    except (CommandRefusedError, SchemaVersionError) as exc:
+    except (DatabaseRefusedError, SchemaVersionError) as exc:
         print(f"privilege-broker-admin: {exc}", file=sys.stderr)
         return 1
     except (OSError, sqlite3.Error) as exc:

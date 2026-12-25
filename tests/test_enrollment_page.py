@@ -1,0 +1,141 @@
+"""The text that the enrollment page shows for each result, from its own script in Node.js."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+from html.parser import HTMLParser
+
+import pytest
+from test_pve_webauthn import BOOTSTRAP, SoftwareAuthenticator, begin_enrollment, service  # noqa: F401
+
+# CI always runs these tests: a runner without Node.js must fail there.
+pytestmark = pytest.mark.skipif(
+    shutil.which("node") is None and not os.environ.get("CI"), reason="Node.js is not installed"
+)
+
+DEAD_LINK = (
+    "This enrollment link cannot be used: enrollment is not pending. "
+    "If no passkey is enrolled yet, start a new enrollment."
+)
+OTHER_AUTHENTICATOR = "Passkey enrollment was not completed. Try again. If it fails again, use another authenticator."
+NEUTRAL = "Passkey enrollment could not be confirmed. Try again."
+STORED = {"status": 200, "body": '{"status": "enrolled", "operator": "operator-demo"}'}
+UNUSABLE_REPLIES = {
+    "lost connection": None,
+    "proxy error": {"status": 502, "body": "<html>Bad Gateway</html>"},
+    "no text as reason": {"status": 422, "body": '{"detail": [{"msg": "demo"}]}'},
+}
+
+_HARNESS = """
+const input = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+const elements = {state: {textContent: ''}, enroll: {}};
+const document = {body: {dataset: {enrollmentId: '"demo-id"'}}, getElementById: name => elements[name]};
+const calls = [];
+const fetch = async url => {
+  const name = url.split('/').pop();
+  calls.push(name);
+  if (!input[name]) throw new TypeError('Failed to fetch');
+  return new Response(input[name].body, {status: input[name].status});
+};
+const buffer = new Uint8Array([1]).buffer;
+const navigator = {credentials: {create: async () => {
+  calls.push('create');
+  if (input.create_fails) throw new DOMException('', 'NotAllowedError');
+  return {id: 'AQ', rawId: buffer, type: 'public-key', response: {attestationObject: buffer, clientDataJSON: buffer}};
+}}};
+new Function('document', 'navigator', 'fetch', input.script)(document, navigator, fetch);
+elements.enroll.onclick().then(() => console.log(JSON.stringify([elements.state.textContent, calls])));
+"""
+
+
+class _Script(HTMLParser):
+    """The text of the only script of a page."""
+
+    def __init__(self, page: str) -> None:
+        super().__init__()
+        self.text = ""
+        self.feed(page)
+
+    def handle_data(self, data: str) -> None:
+        if self.cdata_elem == "script":
+            self.text += data
+
+
+def _reply(response) -> dict:
+    return {"status": response.status_code, "body": response.text}
+
+
+def _click(client, *, options, complete=None, create_fails=False) -> tuple[str, list[str]]:
+    """Return the text after a click on the button, and the calls that the script made."""
+    page = client.get("/v1/broker/enroll/demo-id").text
+    data = {"script": _Script(page).text, "options": options, "complete": complete, "create_fails": create_fails}
+    result = subprocess.run(
+        ["node", "-e", _HARNESS], input=json.dumps(data), capture_output=True, text=True, timeout=30, check=True
+    )
+    text, calls = json.loads(result.stdout)
+    return text, calls
+
+
+@pytest.fixture
+def opened(service):  # noqa: F811
+    """A client, its store, a pending enrollment and the real reply with the options."""
+    client, store = service
+    enrollment_id, _ = begin_enrollment(client)
+    return client, store, enrollment_id, _reply(client.get(f"/v1/broker/enrollments/{enrollment_id}/options"))
+
+
+def test_stored_passkey_is_reported(opened) -> None:
+    client, _, _, options = opened
+    assert _click(client, options=options, complete=STORED) == ("Passkey enrolled.", ["options", "create", "complete"])
+
+
+@pytest.mark.parametrize("state", ["expired", "used"])
+def test_dead_link_shows_the_reason_and_asks_for_a_new_enrollment(opened, state) -> None:
+    client, store, enrollment_id, options = opened
+    if state == "expired":
+        store.connection.execute("UPDATE broker_enrollments SET expires_at = 1")
+    else:
+        challenge = json.loads(options["body"])["challenge"]
+        credential = SoftwareAuthenticator().credential(challenge, registration=True, count=0)
+        url = f"/v1/broker/enrollments/{enrollment_id}/complete"
+        assert client.post(url, json={"credential": credential}).status_code == 200
+    refused = _reply(client.get(f"/v1/broker/enrollments/{enrollment_id}/options"))
+    assert refused["status"] == 409
+    assert _click(client, options=refused) == (DEAD_LINK, ["options"])
+    # The link can also expire while the authenticator waits for the person.
+    assert _click(client, options=options, complete=refused) == (DEAD_LINK, ["options", "create", "complete"])
+
+
+def test_failed_authenticator_gets_the_advice_to_use_another_one(opened) -> None:
+    client, _, _, options = opened
+    assert _click(client, options=options, create_fails=True) == (OTHER_AUTHENTICATOR, ["options", "create"])
+
+
+def test_refused_passkey_shows_the_reason_of_the_server(opened) -> None:
+    client, _, enrollment_id, options = opened
+    refused = client.post(f"/v1/broker/enrollments/{enrollment_id}/complete", json={"credential": {}})
+    assert refused.json()["code"] == "passkey_refused"
+    text, _ = _click(client, options=options, complete=_reply(refused))
+    assert text == "Passkey not enrolled: passkey registration verification failed."
+
+
+def test_closed_bootstrap_does_not_advise_a_new_enrollment(opened) -> None:
+    client, store, enrollment_id, options = opened
+    assert store.consume_bootstrap(BOOTSTRAP)
+    credential = SoftwareAuthenticator().credential(
+        json.loads(options["body"])["challenge"], registration=True, count=0
+    )
+    refused = client.post(f"/v1/broker/enrollments/{enrollment_id}/complete", json={"credential": credential})
+    assert refused.json()["code"] == "request_state_conflict"
+    text, _ = _click(client, options=options, complete=_reply(refused))
+    assert text == "Passkey not enrolled: enrollment bootstrap is unavailable."
+
+
+@pytest.mark.parametrize("reply", UNUSABLE_REPLIES.values(), ids=UNUSABLE_REPLIES)
+def test_other_failure_gets_a_neutral_text(opened, reply) -> None:
+    client, _, _, options = opened
+    assert _click(client, options=reply) == (NEUTRAL, ["options"])
+    assert _click(client, options=options, complete=reply) == (NEUTRAL, ["options", "create", "complete"])
