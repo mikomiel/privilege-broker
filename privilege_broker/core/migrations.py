@@ -485,6 +485,65 @@ def _step_12(execute: Execute) -> None:
     )
 
 
+def _step_13(execute: Execute) -> None:
+    """Add the unknown outcomes of UniFi claims, and mark those that exist at the upgrade.
+
+    A marked claim gets no event, so that no alert fires for an old case. Retention
+    keeps an open case, and can delete a checked one that has no result.
+    """
+    for column in ("outcome_unknown_at INTEGER", "outcome_checked_at INTEGER", "outcome_checked_by TEXT"):
+        execute(f"ALTER TABLE unifi_broker_requests ADD COLUMN {column}")
+    execute(
+        """
+        UPDATE unifi_broker_requests SET outcome_unknown_at = :now
+        WHERE claimed_at IS NOT NULL
+          AND (
+            (result IS NULL AND MIN(expires_at, claimed_at + 90) <= :now)
+            OR instr(result, '"state":"uncertain"') > 0
+          )
+        """,
+        {"now": int(time.time())},
+    )
+    execute(
+        """
+        CREATE INDEX idx_unifi_outcome_due
+            ON unifi_broker_requests (claimed_at, request_id)
+            WHERE claimed_at IS NOT NULL AND outcome_unknown_at IS NULL
+              AND (result IS NULL OR instr(result, '"state":"uncertain"') > 0)
+        """
+    )
+    execute("DROP INDEX idx_unifi_prune_terminal")
+    execute(
+        """
+        CREATE INDEX idx_unifi_prune_terminal
+            ON unifi_broker_requests (claimed_at, expires_at, request_id)
+            WHERE claimed_at IS NOT NULL
+              AND (outcome_checked_at IS NOT NULL OR (result IS NOT NULL AND outcome_unknown_at IS NULL))
+        """
+    )
+
+
+def _step_14(execute: Execute) -> None:
+    """Add the unknown outcomes of PVE requests, and mark those that exist at the upgrade without an event."""
+    for column in ("outcome_unknown_at INTEGER", "outcome_checked_at INTEGER", "outcome_checked_by TEXT"):
+        execute(f"ALTER TABLE broker_requests ADD COLUMN {column}")
+    execute(
+        """
+        UPDATE broker_requests SET outcome_unknown_at = :now
+        WHERE result_state = 'uncertain'
+           OR (report_expected = 1 AND result_state IS NULL AND expires_at <= :now - 90000)
+        """,
+        {"now": int(time.time())},
+    )
+    execute(
+        """
+        CREATE INDEX idx_broker_requests_report_due
+            ON broker_requests (expires_at, request_id)
+            WHERE report_expected = 1 AND result_state IS NULL AND outcome_unknown_at IS NULL
+        """
+    )
+
+
 #: Step 1 is the first entry. Only append: a released step never changes.
 STEPS: tuple[Callable[[Execute], None], ...] = (
     _step_1,
@@ -499,6 +558,8 @@ STEPS: tuple[Callable[[Execute], None], ...] = (
     _step_10,
     _step_11,
     _step_12,
+    _step_13,
+    _step_14,
 )
 
 

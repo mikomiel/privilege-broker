@@ -134,8 +134,8 @@ Status 0 means complete, 1 means that the command could not do its work, and 3 m
 ### 8. Unknown outcomes
 
 - For UniFi, a claim that has no result after its grant ended, or a reported result `uncertain`, is an unknown outcome. The task or the result route writes `unifi_execution_uncertain` once for each request. The schema step marks the cases that exist at the upgrade without an event for each one.
-- For PVE, a stored result `uncertain`, which includes two different reports, is an unknown outcome.
-- For PVE, a missing report is an unknown outcome only when the worker announced a report. With issue #155, a new worker announces it when it fetches the certificate, and the broker stores this with the request. The case opens 86400 seconds after the last deadline of the request, when the worker has stopped its regular attempts.
+- For PVE, a stored result `uncertain`, which includes two different reports, is an unknown outcome. The result route writes `pve_execution_uncertain` in the transaction that stores the result, once for each request. The schema step marks the cases that exist at the upgrade without an event for each one.
+- For PVE, a missing report is an unknown outcome only when the worker announced a report. With issue #155, a new worker announces it when it fetches the certificate, and the broker stores this with the request. The case opens 90000 seconds after the last deadline of the request, `expires_at`. The worker stops its regular attempts 86400 seconds after the first deadline, and the other hour is for a clock difference. The task then writes the same event.
 - A request without the announcement is not a case. An older worker never reports, so each of its operations would send an alert, and its rows would stay for ever. The announcement is a statement of the requester side, like the result, and gives no authority.
 - A late result does not close a case. Only the operator does.
 - The console shows open cases. A signed-in operator can mark one as checked. The broker stores who and when, and writes an audit event.

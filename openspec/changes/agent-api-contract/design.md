@@ -168,7 +168,7 @@ All columns are nullable, and no step changes a present row. `awaiting_report` i
 
 ### 10. Boundary with issue #156
 
-This change owns the result route, its columns and the key. Issue #156 owns the retention, the metrics and the unknown outcomes: a stored `uncertain`, or a missing report that was expected, 86400 seconds after `expires_at` of the request. An approval can only move that deadline later, so the worker stops before the case opens. The PVE retention comes after the PVE result.
+This change owns the result route, its columns and the key. Issue #156 owns the retention, the metrics and the unknown outcomes: a stored `uncertain`, or a missing report that was expected, 90000 seconds after `expires_at` of the request. An approval can only move that deadline later, so the worker stops before the case opens. The PVE retention comes after the PVE result.
 
 ## Order and compatibility
 

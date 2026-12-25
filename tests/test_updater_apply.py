@@ -161,7 +161,8 @@ def test_a_version_that_is_ready_but_open_ends_the_trial_at_once(host, monkeypat
 
     monkeypatch.setattr(updater, "_start", start)
     monkeypatch.setattr(updater, "_TRIAL_SECONDS", 300)
-    monkeypatch.setattr(updater.time, "sleep", wait)
+    # Not the function of the module "time": subprocess also calls it while it waits for a command.
+    monkeypatch.setattr(updater, "time", types.SimpleNamespace(monotonic=updater.time.monotonic, sleep=wait))
     assert apply(host) == 1
     error = capsys.readouterr().err
     assert "trial: the new version is ready but not closed; " in error

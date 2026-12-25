@@ -4,11 +4,12 @@
 host. It installs only the release that a person approved, and only if the
 release workflow of this project attested it.
 
-> **Do not use it for a real deployment yet.** The [trial](#trial-on-a-disposable-host)
-> with real systemd and Podman did not run yet
-> ([issue #142](https://github.com/mikomiel/privilege-broker/issues/142)). The
-> tests replace Podman, systemd and cosign. Nobody followed the setup and the
-> [manual recovery](#manual-recovery) of this guide on a real host.
+> **It needs release 0.10.0 or later on both sides of an update.** The
+> [trial](#trial-on-a-disposable-host) passed with Podman 4.9 and systemd 255 on
+> Ubuntu 24.04 (amd64), with a restart of the host during an update. It used local
+> images. An update between two public releases, SELinux, arm64 and a loss of power
+> were not tried. Keep your own [backup](database.md#upgrade), and read the
+> [manual recovery](#manual-recovery) before the first update.
 
 ## Consent
 
