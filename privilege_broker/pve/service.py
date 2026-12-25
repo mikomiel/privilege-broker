@@ -40,8 +40,7 @@ try:
         verify_authentication_response,
         verify_registration_response,
     )
-    from webauthn.helpers import options_to_json
-    from webauthn.helpers.cose import COSEAlgorithmIdentifier
+    from webauthn.helpers import options_to_json, parse_attestation_object
     from webauthn.helpers.exceptions import WebAuthnException
     from webauthn.helpers.structs import (
         AuthenticatorSelectionCriteria,
@@ -56,6 +55,7 @@ except ModuleNotFoundError as exc:
     ) from exc
 
 from ..core import monitoring
+from ..core.algorithms import PASSKEY_ALGORITHMS, check_new_key
 from ..core.audit import append_event, list_events
 from ..core.authenticator_data import check_assertion, check_registration
 from ..core.canonical import b64decode, b64encode
@@ -136,15 +136,6 @@ from .authorization import create_request as broker_create_request
 # ---------------------------------------------------------------------------
 
 BROKER_GRANT_TTL_SECONDS = 300  # 5 minutes
-
-#: Algorithms offered and accepted at enrollment, most preferred first. The list is explicit
-#: because the default of the webauthn package can change between versions, and
-#: an older release could then not verify a new passkey.
-PASSKEY_ALGORITHMS = (
-    COSEAlgorithmIdentifier.EDDSA,
-    COSEAlgorithmIdentifier.ECDSA_SHA_256,
-    COSEAlgorithmIdentifier.RSASSA_PKCS1_v1_5_SHA_256,
-)
 
 #: Approval lifecycle states stored in ``broker_requests.status``. The
 #: agent-facing status view passes these through unchanged so existing
@@ -255,6 +246,22 @@ class WebAuthnAssertionVerifier:
         return passkey.operator, verified.new_sign_count
 
 
+#: The person cannot change the algorithm, so the text names only what helps. The log has the reason.
+UNSUPPORTED_AUTHENTICATOR = "this authenticator cannot be used; use another authenticator"
+
+
+def _new_public_key(credential: dict[str, Any]) -> bytes:
+    """Return the public key that the browser sent, before anything is verified."""
+    try:
+        # First, because the package decodes the data without a limit.
+        check_registration(credential)
+        attestation = parse_attestation_object(b64decode(credential["response"]["attestationObject"]))
+        return attestation.auth_data.attested_credential_data.credential_public_key
+    except Exception:
+        # The package raises many types for data that is not valid.
+        raise ValueError("passkey registration verification failed") from None
+
+
 class WebAuthnRegistrationVerifier:
     """Real WebAuthn registration verifier using the webauthn package."""
 
@@ -263,8 +270,13 @@ class WebAuthnRegistrationVerifier:
         self._origin = origin
 
     def verify(self, credential: dict[str, Any], challenge: bytes) -> RegistrationResult:
+        public_key = _new_public_key(credential)
         try:
-            check_registration(credential)
+            check_new_key(public_key, PASSKEY_ALGORITHMS)
+        except ValueError as exc:
+            _LOG.warning("passkey registration refused: %s", exc)
+            raise RefusedError(UNSUPPORTED_AUTHENTICATOR, Code.PASSKEY_REFUSED) from None
+        try:
             verified = verify_registration_response(
                 credential=credential,
                 expected_challenge=challenge,
