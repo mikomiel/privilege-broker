@@ -265,11 +265,12 @@ def test_audit_retention_keeps_the_newest_row(store) -> None:
 @pytest.mark.parametrize("retention", [MINIMUM_RETENTION_SECONDS, 2 * MINIMUM_RETENTION_SECONDS])
 def test_audit_retention_keeps_each_row_up_to_the_configured_age(store, retention: int) -> None:
     now = 4 * MINIMUM_RETENTION_SECONDS
-    _add_audit(store, created_at=now - retention - 1)
-    _add_audit(store, created_at=now - retention)
-    _add_audit(store, created_at=now)
+    old, at_limit = now - retention - 1, now - retention
+    # Row 1 stays for the age of row 2, and row 2 for its own age. Row 4 is the newest.
+    for created_at in (old, at_limit, old, old):
+        _add_audit(store, created_at=created_at)
     audit_retention_job(store, retention)(now)
-    assert _audit_ids(store)[:2] == [2, 3]
+    assert _audit_ids(store)[:3] == [1, 2, 4]
 
 
 def test_audit_retention_longer_than_the_clock_deletes_nothing(store) -> None:
@@ -296,11 +297,11 @@ def test_audit_retention_drains_a_backlog_in_one_run_and_then_stops(store) -> No
     _add_audit(store, 250)
     task = Maintenance([audit_retention_job(store, MINIMUM_RETENTION_SECONDS)])
     task.run()
-    # The event of the first step is newer than row 250, so the last step deletes that row too.
+    # Row 250 stays, because the event of the first step follows it and is young.
     assert _summaries(store) == [
         "deleted 100 audit row(s), first ID 1, last ID 100",
         "deleted 100 audit row(s), first ID 101, last ID 200",
-        "deleted 50 audit row(s), first ID 201, last ID 250",
+        "deleted 49 audit row(s), first ID 201, last ID 249",
     ]
     left = _audit_ids(store)
     task.run()

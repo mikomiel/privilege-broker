@@ -87,10 +87,10 @@ do not contain the events from that time.
 ## Audit retention
 
 The service keeps each audit row, unless `PVE_BROKER_AUDIT_RETENTION_SECONDS`
-permits it to [delete old rows](configuration.md#audit-retention). Then run the
-[audit export](configuration.md#audit-export) more often than this limit. A row
-that is deleted before it is in a file is only in an earlier backup. The export
-reports such rows.
+permits it to [delete old rows](configuration.md#audit-retention). The
+[audit export](configuration.md#audit-export) must then run more often than this
+limit. A row that is deleted before it is in a file is only in an earlier backup.
+The export reports such rows.
 
 ## Restore a backup
 

@@ -406,6 +406,20 @@ def test_verify_and_export_accept_what_the_retention_deleted(
     assert _ids(copy) == [1, 2, 3, 4, 5, 6, 7]
 
 
+def test_export_continues_after_retention_in_a_quiet_time(service: Store, database: Path, copy: Path) -> None:
+    """All rows of the newest file are old, and nothing but the retention writes a row."""
+    assert _run(database, copy) == 0
+    job = retention_job(service, MINIMUM_RETENTION_SECONDS)
+    now = int(time.time())
+    for _ in range(2):
+        job(now)
+    assert _run(database, copy) == 0
+    # A whole limit later, the event of the retention lets the last row of the first file go.
+    job(now + MINIMUM_RETENTION_SECONDS + 1)
+    assert _run(database, copy) == 0
+    assert [row[0] for row in service.connection.execute("SELECT event_id FROM broker_audit_events")] == [4, 5]
+
+
 def test_verify_reports_changed_and_missing_rows(service: Store, database: Path, copy: Path, capsys) -> None:
     append_event(service, "synthetic-operator", "passkey_enrolled", "synthetic", 1_000)
     append_event(service, "synthetic-request", "request_created", "synthetic", int(time.time()))

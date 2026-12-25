@@ -226,7 +226,8 @@ true:
 - The event does not change who can approve: it is not `passkey_enrolled`,
   `passkey_adopted`, `passkey_revoked`, `admin_removed` or
   `enrollment_bootstrap_completed`.
-- It is not the newest row.
+- The next row of the log is also older than this number of seconds. So the
+  newest row always stays.
 
 The smallest value is `7776000` (90 days). With a smaller value, or with text
 that is not a number, the service does not start.
@@ -245,12 +246,10 @@ Deleted rows come back only from a backup or from the files of the
 [audit export](#audit-export). The database file does not become smaller, but
 SQLite uses the free space again.
 
-If you use the audit export, run it more often than the limit, so that each row
-is in a file before the service deletes it. Then `verify` reports nothing for the
-rows that retention deleted. One case remains: when no row was written for longer
-than the limit, the service can delete each row of the newest file before the next
-export. `export` then stops with status 1. Keep the directory as evidence and
-start a new one.
+If you use the audit export, you must run it more often than the limit. Then each
+row is in a file before the service deletes it, `verify` reports nothing for the
+rows that retention deleted, and `export` can continue, because the last row of
+its newest file stays.
 
 ### Alerts
 
