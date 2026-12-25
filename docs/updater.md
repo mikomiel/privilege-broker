@@ -280,8 +280,8 @@ The state file `/var/lib/privilege-broker-updater/state.json` is JSON:
    systemctl start privilege-broker.service
    ```
 
-   Repeat this command until it ends with status 0. If it does not within a minute,
-   read `journalctl -u privilege-broker.service`, and do not continue:
+   Repeat only the next command until it ends with status 0. If it does not within a
+   minute, read `journalctl -u privilege-broker.service`, and do not continue:
 
    ```sh
    podman exec privilege-broker privilege-broker-state ready --closed
@@ -322,8 +322,9 @@ names the newer version, the timer installs it again.
 
 [`scripts/updater_trial.sh`](../scripts/updater_trial.sh) tries the updater, the
 sample files and the manual recovery with real systemd and Podman. **Run it only on
-a new host that you delete after it.** It refuses a host that has a broker. From a
-clone, as root:
+a new host that you delete after it.** It refuses a host on which it finds the
+paths, units, container or image of this guide, but it does not find a broker with
+another layout. From a clone, as root:
 
 ```sh
 scripts/updater_trial.sh --this-host-is-disposable before-reboot
