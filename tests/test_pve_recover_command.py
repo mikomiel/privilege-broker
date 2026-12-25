@@ -246,7 +246,8 @@ def test_remove_others_leaves_only_the_recovered_admin(path, enrolled, admins, c
                         ("broker_registrations", 0)):
         assert len(_rows(store, table)) == rows, table
     assert _rows(store, "broker_identity_events", "kind, actor") == [
-        ("admin.remove", "host"), ("passkey.revoke", "host"), ("admin.recover", "host")
+        ("admin.bootstrap", "bootstrap"),
+        ("admin.remove", "host"), ("passkey.revoke", "host"), ("admin.recover", "host"),
     ]
     assert _events(store, "admin_removed") == [f"host, target {second.admin_id}"]
 

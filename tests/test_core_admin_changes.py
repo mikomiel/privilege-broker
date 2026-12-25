@@ -89,14 +89,14 @@ def test_admin_gets_a_new_name_and_keeps_the_identity(admins) -> None:
         "kind": "admin.rename",
         "origin": ORIGIN,
         "params": {"name": "Zoë"},
-        "revision": 0,
+        "revision": 1,
         "schema": "privilege-broker/identity-change/v1",
         "session": first.id,
     }
     assert [key.admin_id for key in proposal.passkeys] == [first.admin_id]
     assert _names(store) == ["operator-demo", "second-demo"]
 
-    assert _apply(store, first, proposal) == revision(store) == 1
+    assert _apply(store, first, proposal) == revision(store) == 2
     assert _names(store) == ["Zoë", "second-demo"]
     # An earlier release reads this copy.
     copies = store.connection.execute("SELECT operator FROM broker_passkeys ORDER BY 1").fetchall()
@@ -108,13 +108,13 @@ def test_admin_gets_a_new_name_and_keeps_the_identity(admins) -> None:
     ]
     # The document is used once.
     _refused(store, first, proposal, MISSING)
-    assert _apply(store, second, _propose(store, second, "operator-demo")) == 2
+    assert _apply(store, second, _propose(store, second, "operator-demo")) == 3
 
 
 def test_passkey_gets_a_new_name(admins) -> None:
     store, first, second = admins
     own, other = (store.get_passkey(b64encode(one.authenticator.credential_id)).reference for one in (first, second))
-    assert _apply(store, first, _propose(store, first, "Desk", "passkey.rename", passkey=own)) == 1
+    assert _apply(store, first, _propose(store, first, "Desk", "passkey.rename", passkey=own)) == 2
     names = store.connection.execute("SELECT name FROM broker_passkey_records ORDER BY 1").fetchall()
     assert [row[0] for row in names] == ["Desk", "Passkey 1"]
     for reference, detail in ((other, "belongs to another admin"), ("unknown", "passkey is not active")):
@@ -162,9 +162,9 @@ def _verify_evidence(store, sequence: int, digest: str = "") -> None:
 def test_stored_evidence_is_enough_to_verify_the_change_again(admins) -> None:
     store, first, _ = admins
     _apply(store, first, _propose(store, first))
-    _verify_evidence(store, 1)
+    _verify_evidence(store, 2)
     with pytest.raises(Exception, match="challenge"):
-        _verify_evidence(store, 1, "0" * 64)
+        _verify_evidence(store, 2, "0" * 64)
 
 
 # -- Refusals --------------------------------------------------------------
@@ -180,7 +180,7 @@ def test_assertion_for_one_change_cannot_apply_another(admins) -> None:
     _refused(store, first, earlier, MISSING, confirmed)
     assert _events(store, "passkey_ceremony_refused") == []
     _refused(store, first, earlier, "is not pending", code=Code.REQUEST_STATE_CONFLICT)
-    assert _apply(store, first, latest, confirmed) == 1
+    assert _apply(store, first, latest, confirmed) == 2
 
 
 def test_changed_document_is_refused(admins) -> None:
@@ -221,7 +221,7 @@ def test_change_after_another_change_is_refused(admins) -> None:
     stale, applied = _propose(store, first, "A"), _propose(store, second, "B")
     _apply(store, second, applied)
     _refused(store, first, stale, STALE, code=Code.REQUEST_STATE_CONFLICT)
-    assert _apply(store, first, _propose(store, first, "A")) == 2
+    assert _apply(store, first, _propose(store, first, "A")) == 3
 
 
 def test_expired_change_is_refused(admins) -> None:
@@ -302,7 +302,7 @@ def test_change_without_its_event_or_audit_row_is_not_applied(admins, table) -> 
     before = _state(store)
     with pytest.raises(sqlite3.IntegrityError, match="synthetic"):
         _apply(store, first, proposal)
-    assert (_state(store), revision(store)) == (before, 0)
+    assert (_state(store), revision(store)) == (before, 1)
     assert _events(store, "passkey_ceremony_refused") == ["identity-change: the decision failed"]
 
 
@@ -317,14 +317,14 @@ def test_change_of_another_process_during_the_ceremony_is_seen(admins, tmp_path)
             if statement == "BEGIN IMMEDIATE":
                 transactions.append(statement)
                 if len(transactions) == 2:
-                    assert _apply(process, second, other, credentials[1]) == 1
+                    assert _apply(process, second, other, credentials[1]) == 2
 
         store.connection.set_trace_callback(apply_the_other)
         with pytest.raises(CeremonyError, match=STALE):
             _apply(store, first, mine, credentials[0])
         store.connection.set_trace_callback(None)
     assert _names(store) == ["Same", "operator-demo"]
-    assert revision(store) == 1
+    assert revision(store) == 2
 
 
 def test_evidence_is_only_in_the_event(admins) -> None:
@@ -335,5 +335,6 @@ def test_evidence_is_only_in_the_event(admins) -> None:
     summaries = " ".join(row[0] for row in store.connection.execute("SELECT summary FROM broker_audit_events"))
     for secret in (credential["id"], credential["response"]["signature"], first.id, b64encode(proposal.challenge)):
         assert secret not in summaries
-    stored = store.connection.execute("SELECT signature FROM broker_identity_events").fetchone()[0]
+    query = "SELECT signature FROM broker_identity_events ORDER BY sequence DESC"
+    stored = store.connection.execute(query).fetchone()[0]
     assert stored == b64decode(credential["response"]["signature"])

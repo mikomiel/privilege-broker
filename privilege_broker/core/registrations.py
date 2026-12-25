@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
-from .admins import HOST, free_admin_name, normalized_name, recover_on_host, session_admin
+from .admins import HOST, free_admin_name, normalized_name, recover_on_host, session_admin, store_plain_event
 from .algorithms import PASSKEY_ALGORITHMS, algorithm_name
 from .audit import append_event
 from .canonical import b64encode, canonical_json, sha256
@@ -266,7 +266,8 @@ def complete_bootstrap(
         passkey = BrokerPasskey(
             row["credential_id"], row["name"], row["public_key"], row["sign_count"], user_handle=row["user_handle"]
         )
-        store.add_passkey(passkey, created_at=checked_at, created_by=row["created_by"])
+        admin_id = store.add_passkey(passkey, created_at=checked_at, created_by=row["created_by"])
+        store_plain_event(store, "admin.bootstrap", row["created_by"], admin_id, checked_at)
         registration_id = row["registration_id"]
         store.connection.execute("DELETE FROM broker_registrations WHERE registration_id = ?", (registration_id,))
         summary = f"passkey enrolled for {passkey.operator}"

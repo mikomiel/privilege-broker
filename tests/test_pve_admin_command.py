@@ -264,7 +264,7 @@ def test_revocation_takes_effect_in_the_running_service(path, enrolled, capsys) 
     # The event makes each open proposal stale. It has no evidence.
     assert revision(store) == before + 1
     columns = "kind, actor, target, document, digest, passkey, signature"
-    assert _rows(store, "broker_identity_events", columns) == [
+    assert _rows(store, "broker_identity_events", columns)[1:] == [
         ("passkey.revoke", "host", reference, None, None, None, None)
     ]
     assert _events(store, "passkey_revoked") == [f"host, target {reference[:36]}"]
@@ -346,7 +346,7 @@ def test_sign_out_ends_one_session_or_all(path, enrolled, capsys) -> None:  # no
     assert client.get("/v1/operator/requests").status_code == 401
     # Nothing to end is not a change.
     assert _run(capsys, "sign-out", "--all") == "Ended sessions: 0\n"
-    assert _rows(store, "broker_identity_events", "kind, actor, target") == [
+    assert _rows(store, "broker_identity_events", "kind, actor, target")[1:] == [
         ("session.end", "host", present[0]),
         ("session.end-all", "host", "all"),
     ]

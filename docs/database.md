@@ -126,6 +126,14 @@ its passkey in one transaction, without a separate confirmation. Release 0.7.0 a
 earlier keep the table but do not use it.
 A release that knows only 9 steps does not start on this database.
 
+Schema step 11 adds the state of the
+[notice](configuration.md#notices-of-identity-changes) and the name of the actor to
+`broker_identity_events`. Release 0.7.0 and earlier send no such notice. If you use
+such a release and then upgrade again, the newer release sends the notices that are
+still `pending`. A release that knows only 10 steps does not start on this database.
+A restored backup can contain a notice as `pending` that was sent after the backup, so
+the operators can get it again.
+
 The table `broker_enrollments` stays for earlier releases. This release does not
 use it, so an enrollment that was open during the upgrade must start again.
 
