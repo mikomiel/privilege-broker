@@ -225,7 +225,7 @@ true:
   so their rows stay too. A row that belongs to no request, such as a refused
   sign-in, follows the same age limit.
 - The event does not change who can approve: it is not `passkey_enrolled`,
-  `passkey_adopted`, `passkey_revoked`, `admin_removed` or
+  `passkey_adopted`, `passkey_revoked`, `admin_removed`, `admin_recovered` or
   `enrollment_bootstrap_completed`.
 - The next row of the log is also older than this number of seconds. So the
   newest row always stays.
@@ -364,8 +364,8 @@ Each line that starts with `FOUND` gives the IDs or the file of one finding:
 
 - A row in the database is different.
 - An event that changes who can approve (`passkey_enrolled`, `passkey_adopted`,
-  `passkey_revoked`, `admin_removed` or `enrollment_bootstrap_completed`) is
-  missing in the database.
+  `passkey_revoked`, `admin_removed`, `admin_recovered` or
+  `enrollment_bootstrap_completed`) is missing in the database.
 - Another row that is less than 90 days old is missing in the database. An older
   row can be missing, and the command does not report it.
 - The newest rows are missing in the database.
@@ -579,11 +579,11 @@ WebAuthn library. Bootstrap consumption and passkey counters persist in SQLite;
 restarts or key rotation do not create another initial-enrollment entitlement.
 A new enrollment replaces an open one. If the broker refuses an authenticator, the
 enrollment stays open for another one until its deadline, 5 minutes after the start.
-After the first passkey, or after a revocation on the host, each enrollment link
-answers `enrollment bootstrap is unavailable`. Disable enrollment after provisioning. The
-[host command](database.md#show-the-admins-revoke-a-passkey-and-end-sessions)
-revokes a passkey. Passkey administration in the browser and recovery are not
-implemented.
+After the first passkey, or after a revocation or a recovery on the host, each
+enrollment link answers `enrollment bootstrap is unavailable`. Disable enrollment
+after provisioning. The [host command](database.md#show-the-admins-revoke-a-passkey-and-end-sessions)
+revokes a passkey, and [recovers an admin](database.md#recover-an-admin) who has no
+usable passkey. Passkey administration in the browser is not implemented.
 
 The enrollment offers these algorithms, in this order: ML-DSA-87, ML-DSA-65,
 ML-DSA-44, RS256, ES256 and EdDSA. The authenticator selects the first one that
@@ -620,10 +620,10 @@ The browser status endpoint reports the state of the authorization. For PVE it
 also returns `report_state`, the result that the worker claims. This is not proof
 of an execution.
 Recipients of an opaque approval URL can deny a pending request without a
-passkey; denial grants no authority. Approval, denial and the completion of an
-enrollment require an `Origin` header that matches the configured origin. A
-browser sends it, and a proxy must not remove it. Protect these
-URLs against unwanted cancellation and metadata disclosure. There is no
+passkey; denial grants no authority. Approval, denial, the completion of an
+enrollment and both calls of the recovery page require an `Origin` header that
+matches the configured origin. A browser sends it, and a proxy must not remove
+it. Protect these URLs against unwanted cancellation and metadata disclosure. There is no
 authenticated generic execution-outcome API yet.
 
 ### Browser security headers

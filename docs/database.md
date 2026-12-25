@@ -120,9 +120,10 @@ the public key verifies the earlier events.
 
 Schema step 10 adds the empty table `broker_registrations`. It is for a new passkey
 that waits for its confirmation. Such a passkey has no row in `broker_passkeys`, so
-it cannot sign in or approve in any release. Only the bootstrap enrollment uses
-the table so far. It stores the first admin and its passkey in one transaction, without
-a separate confirmation. Release 0.7.0 and earlier keep the table but do not use it.
+it cannot sign in or approve in any release. The bootstrap enrollment and the
+[recovery](#recover-an-admin) use the table. The enrollment stores the first admin and
+its passkey in one transaction, without a separate confirmation. Release 0.7.0 and
+earlier keep the table but do not use it.
 A release that knows only 9 steps does not start on this database.
 
 The table `broker_enrollments` stays for earlier releases. This release does not
@@ -161,19 +162,20 @@ needs no passkey.
 | `revoke REFERENCE --last` | The same, also for the last passkey of an admin |
 | `sign-out SESSION` | Ends one session |
 | `sign-out --all` | Ends all sessions |
+| `recover start` and `recover finish` | [Recover an admin](#recover-an-admin) |
 
 `REFERENCE` and `SESSION` come from `list`. The first characters are sufficient
 if only one passkey or session starts with them. The command refuses an empty
 value, and `sign-out` without a value or `--all`.
 
 **The last passkey:** if you revoke the last passkey of the broker, nobody can
-sign in or approve, and the bootstrap enrollment stays closed. Recovery on the
-host is then the only way back, and **this release has no recovery command**.
-Until a later release adds it, only the restore of a backup helps.
+sign in or approve, and the bootstrap enrollment stays closed.
+[Recovery on the host](#recover-an-admin) is then the only way back.
 Revoke the last passkey only if it is stolen or unknown.
 
 The commands read the path from `PVE_BROKER_DATABASE` and never migrate the
-database, so they also work on the database of an earlier release. They can run
+database, so they also work on the database of an earlier release, except
+`recover`. They can run
 while the service runs. A revocation has effect on the next decision of the
 service. An approval from before the revocation stays usable until its deadline.
 Each change writes an audit event with the actor `host`.
@@ -214,6 +216,63 @@ now, but an earlier release accepts it. If the database never had an admin, the
 next start of the service also adopts the passkey: it creates its admin, and the
 passkey can sign in and approve. If the passkey must not become active, revoke
 it before that start.
+
+## Recover an admin
+
+Use the recovery if an admin has no usable passkey, or if a person with a stolen
+passkey has access. It needs access to the broker host and no passkey. It also works
+while the bootstrap enrollment is disabled or used. Releases 0.9.0 and earlier do
+not have these commands.
+
+| Command | Effect |
+| --- | --- |
+| `recover start --admin NAME` | Prints a link for an admin, with the name that `list` shows. An admin that was removed becomes active again at the end |
+| `recover start --new-admin NAME` | Prints a link for a new admin |
+| `recover finish --code CODE` | Makes the registered passkey the only one of the admin, and ends the admin's sessions |
+| `recover finish --code CODE --remove-others` | The same. It also removes all other admins and passkeys, and ends all sessions |
+
+Run the commands as [described above](#show-the-admins-revoke-a-passkey-and-end-sessions).
+`recover start` also needs `PVE_BROKER_ORIGIN` with the value of the service, and it
+is already set in the container. The service of this release must have opened the
+database one time.
+
+1. If a passkey was stolen, first take its authority away. The service can be closed
+   or open during this step:
+
+   ```sh
+   privilege-broker-admin revoke REFERENCE --last
+   privilege-broker-admin sign-out --all
+   ```
+
+   Also do this for each other admin or passkey that you do not trust.
+2. If the service is [closed](configuration.md#closed-state) or stopped, open or start
+   it. The page for the new passkey works only while the service is open. After step 1, a
+   person with the stolen passkey cannot sign in or approve in this time. A passkey
+   that this person added before, or a hostile admin, keeps its authority until you
+   revoke it or until step 5 with `--remove-others`.
+3. Start the recovery. The link is shown one time, works for one passkey and is valid
+   for 15 minutes. A new start replaces an open recovery:
+
+   ```sh
+   privilege-broker-admin recover start --admin NAME
+   ```
+
+4. Open the link in a browser and register the new passkey. The page shows a comparison
+   code. The passkey has no authority yet, also if another person used the link.
+5. Before the 15 minutes are over, enter the code of the person who must have access:
+
+   ```sh
+   privilege-broker-admin recover finish --code CODE
+   ```
+
+   Add `--remove-others` if another admin or passkey can be hostile. A refusal changes
+   no admin, passkey or session. If the page said that the link cannot be used, another
+   person possibly used it, and you have no correct code: start again from step 3.
+6. Sign in one time with the new passkey. Then run `privilege-broker-admin list`, and
+   check each admin and passkey.
+7. Check the recent approvals. The recovery does not recall an approval that was not
+   picked up yet. It stays usable for at most 5 minutes after the approval. To
+   prevent the pickup, close or stop the service.
 
 ## Restore a backup
 
