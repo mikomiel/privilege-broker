@@ -395,7 +395,7 @@ def test_verify_accepts_an_equal_copy_and_prints_a_recorded_gap(
 def test_verify_reports_changed_and_missing_rows(service: Store, database: Path, copy: Path, capsys) -> None:
     append_event(service, "synthetic-operator", "passkey_enrolled", "synthetic", 1_000)
     append_event(service, "synthetic-request", "request_created", "synthetic", int(time.time()))
-    append_event(service, "synthetic-operator", "passkey_enrolled", "synthetic", int(time.time()))
+    append_event(service, "synthetic-operator", "passkey_adopted", "synthetic", int(time.time()))
     assert _run(database, copy) == 0
     _delete(service, "event_id = 1")  # old enough for retention
     assert _verify(database, copy) == 0

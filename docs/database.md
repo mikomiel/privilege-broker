@@ -102,6 +102,19 @@ Follow these steps:
    as evidence too. Its files can contain events that the backup does not have.
 2. Copy the backup to the path of the database. The owner must be the service
    account, and the mode must be `0600`.
+
+   If you have exported audit files, compare them with the restored database
+   before you change it. A later change can add audit rows with IDs that the files
+   already have. Replace `OLD_DIRECTORY` with the renamed directory:
+
+   ```sh
+   privilege-broker-audit verify --database "$PVE_BROKER_DATABASE" --directory OLD_DIRECTORY
+   ```
+
+   If the files are newer than the backup, the command returns status 3 and prints
+   the last ID in the database. The rows with a higher ID in the files show what
+   happened after the backup, for example a new passkey. A backup from release 0.7.0
+   or earlier has no schema number, so the command returns status 1 for it.
 3. Wait until 5 minutes after the time of the backup. After that time, every
    deadline of a request, a pickup, a lease and a grant in the backup is over.
    The clock of the host must be correct.
@@ -123,16 +136,6 @@ Follow these steps:
    sqlite3 "$PVE_BROKER_DATABASE" "DELETE FROM broker_passkeys WHERE credential_id = 'CREDENTIAL_ID';"
    ```
 
-   If you have exported audit files, compare them with the restored database.
-   Replace `OLD_DIRECTORY` with the renamed directory:
-
-   ```sh
-   privilege-broker-audit verify --database "$PVE_BROKER_DATABASE" --directory OLD_DIRECTORY
-   ```
-
-   If the files are newer than the backup, the command returns status 3 and prints
-   the last ID in the database. The rows with a higher ID in the files show what
-   happened after the backup, for example a new passkey.
 5. Keep `PVE_BROKER_ENROLLMENT_ENABLED` unset, unless a new first passkey is
    necessary.
 6. If you use the audit export, create a new empty directory for it, with the

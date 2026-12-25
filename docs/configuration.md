@@ -279,7 +279,7 @@ broker host.
 Each line that starts with `FOUND` gives the IDs or the file of one finding:
 
 - A row in the database is different.
-- An event that changes who can approve (`passkey_enrolled` or
+- An event that changes who can approve (`passkey_enrolled`, `passkey_adopted` or
   `enrollment_bootstrap_completed`) is missing in the database.
 - Another row that is less than 90 days old is missing in the database. An older
   row can be missing, and the command does not report it.
@@ -289,14 +289,15 @@ Each line that starts with `FOUND` gives the IDs or the file of one finding:
   starts at ID 1.
 - The database ends before the files. It is probably an older backup.
 
-When no row is common, `export` stops with status 1, because it must not add rows
-to files that can have another history. `verify` adds nothing, so it reports this
-as a finding and still checks the files.
+When the database has no row of the last file, `export` stops with status 1,
+because it must not add rows to files that can have another history. `verify` adds
+nothing, so it still checks all files.
 
 The command also prints the IDs that were deleted before an export. This is not a
-finding, because `export` reported it with status 3. The last line gives the
-range of the compared IDs. Check that it reaches the last export: the command
-cannot know that the newest file is missing.
+finding, because `export` reports it with status 3, unless that run stops early.
+The last line gives the number of the compared rows and the ID range of the files.
+Check that the range reaches the last export: the command cannot know that the
+newest file is missing.
 
 | Status | Meaning | What to do |
 | --- | --- | --- |
