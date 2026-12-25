@@ -527,8 +527,18 @@ an explicitly enabled enrollment mode. Registration and authentication verify
 the stored challenge, RP, origin, user presence and user verification with the
 WebAuthn library. Bootstrap consumption and passkey counters persist in SQLite;
 restarts or key rotation do not create another initial-enrollment entitlement.
-Disable enrollment after provisioning. General passkey administration and
-recovery are not implemented.
+Disable enrollment after provisioning. The
+[host command](database.md#show-the-admins-revoke-a-passkey-and-end-sessions)
+revokes a passkey. Passkey administration in the browser and recovery are not
+implemented.
+
+The enrollment offers these algorithms, in this order: ML-DSA-87, ML-DSA-65,
+ML-DSA-44, RS256, ES256 and EdDSA. The authenticator selects the first one that
+it supports. Many authenticators support only ES256 or EdDSA today. The broker
+refuses a new key that does not match its algorithm, and an RSA key with less
+than 2048 bits. The page then tells the person to use another authenticator, and
+the log of the service has the reason. This check is only for a new passkey. A
+present passkey continues to work, whatever its algorithm is.
 
 Each click on an approval page starts a new challenge. It is valid for at most
 5 minutes, and only for that request with its content at that time. A request

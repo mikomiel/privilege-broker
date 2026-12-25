@@ -24,29 +24,12 @@ from ..core.text import visible_text
 from .environment import ConfigurationError, Environment, absolute_path
 
 try:
-    from webauthn.helpers import decode_credential_public_key
+    from ..core.algorithms import algorithm_name
 except ModuleNotFoundError as exc:
     raise ModuleNotFoundError(
         f"privilege-broker-admin needs the server extra ({exc.name} is not installed); see docs/configuration.md",
         name=exc.name,
     ) from exc
-
-#: Names from the COSE registry, for each algorithm that a release can have enrolled.
-_ALGORITHMS = {
-    -7: "ES256",
-    -8: "EdDSA",
-    -35: "ES384",
-    -36: "ES512",
-    -37: "PS256",
-    -38: "PS384",
-    -39: "PS512",
-    -48: "ML-DSA-44",
-    -49: "ML-DSA-65",
-    -50: "ML-DSA-87",
-    -257: "RS256",
-    -258: "RS384",
-    -259: "RS512",
-}
 
 # A passkey without a record or an active admin is in the list too, because an earlier release accepts it.
 _PASSKEYS = """
@@ -94,14 +77,6 @@ def open_database(path: Path) -> PasskeyStore:
         store.close()
         raise
     return store
-
-
-def algorithm_name(public_key: bytes) -> str:
-    """Name the algorithm of a stored key, or return ``unknown``: a damaged key must stay in the list."""
-    try:
-        return _ALGORITHMS.get(decode_credential_public_key(public_key).alg, "unknown")
-    except Exception:
-        return "unknown"
 
 
 def _time(seconds: int | None) -> str:
