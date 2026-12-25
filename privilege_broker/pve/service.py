@@ -129,6 +129,7 @@ from ..unifi import (
     UniFiPolicy,
     install_unifi_routes,
     load_unifi_policy,
+    request_expiry_job,
     retention_job,
 )
 from .authorization import (
@@ -151,6 +152,17 @@ from .authorization import create_request as broker_create_request
 # ---------------------------------------------------------------------------
 
 BROKER_GRANT_TTL_SECONDS = 300  # 5 minutes
+
+_EXPIRY_BATCH_SIZE = 100
+#: The rows for which ``pve_expired`` is true. Each part has its partial index.
+_EXPIRED_SQL = """
+    SELECT request_id, status, expires_at FROM broker_requests
+    WHERE status = 'pending' AND expires_at < :now
+    UNION ALL
+    SELECT request_id, status, expires_at FROM broker_requests
+    WHERE status = 'approved' AND COALESCE(certificate_fetched, 0) = 0 AND expires_at < :now
+    LIMIT :batch
+"""
 
 #: Approval lifecycle states stored in ``broker_requests.status``. The
 #: agent-facing status view passes these through unchanged so existing
@@ -649,27 +661,42 @@ class BrokerStore(PasskeyStore):
             picked_up = bool(request["certificate_fetched"])
             if pve_expired(request["status"], request["expires_at"], now, picked_up=picked_up):
                 with nullcontext() if self._connection.in_transaction else self.transaction():
-                    expired = self._connection.execute(
-                        "UPDATE broker_requests SET status = 'expired' "
-                        "WHERE request_id = ? AND status = ? AND expires_at = ? "
-                        "AND COALESCE(certificate_fetched, 0) = 0",
-                        (request_id, request["status"], request["expires_at"]),
-                    )
-                    if expired.rowcount == 1:
-                        append_event(
-                            self,
-                            request_id,
-                            "request_expired",
-                            f"{request['status']} request expired at {request['expires_at']}",
-                            now,
-                        )
-                if expired.rowcount != 1:
+                    expired = self._expire(request_id, request["status"], request["expires_at"], now)
+                if not expired:
                     # Another process changed the request after the read.
                     return self.get_broker_request(request_id, now)
                 request["status"] = "expired"
         return request | pickup_view(
             request["status"], request["pickup_deadline"], picked_up=bool(request["certificate_fetched"])
         )
+
+    def _expire(self, request_id: str, status: str, expires_at: int, now: int) -> bool:
+        """Store the expiry and its event, unless the request changed. The caller has a transaction."""
+        expired = self._connection.execute(
+            "UPDATE broker_requests SET status = 'expired' "
+            "WHERE request_id = ? AND status = ? AND expires_at = ? AND COALESCE(certificate_fetched, 0) = 0",
+            (request_id, status, expires_at),
+        )
+        if expired.rowcount != 1:
+            return False
+        summary = f"{status} request expired at {expires_at}"
+        if status == "approved":
+            append_event(self, request_id, "approval_not_picked_up", summary, now)
+        else:
+            append_event(self, request_id, "request_expired", summary, now)
+        return True
+
+    def expire_requests(self, now: int) -> bool:
+        """Store the expiry of one batch of requests. Return True when more can be left.
+
+        This is a job of the maintenance task, so that a request that nobody
+        reads also gets its event.
+        """
+        with self.transaction():
+            rows = self._connection.execute(_EXPIRED_SQL, {"now": now, "batch": _EXPIRY_BATCH_SIZE}).fetchall()
+            for row in rows:
+                self._expire(row["request_id"], row["status"], row["expires_at"], now)
+        return len(rows) == _EXPIRY_BATCH_SIZE
 
     @staticmethod
     def _require_original_client(request: dict[str, Any], client: VerifiedClient) -> None:
@@ -1187,7 +1214,8 @@ def create_broker_app(
     verifier = verifier or WebAuthnAssertionVerifier(rp_id, origin)
     registration_verifier = registration_verifier or WebAuthnRegistrationVerifier(rp_id, origin)
 
-    jobs = [expiry_job(store)]
+    # Before the retention, so that a request is not deleted without its expiry event.
+    jobs = [expiry_job(store), store.expire_requests, request_expiry_job(store)]
     if unifi_policy is not None:
         jobs.append(retention_job(store, unifi_policy))
     if audit_retention_seconds is not None:
