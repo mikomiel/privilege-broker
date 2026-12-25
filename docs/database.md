@@ -308,8 +308,8 @@ database one time.
 A restored database does not contain the decisions that were made after the
 backup:
 
-- A passkey that was removed is active again, and so is an ended operator
-  session.
+- A passkey that was removed is active again, and so are a removed admin and an
+  ended operator session.
 - A denied or cancelled request can be pending again.
 - A certificate or a UniFi grant that was already picked up can be available a
   second time, so an operation can run twice.
