@@ -90,7 +90,7 @@ from ..core.passkeys import (
     RegistrationVerifier,
     enrollment_user_handle,
 )
-from ..core.pickup import pickup_view, poll_after_seconds, pve_pickup_deadline
+from ..core.pickup import pickup_view, poll_after_seconds, pve_expired, pve_pickup_deadline
 from ..core.refusals import Refusal, install_refusal_format
 from ..core.replies import HttpReplies, ReplyCounterLayer
 from ..core.request_body import InputError, JsonObject, install_request_body_rules
@@ -606,10 +606,8 @@ class BrokerStore(PasskeyStore):
             if row is None:
                 raise RefusedError("request not found", Code.REQUEST_NOT_FOUND)
             request = dict(row)
-            if request["expires_at"] < now and (
-                request["status"] == "pending"
-                or (request["status"] == "approved" and not request["certificate_fetched"])
-            ):
+            picked_up = bool(request["certificate_fetched"])
+            if pve_expired(request["status"], request["expires_at"], now, picked_up=picked_up):
                 with nullcontext() if self._connection.in_transaction else self.transaction():
                     expired = self._connection.execute(
                         "UPDATE broker_requests SET status = 'expired' "

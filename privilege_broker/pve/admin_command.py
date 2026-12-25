@@ -9,7 +9,6 @@ from __future__ import annotations
 import argparse
 import os
 import sqlite3
-import stat
 import sys
 import time
 from collections.abc import Iterator, Sequence
@@ -20,6 +19,7 @@ from pathlib import Path
 from ..core.admins import revoke_on_host, sign_out_on_host
 from ..core.migrations import SchemaVersionError, schema_number
 from ..core.passkeys import BrokerPasskey, PasskeyStore
+from ..core.store import DatabaseRefusedError, check_owner
 from ..core.text import visible_text
 from .environment import ConfigurationError, Environment, absolute_path
 
@@ -64,27 +64,13 @@ _SESSIONS = """
 """
 
 
-class CommandRefusedError(RuntimeError):
+class CommandRefusedError(DatabaseRefusedError):
     """The command does not open this database, or does not make this change."""
 
 
 def open_database(path: Path) -> PasskeyStore:
-    """Open the existing database of the broker without a migration.
-
-    Only its owner can do this. Another account, also root, could leave files
-    next to the database that the service cannot open.
-    """
-    try:
-        status = path.stat()
-    except OSError as exc:
-        raise CommandRefusedError(f"PVE_BROKER_DATABASE cannot be used: {exc.strerror}") from exc
-    if not stat.S_ISREG(status.st_mode):
-        raise CommandRefusedError("PVE_BROKER_DATABASE is not a file")
-    if status.st_uid != os.geteuid():
-        raise CommandRefusedError(
-            f"the database belongs to user ID {status.st_uid}, but this command runs as user ID {os.geteuid()}; "
-            "run it as the account of the service"
-        )
+    """Open the existing database of the broker without a migration. Only its owner can do this."""
+    check_owner(path, "PVE_BROKER_DATABASE")
     store = PasskeyStore(path)
     try:
         schema_number(store.connection)
@@ -257,7 +243,7 @@ def main(argv: list[str] | None = None) -> int:
     except ConfigurationError as exc:
         print(f"privilege-broker-admin: {exc}", file=sys.stderr)
         return 2
-    except (CommandRefusedError, SchemaVersionError) as exc:
+    except (DatabaseRefusedError, SchemaVersionError) as exc:
         print(f"privilege-broker-admin: {exc}", file=sys.stderr)
         return 1
     except (OSError, sqlite3.Error) as exc:

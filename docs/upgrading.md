@@ -1,6 +1,10 @@
 # Upgrade
 
-This page is for a person who runs release 0.7.0 or 0.8.0.
+This page is for a person who runs release 0.7.0 or 0.8.0. These releases make
+the backup with [`sqlite3`](database.md#upgrade). If the release that you run has
+`privilege-broker-state`, which releases 0.9.0 and earlier do not have, you can
+make the backup before an upgrade with its
+[`backup` command](database.md#check-for-work-and-make-a-backup).
 
 | Upgrade | Read |
 | --- | --- |
