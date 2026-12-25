@@ -111,7 +111,7 @@ This replaces a stop of the TLS frontend:
 
 ### 7. Exchange
 
-The program holds a lock on its state directory, `/var/lib/privilege-broker-updater`. The directory belongs to root and is not visible in the container. It has the state file and the cache of `cosign`. The backup is next to the database with the name `update-backup`, belongs to root and has the mode `0600`.
+The program holds a lock on its state directory, `/var/lib/privilege-broker-updater`. The directory belongs to root and is not visible in the container. It has the state file and the cache of `cosign`: `apply` gives it to its tools as the home directory, because a systemd unit has none. The backup is next to the database with the name `update-backup`, belongs to root and has the mode `0600`.
 
 Each file is written with a fixed temporary name, synced and renamed. Each change in both directories is on the disk before the next step starts, so a loss of power cannot change the order of the steps. Podman does not promise this for a tag. The program therefore syncs the file system of the image storage after it moves a tag, with `sync -f`, and the state has the ID of the image that must run.
 
@@ -119,14 +119,14 @@ The state has one phase: `idle`, `open` or `trial`. It also has the image that m
 
 | # | Step | If it fails |
 | --- | --- | --- |
-| 1 | Remove the helper container and the temporary files of an earlier run. Then complete an unfinished update: phase `open` goes to Open, phase `trial` goes to Return. Without one, refuse to continue if `closed` or `closed-by-updater` exists | Status 1 |
+| 1 | Remove the helper container and the temporary files of an earlier run. Then complete an unfinished update: phase `open` goes to Open, phase `trial` goes to Return. Without one, refuse to continue if `closed` or `closed-by-updater` exists. Also refuse if `--database` is not the file that `PVE_BROKER_DATABASE` names in the running container, through its mounts | Status 1 |
 | 2 | Consent and attestation, as in `check`. Refuse the digest of the last attempt without success, unless the person gives `--retry` | No change, status 1 |
 | 3 | Pull the image. Check that both images have `privilege-broker-state`, and that `ready` succeeds now | No change, status 1 |
 | 4 | Check the free space for the backup. Then `in-progress` | No change; status 3 for work in progress, else 1 |
 | 5 | Phase `open` with the image that runs now, and the new digest as an attempt without success | No change, status 1 |
 | 6 | Create `closed-by-updater`. `ready --closed`: the running service refuses calls. Stop the service | Open |
 | 7 | When no container of the service exists: `backup` | Open |
-| 8 | Tag the earlier image as `previous`. Create `closed-by-updater` again if it is missing. Phase `trial` | Open |
+| 8 | Tag the earlier image as `previous`. Refuse to continue if `closed-by-updater` is missing, because the service can then have decisions that are not in the backup. Phase `trial` | Open |
 | 9 | Move the tag `current` to the new image, sync, start the service | Return |
 | 10 | Within 5 minutes, `ready --closed` succeeds for 30 seconds without a break, in one container with the new image | Return |
 | 11 | Phase `open` with the new image, and no attempt without success | Stop here. The next run returns |

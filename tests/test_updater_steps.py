@@ -78,14 +78,19 @@ elif key == "image inspect":
 elif key == "container inspect":
     if container is None:
         sys.exit("no such container")
-    print(json.dumps([{{"State": {{"Running": world["running"]}}, "Image": container}}]))
+    # With "restarts", each look finds another start of the same container.
+    state = {{"Running": world["running"], "StartedAt": time.time_ns() if world["restarts"] else 1}}
+    mounts = [{{"Source": source, "Destination": inside}} for inside, source in world["mounts"].items()]
+    config = {{"Env": ["A=b=c", *world["env"]]}}
+    entry = {{"Id": "d" * 64, "State": state, "Image": container, "Config": config, "Mounts": mounts}}
+    print(json.dumps([entry]))
 elif key == "container exists":
     sys.exit(0 if container else 1)
 elif key == "stop" and not world["sticky"]:
     world["container"] = None
 elif key == "start" and container is None:
     world["container"] = world["unit_image"] or tags["{CURRENT}"]
-elif args[0] == "exec" and (container is None or (args[-1] == "--closed" and not closed)):
+elif args[0] == "exec" and (container in (None, world["unready"]) or (args[-1] == "--closed" and not closed)):
     sys.exit(1)
 elif key == "run in-progress":
     sys.exit(world["in_progress"])
@@ -120,6 +125,8 @@ class Host:
             "data": str(self.files.data), "container": OLD, "tags": {CURRENT: OLD}, "unit_image": None,
             "images": {OLD: ["0.9.0", OLD_DIGEST], NEW: ["0.10.0", DIGEST]}, "copy": [COPY, 1],
             "in_progress": 0, "sticky": False, "running": True, "fail": {}, "touch": {},
+            "unready": None, "restarts": False, "env": ["PVE_BROKER_DATABASE=/state/broker.sqlite3"],
+            "mounts": {"/": "/nothing", "/state": str(self.files.data)},
         }
         self.set()
 
