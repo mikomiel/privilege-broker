@@ -1,0 +1,61 @@
+name: Updater attestation
+
+# This check needs the registry and the public trust root, which can be unavailable.
+# It thus runs only for a pull request that changes the updater. The weekly run
+# finds a change of the trust root or of the pinned tool.
+# It has no platform matrix: the release has one attestation, for the digest that
+# names the images of both platforms. The arm64 build of the tool is not tested.
+on:
+  pull_request:
+    paths: ['privilege_broker/updater.py', '.github/workflows/updater-attestation.yml']
+  schedule:
+    - cron: '41 5 * * 1'
+  workflow_dispatch:
+
+concurrency:
+  group: updater-attestation-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  updater-attestation:
+    name: updater-attestation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Install pinned cosign where the updater expects it
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --silent --show-error --max-time 120 \
+            --max-filesize 268435456 \
+            https://github.com/sigstore/cosign/releases/download/v3.1.7/cosign-linux-amd64 \
+            --output "$RUNNER_TEMP/cosign"
+          printf '%s  %s\n' \
+            '51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe' \
+            "$RUNNER_TEMP/cosign" | sha256sum --check -
+          sudo install -m 0755 "$RUNNER_TEMP/cosign" /usr/local/bin/cosign
+      - name: The updater accepts a public release and refuses another version for its digest
+        run: |
+          python3 - <<'PY'
+          from privilege_broker import updater
+
+          digest = "sha256:5c452691bd1d5cda9c6b2f819e3dc5ef542dd08bfa96e93806256a94e6ab1d32"
+          updater.verify_attestation(updater.Release("0.7.0", digest))
+          print("0.7.0 accepted")
+          try:
+              updater.verify_attestation(updater.Release("0.6.0", digest))
+          except updater.UpdaterError as error:
+              # The certificate was read, so this is not a failure of the network.
+              if f'got "{updater._IDENTITY}0.7.0"' not in str(error):
+                  raise
+              print("0.6.0 refused for this digest")
+          else:
+              raise SystemExit("0.6.0 was accepted for the digest of 0.7.0")
+          PY
