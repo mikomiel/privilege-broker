@@ -577,7 +577,10 @@ an explicitly enabled enrollment mode. Registration and authentication verify
 the stored challenge, RP, origin, user presence and user verification with the
 WebAuthn library. Bootstrap consumption and passkey counters persist in SQLite;
 restarts or key rotation do not create another initial-enrollment entitlement.
-Disable enrollment after provisioning. The
+A new enrollment replaces an open one. If the broker refuses an authenticator, the
+enrollment stays open for another one until its deadline, 5 minutes after the start.
+After the first passkey, or after a revocation on the host, each enrollment link
+answers `enrollment bootstrap is unavailable`. Disable enrollment after provisioning. The
 [host command](database.md#show-the-admins-revoke-a-passkey-and-end-sessions)
 revokes a passkey. Passkey administration in the browser and recovery are not
 implemented.

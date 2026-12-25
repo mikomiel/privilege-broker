@@ -12,10 +12,12 @@ from test_core_admin_changes import _apply, admins  # noqa: F401
 from test_core_admin_removal import _propose
 from test_core_admins import (  # noqa: F401
     REVOCATIONS,
+    SIGN_IN,
     TABLES,
     _create,
     _enroll,
     _events,
+    _handle,
     _sign_in,
     _start,
     broker,
@@ -24,7 +26,7 @@ from test_core_admins import (  # noqa: F401
 from test_core_algorithms import NUMBERS, Authenticator
 from test_core_migrations import _create as _database
 from test_core_migrations import _fill
-from test_pve_webauthn import ORIGIN, RP_ID, SoftwareAuthenticator
+from test_pve_webauthn import ORIGIN, RP_ID, SoftwareAuthenticator, begin_enrollment
 
 from privilege_broker.core import migrations, registrations
 from privilege_broker.core.algorithms import PASSKEY_ALGORITHMS
@@ -473,7 +475,111 @@ def test_only_a_candidate_does_not_count_as_a_passkey(broker) -> None:  # noqa: 
     _accept(store, _open(store, open_bootstrap, "Boot"))
     assert not store.has_passkey()
     assert client.post("/v1/operator/session/options").json()["code"] == "no_passkey"
-    # The present enrollment is still open and does not know the candidate.
+    # A new enrollment replaces the candidate.
+    assert _enroll(client, SoftwareAuthenticator()).status_code == 200
+
+
+# -- Bootstrap: the only registration without a candidate --------------------
+
+ENROLLMENTS = "/v1/broker/enrollments"
+CLOSED = "enrollment bootstrap is unavailable"
+
+
+def _complete(client, enrollment_id, challenge, authenticator=None):
+    credential = (authenticator or SoftwareAuthenticator()).credential(challenge, registration=True, count=0)
+    return client.post(f"{ENROLLMENTS}/{enrollment_id}/complete", json={"credential": credential})
+
+
+def test_bootstrap_creates_the_first_admin_with_the_stored_handle(broker) -> None:  # noqa: F811
+    store, client = broker
+    enrollment_id, challenge = begin_enrollment(client)
+    options = client.get(f"{ENROLLMENTS}/{enrollment_id}/options").json()
+    handle, authenticator = _rows(store)[0]["user_handle"], SoftwareAuthenticator()
+    assert options["user"]["id"] == b64encode(handle)
+    assert _complete(client, enrollment_id, challenge, authenticator).status_code == 200
+    assert _handle(store) == b64encode(handle)
+    assert _rows(store) == []
+    # An earlier release reads only these two tables.
+    row = store.connection.execute("SELECT * FROM broker_passkeys").fetchone()
+    assert (row["credential_id"], row["operator"]) == (b64encode(authenticator.credential_id), "operator-demo")
+    assert store.connection.execute("SELECT COUNT(*) FROM broker_bootstrap_state").fetchone()[0] == 1
+    assert _sign_in(client, authenticator, userHandle=b64encode(handle)).status_code == 200
+
+
+WRITES = {
+    "candidate": "UPDATE ON broker_registrations",
+    "bootstrap": "INSERT ON broker_bootstrap_state",
+    "admin": "INSERT ON broker_admins",
+    "record": "INSERT ON broker_passkey_records",
+    "passkey": "INSERT ON broker_passkeys",
+    "end": "DELETE ON broker_registrations",
+    "enrolled": "INSERT ON broker_audit_events WHEN NEW.event = 'passkey_enrolled'",
+    "completed": "INSERT ON broker_audit_events WHEN NEW.event = 'enrollment_bootstrap_completed'",
+}
+
+
+@pytest.mark.parametrize("write", WRITES.values(), ids=WRITES)
+def test_bootstrap_that_fails_at_a_write_leaves_nothing(broker, write) -> None:  # noqa: F811
+    store, client = broker
+
+    def content() -> list[str]:
+        ignored = ("broker_ceremonies", "sqlite_sequence", "passkey_ceremony_refused")
+        return [line for line in store.connection.iterdump() if not any(name in line for name in ignored)]
+
+    enrollment_id, challenge = begin_enrollment(client)
+    before = content()
+    store.connection.execute(f"CREATE TEMP TRIGGER fail BEFORE {write} BEGIN SELECT RAISE(ABORT, 'synthetic'); END")
+    with pytest.raises(sqlite3.IntegrityError, match="synthetic"):
+        _complete(client, enrollment_id, challenge)
+    store.connection.execute("DROP TRIGGER fail")
+    assert content() == before
+    assert _events(store, "passkey_ceremony_refused") == ["registration: the decision failed"]
+    challenge = client.get(f"{ENROLLMENTS}/{enrollment_id}/options").json()["challenge"]
+    assert _complete(client, enrollment_id, challenge).status_code == 200
+
+
+def test_two_results_for_one_bootstrap_from_two_processes(broker, tmp_path) -> None:  # noqa: F811
+    store, client = broker
+    enrollment_id, first = begin_enrollment(client)
+    second = client.get(f"{ENROLLMENTS}/{enrollment_id}/options").json()["challenge"]
+    start = Barrier(2)
+
+    def complete(challenge: str) -> tuple[int, str | None]:
+        process, browser = _start(tmp_path / "broker.sqlite3")
+        with closing(process):
+            waited = []
+
+            def wait(statement: str) -> None:
+                # Both found the enrollment open. The second transaction is the decision.
+                if statement == "BEGIN IMMEDIATE":
+                    waited.append(statement)
+                    if len(waited) == 2:
+                        start.wait(20)
+
+            process.connection.set_trace_callback(wait)
+            reply = _complete(browser, enrollment_id, challenge)
+            return reply.status_code, reply.json().get("detail")
+
+    with ThreadPoolExecutor(2) as pool:
+        assert sorted(pool.map(complete, (first, second)), key=str) == [(200, None), (409, CLOSED)]
+    for table in ("broker_admins", "broker_passkeys", "broker_passkey_records", "broker_bootstrap_state"):
+        assert store.connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 1
+    assert len(_events(store, "enrollment_bootstrap_completed")) == 1
+
+
+def test_enrollment_that_an_earlier_release_started_must_start_again(broker) -> None:  # noqa: F811
+    store, client = broker
+    store.connection.execute(
+        "INSERT INTO broker_enrollments (enrollment_id, operator, challenge, status, expires_at) "
+        "VALUES ('earlier', 'operator-demo', ?, 'pending', 9999999999)",
+        (b"c" * 32,),
+    )
+    for refused in (
+        client.get(f"{ENROLLMENTS}/earlier/options"),
+        _complete(client, "earlier", b64encode(b"c" * 32)),
+    ):
+        assert (refused.status_code, refused.json()["detail"]) == (409, "enrollment is not pending")
+    assert client.post(f"{SIGN_IN}/options").json()["code"] == "no_passkey"
     assert _enroll(client, SoftwareAuthenticator()).status_code == 200
 
 

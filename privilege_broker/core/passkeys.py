@@ -3,21 +3,18 @@
 from __future__ import annotations
 
 import hashlib
-import logging
 import secrets
 import sqlite3
 import time
 import uuid
 from collections.abc import Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
 from .audit import append_event
-from .codes import Code, RefusedError
 from .store import Store
-
-_LOG = logging.getLogger(__name__)
 
 CHALLENGE_TTL_SECONDS = 300
 
@@ -76,16 +73,15 @@ def _passkey(row: sqlite3.Row) -> BrokerPasskey:
 
 
 def enrollment_user_handle(operator: str) -> bytes:
-    """Return the user handle that the bootstrap enrollment gives to the authenticator.
+    """Return the user handle that the enrollment of an earlier release gave to the authenticator.
 
-    Each release uses this value. The admin keeps it, because a discoverable
-    passkey returns it.
+    The admin keeps it, because a discoverable passkey returns it.
     """
     return hashlib.sha256(f"pve-broker:{operator}".encode()).digest()
 
 
 class PasskeyStore(Store):
-    """A store that also owns the passkey and enrollment tables."""
+    """A store that also owns the passkey tables and the state of the bootstrap."""
 
     def __init__(self, database: Path, enrollment_key: str = "") -> None:
         """*enrollment_key* is the configured bootstrap secret; empty disables bootstrap."""
@@ -95,10 +91,18 @@ class PasskeyStore(Store):
     def has_passkey(self) -> bool:
         """Return whether any passkey is stored, also one without authority.
 
-        This only closes the bootstrap enrollment. It gives no authority.
+        This gives no authority.
         """
         with self._lock:
             row = self._connection.execute("SELECT 1 FROM broker_passkeys LIMIT 1").fetchone()
+        return row is not None
+
+    def bootstrap_closed(self) -> bool:
+        """Return whether the one-time enrollment was used, or closed by a passkey or the host command."""
+        with self._lock:
+            row = self._connection.execute(
+                "SELECT 1 FROM broker_passkeys UNION ALL SELECT 1 FROM broker_bootstrap_state LIMIT 1"
+            ).fetchone()
         return row is not None
 
     def consume_bootstrap(self, enrollment_key: str) -> bool:
@@ -113,26 +117,11 @@ class PasskeyStore(Store):
         if not self._enrollment_key or not secrets.compare_digest(self._enrollment_key, enrollment_key):
             return False
 
-        with self._lock:
-            owns_transaction = not self._connection.in_transaction
-            if owns_transaction:
-                self._connection.execute("BEGIN IMMEDIATE")
-            try:
-                if self.has_passkey():
-                    if owns_transaction:
-                        self._connection.execute("COMMIT")
-                    return False
-                cursor = self._connection.execute(
-                    "INSERT OR IGNORE INTO broker_bootstrap_state VALUES ('consumed', ?)",
-                    (int(time.time()),),
-                )
-                if owns_transaction:
-                    self._connection.execute("COMMIT")
-                return cursor.rowcount == 1
-            except Exception:
-                if owns_transaction and self._connection.in_transaction:
-                    self._connection.execute("ROLLBACK")
-                raise
+        with self._lock, nullcontext() if self._connection.in_transaction else self.transaction():
+            if self.bootstrap_closed():
+                return False
+            self._connection.execute("INSERT INTO broker_bootstrap_state VALUES ('consumed', ?)", (int(time.time()),))
+        return True
 
     def audit_bootstrap_rejection(self, summary: str, now: int | None = None) -> None:
         """Record a rejected enrollment bootstrap without an enrollment ID."""
@@ -181,25 +170,14 @@ class PasskeyStore(Store):
                 (int(time.time()), credential_id),
             )
 
-    def get_pending_enrollment(self, enrollment_id: str, now: int | None = None) -> dict[str, Any]:
-        """Return a pending, unexpired enrollment or raise ``ValueError``."""
-        with self._lock:
-            now = now if now is not None else int(time.time())
-            row = self._connection.execute(
-                "SELECT * FROM broker_enrollments WHERE enrollment_id = ?",
-                (enrollment_id,),
-            ).fetchone()
-            if row is None or row["status"] != "pending" or row["expires_at"] < now:
-                raise RefusedError("enrollment is not pending", Code.REQUEST_STATE_CONFLICT)
-            return dict(row)
-
     def add_passkey(
         self, passkey: BrokerPasskey, *, created_at: int | None = None, created_by: str | None = None
     ) -> None:
         """Give *passkey* authority, for the active admin with the name of its operator.
 
-        The first passkey of a name creates its admin. The caller has verified
-        the registration and holds the transaction.
+        The first passkey of a name creates its admin, with the user handle of
+        *passkey* or else that of an earlier release. The caller has verified the
+        registration and holds the transaction.
         """
         with self._lock:
             admin = self._connection.execute(
@@ -210,7 +188,13 @@ class PasskeyStore(Store):
                 self._connection.execute(
                     "INSERT INTO broker_admins (admin_id, user_handle, display_name, created_at, created_by) "
                     "VALUES (?, ?, ?, ?, ?)",
-                    (admin_id, enrollment_user_handle(passkey.operator), passkey.operator, created_at, created_by),
+                    (
+                        admin_id,
+                        passkey.user_handle or enrollment_user_handle(passkey.operator),
+                        passkey.operator,
+                        created_at,
+                        created_by,
+                    ),
                 )
             self._connection.execute(
                 """
@@ -248,110 +232,3 @@ class PasskeyStore(Store):
                         append_event(self, "bootstrap", "passkey_adopted", summary, now)
                     else:
                         append_event(self, "bootstrap", "passkey_without_admin", summary, now)
-
-    def begin_enrollment(self, operator: str, now: int | None = None) -> tuple[str, bytes, list[BrokerPasskey]]:
-        """Start a passkey enrollment, returning (enrollment_id, challenge, existing_passkeys)."""
-        normalized = operator.strip()
-        if not 1 <= len(normalized) <= 100:
-            raise RefusedError("operator must contain 1 to 100 characters", Code.INVALID_REQUEST)
-        enrollment_id = str(uuid.uuid4())
-        challenge = secrets.token_bytes(32)
-        with self.transaction():
-            now = now if now is not None else int(time.time())
-            passkeys = self.list_passkeys()
-            self._connection.execute(
-                "INSERT INTO broker_enrollments VALUES (?, ?, ?, ?, 'pending')",
-                (enrollment_id, normalized, challenge, now + CHALLENGE_TTL_SECONDS),
-            )
-            append_event(
-                self,
-                enrollment_id,
-                "passkey_enrollment_started",
-                f"enrollment for {normalized}",
-                now,
-            )
-        return enrollment_id, challenge, passkeys
-
-    def complete_enrollment(
-        self,
-        enrollment_id: str,
-        credential: dict[str, Any],
-        verifier: RegistrationVerifier,
-        enrollment_key: str,
-        now: int | None = None,
-    ) -> BrokerPasskey:
-        """Complete a passkey enrollment after WebAuthn registration."""
-        with self._lock:
-            checked_at = now if now is not None else int(time.time())
-            enrollment = self._connection.execute(
-                "SELECT * FROM broker_enrollments WHERE enrollment_id = ?",
-                (enrollment_id,),
-            ).fetchone()
-            if enrollment is None or enrollment["status"] != "pending" or enrollment["expires_at"] < checked_at:
-                raise RefusedError("enrollment is not pending", Code.REQUEST_STATE_CONFLICT)
-            try:
-                verified = verifier.verify(credential, enrollment["challenge"])
-            except RefusedError:
-                raise
-            except ValueError as exc:
-                # Do not log the repr of the exception: a codec error has the complete text in it.
-                _LOG.warning("passkey registration failed: %s: %r", type(exc).__name__, str(exc))
-                raise RefusedError("passkey registration verification failed", Code.PASSKEY_REFUSED) from None
-            checked_at = now if now is not None else int(time.time())
-            if enrollment["expires_at"] < checked_at:
-                raise RefusedError("enrollment is not pending", Code.REQUEST_STATE_CONFLICT)
-            passkey = BrokerPasskey(
-                verified.credential_id,
-                enrollment["operator"],
-                verified.public_key,
-                verified.sign_count,
-            )
-            self._connection.execute("BEGIN IMMEDIATE")
-            try:
-                now = now if now is not None else int(time.time())
-                if enrollment["expires_at"] < now:
-                    raise RefusedError("enrollment is not pending", Code.REQUEST_STATE_CONFLICT)
-                if self.was_accepted(verified.credential_id):
-                    raise RefusedError("passkey is already registered", Code.PASSKEY_REFUSED)
-                if not self.consume_bootstrap(enrollment_key):
-                    self._connection.execute(
-                        "UPDATE broker_enrollments SET status = 'rejected' WHERE enrollment_id = ?",
-                        (enrollment_id,),
-                    )
-                    append_event(
-                        self,
-                        enrollment_id,
-                        "enrollment_bootstrap_rejected",
-                        "bootstrap was already consumed or enrollment key was invalid",
-                        now,
-                    )
-                    self._connection.execute("COMMIT")
-                    raise RefusedError("enrollment bootstrap is unavailable", Code.REQUEST_STATE_CONFLICT)
-                self.add_passkey(passkey, created_at=now, created_by="bootstrap")
-                self._connection.execute(
-                    "UPDATE broker_enrollments SET status = 'invalidated' WHERE status = 'pending'",
-                )
-                self._connection.execute(
-                    "UPDATE broker_enrollments SET status = 'completed' WHERE enrollment_id = ?",
-                    (enrollment_id,),
-                )
-                append_event(
-                    self,
-                    enrollment_id,
-                    "passkey_enrolled",
-                    f"passkey enrolled for {passkey.operator}",
-                    now,
-                )
-                append_event(
-                    self,
-                    enrollment_id,
-                    "enrollment_bootstrap_completed",
-                    f"bootstrap completed for {passkey.operator}",
-                    now,
-                )
-                self._connection.execute("COMMIT")
-            except Exception:
-                if self._connection.in_transaction:
-                    self._connection.execute("ROLLBACK")
-                raise
-        return passkey
