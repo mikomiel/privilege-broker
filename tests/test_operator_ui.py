@@ -6,6 +6,7 @@ import html
 import json
 import re
 import sqlite3
+import threading
 import time
 from pathlib import Path
 
@@ -194,9 +195,7 @@ def test_session_cookie_flags_replay_refusal_and_logout(tmp_path: Path):
         out = client.post("/v1/operator/logout", headers={"origin": ORIGIN})
         assert out.status_code == 200
         assert client.get("/v1/operator/requests").status_code == 401
-        assert (
-            client.get("/v1/operator/requests", cookies={"__Host-broker_session": old_cookie}).status_code == 401
-        )
+        assert client.get("/v1/operator/requests", cookies={"__Host-broker_session": old_cookie}).status_code == 401
     finally:
         store.close()
 
@@ -520,9 +519,7 @@ def test_history_raw_uuid_search_and_pve_label_search(tmp_path: Path):
         store.close()
 
 
-def test_history_sql_pagination_bounds_row_decoding_and_uses_indexes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
+def test_history_sql_pagination_bounds_row_decoding_and_uses_indexes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     from privilege_broker.ui import operator as operator_mod
 
     pve_calls = 0
@@ -568,8 +565,12 @@ def test_history_sql_pagination_bounds_row_decoding_and_uses_indexes(
                         "target": {"site_id": SITE, "source_zone": SRC, "destination_zone": DST},
                         "policy_id": None,
                         "before": None,
-                        "after": {"name": f"Rule {idx}", "enabled": False, "source": {"zoneId": SRC},
-                                  "destination": {"zoneId": DST}},
+                        "after": {
+                            "name": f"Rule {idx}",
+                            "enabled": False,
+                            "source": {"zoneId": SRC},
+                            "destination": {"zoneId": DST},
+                        },
                         "order": {"beforeSystemDefined": [], "afterSystemDefined": []},
                         "reason": f"unifi reason {idx}",
                     }
@@ -676,5 +677,85 @@ def test_approval_page_and_status_response_agree_in_every_state(provider, tmp_pa
         clock[0] += 3600
         assert state(unused) == ("expired", "expired_unused")
         assert state(undecided) == ("expired", None)
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("provider", ["unifi", "all"])
+def test_history_search_builds_items_outside_the_store_lock(provider, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from privilege_broker.ui import operator as operator_mod
+
+    store, client = _make_app(tmp_path)
+    lock_free: list[bool] = []
+
+    def _try_lock():
+        acquired = store.lock.acquire(timeout=0.2)
+        lock_free.append(acquired)
+        if acquired:
+            store.lock.release()
+
+    def _probe(build):
+        def _spy(*args, **kwargs):
+            other = threading.Thread(target=_try_lock)
+            other.start()
+            other.join()
+            return build(*args, **kwargs)
+
+        return _spy
+
+    for name in ("build_pve_history_item", "build_unifi_history_item"):
+        monkeypatch.setattr(operator_mod, name, _probe(getattr(operator_mod, name)))
+
+    try:
+        now = int(time.time())
+        # Newest first: pve-0, unifi-0, pve-1, unifi-1, ... Row 2 of each provider does not match.
+        with store.transaction():
+            for idx in range(4):
+                word = "other" if idx == 2 else "needle"
+                status = "pending" if idx == 0 else "denied"
+                unknown_at = now if idx == 3 else None
+                store.connection.execute(
+                    """
+                    INSERT INTO broker_requests (
+                      request_id, action, ct_id, reason, requester, self_reported_hostname,
+                      mtls_identity, observed_source_ip, ssh_public_key, ssh_fingerprint,
+                      request_nonce, canonical, digest, status, expires_at,
+                      certificate_fetched, created_at, outcome_unknown_at
+                    ) VALUES (?, 'ct.start', 9001, ?, 'demo', 'host', 'pve-agent', '192.0.2.20',
+                              'ssh-ed25519 AAAA', 'SHA256:x', ?, '{}', 'd', ?, ?, 0, ?, ?)
+                    """,
+                    (f"pve-{idx}", word, f"n-{idx}", status, now + 300, now - idx * 10, unknown_at),
+                )
+                store.connection.execute(
+                    """
+                    INSERT INTO unifi_broker_requests (
+                      request_id, proposal, digest, requester, source, status,
+                      expires_at, created_at, outcome_unknown_at
+                    ) VALUES (?, ?, 'd', 'unifi-req', '192.0.2.10', ?, ?, ?, ?)
+                    """,
+                    (
+                        f"unifi-{idx}",
+                        json.dumps({"operation": "create", "reason": word}),
+                        status,
+                        now + 300,
+                        now - idx * 10 - 5,
+                        unknown_at,
+                    ),
+                )
+        _sign_in(client)
+        expected = {
+            "unifi": ["unifi-0", "unifi-1", "unifi-3"],
+            "all": ["pve-0", "unifi-0", "pve-1", "unifi-1", "pve-3", "unifi-3"],
+        }[provider]
+
+        lock_free.clear()
+        for offset in (0, 2):
+            data = client.get(f"/v1/operator/requests?provider={provider}&q=NEEDLE&limit=2&offset={offset}").json()
+            assert [item["request_id"] for item in data["items"]] == expected[offset : offset + 2]
+            assert data["total"] == len(expected)
+            assert data["counts"] == {"all": 8, "pending": 2, "pve": 4, "unifi": 4}
+            assert [item["request_id"] for item in data["pending"]] == ["pve-0", "unifi-0"]
+            assert [item["request_id"] for item in data["unknown_outcomes"]] == ["pve-3", "unifi-3"]
+        assert lock_free and all(lock_free)
     finally:
         store.close()

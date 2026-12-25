@@ -20,6 +20,7 @@ from contextlib import asynccontextmanager, contextmanager, nullcontext, suppres
 from importlib.resources import files
 from pathlib import Path
 from typing import Annotated, Any, Literal
+from urllib.parse import urlsplit
 
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives.serialization import (
@@ -62,7 +63,7 @@ from ..core.algorithms import ADDED_PASSKEY_ALGORITHMS, LEGACY_ALGORITHMS, PASSK
 from ..core.audit import MINIMUM_RETENTION_SECONDS, append_event, list_events
 from ..core.audit import retention_job as audit_retention_job
 from ..core.authenticator_data import check_assertion, check_registration
-from ..core.canonical import b64decode, b64encode
+from ..core.canonical import b64decode, b64encode, unique_names
 from ..core.ceremony import AssertionVerifier, CeremonyError, Purpose, begin, decision
 from ..core.closed import ClosedLayer
 from ..core.codes import Code, RefusedError
@@ -115,6 +116,8 @@ from ..ui.labels import PveDisplayLabels, load_pve_labels
 from ..ui.operator import (
     APPROVAL_HTML_TEMPLATE,
     DEFAULT_OPERATOR_SESSION_TTL_SECONDS,
+    MAX_OPERATOR_SESSION_TTL_SECONDS,
+    MIN_OPERATOR_SESSION_TTL_SECONDS,
     install_operator_ui,
     validate_session_ttl,
 )
@@ -124,15 +127,16 @@ from ..unifi import (
     GRANT_TTL as UNIFI_GRANT_TTL,
 )
 from ..unifi import (
-    REQUEST_TTL as UNIFI_REQUEST_TTL,
-)
-from ..unifi import (
+    OPERATOR_TOKEN_MIN_LENGTH,
     UniFiPolicy,
     install_unifi_routes,
     load_unifi_policy,
     request_expiry_job,
     retention_job,
     unknown_outcome_job,
+)
+from ..unifi import (
+    REQUEST_TTL as UNIFI_REQUEST_TTL,
 )
 from .authorization import (
     EXCLUDED_ACTIONS,
@@ -148,6 +152,7 @@ from .authorization import (
     normalize_public_key,
 )
 from .authorization import create_request as broker_create_request
+from .environment import https_origin
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -1835,33 +1840,64 @@ def create_broker_app_from_env() -> FastAPI:
     enrollment_key = os.environ.get("PVE_BROKER_ENROLLMENT_KEY", "")
     enrollment_enabled = os.environ.get("PVE_BROKER_ENROLLMENT_ENABLED", "false").lower() == "true"
     policy_path = os.environ.get("PVE_BROKER_POLICY_FILE", "")
-    if not database_path or not key_path or not rp_id or not origin or not enrollment_key or not policy_path:
-        raise RuntimeError("broker runtime configuration is incomplete")
+    cert_source = os.environ.get("PVE_BROKER_CERT_SOURCE", "")
+    ca_key_path = os.environ.get("PVE_BROKER_CA_KEY_PATH", "")
+    unifi_policy_path = os.environ.get("UNIFI_BROKER_POLICY_FILE", "")
+    unifi_operator_token = os.environ.get("UNIFI_BROKER_OPERATOR_PROXY_TOKEN", "")
+    required = {
+        "PVE_BROKER_DATABASE": database_path,
+        "PVE_BROKER_LEASE_KEY_PATH": key_path,
+        "PVE_BROKER_RP_ID": rp_id,
+        "PVE_BROKER_ORIGIN": origin,
+        "PVE_BROKER_ENROLLMENT_KEY": enrollment_key,
+        "PVE_BROKER_POLICY_FILE": policy_path,
+    }
+    if ca_key_path:
+        required["PVE_BROKER_CERT_SOURCE"] = cert_source
+    if unifi_policy_path:
+        required["UNIFI_BROKER_OPERATOR_PROXY_TOKEN"] = unifi_operator_token
+    missing = [f"{name} is required" for name, value in required.items() if not value]
+    if missing:
+        raise RuntimeError(f"broker runtime configuration is incomplete: {', '.join(missing)}")
+    try:
+        https_origin(origin)
+    except ValueError:
+        raise RuntimeError(
+            "PVE_BROKER_ORIGIN must be an https:// origin as a browser sends it (http:// only for localhost)"
+        ) from None
+    host = urlsplit(origin).hostname or ""
+    if host != rp_id and not host.endswith(f".{rp_id}"):
+        raise RuntimeError("PVE_BROKER_RP_ID must be the host of PVE_BROKER_ORIGIN or a parent domain of it")
     try:
         policy = load_policy(Path(policy_path))
     except PolicyError as exc:
-        raise RuntimeError(f"PVE_BROKER_POLICY_FILE is invalid: {exc}") from exc
-    cert_source = os.environ.get("PVE_BROKER_CERT_SOURCE", "")
+        # The message of an unreadable file contains its path.
+        reason = "the file cannot be read as JSON" if exc.__cause__ else str(exc)
+        raise RuntimeError(f"PVE_BROKER_POLICY_FILE is invalid: {reason}") from None
     if cert_source:
         try:
             CertificatePolicy(source=cert_source)
-        except ValueError as exc:
-            raise RuntimeError("PVE_BROKER_CERT_SOURCE must be a restricted CIDR") from exc
-    unifi_policy_path = os.environ.get("UNIFI_BROKER_POLICY_FILE", "")
+        except ValueError:
+            raise RuntimeError("PVE_BROKER_CERT_SOURCE must be a restricted CIDR") from None
     unifi_policy = None
     if unifi_policy_path:
         try:
             unifi_policy = load_unifi_policy(Path(unifi_policy_path))
         except (ValueError, OSError):
             raise RuntimeError("UNIFI_BROKER_POLICY_FILE is invalid") from None
-    unifi_operator_token = os.environ.get("UNIFI_BROKER_OPERATOR_PROXY_TOKEN", "")
+        if len(unifi_operator_token) < OPERATOR_TOKEN_MIN_LENGTH:
+            raise RuntimeError(
+                f"UNIFI_BROKER_OPERATOR_PROXY_TOKEN must have at least {OPERATOR_TOKEN_MIN_LENGTH} characters"
+            )
     mtls_clients_json = os.environ.get("PVE_BROKER_MTLS_CLIENTS_JSON", "")
     extractor: MtlsIdentityExtractor = RejectingExtractor()
     if mtls_clients_json:
         try:
-            expected_clients = json.loads(mtls_clients_json)
-        except json.JSONDecodeError as exc:
-            raise RuntimeError("PVE_BROKER_MTLS_CLIENTS_JSON is invalid") from exc
+            expected_clients = json.loads(mtls_clients_json, object_pairs_hook=unique_names)
+        except (ValueError, RecursionError):
+            raise RuntimeError(
+                "PVE_BROKER_MTLS_CLIENTS_JSON is invalid: it must be a JSON object without a duplicate name"
+            ) from None
 
         # A value is one address or a list of them. The list form exists because
         # one identity can legitimately serve two hosts during a controller
@@ -1881,13 +1917,15 @@ def create_broker_app_from_env() -> FastAPI:
             {*unifi_policy.requesters, unifi_policy.executor}
         ):
             raise RuntimeError("PVE and UniFi mTLS identities must be disjoint")
-        extractor = TrustedProxyMtlsExtractor(expected_clients)
+        try:
+            extractor = TrustedProxyMtlsExtractor(expected_clients)
+        except ValueError:
+            raise RuntimeError(
+                "PVE_BROKER_MTLS_CLIENTS_JSON is invalid: it needs at least one identity, and only IP addresses"
+            ) from None
 
-    ca_key_path = os.environ.get("PVE_BROKER_CA_KEY_PATH", "")
     cert_signer: CaCertificateSigner | None = None
     if ca_key_path:
-        if not cert_source:
-            raise RuntimeError("PVE_BROKER_CERT_SOURCE is required for certificate signing")
         cert_signer = CaCertificateSigner(
             ca_key_path,
             CertificateCommandBuilder(CertificatePolicy(source=cert_source)),
@@ -1907,7 +1945,8 @@ def create_broker_app_from_env() -> FastAPI:
         try:
             pve_labels = load_pve_labels(Path(pve_labels_path))
         except ValueError as exc:
-            raise RuntimeError(f"PVE_BROKER_LABELS_FILE is invalid: {exc}") from exc
+            reason = "the file cannot be read as JSON" if exc.__cause__ else str(exc)
+            raise RuntimeError(f"PVE_BROKER_LABELS_FILE is invalid: {reason}") from None
 
     operator_ttl_raw = os.environ.get("PVE_BROKER_OPERATOR_SESSION_TTL_SECONDS", "")
     operator_session_ttl = DEFAULT_OPERATOR_SESSION_TTL_SECONDS
@@ -1917,8 +1956,11 @@ def create_broker_app_from_env() -> FastAPI:
             if str(parsed_ttl) != operator_ttl_raw.strip():
                 raise ValueError("must be a plain integer")
             operator_session_ttl = validate_session_ttl(parsed_ttl)
-        except ValueError as exc:
-            raise RuntimeError(f"PVE_BROKER_OPERATOR_SESSION_TTL_SECONDS is invalid: {exc}") from exc
+        except ValueError:
+            raise RuntimeError(
+                "PVE_BROKER_OPERATOR_SESSION_TTL_SECONDS is invalid: it must be a plain integer from "
+                f"{MIN_OPERATOR_SESSION_TTL_SECONDS} to {MAX_OPERATOR_SESSION_TTL_SECONDS}"
+            ) from None
 
     retentions: dict[str, int] = {}
     for name, minimum in _RETENTION_MINIMUMS.items():
@@ -1930,10 +1972,10 @@ def create_broker_app_from_env() -> FastAPI:
             retentions[name] = int(raw)
             if str(retentions[name]) != raw.strip():
                 raise ValueError("must be a plain integer")
-            if retentions[name] < minimum:
-                raise ValueError(_retention_too_short(name))
-        except ValueError as exc:
-            raise RuntimeError(f"{variable} is invalid: {exc}") from exc
+        except ValueError:
+            raise RuntimeError(f"{variable} is invalid: it must be a plain integer") from None
+        if retentions[name] < minimum:
+            raise RuntimeError(f"{variable} is invalid: {_retention_too_short(name)}")
 
     monitoring_token = ""
     monitoring_token_path = os.environ.get("PVE_BROKER_MONITORING_TOKEN_FILE", "")
@@ -1946,7 +1988,10 @@ def create_broker_app_from_env() -> FastAPI:
     trust_client_address = os.environ.get("PVE_BROKER_TRUST_CLIENT_ADDRESS_HEADER", "false").lower() == "true"
     admin_management = os.environ.get("PVE_BROKER_ADMIN_MANAGEMENT_ENABLED", "false").lower() == "true"
     legacy_algorithms = os.environ.get("PVE_BROKER_PASSKEY_LEGACY_ALGORITHMS", "false").lower() == "true"
-    signer = LeaseSigner.from_pem_file(key_path)
+    try:
+        signer = LeaseSigner.from_pem_file(key_path)
+    except RuntimeError as exc:
+        raise RuntimeError(f"PVE_BROKER_LEASE_KEY_PATH is invalid: {exc}") from None
     store = BrokerStore(Path(database_path), enrollment_key)
 
     @asynccontextmanager

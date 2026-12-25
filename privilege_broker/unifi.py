@@ -744,6 +744,9 @@ def unknown_outcome_job(store: BrokerStore) -> Job:
     return open_cases_job(store, "unifi", _UNKNOWN_OUTCOME_SQL, grant=GRANT_TTL)
 
 
+OPERATOR_TOKEN_MIN_LENGTH = 32
+
+
 def install_unifi_routes(
     app: FastAPI,
     store: BrokerStore,
@@ -762,7 +765,7 @@ def install_unifi_routes(
 
     Return the extractors that know the agents of this provider.
     """
-    if len(operator_token) < 32:
+    if len(operator_token) < OPERATOR_TOKEN_MIN_LENGTH:
         raise ValueError("the UniFi operator proxy token must be configured")
     requesters = TrustedProxyMtlsExtractor(policy.requesters)
     executor = TrustedProxyMtlsExtractor({policy.executor: policy.executor_sources})

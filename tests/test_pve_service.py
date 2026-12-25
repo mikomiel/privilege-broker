@@ -33,6 +33,7 @@ from cryptography.hazmat.primitives.serialization import (
     PublicFormat,
 )
 from fastapi.testclient import TestClient
+from test_unifi import proposal
 
 from privilege_broker.core.canonical import b64decode, b64encode
 from privilege_broker.core.migrations import migrate
@@ -45,6 +46,7 @@ from privilege_broker.core.registrations import (
 )
 from privilege_broker.pve import authorization as broker
 from privilege_broker.pve import service as svc
+from privilege_broker.unifi import UniFiPolicy
 
 if TYPE_CHECKING:
     from fastapi import FastAPI as _FastAPI
@@ -3047,7 +3049,15 @@ class TestFactoryFromEnv:
             svc.create_broker_app_from_env()
 
     @pytest.mark.parametrize(
-        "source", ["192.0.2.20/32 ; rm -rf /", "192.0.2.0/24,198.51.100.0/24", "0.0.0.0/0", "::/0"]
+        "source",
+        [
+            "192.0.2.20/32 ; rm -rf /",
+            "192.0.2.0/24,198.51.100.0/24",
+            "0.0.0.0/0",
+            "::/0",
+            "192.0.2.0/255.255.255.0",
+            "fe80::1%eth0",
+        ],
     )
     def test_malformed_certificate_source_refuses_to_start(
         self, complete_env: Path, monkeypatch: pytest.MonkeyPatch, source
@@ -3055,6 +3065,146 @@ class TestFactoryFromEnv:
         monkeypatch.setenv("PVE_BROKER_CERT_SOURCE", source)
         with pytest.raises(RuntimeError, match="PVE_BROKER_CERT_SOURCE"):
             svc.create_broker_app_from_env()
+
+
+    @staticmethod
+    def _refused(complete_env: Path, secret: str) -> str:
+        """Start, expect a refusal without a database and without *secret*, and return the message."""
+        with pytest.raises(RuntimeError) as error:
+            svc.create_broker_app_from_env()
+        assert not complete_env.with_name("broker.sqlite3").exists()
+        if secret:
+            assert secret not in "".join(traceback.format_exception(error.value))
+        return str(error.value)
+
+    def test_one_error_names_every_missing_variable(self, complete_env, monkeypatch):
+        required = [
+            "PVE_BROKER_DATABASE",
+            "PVE_BROKER_LEASE_KEY_PATH",
+            "PVE_BROKER_RP_ID",
+            "PVE_BROKER_ORIGIN",
+            "PVE_BROKER_ENROLLMENT_KEY",
+            "PVE_BROKER_POLICY_FILE",
+        ]
+        for name in required:
+            monkeypatch.delenv(name)
+        monkeypatch.delenv("UNIFI_BROKER_OPERATOR_PROXY_TOKEN", raising=False)
+        monkeypatch.setenv("PVE_BROKER_CA_KEY_PATH", "synthetic-ca")
+        monkeypatch.setenv("UNIFI_BROKER_POLICY_FILE", "synthetic-unifi-policy")
+        message = self._refused(complete_env, "synthetic")
+        assert message.startswith("broker runtime configuration is incomplete: ")
+        for name in [*required, "PVE_BROKER_CERT_SOURCE", "UNIFI_BROKER_OPERATOR_PROXY_TOKEN"]:
+            assert f"{name} is required" in message
+
+    @pytest.mark.parametrize(
+        ("origin", "rp_id"),
+        [
+            ("http://localhost:8765", "localhost"),
+            ("http://localhost", "localhost"),
+            ("http://app.localhost:8765", "localhost"),
+            ("https://localhost:8765", "localhost"),
+            ("https://broker.example.test:8443", "example.test"),
+            ("https://broker.example.test:80", "broker.example.test"),
+            ("https://my_broker.example_lab.test", "example_lab.test"),
+        ],
+    )
+    def test_origin_and_relying_party_that_start(self, complete_env, monkeypatch, client_factory, origin, rp_id):
+        monkeypatch.setenv("PVE_BROKER_ORIGIN", origin)
+        monkeypatch.setenv("PVE_BROKER_RP_ID", rp_id)
+        assert client_factory(svc.create_broker_app_from_env()).get("/health").status_code == 200
+
+    @pytest.mark.parametrize(
+        "origin",
+        [
+            "https://broker.example.test/",
+            "https://broker.example.test/synthetic",
+            "https://Broker.example.test",
+            "HTTPS://broker.example.test",
+            " https://broker.example.test",
+            "https://broker.example.test ",
+            "https://broker.example.test\n",
+            "https://broker.example.test:443",
+            "http://localhost:80",
+            "https://broker.example.test:0",
+            "https://broker.example.test:08443",
+            "https://broker.example.test:65536",
+            "http://broker.example.test",
+            "http://127.0.0.1:8765",
+            "https://192.0.2.10",
+            "https://127.1",
+            "https://[2001:db8::1]",
+            "https://user@broker.example.test",
+            "https://broker.example.test?synthetic",
+            "broker.example.test",
+        ],
+    )
+    def test_wrong_origin_refuses_to_start(self, complete_env, monkeypatch, origin):
+        monkeypatch.setenv("PVE_BROKER_ORIGIN", origin)
+        assert self._refused(complete_env, origin).startswith("PVE_BROKER_ORIGIN must be")
+
+    @pytest.mark.parametrize(
+        "rp_id",
+        [
+            "other.example.test",
+            "ample.test",
+            ".example.test",
+            "sub.broker.example.test",
+            "Broker.example.test",
+            "https://broker.example.test",
+            "broker.example.test:443",
+        ],
+    )
+    def test_wrong_relying_party_refuses_to_start(self, complete_env, monkeypatch, rp_id):
+        monkeypatch.setenv("PVE_BROKER_RP_ID", rp_id)
+        message = self._refused(complete_env, "")
+        assert message == "PVE_BROKER_RP_ID must be the host of PVE_BROKER_ORIGIN or a parent domain of it"
+
+    @pytest.mark.parametrize(
+        "clients",
+        [
+            "synthetic-not-json",
+            '{"agent-synthetic": "192.0.2.10", "agent-synthetic": "192.0.2.11"}',
+            '{"agent-synthetic": "synthetic-host"}',
+            '{"agent-synthetic": ["192.0.2.10", "192.0.2.0/24"]}',
+            '{"agent-synthetic": []}',
+            '["synthetic"]',
+            "{}",
+        ],
+    )
+    def test_wrong_client_map_refuses_to_start(self, complete_env, monkeypatch, clients):
+        monkeypatch.setenv("PVE_BROKER_MTLS_CLIENTS_JSON", clients)
+        assert "PVE_BROKER_MTLS_CLIENTS_JSON" in self._refused(complete_env, "synthetic")
+
+    def test_short_unifi_operator_token_refuses_to_start(self, complete_env, monkeypatch):
+        unifi_path = complete_env.with_name("unifi.json")
+        unifi_path.write_text(
+            UniFiPolicy(
+                requesters={"agent-example": "192.0.2.10"},
+                executor="executor-example",
+                executor_sources=["192.0.2.12"],
+                targets=[proposal()["target"]],
+            ).model_dump_json()
+        )
+        monkeypatch.setenv("UNIFI_BROKER_POLICY_FILE", str(unifi_path))
+        monkeypatch.setenv("UNIFI_BROKER_OPERATOR_PROXY_TOKEN", "synthetic-short")
+        message = self._refused(complete_env, "synthetic-short")
+        assert message.startswith("UNIFI_BROKER_OPERATOR_PROXY_TOKEN must have at least 32")
+
+    @pytest.mark.parametrize(
+        "variable",
+        [
+            "PVE_BROKER_LEASE_KEY_PATH",
+            "PVE_BROKER_POLICY_FILE",
+            "PVE_BROKER_LABELS_FILE",
+            "PVE_BROKER_CERT_SOURCE",
+            "PVE_BROKER_OPERATOR_SESSION_TTL_SECONDS",
+            "PVE_BROKER_REQUEST_RETENTION_SECONDS",
+            "PVE_BROKER_AUDIT_RETENTION_SECONDS",
+        ],
+    )
+    def test_refusal_does_not_repeat_the_value(self, complete_env, monkeypatch, variable):
+        monkeypatch.setenv(variable, "synthetic-value")
+        assert variable in self._refused(complete_env, "synthetic-value")
 
 
 # ===================================================================
