@@ -12,7 +12,7 @@ because the first start runs all missing database steps.
 | Upgrade | Read |
 | --- | --- |
 | 0.9.0 to 0.10.0 | [From 0.9.0 to 0.10.0](#from-090-to-0100) |
-| 0.8.0 to 0.10.0 | [From 0.8.0 to 0.9.0](#from-080-to-090), with the 0.10.0 files. The first start changes the schema from step 7 to step 13. Then the [changes in 0.10.0](#changes-in-0100). |
+| 0.8.0 to 0.10.0 | [From 0.8.0 to 0.9.0](#from-080-to-090), with the 0.10.0 files. The first start changes the schema from step 7 to step 14. Then the [changes in 0.10.0](#changes-in-0100). |
 | 0.7.0 to 0.10.0 | [From 0.7.0 to 0.8.0](#from-070-to-080), with the 0.10.0 files. Then the changes in [0.9.0](#changes-in-090) and [0.10.0](#changes-in-0100). |
 | 0.8.0 to 0.9.0 | [From 0.8.0 to 0.9.0](#from-080-to-090) |
 | 0.7.0 to 0.9.0 | First [From 0.7.0 to 0.8.0](#from-070-to-080), with the 0.9.0 files. Then the [changes in 0.9.0](#changes-in-090). |
@@ -30,7 +30,7 @@ because the first start runs all missing database steps.
    [backup of the database](database.md#upgrade). **Without this backup, you cannot
    return to 0.9.0.**
 5. Start the new service with the same settings. The first start changes the
-   database schema from step 8 to step 13.
+   database schema from step 8 to step 14.
 6. Start the bridge and the worker. The behavior of the bridge, the worker and the
    dispatcher did not change. In the MCP server, only a comment changed. So you
    can upgrade them later. A mix of 0.9.0 and 0.10.0 was not run as a test.
@@ -44,7 +44,7 @@ because the first start runs all missing database steps.
 | The passkeys and the operator sessions of 0.9.0 stay valid. A first enrollment that was open during the upgrade cannot be completed. | If no passkey is enrolled yet, start the enrollment again. |
 | The [maintenance task](configuration.md#maintenance) [stores the expiry](configuration.md#stored-expiry) of PVE and UniFi requests. An approval that nobody picked up gets the event `approval_not_picked_up` or `unifi_approval_not_picked_up`, and no longer `request_expired` for PVE. A pending UniFi request that expired now gets `unifi_request_expired`. The first start also stores the expiry of requests that ended before it, with at most one `request_expired` event for all of them. | If you count `request_expired`, count the new events too. |
 | The [sample alerts](configuration.md#alerts) have three new rules: `PrivilegeBrokerApprovalNotPickedUp`, `PrivilegeBrokerUnknownOutcome` and `PrivilegeBrokerMaintenanceDoesNotRun`. | If you use the sample rules, load the new file. |
-| The broker stores the [unknown outcomes](configuration.md#unknown-outcomes) of UniFi operations, and the console shows them. The first start also opens the old cases, without an event. The retention no longer deletes a request with the result `uncertain` before an operator marks it as checked. | Check the open cases in the console after the upgrade, and mark them as checked. |
+| The broker stores the [unknown outcomes](configuration.md#unknown-outcomes) of PVE and UniFi operations, and the console shows them. The first start also opens the old cases, without an event. The UniFi retention no longer deletes a request with the result `uncertain` before an operator marks it as checked. | Check the open cases in the console after the upgrade, and mark them as checked. |
 | If the [webhook](configuration.md#operator-notifications) is set, its destination also gets a [notice of each identity change](configuration.md#notices-of-identity-changes). There is no setting for the notices alone. | Tell the persons who read this destination. |
 | The page for a registration link is new. A [recovery on the host](database.md#recover-an-admin) needs it, also with the Security page off. | If your TLS frontend permits only listed paths, permit `/v1/broker/register` and the paths below `/v1/broker/registrations/` for operators. Let the `Origin` header through. |
 | A new passkey has [other algorithms and checks](configuration.md#enrollment-and-approval): ML-DSA comes first, and the broker refuses a key that does not match its algorithm, or an RSA key below 2048 bits. The first enrollment stays one step, without a confirmation. A present passkey continues to work. | None. |

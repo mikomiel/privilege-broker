@@ -171,6 +171,12 @@ use such a release and then upgrade again, the first maintenance run opens the m
 cases, and the alert for an unknown outcome can fire for them. A release that knows only
 12 steps does not start on this database.
 
+Schema step 14 adds the same three columns and one index for the unknown outcomes of PVE
+operations, and opens the cases that exist at the upgrade.
+Release 0.7.0 and earlier do not open a PVE case. They also store no report and no
+announcement of one, so a request that such a release handles is no case after the next
+upgrade. A release that knows only 13 steps does not start on this database.
+
 The table `broker_enrollments` stays for earlier releases. This release does not
 use it, so an enrollment that was open during the upgrade must start again.
 

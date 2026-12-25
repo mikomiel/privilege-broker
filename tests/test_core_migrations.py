@@ -25,7 +25,7 @@ from privilege_broker.core.passkeys import BrokerPasskey
 from privilege_broker.core.store import Store
 from privilege_broker.pve.authorization import LeaseSigner
 from privilege_broker.pve.common import Policy
-from privilege_broker.pve.service import BrokerStore, create_broker_app
+from privilege_broker.pve.service import BrokerStore, create_broker_app, missing_report_job
 from privilege_broker.unifi import request_expiry_job, unknown_outcome_job
 
 SCHEMAS = Path(__file__).parent / "schemas"
@@ -452,6 +452,32 @@ def test_upgrade_opens_the_unknown_outcomes_without_an_event(tmp_path, monkeypat
         assert dict(opened.fetchall()) == {name: NOW if case else None for name, (_, case) in CLAIMS.items()}
         # Nor does the first maintenance run write an event for them.
         assert unknown_outcome_job(store)(NOW) is False
+        assert store.connection.execute("SELECT COUNT(*) FROM broker_audit_events").fetchone()[0] == 0
+
+
+#: The PVE requests with a certificate before step 14, and whether each one is a case. Step 7 added the reports.
+ANNOUNCED = {"report_expected": 1, "expires_at": NOW - 90_000}
+REPORTS = {
+    "missing": (ANNOUNCED, True),
+    "can-arrive": (ANNOUNCED | {"expires_at": NOW - 89_999}, False),
+    "not-announced": ({"expires_at": NOW - 90_000}, False),
+    "uncertain": ({"result_state": "uncertain", "expires_at": NOW}, True),
+    "succeeded": (ANNOUNCED | {"result_state": "succeeded"}, False),
+}
+
+
+@pytest.mark.parametrize("number", range(1, 14))
+def test_upgrade_opens_the_unknown_pve_outcomes_without_an_event(tmp_path, monkeypatch, number) -> None:
+    monkeypatch.setattr(migrations.time, "time", lambda: float(NOW))
+    path = _create(tmp_path / "broker.sqlite3", f"step-{number}", number)
+    fetched = {"status": "approved", "certificate_fetched": 1}
+    rows = {name: (fetched | given, case) for name, (given, case) in REPORTS.items() if number >= 7 or len(given) == 1}
+    _add_requests(path, {"broker_requests": rows})
+    with closing(BrokerStore(path)) as store:
+        migrate(store)
+        opened = store.connection.execute("SELECT request_id, outcome_unknown_at FROM broker_requests")
+        assert dict(opened.fetchall()) == {name: NOW if case else None for name, (_, case) in rows.items()}
+        assert missing_report_job(store)(NOW) is False
         assert store.connection.execute("SELECT COUNT(*) FROM broker_audit_events").fetchone()[0] == 0
 
 
