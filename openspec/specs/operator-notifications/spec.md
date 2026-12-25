@@ -28,11 +28,19 @@ The authenticated agent MUST be able to read its request's approval state and ex
 - **THEN** agent status identifies the authorization state without claiming successful execution
 
 ### Requirement: A configured destination is usable at start
-When a notification destination file is configured, the broker MUST NOT start if the file is missing, unreadable or empty. The error MUST name the setting and the kind of problem, and MUST NOT contain the path or any part of the content.
+When a notification destination file is configured, the broker MUST NOT start if the file is missing, unreadable or empty, or if its content is not a usable URL. A usable URL is an `https` URL with a host, or an `http` URL to a loopback address, and has no user information, white space, control character or invalid port. The error MUST name the setting and the kind of problem, and MUST NOT contain the path or any part of the content. The broker MUST NOT follow a redirect from the destination, and MUST record a redirect as failed delivery.
 
 #### Scenario: The file cannot be used
 - **WHEN** the setting has a value and the file is missing, unreadable or empty
 - **THEN** the broker does not start, opens no database and reports the setting and the kind of problem
+
+#### Scenario: The content is not a usable URL
+- **WHEN** the file has a URL that is not usable
+- **THEN** the broker does not start, opens no database and reports the setting without any part of the URL
+
+#### Scenario: The destination redirects
+- **WHEN** the destination replies to a notification with a redirect
+- **THEN** the broker sends nothing to the target of the redirect and records failed delivery
 
 #### Scenario: The operator repairs the file
 - **WHEN** the operator repairs the file or removes the setting and starts the broker again

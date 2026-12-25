@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
 from dataclasses import replace
@@ -284,6 +285,29 @@ def test_import_does_not_honor_legacy_autostart_or_load_private_state():
         timeout=15,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_a_repeated_trusted_header_is_refused(store, signer, resources):
+    app = svc.create_broker_app(
+        policy=_POLICY,
+        store=store,
+        signer=signer,
+        extractor=broker.TrustedProxyMtlsExtractor({"agent-demo": "192.0.2.10"}),
+        rp_id="broker.example.test",
+        origin="https://broker.example.test",
+        verifier=FakeVerifier(),
+    )
+    client = resources.enter_context(TestClient(app, client=("127.0.0.1", 40000)))
+    agent = {"x-pve-broker-mtls-identity": "agent-demo", "x-pve-broker-mtls-source-ip": "192.0.2.10"}
+    for name, value in agent.items():
+        repeated = [*agent.items(), (name, value)]
+        assert client.post("/v1/broker/requests", json=_body(), headers=repeated).status_code == 403
+    created = client.post("/v1/broker/requests", json=_body(), headers=agent)
+    assert created.status_code == 201, created.text
+    url = f"/v1/broker/requests/{created.json()['request_id']}"
+    repeated = [*_ORIGIN.items(), *_ORIGIN.items()]
+    assert client.post(f"{url}/denial", headers=repeated).status_code == 403
+    assert client.post(f"{url}/denial", headers=_ORIGIN).status_code == 200
 
 
 class TestDefaultMtlsRejection:
@@ -2967,7 +2991,17 @@ class TestFactoryFromEnv:
         client_factory(svc.create_broker_app_from_env())
         assert given == expected
 
-    @pytest.mark.parametrize("content", [None, "", " \n"], ids=["missing", "empty", "blank"])
+    @pytest.mark.parametrize(
+        "content",
+        [
+            None,
+            "",
+            " \n",
+            "http://notify.example.test/synthetic-secret",
+            "https://notify.example.test:synthetic-secret",
+        ],
+        ids=["missing", "empty", "blank", "plain-http", "wrong-port"],
+    )
     def test_unusable_webhook_file_refuses_to_start(self, complete_env, monkeypatch, content):
         webhook_path = complete_env.with_name("webhook")
         if content is not None:
@@ -2975,7 +3009,9 @@ class TestFactoryFromEnv:
         monkeypatch.setenv("PVE_BROKER_NOTIFY_WEBHOOK_FILE", str(webhook_path))
         with pytest.raises(RuntimeError, match="PVE_BROKER_NOTIFY_WEBHOOK_FILE is invalid") as error:
             svc.create_broker_app_from_env()
-        assert str(webhook_path) not in str(error.value)
+        shown = "".join(traceback.format_exception(error.value))
+        assert str(webhook_path) not in shown
+        assert "synthetic-secret" not in shown
         assert not complete_env.with_name("broker.sqlite3").exists()
 
     def test_usable_webhook_file_starts_without_a_log_line(self, complete_env, monkeypatch, client_factory, caplog):

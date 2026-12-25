@@ -18,6 +18,14 @@ because the first start runs all missing database steps.
 | 0.7.0 to 0.9.0 | First [From 0.7.0 to 0.8.0](#from-070-to-080), with the 0.9.0 files. Then the [changes in 0.9.0](#changes-in-090). |
 | 0.7.0 to 0.8.0 | [From 0.7.0 to 0.8.0](#from-070-to-080) |
 
+## After 0.10.0
+
+The service does not start when the
+[webhook file](configuration.md#operator-notifications) has no `https://` URL and
+no `http://` URL to a loopback address, and a redirect from the webhook is now a
+failed delivery. Before the upgrade, check the URL in the file, and put the final
+URL there.
+
 ## From 0.9.0 to 0.10.0
 
 1. Wait until no request is pending or approved, and the worker has a result for

@@ -1560,10 +1560,17 @@ request. The URL is a credential, so only its file path belongs in configuration
 
 Without the setting, or with an empty value, delivery is off, and the service
 writes one log line about it at start. When the setting has a value, the service
-does not start if the file is missing, unreadable or empty. The error names the
-setting and the problem, but not the path or the content. The service reads the
-file only at start and sends no test message, so it does not find a wrong URL.
-Operators must verify delivery separately.
+does not start if the file is missing, unreadable or empty, or if it does not
+contain a usable URL. A usable URL starts with `https://` and has a host.
+`http://` is accepted only for a loopback address (`localhost`, `127.0.0.0/8` or
+`::1`). The URL must have no user information, spaces, control characters or
+invalid port. The error names the setting and the problem, but not the path or the
+content. The service reads the file only at start and sends no test message, so it
+does not find a well-formed URL of the wrong destination. Operators must verify
+delivery separately.
+
+The service follows no redirect. A redirect is a failed delivery, so configure the
+final URL.
 
 Older versions started without notifications when the file was missing,
 unreadable or empty. Before an upgrade, make sure that the account of the service

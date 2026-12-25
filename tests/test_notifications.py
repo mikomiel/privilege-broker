@@ -1,7 +1,9 @@
 """Notification content and transport safety without contacting a provider."""
 
+import threading
 import traceback
 import urllib.error
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import Mock
 
 import pytest
@@ -89,13 +91,96 @@ def test_transport_errors_never_expose_a_credential_bearing_destination(monkeypa
         opener.open.side_effect = urllib.error.HTTPError(destination, 403, destination, {}, None)
     else:
         opener.open.side_effect = urllib.error.URLError(destination)
-    monkeypatch.setattr(notify.urllib.request, "build_opener", lambda: opener)
+    monkeypatch.setattr(notify.urllib.request, "build_opener", lambda *_handlers: opener)
     with pytest.raises(notify.NotificationError) as raised:
         notify.DiscordNotifier(destination).send("synthetic message")
     assert destination not in "".join(traceback.format_exception(raised.value))
     assert destination not in notify.describe_error(raised.value)
     assert raised.value.status == (403 if http_error else None)
     assert opener.open.call_args.kwargs["timeout"] == notify.TIMEOUT_SECONDS
+
+
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+def test_a_redirect_is_a_failed_delivery_and_is_not_followed(monkeypatch, status):
+    paths = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.do_POST()
+
+        def do_POST(self):
+            paths.append(self.path)
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            self.send_response(status if self.path == "/synthetic-secret" else 204)
+            self.send_header("Location", "/target")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *_args):
+            pass
+
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{server.server_port}/synthetic-secret"
+        try:
+            with pytest.raises(notify.NotificationError) as raised:
+                notify.DiscordNotifier(url).send("synthetic message")
+        finally:
+            server.shutdown()
+    assert raised.value.status == status
+    assert paths == ["/synthetic-secret"]
+    assert "synthetic-secret" not in "".join(traceback.format_exception(raised.value))
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://notify.example.test/synthetic-secret",
+        "http://192.0.2.1/synthetic-secret",
+        "http://localhost.example.test/synthetic-secret",
+        "ftp://notify.example.test/synthetic-secret",
+        "notify.example.test/synthetic-secret",
+        "https:///synthetic-secret",
+        "https://:443/synthetic-secret",
+        "https://synthetic-secret@notify.example.test/",
+        "https://@notify.example.test/synthetic-secret",
+        "https://user%40notify.example.test/synthetic-secret",
+        "https://notify.example.test/synthetic secret",
+        "https://notify.example.test/synthetic-secret\tmore",
+        "https://notify.example.test/synthetic-secret\nmore",
+        "https://notify.example.test/synthetic-secret\x00",
+        "https://notify.example.test:synthetic-secret/",
+        "https://notify.example.test:65536/synthetic-secret",
+        "https://notify.example.test:0/synthetic-secret",
+        "https://[synthetic-secret/",
+    ],
+)
+def test_a_url_that_is_not_usable_is_an_error_without_the_url(tmp_path, url):
+    path = tmp_path / "webhook"
+    path.write_text(url)
+    with pytest.raises(ValueError, match="needs an https:// URL") as raised:
+        notify.DiscordNotifier.from_file(str(path))
+    shown = "".join(traceback.format_exception(raised.value))
+    assert "synthetic-secret" not in shown
+    assert str(path) not in shown
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://notify.example.test:8443/synthetic-only?wait=true",
+        "http://localhost:8080/synthetic-only",
+        "http://127.8.9.10/synthetic-only",
+        "http://[::1]:8080/synthetic-only",
+    ],
+)
+def test_a_usable_url_keeps_working_with_a_trailing_newline(tmp_path, url):
+    path = tmp_path / "webhook"
+    path.write_bytes(url.encode() + b"\r\n")
+    transport = Mock()
+    notify.DiscordNotifier.from_file(str(path), transport).send("synthetic message")
+    assert transport.call_args.args[0] == url
 
 
 def test_message_limit_and_safe_error_description():
