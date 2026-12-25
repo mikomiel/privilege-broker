@@ -17,6 +17,8 @@ import subprocess
 import sys
 from dataclasses import dataclass
 
+from .updater_storage import UpdaterError
+
 # These are not options, because an option could turn the attestation check off.
 _IMAGE = "ghcr.io/mikomiel/privilege-broker"
 _IDENTITY = "https://github.com/mikomiel/privilege-broker/.github/workflows/release.yml@refs/tags/v"
@@ -34,10 +36,6 @@ _PIN_LIMIT = 256
 _NUMBER = r"(?:0|[1-9][0-9]{0,8})"
 _VERSION = rf"{_NUMBER}\.{_NUMBER}\.{_NUMBER}"
 _PIN = re.compile(rf"{re.escape(_IMAGE)}:({_VERSION})@(sha256:[0-9a-f]{{64}})\n?")
-
-
-class UpdaterError(RuntimeError):
-    """A step failed; the message names it."""
 
 
 @dataclass(frozen=True)
