@@ -42,12 +42,16 @@ Without a retention setting, the broker MUST NOT delete a PVE request or an audi
 - **WHEN** the audit row of a refused sign-in is older than the limit
 - **THEN** the broker deletes it, although it belongs to no request
 
+#### Scenario: Newest audit row
+- **WHEN** the newest audit row is older than the limit
+- **THEN** the row stays
+
 ### Requirement: Audit rows can be exported to a copy
-The product MUST supply a host command that writes new audit rows to a new file and gives the file its final name only when it is complete. The command MUST NOT write to the database. It MUST record and report rows that were deleted before they were exported. It MUST refuse to continue a copy with a database that has another history.
+The product MUST supply a host command that writes new audit rows to new files and gives each file its final name only when it is complete. The command MUST NOT write to the database. It MUST record and report rows that were deleted before they were exported. It MUST refuse to continue a copy with a database that has another history.
 
 #### Scenario: Export stops early
 - **WHEN** the export stops before it is complete
-- **THEN** no file has a final name, and the next run exports the same rows again
+- **THEN** no incomplete file has a final name, and the next run exports the rows after the last complete file
 
 #### Scenario: Rows were deleted before the export
 - **WHEN** rows between the last exported row and the oldest remaining row are missing
@@ -55,10 +59,14 @@ The product MUST supply a host command that writes new audit rows to a new file 
 
 #### Scenario: First export
 - **WHEN** the directory contains no exported file
-- **THEN** the export starts at the oldest row that exists
+- **THEN** the export starts at ID 1 and reports the rows that were deleted before it
+
+#### Scenario: Newest rows were deleted before the export
+- **WHEN** the newest rows were deleted before they were exported
+- **THEN** the command returns a special status until a file with a newer row records the missing range
 
 #### Scenario: Database was restored from a backup
-- **WHEN** the last exported rows are not in the history of the database
+- **WHEN** the last exported rows differ from the database, or none of them is in it
 - **THEN** the command writes nothing and tells the deployer to keep the directory and to start a new one
 
 ### Requirement: A copy can prove a change of the audit log

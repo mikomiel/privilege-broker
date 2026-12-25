@@ -3,6 +3,8 @@ name: Updater attestation
 # This check needs the registry and the public trust root, which can be unavailable.
 # It thus runs only for a pull request that changes the updater. The weekly run
 # finds a change of the trust root or of the pinned tool.
+# It has no platform matrix: the release has one attestation, for the digest that
+# names the images of both platforms. The arm64 build of the tool is not tested.
 on:
   pull_request:
     paths: ['privilege_broker/updater.py', '.github/workflows/updater-attestation.yml']

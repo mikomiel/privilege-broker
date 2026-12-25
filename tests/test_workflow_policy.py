@@ -601,6 +601,46 @@ def test_the_attestation_check_uses_the_updater_with_a_pinned_tool_and_no_token(
     assert "secrets." not in str(job) and "github.token" not in str(job)
 
 
+def test_both_published_platforms_are_built_on_their_own_hardware() -> None:
+    for file, name in (("container.yml", "smoke"), ("image-vulnerabilities.yml", "image-vulnerabilities")):
+        job = workflow(file)["jobs"][name]
+        assert job["strategy"]["matrix"]["include"] == [
+            {"arch": "amd64", "runner": "ubuntu-24.04"},
+            {"arch": "arm64", "runner": "ubuntu-24.04-arm"},
+        ]
+        assert job["runs-on"] == "${{ matrix.runner }}"
+        assert all(PINNED_ACTION.match(step["uses"]) for step in job["steps"] if "uses" in step)
+        build = next(step for step in job["steps"] if "build-push-action" in step.get("uses", ""))
+        assert build["with"]["platforms"] == "linux/${{ matrix.arch }}"
+        assert build["with"]["push"] is False
+
+
+def test_the_base_image_is_pinned_by_one_digest() -> None:
+    images = re.findall(r"^FROM (\S+)", (ROOT / "Containerfile").read_text(encoding="utf-8"), re.MULTILINE)
+    assert len(images) == 2
+    assert len(set(images)) == 1
+    assert re.fullmatch(r"python:3\.\d+-slim@sha256:[0-9a-f]{64}", images[0])
+
+
+def test_the_image_scan_is_never_a_pull_request_check() -> None:
+    """A new advisory must not fail a pull request that changed nothing."""
+    scans = [path.name for path in WORKFLOWS.glob("*.yml") if "scan-action" in path.read_text(encoding="utf-8")]
+    assert scans == ["image-vulnerabilities.yml"]
+    document = workflow("image-vulnerabilities.yml")
+    declared = triggers(document)
+    assert sorted(declared) == ["push", "schedule", "workflow_dispatch"]
+    assert declared["push"] == {"branches": ["main"], "paths": ["Containerfile", "pyproject.toml", "uv.lock"]}
+    assert document["permissions"] == {"contents": "read"}
+    (job,) = document["jobs"].values()
+    assert "permissions" not in job
+    assert job["if"] == "github.ref == 'refs/heads/main'"
+    assert "continue-on-error" not in job
+    scan = job["steps"][-1]
+    assert not {"if", "continue-on-error"} & set(scan)
+    assert scan["with"]["only-fixed"] is True
+    assert scan["with"]["severity-cutoff"] == "high"
+
+
 def test_release_please_leaves_a_tagged_draft_for_the_release_workflow() -> None:
     """Without the forced tag a draft release has no tag, so nothing starts ``release.yml``."""
     config = json.loads((ROOT / "release-please-config.json").read_text(encoding="utf-8"))
@@ -665,6 +705,7 @@ def test_dependabot_covers_every_package_ecosystem() -> None:
         ("github-actions", "/"),
         ("uv", "/"),
         ("gomod", "/mcp-server"),
+        ("docker", "/"),
     }
 
 
