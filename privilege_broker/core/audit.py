@@ -93,8 +93,8 @@ def retention_job(store: Store, retention_seconds: int) -> Job:
     """Delete old rows that no request needs, from one batch of the log in each step.
 
     A row is old enough only when the next row is older than the limit too. So the
-    newest row stays, and an export that runs more often than the limit always
-    finds the last row of its newest file.
+    newest row stays. An export that was complete before the first deletion, and
+    then runs more often than the limit, always finds the last row of its newest file.
 
     The position stays in memory. After the newest row, the job starts again at
     the first one, so it also finds the rows of a request that was deleted later.

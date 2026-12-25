@@ -101,7 +101,7 @@ The task starts and stops with the application. It runs each 60 seconds, in a wo
 - The task reads the audit log by ID in batches and remembers its position in memory. It needs no new index.
 - A row is deleted only when the next row of the log is also older than the limit. The newest row has no next row, so it is never deleted. When the export runs more often than the limit, the next row is in a file before its predecessor can be deleted. The last row of the newest file thus stays, and the export can compare it with the database. To keep only the newest row is not enough: the event of a deletion makes another row the newest one before the next export.
 - Each batch that deletes rows writes one event with their number and the first and last ID.
-- Retention does not wait for an export. The guide says that the export must run more often than the retention limit.
+- Retention does not wait for an export. The guide says that an export must be complete before the limit is set, and that it must then run more often than the limit. Without that, rows can be deleted that are in no file, and the export can refuse to continue.
 
 ### 7. Export and verification
 

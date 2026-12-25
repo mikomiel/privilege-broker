@@ -1141,12 +1141,12 @@ def create_broker_app(
     """
     if store is None or signer is None:
         raise ValueError("an explicit store and lease signer are required")
+    if audit_retention_seconds is not None and audit_retention_seconds < MINIMUM_RETENTION_SECONDS:
+        raise ValueError(_AUDIT_RETENTION_TOO_SHORT)
     migrate(store)
     store.adopt_passkeys()
     effective_pve_labels = pve_labels if pve_labels is not None else PveDisplayLabels()
     validate_session_ttl(operator_session_ttl_seconds)
-    if audit_retention_seconds is not None and audit_retention_seconds < MINIMUM_RETENTION_SECONDS:
-        raise ValueError(_AUDIT_RETENTION_TOO_SHORT)
     extractor = extractor or RejectingExtractor()
     lease_factory = LeaseFactory(signer, policy)
     verifier = verifier or WebAuthnAssertionVerifier(rp_id, origin)

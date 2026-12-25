@@ -6,7 +6,7 @@ import logging
 import sqlite3
 import threading
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 
 import pytest
 from fastapi.testclient import TestClient
@@ -280,9 +280,11 @@ def test_audit_retention_longer_than_the_clock_deletes_nothing(store) -> None:
 
 
 @pytest.mark.parametrize("retention", [0, MINIMUM_RETENTION_SECONDS - 1])
-def test_audit_retention_below_the_minimum_is_refused(store, retention: int) -> None:
-    with pytest.raises(ValueError, match="at least 7776000 seconds"):
-        _app(store, audit_retention_seconds=retention)
+def test_audit_retention_below_the_minimum_is_refused_before_a_migration(tmp_path, retention: int) -> None:
+    with closing(BrokerStore(tmp_path / "broker.sqlite")) as store:
+        with pytest.raises(ValueError, match="at least 7776000 seconds"):
+            _app(store, audit_retention_seconds=retention)
+        assert store.connection.execute("PRAGMA user_version").fetchone()[0] == 0
 
 
 def test_app_deletes_audit_rows_only_with_the_setting(store) -> None:

@@ -246,10 +246,18 @@ Deleted rows come back only from a backup or from the files of the
 [audit export](#audit-export). The database file does not become smaller, but
 SQLite uses the free space again.
 
-If you use the audit export, you must run it more often than the limit. Then each
-row is in a file before the service deletes it, `verify` reports nothing for the
-rows that retention deleted, and `export` can continue, because the last row of
-its newest file stays.
+If you use the audit export:
+
+1. Before you set the limit, run `export` until it ends with status 0. The service
+   starts to delete rows directly after its start.
+2. Then run it more often than the limit, and correct a failed run before the limit
+   is over.
+
+Then each row is in a file before the service deletes it, `verify` reports nothing
+for the rows that retention deleted, and `export` can continue, because the last
+row of its newest file stays. Without these steps, `export` can stop with status 1,
+because the last row of its newest file is not in the database. Then keep the
+directory as evidence and start a new one.
 
 ### Alerts
 
