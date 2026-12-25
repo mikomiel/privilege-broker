@@ -59,7 +59,7 @@ body {
 .session-meta { display: flex; align-items: center; gap: .7rem; flex-wrap: wrap; font-size: .83rem; color: var(--muted); }
 .ghost-btn {
   background: var(--surface-2); border: 1px solid var(--border); color: var(--text);
-  padding: .4rem .75rem; border-radius: 7px; font-size: .8rem; font-weight: 600; cursor: pointer;
+  padding: .4rem .75rem; border-radius: 7px; font-size: .8rem; font-weight: 600; cursor: pointer; text-decoration: none;
 }
 .ghost-btn:hover:not(:disabled) { border-color: var(--info-bd); }
 .ghost-btn:disabled { opacity: .4; cursor: not-allowed; }
@@ -152,6 +152,7 @@ tr.req-row:hover { background: rgba(27,39,64,.65); }
       <h1>Privilege Broker &middot; Requests</h1>
     </div>
     <div class="session-meta">
+      __SECURITY_LINK__
       <span id="operator-label"></span>
       <button id="logout-btn" class="ghost-btn">Sign out</button>
     </div>
@@ -260,7 +261,9 @@ if (!sessionData.authenticated) {
   const tooMany = 'Too many attempts, wait one minute.';
   if (!sessionData.has_passkey) {
     btn.disabled = true;
-    msg.textContent = 'No passkey is enrolled yet. Complete bootstrap enrollment first.';
+    msg.textContent = sessionData.bootstrap_closed
+      ? 'No passkey is active, so nobody can sign in. The bootstrap enrollment is closed. A person must recover an admin with "privilege-broker-admin recover" on the broker host.'
+      : 'No passkey is enrolled yet. Complete bootstrap enrollment first.';
   }
   btn.onclick = async () => {
     btn.disabled = true;

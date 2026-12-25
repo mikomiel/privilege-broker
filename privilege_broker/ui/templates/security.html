@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privilege Broker · Security</title>
+<style nonce="__CSP_NONCE__">
+:root {
+  color-scheme: dark;
+  --bg: #0b1120; --surface: #131c31; --surface-2: #1b2740; --border: #2a3a5c;
+  --text: #e2e8f0; --muted: #94a3b8; --focus: #93c5fd; --warn: #fcd34d;
+}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  background: var(--bg); color: var(--text); padding: 1.5rem 1rem 3rem; line-height: 1.45;
+}
+main { max-width: 760px; margin: 0 auto; display: flex; flex-direction: column; gap: 1.1rem; }
+header { display: flex; align-items: center; justify-content: space-between; gap: .75rem; flex-wrap: wrap; }
+h1 { font-size: 1.35rem; }
+h2 { font-size: 1rem; margin-bottom: .6rem; }
+a { color: var(--focus); }
+section, form { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 1.1rem; }
+#lists { display: flex; flex-direction: column; gap: 1.1rem; }
+ul { list-style: none; }
+li { padding: .65rem 0; border-top: 1px solid var(--border); }
+li p, dd, #state { overflow-wrap: anywhere; white-space: pre-wrap; }
+.detail, dt { color: var(--muted); font-size: .84rem; }
+.warn { color: var(--warn); font-size: .84rem; }
+dd { margin-bottom: .6rem; }
+label { display: block; margin-bottom: .3rem; }
+input {
+  width: 100%; padding: .6rem; font-size: 1rem; color: var(--text); background: var(--bg);
+  border: 1px solid var(--border); border-radius: 8px;
+}
+button {
+  min-height: 2.75rem; padding: .5rem .9rem; margin: .5rem .5rem 0 0; font-size: .9rem; font-weight: 600;
+  color: var(--text); background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; cursor: pointer;
+}
+button:disabled { opacity: .4; cursor: not-allowed; }
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+</style>
+</head>
+<body>
+<main>
+<header>
+  <h1>Privilege Broker &middot; Security</h1>
+  <a href="/">Request console</a>
+</header>
+<p id="state" role="status" tabindex="-1">Loading...</p>
+<div><button id="reload" type="button" hidden>Load the list again</button></div>
+<div id="lists" hidden>
+  <section aria-labelledby="admins-title"><h2 id="admins-title">Admins</h2><ul id="admins"></ul></section>
+  <section aria-labelledby="passkeys-title"><h2 id="passkeys-title">Passkeys</h2><ul id="passkeys"></ul></section>
+  <section aria-labelledby="sessions-title">
+    <h2 id="sessions-title">Sessions</h2>
+    <ul id="sessions"></ul>
+    <button id="end-all" type="button">End all sessions of all admins</button>
+  </section>
+  <section aria-labelledby="changes-title"><h2 id="changes-title">Latest changes</h2><ul id="changes"></ul></section>
+</div>
+<form id="rename" hidden>
+  <h2 id="rename-title"></h2>
+  <label for="new-name">New name</label>
+  <input id="new-name" autocomplete="off" required>
+  <button type="submit">Continue</button>
+  <button id="rename-cancel" type="button">Cancel</button>
+</form>
+<section id="confirm" aria-labelledby="confirm-title" hidden>
+  <h2 id="confirm-title"></h2>
+  <dl id="confirm-details"></dl>
+  <p id="confirm-effect"></p>
+  <button id="confirm-button" type="button">Confirm with passkey</button>
+  <button id="confirm-cancel" type="button">Cancel</button>
+</section>
+</main>
+<script nonce="__CSP_NONCE__">
+const bytes = value => Uint8Array.from(atob(value.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+const b64 = value => btoa(String.fromCharCode(...new Uint8Array(value))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const byId = name => document.getElementById(name);
+const el = (tag, text, cls) => {
+  const node = document.createElement(tag);
+  node.textContent = text;
+  if (cls) node.className = cls;
+  return node;
+};
+const time = seconds => typeof seconds === 'number' ? new Date(seconds * 1000).toLocaleString() : 'unknown';
+
+// Show one part of the page. The keyboard focus goes to the text that tells what happened.
+const view = name => {
+  for (const part of ['lists', 'rename', 'confirm']) byId(part).hidden = part !== name;
+  byId('reload').hidden = name !== 'lists' && name !== 'failed';
+};
+const say = text => {
+  byId('state').textContent = text;
+  if (text) byId('state').focus();
+};
+
+class Refused extends Error {
+  constructor(refusal) { super(refusal.detail); this.code = refusal.code; }
+}
+// Return the reply, or throw Refused. Any other error means that the broker gave no usable reply.
+const call = async (path, body) => {
+  const request = body === undefined ? {} : {
+    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)
+  };
+  const reply = await fetch(`/v1/operator/${path}`, request);
+  const data = await reply.json();
+  if (reply.ok) return data;
+  if (typeof data.code !== 'string') throw new TypeError('no reason in the reply');
+  throw new Refused(data);
+};
+
+let busy = false;
+// One action at a time, so a second click cannot start another one.
+const run = action => async event => {
+  if (event) event.preventDefault();
+  if (busy) return;
+  busy = true;
+  try { await action(); } finally { busy = false; }
+};
+
+const signedOut = text => {
+  for (const list of ['admins', 'passkeys', 'sessions', 'changes', 'confirm-details']) byId(list).replaceChildren();
+  view('signed-out');
+  say(`${text} You are not signed in. Sign in at the request console.`.trim());
+};
+
+const row = (title, details, ...buttons) => {
+  const item = el('li', '');
+  item.append(el('p', title), ...details.map(([text, cls]) => el('p', text, cls || 'detail')), ...buttons);
+  return item;
+};
+// Buttons with the same text differ in their label for a screen reader.
+const button = (text, about, action) => {
+  const node = el('button', text);
+  node.type = 'button';
+  node.setAttribute('aria-label', `${text}: ${about}`);
+  node.onclick = run(action);
+  return node;
+};
+const NOTICES = {pending: 'not sent yet', sent: 'sent', failed: 'failed', disabled: 'delivery was off'};
+
+const render = data => {
+  byId('admins').replaceChildren(...data.admins.map(admin => row(
+    admin.current ? `${admin.name} (you)` : admin.name,
+    [[`Created: ${time(admin.created_at)}`]],
+    ...(admin.current ? [button('Rename', admin.name, async () => rename('admin.rename', admin.name, {}))] : []),
+    button('End all sessions', admin.name, () => propose('admin.sign-out', {admin: admin.admin_id}))
+  )));
+  byId('passkeys').replaceChildren(...data.passkeys.map(key => row(
+    key.name || 'Passkey without a name',
+    [
+      [`Admin: ${key.admin}`],
+      [`Algorithm: ${key.algorithm}`],
+      ...(key.replacement_recommended ? [['Replacement recommended. The passkey continues to work.', 'warn']] : []),
+      ...(key.active ? [] : [['No active admin has this passkey. It cannot sign in or approve here, but an earlier release accepts it. Revoke it on the broker host.', 'warn']]),
+      [`Created: ${time(key.created_at)}`],
+      [`Last used: ${time(key.last_used_at)}`],
+      [`Reference: ${key.reference.slice(0, 16)}`]
+    ],
+    ...(key.own ? [button('Rename', key.name, async () => rename('passkey.rename', key.name, {passkey: key.reference}))] : [])
+  )));
+  byId('sessions').replaceChildren(...data.sessions.map(session => row(
+    session.current ? `${session.admin} (this session)` : session.admin,
+    [
+      [`Passkey: ${session.passkey || 'unknown'}`],
+      [`Signed in: ${time(session.created_at)}`],
+      [`Ends: ${time(session.expires_at)}`],
+      [`Session: ${session.session_id.slice(0, 8)}`]
+    ],
+    button('End session', `${session.admin}, ${session.session_id.slice(0, 8)}`, () => propose('session.end', {session: session.session_id}))
+  )));
+  byId('changes').replaceChildren(...data.changes.map(change => row(
+    change.kind,
+    [
+      [`Actor: ${change.actor}`],
+      [`Target: ${change.target}`],
+      ...(change.owner ? [[`Owner of the target: ${change.owner}`]] : []),
+      [`Time: ${time(change.created_at)}`],
+      [`Notice: ${NOTICES[change.notice] || 'unknown'}`]
+    ]
+  )));
+};
+
+// Load the lists. *text* tells what happened before, and stays visible.
+const refresh = async text => {
+  try {
+    render(await call('security'));
+  } catch (error) {
+    if (error.code === 'authentication_required') { signedOut(text); return; }
+    // Do not show a list from before.
+    view('failed');
+    say(`${text} The list could not be loaded. Load it again.`.trim());
+    return;
+  }
+  view('lists');
+  say(text);
+};
+
+let renaming, proposal;
+const rename = (kind, name, params) => {
+  renaming = {kind, params};
+  byId('rename-title').textContent = `Rename: ${name}`;
+  byId('new-name').value = '';
+  say('');
+  view('rename');
+  byId('new-name').focus();
+};
+
+const propose = async (kind, params) => {
+  say('Preparing the change...');
+  try {
+    proposal = await call('changes', {kind, params});
+    const {options, summary} = proposal;
+    options.challenge = bytes(options.challenge);
+    options.allowCredentials.forEach(c => c.id = bytes(c.id));
+    const lines = [...summary.details, {label: 'Confirm before', value: time(proposal.expires_at)}, {label: 'Digest', value: proposal.digest}];
+    byId('confirm-title').textContent = summary.title;
+    byId('confirm-details').replaceChildren(...lines.flatMap(({label, value}) => [el('dt', label), el('dd', value)]));
+    byId('confirm-effect').textContent = summary.effect;
+  } catch (error) {
+    if (error.code === 'authentication_required') signedOut('Your session ended. Nothing changed.');
+    else if (error.code === 'rate_limited') say('Too many attempts. Nothing changed. Wait one minute.');
+    else if (error instanceof Refused) say(`This change is not possible: ${error.message}. Nothing changed.`);
+    else say('The broker did not answer. Nothing changed. Try again.');
+    return;
+  }
+  view('confirm');
+  say('Read the change. Then confirm it with your passkey.');
+};
+
+const confirmChange = async () => {
+  say('Waiting for passkey confirmation...');
+  let credential;
+  try {
+    credential = await navigator.credentials.get({publicKey: proposal.options});
+  } catch (error) {
+    say('The passkey confirmation was cancelled, or it failed. Nothing changed. You can try again.');
+    return;
+  }
+  const response = credential.response;
+  let result;
+  try {
+    result = await call(`changes/${proposal.change_id}/apply`, {credential: {
+      id: credential.id, rawId: b64(credential.rawId), type: credential.type, response: {
+        authenticatorData: b64(response.authenticatorData), clientDataJSON: b64(response.clientDataJSON),
+        signature: b64(response.signature), userHandle: response.userHandle ? b64(response.userHandle) : null
+      }
+    }});
+  } catch (error) {
+    const reasons = {
+      authentication_required: 'Your session ended. Nothing changed.',
+      passkey_refused: `The broker refused the passkey: ${error.message}. Nothing changed. Start the change again.`,
+      rate_limited: 'Too many attempts. Nothing changed. Wait one minute.',
+      request_state_conflict: `The change is not applied, because something else changed meanwhile: ${error.message}. Look at the new list and start again.`
+    };
+    if (!(error instanceof Refused)) await refresh('The broker did not answer. The change can be applied. Check the list before you try again.');
+    else await refresh(reasons[error.code] || `The broker refused the change: ${error.message}. Nothing changed.`);
+    return;
+  }
+  if (result.signed_out) signedOut('The change is applied.');
+  else await refresh('The change is applied.');
+};
+
+const cancel = run(async () => { view('lists'); say('Cancelled. Nothing changed.'); });
+byId('reload').onclick = run(() => refresh(''));
+byId('end-all').onclick = run(() => propose('session.end-all', {}));
+byId('rename').onsubmit = run(() => propose(renaming.kind, {...renaming.params, name: byId('new-name').value}));
+byId('rename-cancel').onclick = cancel;
+byId('confirm-cancel').onclick = cancel;
+byId('confirm-button').onclick = run(confirmChange);
+run(() => refresh(''))();
+</script>
+</body>
+</html>

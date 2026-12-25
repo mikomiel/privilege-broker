@@ -20,7 +20,7 @@ from pathlib import Path
 from ..core.admins import revoke_on_host, sign_out_on_host
 from ..core.ceremony import CeremonyError
 from ..core.migrations import STEPS, SchemaVersionError, schema_number
-from ..core.passkeys import BrokerPasskey, PasskeyStore
+from ..core.passkeys import STORED_PASSKEYS, BrokerPasskey, PasskeyStore
 from ..core.store import DatabaseRefusedError, check_owner
 from ..core.text import visible_text
 from .environment import ConfigurationError, Environment, absolute_path, https_origin
@@ -34,15 +34,6 @@ except ModuleNotFoundError as exc:
         name=exc.name,
     ) from exc
 
-# A passkey without a record or an active admin is in the list too, because an earlier release accepts it.
-_PASSKEYS = """
-    SELECT p.credential_id, p.public_key, COALESCE(a.display_name, p.operator) AS operator,
-           a.admin_id, r.name, r.created_at, r.last_used_at
-    FROM broker_passkeys p
-    LEFT JOIN broker_passkey_records r ON r.credential_id = p.credential_id AND r.revoked_at IS NULL
-    LEFT JOIN broker_admins a ON a.admin_id = r.admin_id AND a.removed_at IS NULL
-    ORDER BY operator, p.rowid
-"""
 _SESSIONS = """
     SELECT s.session_id, s.credential_id, COALESCE(a.display_name, s.operator) AS operator, s.created_at, s.expires_at
     FROM broker_operator_sessions s LEFT JOIN broker_admins a ON a.admin_id = s.admin_id
@@ -124,7 +115,7 @@ def describe(store: PasskeyStore) -> Iterator[str]:
 
 def _passkeys(store: PasskeyStore) -> list[sqlite3.Row]:
     present = store.has_table("broker_admins")
-    query = _PASSKEYS if present else "SELECT * FROM broker_passkeys ORDER BY operator, rowid"
+    query = STORED_PASSKEYS if present else "SELECT * FROM broker_passkeys ORDER BY operator, rowid"
     return store.connection.execute(query).fetchall()
 
 
