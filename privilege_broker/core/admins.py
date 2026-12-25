@@ -18,7 +18,7 @@ import unicodedata
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from .audit import append_event
 from .canonical import b64decode, b64encode, canonical_json, sha256
@@ -26,6 +26,9 @@ from .ceremony import AssertionVerifier, Ceremony, CeremonyError, Purpose, begin
 from .codes import Code, RefusedError
 from .passkeys import ACTIVE_SESSIONS, CHALLENGE_TTL_SECONDS, BrokerPasskey, PasskeyStore
 from .text import visible_text
+
+if TYPE_CHECKING:
+    from .registrations import RegistrationKey
 
 DOCUMENT_SCHEMA = "privilege-broker/identity-change/v1"
 MAX_NAME_LENGTH = 100
@@ -46,6 +49,12 @@ class Proposal:
     challenge: bytes
     #: The passkeys that can confirm this change.
     passkeys: list[BrokerPasskey]
+
+
+class Applied(NamedTuple):
+    revision: int
+    #: The token of a new invitation. This is the only copy: the database has its hash.
+    token: str | None = None
 
 
 def propose_change(
@@ -101,8 +110,8 @@ def apply_change(
     credential: dict[str, Any],
     verifier: AssertionVerifier,
     now: int | None = None,
-) -> int:
-    """Apply a proposed change with its event and its audit row, or nothing. Return the new revision."""
+) -> Applied:
+    """Apply a proposed change with its event and its audit row, or nothing."""
     with decision(store, Purpose.IDENTITY_CHANGE, change_id, credential, now) as ceremony:
         checked_at = now if now is not None else int(time.time())
         actor = session_admin(store, session_id, checked_at)
@@ -121,12 +130,13 @@ def apply_change(
         if not _can_sign(passkey, document["kind"], document["params"]):
             raise CeremonyError("another passkey must confirm this revocation")
         change = _CHANGES[document["kind"]]
-        target = _change(store, change, actor, document["params"], checked_at)
+        result = _change(store, change, actor, document["params"], checked_at)
+        target, token = (result, None) if isinstance(result, str) else (result.registration_id, result.token)
         store.connection.execute("DELETE FROM broker_identity_pending WHERE session_id = ?", (session_id,))
         _store_event(store, ceremony, passkey, credential, row["document"], target, checked_at)
         summary = f"admin {actor}, passkey {passkey.reference[:16]}, target {target[:36]}, digest {digest}"
         change.audit(store, change_id, summary, checked_at)
-        return revision(store)
+        return Applied(revision(store), token)
 
 
 def revision(store: PasskeyStore) -> int:
@@ -182,20 +192,22 @@ def _can_sign(passkey: BrokerPasskey, kind: str, params: dict[str, Any]) -> bool
     return kind != "passkey.revoke" or passkey.reference != params["passkey"]
 
 
-def _change(store: PasskeyStore, change: _Change, actor: str, params: dict[str, Any], now: int) -> str:
+def _change(
+    store: PasskeyStore, change: _Change, actor: str, params: dict[str, Any], now: int
+) -> str | RegistrationKey:
     """Apply *change* in the transaction of the caller, then check the state that it leaves.
 
     The host can have taken the last passkey of an admin before. That does not
     stop a later change of another admin.
     """
     before = {key.admin_id for key in store.list_passkeys()}
-    target = change.apply(store, actor, params, now)
+    result = change.apply(store, actor, params, now)
     after = {key.admin_id for key in store.list_passkeys()}
     if any(_is_active_admin(store, admin_id) for admin_id in before - after):
         raise CeremonyError("the last passkey of an admin cannot be revoked", Code.REQUEST_STATE_CONFLICT)
     if not after:
         raise CeremonyError("the last admin with a passkey cannot be removed", Code.REQUEST_STATE_CONFLICT)
-    return target
+    return result
 
 
 def _run_rules(
@@ -338,6 +350,87 @@ def _add_passkey(store: PasskeyStore, actor: str, params: dict[str, Any], now: i
     return passkey.reference
 
 
+def _require_new_admin(store: PasskeyStore, name: str) -> None:
+    """Refuse one more active admin with a name that is in use, or above the limit."""
+    others = store.connection.execute("SELECT display_name FROM broker_admins WHERE removed_at IS NULL").fetchall()
+    _require_free_name(name, others)
+    if len(others) >= MAX_ADMINS:
+        raise CeremonyError("too many admins are active", Code.REQUEST_STATE_CONFLICT)
+
+
+def _create_invitation(store: PasskeyStore, actor: str, params: dict[str, Any], now: int) -> RegistrationKey:
+    """Open the registration of a new admin. Its token gives only the right to propose a passkey."""
+    from .registrations import open_invitation
+
+    # Before a person registers a passkey that cannot be used.
+    _require_new_admin(store, params["name"])
+    algorithms = [int(number) for number in params["algorithms"].split(",")]
+    return open_invitation(store, actor, params["name"], algorithms, now)
+
+
+def _describe_invitation(store: PasskeyStore, session_id: str, params: dict[str, Any], now: int) -> dict[str, Any]:
+    """Add the name of the invited person to the document. It stays there after the invitation ends."""
+    row = store.connection.execute(
+        "SELECT name FROM broker_registrations "
+        "WHERE registration_id = ? AND purpose = 'invitation' AND expires_at >= ?",
+        (params["invitation"], now),
+    ).fetchone()
+    if row is None:
+        raise CeremonyError("invitation is not open", Code.REQUEST_STATE_CONFLICT)
+    return params | {"name": row["name"]}
+
+
+def _cancel_invitation(store: PasskeyStore, actor: str, params: dict[str, Any], now: int) -> str:
+    """End an invitation of any admin, with its passkey if one is registered."""
+    from .registrations import RegistrationPurpose, end_registration
+
+    end_registration(store, RegistrationPurpose.INVITATION, params["invitation"], now)
+    return params["invitation"]
+
+
+def _describe_invited(store: PasskeyStore, session_id: str, params: dict[str, Any], now: int) -> dict[str, Any]:
+    """Check the comparison code, and put the exact passkey in the document instead of it.
+
+    Only the code shows that the invited person registered the passkey, and not a
+    person who took the link. So nothing stores the code. A wrong code changes
+    nothing: it has 60 bits, so nobody can guess it.
+    """
+    from .algorithms import algorithm_name
+    from .registrations import require_candidate
+
+    registration_id = params["invitation"]
+    row = _invited_candidate(store, registration_id, now)
+    require_candidate(store, registration_id, now, params["code"])
+    return {
+        "algorithm": algorithm_name(row["public_key"]),
+        "candidate": _candidate_hash(row),
+        "invitation": registration_id,
+        "name": row["name"],
+    }
+
+
+def _invited_candidate(store: PasskeyStore, registration_id: str, now: int) -> sqlite3.Row:
+    row = open_candidate(store, registration_id, now)
+    if row["purpose"] != "invitation":
+        raise CeremonyError(_NO_CANDIDATE, Code.REQUEST_STATE_CONFLICT)
+    return row
+
+
+def _add_admin(store: PasskeyStore, actor: str, params: dict[str, Any], now: int) -> str:
+    """Make the invited person an admin with exactly the passkey whose hash the actor confirmed."""
+    row = _invited_candidate(store, params["invitation"], now)
+    if _candidate_hash(row) != params["candidate"]:
+        raise CeremonyError(_NO_CANDIDATE, Code.REQUEST_STATE_CONFLICT)
+    _require_new_admin(store, row["name"])
+    passkey = BrokerPasskey(
+        row["credential_id"], row["name"], row["public_key"], row["sign_count"], user_handle=row["user_handle"]
+    )
+    # The event has the admin who confirmed, who can be another one than the inviting admin.
+    admin_id = store.add_passkey(passkey, created_at=now, created_by=row["created_by"])
+    store.connection.execute("DELETE FROM broker_registrations WHERE registration_id = ?", (params["invitation"],))
+    return admin_id
+
+
 def _revoke_passkey(store: PasskeyStore, actor: str, params: dict[str, Any], now: int) -> str:
     """End the authority of one passkey of any admin, and the sessions that it opened."""
     passkey = _active_passkey(store, params["passkey"])
@@ -437,12 +530,13 @@ def _active_admin(store: PasskeyStore, admin_id: str) -> str:
 class _Change:
     """One kind of change. ``apply`` checks its own rules and returns the target.
 
+    Only a new invitation returns its key instead, because its token must reach the admin.
     ``audit`` gives the event name as text, because a test reads all names from the source.
     ``complete`` adds what the broker knows to the parameters of a session, before the admin sees them.
     """
 
     params: frozenset[str]
-    apply: Callable[[PasskeyStore, str, dict[str, Any], int], str]
+    apply: Callable[[PasskeyStore, str, dict[str, Any], int], str | RegistrationKey]
     audit: Callable[[PasskeyStore, str, str, int], None]
     complete: Callable[[PasskeyStore, str, dict[str, Any], int], dict[str, Any]] | None = None
 
@@ -468,6 +562,24 @@ _CHANGES = {
         frozenset({"passkey"}),
         _revoke_passkey,
         lambda store, change, summary, now: append_event(store, change, "passkey_revoked", summary, now),
+    ),
+    "invitation.create": _Change(
+        # The caller gives the algorithms, because only the deployment knows them.
+        frozenset({"algorithms", "name"}),
+        _create_invitation,
+        lambda store, change, summary, now: append_event(store, change, "invitation_created", summary, now),
+    ),
+    "invitation.cancel": _Change(
+        frozenset({"invitation"}),
+        _cancel_invitation,
+        lambda store, change, summary, now: append_event(store, change, "invitation_cancelled", summary, now),
+        _describe_invitation,
+    ),
+    "admin.add": _Change(
+        frozenset({"code", "invitation"}),
+        _add_admin,
+        lambda store, change, summary, now: append_event(store, change, "admin_added", summary, now),
+        _describe_invited,
     ),
     "admin.remove": _Change(
         frozenset({"admin"}),
@@ -528,10 +640,7 @@ def recover_on_host(store: PasskeyStore, passkey: BrokerPasskey, now: int, *, re
     execute, admin_id = store.connection.execute, passkey.admin_id
     removed = _remove_others(store, admin_id, now) if remove_others else 0
     if not _is_active_admin(store, admin_id):
-        others = execute("SELECT display_name FROM broker_admins WHERE removed_at IS NULL").fetchall()
-        _require_free_name(passkey.operator, others)
-        if len(others) >= MAX_ADMINS:
-            raise CeremonyError("too many admins are active", Code.REQUEST_STATE_CONFLICT)
+        _require_new_admin(store, passkey.operator)
         execute("UPDATE broker_admins SET removed_at = NULL WHERE admin_id = ?", (admin_id,))
     if admin_id:
         _end_access(store, HOST, admin_id, now)

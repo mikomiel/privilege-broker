@@ -4,8 +4,8 @@ A candidate is only a row of ``broker_registrations``. Sign-in and approval read
 ``ACTIVE_PASSKEYS``, which does not know this table. A later, authorized change
 gives the authority. Only the bootstrap enrollment does both in one transaction,
 because nobody can authorize it yet. The host command opens and finishes a
-recovery, and the Security page opens one for an added passkey. Nothing opens an
-invitation yet. This module needs the ``server`` extra.
+recovery, and the Security page opens one for an added passkey. A confirmed
+change opens an invitation. This module needs the ``server`` extra.
 
 The functions that open or end a registration, and `require_candidate`, run in
 the transaction of the caller, together with the decision that permits them.
@@ -92,6 +92,7 @@ class RegistrationStart:
     challenge: bytes
     user_handle: bytes
     name: str
+    purpose: RegistrationPurpose
     algorithms: list[int]
     #: The active passkeys of all admins.
     exclude: list[BrokerPasskey]
@@ -145,6 +146,18 @@ def end_registration(store: PasskeyStore, purpose: RegistrationPurpose, registra
     if not store.connection.execute(query, (registration_id, purpose)).rowcount:
         raise CeremonyError("registration is not open", Code.REQUEST_STATE_CONFLICT)
     append_event(store, registration_id, "passkey_registration_ended", purpose, now)
+
+
+def open_invitations(store: PasskeyStore, now: int) -> list[sqlite3.Row]:
+    """Return what a person can see of each invitation: no token, no code and no key."""
+    query = """
+        SELECT r.registration_id, r.name, a.display_name AS invited_by, r.expires_at,
+               r.credential_id IS NOT NULL AS registered
+        FROM broker_registrations r LEFT JOIN broker_admins a ON a.admin_id = r.created_by
+        WHERE r.purpose = ? AND r.expires_at >= ? ORDER BY r.expires_at
+    """
+    with store.lock:
+        return store.connection.execute(query, (RegistrationPurpose.INVITATION, now)).fetchall()
 
 
 def expiry_job(store: PasskeyStore) -> Job:
@@ -237,7 +250,12 @@ def begin_registration(store: PasskeyStore, key: RegistrationKey, now: int | Non
                 query = "SELECT display_name FROM broker_admins WHERE admin_id = ?"
                 name = store.connection.execute(query, (row["admin_id"],)).fetchone()[0]
             return RegistrationStart(
-                challenge, row["user_handle"], name, json.loads(row["algorithms"]), store.list_passkeys()
+                challenge,
+                row["user_handle"],
+                name,
+                RegistrationPurpose(row["purpose"]),
+                json.loads(row["algorithms"]),
+                store.list_passkeys(),
             )
 
 

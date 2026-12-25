@@ -52,7 +52,7 @@ def _confirm(session, proposal, **changes) -> dict:
 
 def _apply(store, session, proposal, credential=None, now=None) -> int:
     credential = credential or _confirm(session, proposal)
-    return apply_change(store, session.id, proposal.change_id, credential, VERIFIER, now)
+    return apply_change(store, session.id, proposal.change_id, credential, VERIFIER, now).revision
 
 
 def _names(store) -> list[str]:
