@@ -9,7 +9,7 @@ Notification delivery is separate and never an authorization decision.
 This list is the module map. The PVE service, the UniFi provider and the operator
 console import their shared parts from `privilege_broker.core`.
 
-- `privilege_broker.core`: the parts that do not depend on a provider. `ceremony` controls every approval and sign-in with a passkey: it binds a challenge to one purpose, one subject and one document, and uses it once. The other modules are the SQLite store (`store`), its numbered schema steps (`migrations`), registered passkeys (`passkeys`), the audit log (`audit`), the verified identity of an agent (`identity`), request limits (`limits`) and body rules (`request_body`), refusal codes (`codes`) and their HTTP format (`refusals`), the pickup deadline (`pickup`), canonical encoding (`canonical`), the signing key (`signing`), the readiness report (`monitoring`), the metrics (`metrics`) and their counter of HTTP replies (`replies`), the regular work on the database (`maintenance`), and the `privilege-broker-audit` command (`audit_command`).
+- `privilege_broker.core`: the parts that do not depend on a provider. `ceremony` controls every approval and sign-in with a passkey: it binds a challenge to one purpose, one subject and one document, and uses it once. The other modules are the SQLite store (`store`), its numbered schema steps (`migrations`), registered passkeys (`passkeys`), the check of authenticator data (`authenticator_data`), the audit log (`audit`), the verified identity of an agent (`identity`), request limits (`limits`) and body rules (`request_body`), refusal codes (`codes`) and their HTTP format (`refusals`), the pickup deadline (`pickup`), canonical encoding (`canonical`), the signing key (`signing`), the readiness report (`monitoring`), the metrics (`metrics`) and their counter of HTTP replies (`replies`), the regular work on the database (`maintenance`), and the `privilege-broker-audit` command (`audit_command`).
 - `privilege_broker.text`: makes hidden characters in requester text visible, for pages and notifications.
 - `privilege_broker.pve.common`: versioned target policy and the digest of the execution arguments.
 - `privilege_broker.pve.authorization`: immutable requests, signed leases and restricted certificate argv.
@@ -253,6 +253,9 @@ keys with the same validator used for certificate issuance. A valid RSA key
 cannot enter an approval flow that could never issue its certificate. These
 refusals do not change valid PVE canonical requests. WebAuthn library errors
 become refusals, not successful approval or raw provider exceptions.
+Authenticator data must have no CBOR tags, indefinite lengths or floats, and
+only shortest heads. The `authenticatorData` of an assertion and the
+`attestationObject` of a registration can each have at most 16 KiB.
 
 A key must be one line of printable ASCII, at most 512 characters, with
 canonical base64. The service stores the key without its comment, so the
