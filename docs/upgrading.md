@@ -42,7 +42,7 @@ because the first start runs all missing database steps.
 | --- | --- |
 | Release 0.9.0 does not start with the upgraded database. | Keep the backup until you are sure that you do not [return](#return-to-090). |
 | The passkeys and the operator sessions of 0.9.0 stay valid. A first enrollment that was open during the upgrade cannot be completed. | If no passkey is enrolled yet, start the enrollment again. |
-| The [maintenance task](configuration.md#maintenance) [stores the expiry](configuration.md#stored-expiry) of PVE and UniFi requests. An approval that nobody picked up gets the event `approval_not_picked_up` or `unifi_approval_not_picked_up`, and no longer `request_expired` for PVE. The first start also stores the expiry of requests that ended before it, with at most one `request_expired` event for all of them. | If you count `request_expired`, count the new events too. |
+| The [maintenance task](configuration.md#maintenance) [stores the expiry](configuration.md#stored-expiry) of PVE and UniFi requests. An approval that nobody picked up gets the event `approval_not_picked_up` or `unifi_approval_not_picked_up`, and no longer `request_expired` for PVE. A pending UniFi request that expired now gets `unifi_request_expired`. The first start also stores the expiry of requests that ended before it, with at most one `request_expired` event for all of them. | If you count `request_expired`, count the new events too. |
 | The [sample alerts](configuration.md#alerts) have two new rules: `PrivilegeBrokerApprovalNotPickedUp` and `PrivilegeBrokerMaintenanceDoesNotRun`. | If you use the sample rules, load the new file. |
 | If the [webhook](configuration.md#operator-notifications) is set, its destination also gets a [notice of each identity change](configuration.md#notices-of-identity-changes). There is no setting for the notices alone. | Tell the persons who read this destination. |
 | The page for a registration link is new. A [recovery on the host](database.md#recover-an-admin) needs it, also with the Security page off. | If your TLS frontend permits only listed paths, permit `/v1/broker/register` and the paths below `/v1/broker/registrations/` for operators. Let the `Origin` header through. |
@@ -53,7 +53,9 @@ New and optional. Each new setting is off without a value:
 
 - The [Security page](configuration.md#security-page-security), with
   `PVE_BROKER_ADMIN_MANAGEMENT_ENABLED` and `PVE_BROKER_PASSKEY_LEGACY_ALGORITHMS`.
-  Read [before you enable it](configuration.md#before-you-enable-it).
+  Read [before you enable it](configuration.md#before-you-enable-it). If your TLS
+  frontend permits only listed paths, permit the paths of the page for operators. The
+  [list of the HTTP API](architecture.md#supported-interfaces) has them.
 - [`privilege-broker-admin`](database.md#show-the-admins-revoke-a-passkey-and-end-sessions)
   lists and revokes passkeys, ends sessions and [recovers an admin](database.md#recover-an-admin).
 - [`privilege-broker-state`](database.md#check-for-work-and-make-a-backup) finds work
@@ -122,6 +124,10 @@ change the database. Stop the bridge and the worker, and
 first what a restored database does not contain. Start 0.8.0 where the steps start the
 service.
 
+The [closed state](configuration.md#closed-state) does not exist in 0.8.0: it ignores
+the files `closed` and `closed-by-updater`. If the service must stay closed, do not
+start it.
+
 ## From 0.7.0 to 0.8.0
 
 Follow the steps first, then read the
@@ -169,8 +175,9 @@ If the versions are different for some time:
 1. `GET /health` replies `{"status":"ok"}`. This shows only that the process runs.
 2. If you set the [monitoring token](configuration.md#readiness), `GET /ready` on the
    loopback port replies with status 200. Without the token, it replies 404.
-3. Open the console at `/`. The passkeys stay valid. The operator sessions stay valid
-   in 0.8.0, but not in 0.9.0 or later.
+3. Open the console at `/`. The passkeys stay valid. An operator session
+   of 0.7.0 stays valid in 0.8.0. A session from before 0.9.0 is not valid in 0.9.0 or
+   later.
 4. Make one request for a harmless operation on a test container, and approve it.
    The status for the agent must have `execution_state` `succeeded`. Then check the
    container, because this state is a claim of the worker.
