@@ -9,7 +9,7 @@ Notification delivery is separate and never an authorization decision.
 This list is the module map. The PVE service, the UniFi provider and the operator
 console import their shared parts from `privilege_broker.core`.
 
-- `privilege_broker.core`: the parts that do not depend on a provider. `ceremony` controls every approval and sign-in with a passkey: it binds a challenge to one purpose, one subject and one document, and uses it once. The other modules are the SQLite store (`store`), its numbered schema steps (`migrations`), active passkeys (`passkeys`), the algorithms of new passkeys (`algorithms`), the check of authenticator data (`authenticator_data`), changes of the admins, each confirmed with a passkey (`admins`, not used by a route yet), registrations that keep a new passkey as a candidate without authority (`registrations`, used by the bootstrap enrollment, the page for a registration link and the maintenance task; nothing opens a registration with a link yet), text with visible hidden characters (`text`), the audit log (`audit`), the verified identity of an agent (`identity`), request limits (`limits`) and body rules (`request_body`), refusal codes (`codes`) and their HTTP format (`refusals`), the pickup deadline (`pickup`), canonical encoding (`canonical`), the signing key (`signing`), the readiness report (`monitoring`), the closed state (`closed`), the metrics (`metrics`) and their counter of HTTP replies (`replies`), the regular work on the database (`maintenance`), and the `privilege-broker-audit` command (`audit_command`).
+- `privilege_broker.core`: the parts that do not depend on a provider. `ceremony` controls every approval and sign-in with a passkey: it binds a challenge to one purpose, one subject and one document, and uses it once. The other modules are the SQLite store and the openings of a host command (`store`), its numbered schema steps (`migrations`), active passkeys (`passkeys`), the algorithms of new passkeys (`algorithms`), the check of authenticator data (`authenticator_data`), changes of the admins, each confirmed with a passkey (`admins`, not used by a route yet), registrations that keep a new passkey as a candidate without authority (`registrations`, used by the bootstrap enrollment, the page for a registration link and the maintenance task; nothing opens a registration with a link yet), text with visible hidden characters (`text`), the audit log (`audit`), the verified identity of an agent (`identity`), request limits (`limits`) and body rules (`request_body`), refusal codes (`codes`) and their HTTP format (`refusals`), the deadlines of a request, its pickup and its grant (`pickup`), canonical encoding (`canonical`), the signing key (`signing`), the readiness report (`monitoring`), the closed state (`closed`), the metrics (`metrics`) and their counter of HTTP replies (`replies`), the regular work on the database (`maintenance`), and the commands `privilege-broker-audit` (`audit_command`) and `privilege-broker-state` (`state_command`).
 - `privilege_broker.pve.common`: versioned target policy and the digest of the execution arguments.
 - `privilege_broker.pve.authorization`: immutable requests, signed leases and restricted certificate argv.
 - `privilege_broker.pve.service`: the application factory, PVE approval state in SQLite, one-time certificate fetch, and the WebAuthn verifiers, which the factory also gives to the UniFi provider and the operator console.
@@ -180,6 +180,7 @@ only the base package. These are the supported surfaces at this stage:
 | Execution worker | `privilege_broker.pve.worker.WorkerConfig`, `process_pending_once`, `run` | Poll approvals, fetch the lease and certificate, dispatch, publish the result |
 | Admin command | `privilege-broker-admin` | Show the admins, their passkeys and their sessions on the broker host, revoke a passkey and end sessions |
 | Worker command | `privilege-broker-worker` | Run the worker from environment variables with one lock per state directory |
+| State command | `privilege-broker-state in-progress` or `backup` | Find work in progress, or write a checked copy of the database; it only reads the database |
 | Audit command | `privilege-broker-audit export` or `verify` | Copy new audit rows to files, or compare the files with the database; it only reads the database |
 | Target dispatcher | `privilege-broker-dispatcher` or `python -m privilege_broker.pve.dispatcher` | Verify the lease, claim it durably, run one fixed argv or the policy-bounded prune |
 | Policy and lease helpers | `privilege_broker.pve.common`, `privilege_broker.pve.authorization` | Version 2 policy, canonical payloads, lease signing and verification, certificate argv |
@@ -230,8 +231,9 @@ configured UniFi executor atomically claims an approved request and receives a
 signed grant for that proposal. A result is accepted from that executor and
 shown to the original requester. The maintenance task prunes expired, denied,
 and completed rows past `request_retention_seconds` from
-`unifi_broker_requests` while preserving `broker_audit_events` and never
-deleting unreconciled claims without a stored result. See the deployment
+`unifi_broker_requests` without deleting `broker_audit_events` rows, and never
+deletes unreconciled claims without a stored result. Only the optional
+[audit retention](configuration.md#audit-retention) deletes audit rows. See the deployment
 requirements in [configuration](configuration.md#unifi-firewall-approvals).
 
 ## Compatibility and extraction adaptations

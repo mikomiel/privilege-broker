@@ -25,7 +25,9 @@ Make a backup before each upgrade:
 1. Stop the service. A decision that it stores after the backup is not in the
    backup.
 2. Run these commands as the service account. SQLite includes the changes that
-   are only in the `-wal` file, which a copy of the main file does not.
+   are only in the `-wal` file, which a copy of the main file does not. If the
+   release that you run has `privilege-broker-state`, you can use its
+   [`backup` command](#check-for-work-and-make-a-backup) instead.
 
    ```sh
    umask 077
@@ -46,6 +48,51 @@ the following:
   change, so each passkey signs in and approves as before.
 - It ends all operator sessions. Sign in again.
 - If a passkey exists, it closes the bootstrap enrollment.
+
+## Check for work and make a backup
+
+`privilege-broker-state` works on the database file of the broker host. It only
+reads the database and never migrates it, so it can run while the service runs.
+Releases 0.9.0 and earlier do not have it.
+
+| Command | Result |
+| --- | --- |
+| `in-progress --database FILE` | Status 3 while a request waits for its decision or its pickup, or a UniFi grant has no result, each only until its deadline. Else status 0. It prints both numbers |
+| `backup --database FILE` | Writes a copy to the standard output, also of the changes that are only in the `-wal` file. Status 0 only for a complete copy that passed the integrity check of SQLite |
+
+Status 1 means that the command cannot do its work, and status 2 that the
+command line is wrong. Each case that `in-progress` counts ends within minutes.
+It does not count a PVE operation after its pickup.
+
+As for [`privilege-broker-admin`](#show-the-admins-revoke-a-passkey-and-end-sessions),
+the command must run as the account that owns the database. Give the copy its
+final name only after status 0:
+
+```sh
+umask 077
+backup="broker-backup-$(date -u +%Y%m%dT%H%M%SZ).sqlite3"
+privilege-broker-state backup --database "$PVE_BROKER_DATABASE" > "$backup.part" &&
+  sync "$backup.part" && mv "$backup.part" "$backup" && sync .
+```
+
+A `.part` file that stays is not a backup. The command builds the copy in
+memory, so it needs free memory of about twice the size of the database.
+
+With the image, run the command in a container and redirect the output on the
+host, in place of the line with `privilege-broker-state` above. Replace `BROKER`,
+`/STATE` and `IMAGE` as for `privilege-broker-admin`. While the service runs, use
+`docker exec` without `-t`:
+
+```sh
+docker exec BROKER privilege-broker-state backup --database /state/broker.sqlite3 > "$backup.part" &&
+```
+
+If the service is stopped, use a temporary container:
+
+```sh
+docker run --rm --network none -v /STATE:/state --entrypoint privilege-broker-state \
+  IMAGE backup --database /state/broker.sqlite3 > "$backup.part" &&
+```
 
 ## Return to an earlier release
 
@@ -93,6 +140,14 @@ time from the deadline and shows these requests last.
 Release 0.7.0 and earlier do not count audit events. If you use such a release
 and then upgrade again, the event totals in the [metrics](configuration.md#metrics)
 do not contain the events from that time.
+
+## Audit retention
+
+The service keeps each audit row, unless `PVE_BROKER_AUDIT_RETENTION_SECONDS`
+permits it to [delete old rows](configuration.md#audit-retention). The
+[audit export](configuration.md#audit-export) must then run more often than this
+limit. A row that is deleted before it is in a file is only in an earlier backup.
+The export reports such rows.
 
 ## Show the admins, revoke a passkey and end sessions
 
@@ -214,6 +269,10 @@ Follow these steps:
    ```sh
    privilege-broker-admin revoke REFERENCE
    ```
+
+   The command refuses the last passkey of an admin. Read
+   [the effect](#show-the-admins-revoke-a-passkey-and-end-sessions) before you
+   add `--last`.
 
 5. Keep `PVE_BROKER_ENROLLMENT_ENABLED` unset, unless a new first passkey is
    necessary.

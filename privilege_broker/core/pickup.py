@@ -1,4 +1,4 @@
-"""Deadline for the executor to pick up an approved request, and when to ask again.
+"""Deadlines of a request, its pickup and its grant, and when to ask again.
 
 The decision deadline limits how long an operator can decide. The pickup
 deadline limits how long the approval stays usable. ``expires_at`` of a
@@ -16,6 +16,8 @@ from typing import Any
 PVE_PICKUP_WINDOW_SECONDS = 60
 #: Longer than the slowest supported UniFi executor poll interval, 60 seconds.
 UNIFI_PICKUP_WINDOW_SECONDS = 90
+#: Time after a UniFi claim in which the executor can use its grant.
+UNIFI_GRANT_SECONDS = 90
 #: Time between two status calls of one request that waits for a decision or a
 #: pickup. The status limit of an identity leaves room for this interval.
 POLL_WAITING_SECONDS = 5
@@ -31,6 +33,21 @@ def pve_pickup_deadline(decision_deadline: int, now: int, lease_expires_at: int)
     approval gets the minimum window. The lease limits both.
     """
     return min(max(decision_deadline, now + PVE_PICKUP_WINDOW_SECONDS), lease_expires_at)
+
+
+def pve_expired(status: str, expires_at: int, now: int, *, picked_up: bool) -> bool:
+    """Return whether the decision or the pickup of a PVE request is over, after its last second."""
+    return expires_at < now and (status == "pending" or (status == "approved" and not picked_up))
+
+
+def unifi_expired(status: str, expires_at: int, now: int, *, claimed: bool) -> bool:
+    """Return whether the decision or the pickup of a UniFi request is over, from its last second on."""
+    return not claimed and status in ("pending", "approved") and now >= expires_at
+
+
+def unifi_grant_deadline(expires_at: int, claimed_at: int) -> int:
+    """Return when the grant of a claim ends."""
+    return min(expires_at, claimed_at + UNIFI_GRANT_SECONDS)
 
 
 def pickup_view(status: str, deadline: int | None, *, picked_up: bool) -> dict[str, Any]:

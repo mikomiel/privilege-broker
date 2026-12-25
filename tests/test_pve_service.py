@@ -2912,6 +2912,22 @@ class TestFactoryFromEnv:
         reply = client.get("/ready", headers={"Authorization": "Bearer " + "t" * 32})
         assert reply.json()["checks"]["certificate_authority"] == "missing"
 
+    @pytest.mark.parametrize("value", ["7775999", "0", "90d", "7_776_000"])
+    def test_wrong_audit_retention_refuses_to_start(self, complete_env, monkeypatch, value):
+        monkeypatch.setenv("PVE_BROKER_AUDIT_RETENTION_SECONDS", value)
+        with pytest.raises(RuntimeError, match="PVE_BROKER_AUDIT_RETENTION_SECONDS is invalid"):
+            svc.create_broker_app_from_env()
+        assert not complete_env.with_name("broker.sqlite3").exists()
+
+    @pytest.mark.parametrize(("value", "expected"), [(None, []), ("", []), ("7776000", [7776000])])
+    def test_audit_retention_setting(self, complete_env, monkeypatch, client_factory, value, expected):
+        if value is not None:
+            monkeypatch.setenv("PVE_BROKER_AUDIT_RETENTION_SECONDS", value)
+        given = []
+        monkeypatch.setattr(svc, "audit_retention_job", lambda _store, seconds: given.append(seconds))
+        client_factory(svc.create_broker_app_from_env())
+        assert given == expected
+
     @pytest.mark.parametrize("content", [None, "", " \n"], ids=["missing", "empty", "blank"])
     def test_unusable_webhook_file_refuses_to_start(self, complete_env, monkeypatch, content):
         webhook_path = complete_env.with_name("webhook")
