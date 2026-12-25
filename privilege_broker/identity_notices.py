@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 import time
+from typing import Any
 
 from .core.passkeys import BrokerPasskey
 from .core.store import Store
@@ -93,34 +94,44 @@ class IdentityNotices:
             return row
 
     def _message(self, row: sqlite3.Row) -> str:
-        target, owner = self._target(row["kind"], row["target"])
-        return identity_message(
-            kind=row["kind"],
-            # The host and the bootstrap have no name.
-            actor=f"admin {row['actor_name']}" if row["actor_name"] else row["actor"],
-            target=target,
-            owner=owner,
-            created_at=row["created_at"],
-            origin=self._origin,
-        )
+        return identity_message(**describe_change(self._store, row), origin=self._origin)
 
-    def _target(self, kind: str, target: str) -> tuple[str, str | None]:
-        """Return the target and the admin who owns it. The rows of a removed admin and a revoked passkey stay."""
-        subject = kind.partition(".")[0]
-        with self._store.lock:
-            execute = self._store.connection.execute
-            if target == "all":
-                return "all sessions", None
-            if subject == "admin":
-                query = "SELECT display_name FROM broker_admins WHERE admin_id = ?"
-                return f"admin {execute(query, (target,)).fetchone()[0]}", None
-            if subject == "passkey":
-                query = (
-                    "SELECT r.credential_id, r.name, a.display_name "
-                    "FROM broker_passkey_records r JOIN broker_admins a ON a.admin_id = r.admin_id"
-                )
-                for credential_id, name, owner in execute(query):
-                    if BrokerPasskey(credential_id, "", b"", 0).reference == target:
-                        return f"passkey {name}", owner
+
+def describe_change(store: Store, row: sqlite3.Row) -> dict[str, Any]:
+    """Return what a person sees of an event: a notice and the Security page show the same."""
+    subject, target, owner = row["kind"].partition(".")[0], row["target"], None
+    if target == "all":
+        text = "all sessions"
+    else:
+        name, owner = target_name(store, subject, target)
         # A session is deleted, and a passkey without a record has no name.
-        return f"{subject} {target[:16]}", None
+        text = f"{subject} {name or target[:16]}"
+    return {
+        "kind": row["kind"],
+        # The host and the bootstrap have no name.
+        "actor": f"admin {row['actor_name']}" if row["actor_name"] else row["actor"],
+        "target": text,
+        "owner": owner,
+        "created_at": row["created_at"],
+    }
+
+
+def target_name(store: Store, subject: str, target: str) -> tuple[str | None, str | None]:
+    """Return the present name of an admin or a passkey, and the admin who owns the passkey.
+
+    The rows of a removed admin and a revoked passkey stay, so they have a name too.
+    """
+    with store.lock:
+        execute = store.connection.execute
+        if subject == "admin":
+            row = execute("SELECT display_name FROM broker_admins WHERE admin_id = ?", (target,)).fetchone()
+            return (row[0] if row else None), None
+        if subject == "passkey":
+            query = (
+                "SELECT r.credential_id, r.name, a.display_name "
+                "FROM broker_passkey_records r JOIN broker_admins a ON a.admin_id = r.admin_id"
+            )
+            for credential_id, name, owner in execute(query):
+                if BrokerPasskey(credential_id, "", b"", 0).reference == target:
+                    return name, owner
+    return None, None

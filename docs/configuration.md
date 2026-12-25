@@ -80,6 +80,7 @@ find it there, and the lines of that logger appear twice.
 | `PVE_BROKER_LABELS_FILE` | Optional version-1 JSON file mapping positive container ID strings to deployer-owned display labels (never grants authority; PVE `policy.json` remains unchanged) |
 | `PVE_BROKER_OPERATOR_SESSION_TTL_SECONDS` | Optional integer lifetime for read-only operator console sessions on `/` (default `28800` / 8 hours, bounds `300` to `86400`) |
 | `PVE_BROKER_AUDIT_RETENTION_SECONDS` | Optional age in seconds, at least `7776000` (90 days), after which the service deletes [audit rows](#audit-retention) that no request needs. Without it, no row is deleted |
+| `PVE_BROKER_ADMIN_MANAGEMENT_ENABLED` | Defaults to disabled; only the value `true` enables the [Security page](#security-page-security). The page is not complete: keep it disabled in a real deployment |
 | `PVE_BROKER_TRUST_CLIENT_ADDRESS_HEADER` | Defaults to disabled; only the value `true` makes the broker read `X-Broker-Client-Address` (see [request limits](#request-limits)) |
 | `PVE_BROKER_MONITORING_TOKEN_FILE` | Optional private file with the bearer token for [`GET /ready`](#readiness) and [`GET /metrics`](#metrics): at least 32 printable ASCII characters without spaces. The service does not start when it cannot use the file |
 
@@ -509,15 +510,19 @@ URL path.
 The page for the link of a [recovery](database.md#recover-an-admin) has the default
 limit. Its options have a limit of 20 per minute and its completion one of 10 per minute.
 
+The [Security page](#security-page-security) has these limits per minute for each
+address and URL path: 60 for the page and 60 for its data, 20 for the proposal of a
+change and 5 for its confirmation.
+
 The PVE approval page, its options and status, the approval and the denial are
 for the browser of an operator. The broker refuses a caller with a configured
 mTLS identity, of either provider, on these five routes with HTTP 403. It does
 this before it reads the request. An agent reads
 `GET /v1/broker/requests/{request_id}` and withdraws its own pending request with
 `POST /v1/broker/requests/{request_id}/cancel`. The three routes of the recovery page
-refuse such a caller in the same way. An operator must thus not use a
-browser with a client certificate of an agent. This rule separates roles; it is
-not a barrier. A caller without a certificate that can reach these routes counts
+and the four routes of the Security page refuse such a caller in the same way. An
+operator must thus not use a browser with a client certificate of an agent. This
+rule separates roles; it is not a barrier. A caller without a certificate that can reach these routes counts
 as a browser, and an approval always needs a passkey.
 
 Calls that the broker refuses because of the role have their own count: 60 per
@@ -592,7 +597,8 @@ After the first passkey, or after a revocation or a recovery on the host, each
 enrollment link answers `enrollment bootstrap is unavailable`. Disable enrollment
 after provisioning. The [host command](database.md#show-the-admins-revoke-a-passkey-and-end-sessions)
 revokes a passkey, and [recovers an admin](database.md#recover-an-admin) who has no
-usable passkey. Passkey administration in the browser is not implemented.
+usable passkey. In the browser, the [Security page](#security-page-security) can rename
+a passkey, but not add or revoke one yet.
 
 The enrollment offers these algorithms, in this order: ML-DSA-87, ML-DSA-65,
 ML-DSA-44, RS256, ES256 and EdDSA. The authenticator selects the first one that
@@ -630,7 +636,8 @@ also returns `report_state`, the result that the worker claims. This is not proo
 of an execution.
 Recipients of an opaque approval URL can deny a pending request without a
 passkey; denial grants no authority. Approval, denial, the completion of an
-enrollment and both calls of the recovery page require an `Origin` header that
+enrollment, both calls of the recovery page and both calls that change something on
+the Security page require an `Origin` header that
 matches the configured origin. A browser sends it, and a proxy must not remove
 it. Protect these URLs against unwanted cancellation and metadata disclosure. There is no
 authenticated generic execution-outcome API yet.
@@ -676,10 +683,56 @@ worker announced it. The page asks every 15 seconds while it is visible, until
 the first report or until 30 minutes after the page was loaded. Load the page
 again to see a later change, for example two reports that differ.
 
+If the database has no passkey, nobody can sign in, and the console names the next step:
+the bootstrap enrollment on a new installation, or the
+[recovery on the broker host](database.md#recover-an-admin) after the bootstrap is closed.
+
 `PVE_BROKER_LABELS_FILE` uses the shape
 `{"version": 1, "containers": {"9001": "app-example"}}`. Unreadable files,
 extra keys, non-integer versions, non-positive or non-decimal container keys,
 and empty or overlong labels fail closed at startup.
+
+### Security page (`/security`)
+
+**This feature is not complete. Keep it disabled in a real deployment.** It cannot add
+or revoke a passkey, or invite or remove an admin yet. Its test in a browser and its
+operator guide are also missing (tasks 4.2, 4.3, 5.1 and 5.2 of the OpenSpec change
+`admin-passkey-management`).
+
+`PVE_BROKER_ADMIN_MANAGEMENT_ENABLED=true` enables the page, and the console then has a
+link to it. Without the setting, its paths reply like paths that do not exist, and
+everything else works. To turn it off again, remove the setting and restart the service.
+This changes no data.
+
+The page uses the session of the console. It shows the active admins, the passkeys with
+their algorithm, the sessions that are valid, and the latest 20 changes with the state of
+their [notice](#notices-of-identity-changes). For ES256 and EdDSA it recommends a
+replacement, but such a passkey continues to work. The page never shows a token, a
+credential ID or a public key. A removed admin and a revoked passkey are only in the
+latest changes.
+
+| Change | Permitted for |
+| --- | --- |
+| Rename an admin or a passkey | The admin who owns the name |
+| End one session, all sessions of one admin, or all sessions | Each admin, also for the own session |
+
+A session alone changes nothing. The broker stores the proposed change and shows its own
+summary of it. The admin then confirms exactly this change with a passkey, within
+5 minutes. The broker refuses it if another change was applied meanwhile, and the admin
+must look again. An applied change commits together with its event and audit row, and then
+gives one [notice](#notices-of-identity-changes). If the reply is lost, the change can be
+applied: load the list again before you repeat it. The end of a session does not recall
+an approval that is already given.
+
+| Route | Effect |
+| --- | --- |
+| `GET /security` | The page, without data |
+| `GET /v1/operator/security` | The data of the page |
+| `POST /v1/operator/changes` | Proposes a change. A new proposal replaces the earlier one of the same session |
+| `POST /v1/operator/changes/{change_id}/apply` | Applies the change with the assertion of a passkey |
+
+Only the page of the same release uses these routes. Their format can change. Without a
+valid session, the last three reply with HTTP 401 and `authentication_required`.
 
 ## UniFi firewall approvals
 
@@ -1251,7 +1304,8 @@ separate states. No Discord or PVE request is made by the test suite.
 ### Notices of identity changes
 
 The service sends one notice to the same destination for each change of the admins,
-their passkeys or their sessions: the bootstrap enrollment and each change of
+their passkeys or their sessions: the bootstrap enrollment, each change of the
+[Security page](#security-page-security) and each change of
 [`privilege-broker-admin`](database.md#show-the-admins-revoke-a-passkey-and-end-sessions).
 If you do not expect a notice, treat it as an attack: check the admins and passkeys with
 `privilege-broker-admin list`, and see [Recover an admin](database.md#recover-an-admin).
@@ -1268,7 +1322,7 @@ The notice never delays or undoes the change. The database stores its state:
 | `pending` | The notice is not sent yet |
 | `sent` | The destination accepted the notice. This does not show that a person read it |
 | `failed` | The last of 7 attempts started, and none was successful. The service does not try again |
-| `disabled` | Delivery was off. The notice is never sent, also if you turn delivery on later |
+| `disabled` | Delivery was off when the service handled the change. The notice is never sent, also if you turn delivery on later. A change of the host command waits as `pending` until the service runs |
 
 The service makes the first attempt directly after its own change. The
 [maintenance](#maintenance) makes the first attempt for a change of the host command, usually
