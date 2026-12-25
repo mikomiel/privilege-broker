@@ -134,6 +134,40 @@ Refuse `/ready` and `/metrics` in the TLS frontend, on the listeners for
 browsers and for agents. The monitoring system must reach the loopback port on
 the broker host, or a separate listener that you protect.
 
+### Closed state
+
+While a file with the name `closed` is in the directory of the database, the
+service refuses each call with HTTP 503 and the code `service_closed`. Only
+`/ready` and `/metrics`, with their token, answer as usual. The state stays after
+a restart.
+
+Run the commands where `PVE_BROKER_DATABASE` has the same value and the same
+directory as for the service, for example in its container. The account needs write
+access to the directory. If the variable is not set, the commands stop with an
+error and change nothing. To close the service:
+
+```sh
+directory=$(dirname "${PVE_BROKER_DATABASE:?}") && touch "$directory/closed"
+```
+
+Then confirm that `GET /health` replies with status 503 and the code
+`service_closed`. With each other reply, do not assume that the service is closed.
+To open it:
+
+```sh
+directory=$(dirname "${PVE_BROKER_DATABASE:?}") && rm "$directory/closed"
+```
+
+A call that already runs is completed. The [maintenance](#maintenance) also
+continues. Close the service for example before you examine a problem. An approval
+that nobody picked up before the closing can expire in this time.
+
+The file `closed-by-updater` has the same effect. It is for the update program.
+Do not create or remove it.
+
+`/health` also gets 503 while the service is closed. If something restarts the
+service after a failed health check, a restart does not open it.
+
 ### Metrics
 
 `GET /metrics` gives the state of the broker in the Prometheus text format. It
@@ -315,6 +349,7 @@ Each JSON refusal has a text for a person in `detail` and a `code` for a program
 | `request_state_conflict` | 409 | The state of the request or enrollment does not permit this call |
 | `result_conflict` | 409 | The caller has no claim for this result, or another result is stored |
 | `route_not_found` | 404 | The path does not exist or is not available |
+| `service_closed` | 503 | The service is [closed](#closed-state) for an update or by a person. The same call can succeed later |
 
 A code never gets another meaning, but a text can change. A client must decide
 from the HTTP status when `code` is missing or unknown. A `rate_limited` reply
