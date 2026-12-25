@@ -70,10 +70,10 @@ Each metric label MUST come from a fixed list. Metrics MUST NOT contain a reques
 - **THEN** the metrics still show the failed readiness check and the HTTP replies
 
 ### Requirement: Health and monitoring do not change authority
-The reply of `/health` MUST NOT change. A failed readiness check, a missing monitoring system or an alert MUST NOT approve, refuse, extend or repeat a request.
+A readiness result, a monitoring system or an alert MUST NOT change the reply of `/health`. Only the closed state of the service changes it. A failed readiness check, a missing monitoring system or an alert MUST NOT approve, refuse, extend or repeat a request.
 
 #### Scenario: Broker is not ready
-- **WHEN** a readiness check fails and an agent or operator calls the broker
+- **WHEN** a readiness check fails, the service is not closed, and an agent or operator calls the broker
 - **THEN** each route decides with its own checks, and `/health` gives its usual reply
 
 ### Requirement: Sample alerts match the metrics
