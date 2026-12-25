@@ -505,12 +505,16 @@ seconds, and only while a report that the worker announced is missing. A route
 without its own limit has the default limit: 60 per minute for each address and
 URL path.
 
+The page for the link of a [recovery](database.md#recover-an-admin) has the default
+limit. Its options have a limit of 20 per minute and its completion one of 10 per minute.
+
 The PVE approval page, its options and status, the approval and the denial are
 for the browser of an operator. The broker refuses a caller with a configured
 mTLS identity, of either provider, on these five routes with HTTP 403. It does
 this before it reads the request. An agent reads
 `GET /v1/broker/requests/{request_id}` and withdraws its own pending request with
-`POST /v1/broker/requests/{request_id}/cancel`. An operator must thus not use a
+`POST /v1/broker/requests/{request_id}/cancel`. The three routes of the recovery page
+refuse such a caller in the same way. An operator must thus not use a
 browser with a client certificate of an agent. This rule separates roles; it is
 not a barrier. A caller without a certificate that can reach these routes counts
 as a browser, and an approval always needs a passkey.
