@@ -22,7 +22,14 @@ from ..core.canonical import sha256
 from ..core.ceremony import AssertionVerifier, CeremonyError
 from ..core.codes import Code, RefusedError
 from ..core.limits import identity_key
-from ..core.passkeys import ACTIVE_SESSIONS, STORED_PASSKEYS, BrokerPasskey, PasskeyStore, RegistrationVerifier
+from ..core.passkeys import (
+    ACTIVE_SESSIONS,
+    CHALLENGE_TTL_SECONDS,
+    STORED_PASSKEYS,
+    BrokerPasskey,
+    PasskeyStore,
+    RegistrationVerifier,
+)
 from ..core.refusals import Refusal
 from ..core.registrations import RegistrationKey, accept_registration, open_addition, open_invitations
 from ..core.request_body import JsonObject
@@ -173,7 +180,9 @@ def install_admin_ui(
                 "summary": _summary(store, document),
                 "digest": sha256(proposal.document.encode()),
                 "expires_at": document["expires_at"],
-                "options": passkey_options(rp_id, proposal.challenge, proposal.passkeys),
+                "options": passkey_options(
+                    rp_id, proposal.challenge, proposal.passkeys, lifetime_seconds=CHALLENGE_TTL_SECONDS
+                ),
             },
             headers=NO_STORE_HEADERS,
         )

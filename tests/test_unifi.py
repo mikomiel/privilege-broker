@@ -171,6 +171,8 @@ def app_at(
 def approve(client, url: str) -> dict:
     options = client.get(f"{url}/approval/options", headers=OPERATOR)
     assert options.status_code == 200, options.text
+    # Milliseconds: the lifetime of a request. The challenge ends with the request.
+    assert options.json()["timeout"] == 300_000
     return assertion(options.json()["challenge"])
 
 

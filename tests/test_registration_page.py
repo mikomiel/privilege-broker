@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import time
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from test_core_admins import _enroll, _events, _sign_in, broker, enrolled  # noqa: F401 - fixtures
@@ -196,6 +197,8 @@ def test_bootstrap_and_link_get_the_same_kind_of_options(enrolled) -> None:  # n
     assert [item["id"] for item in link.pop("excludeCredentials")] == [b64encode(authenticator.credential_id)]
     assert first.pop("excludeCredentials") == []
     for options in (link, first):
+        # Milliseconds: the lifetime of the challenge, not the 60 seconds of the library.
+        assert options["timeout"] == 300_000
         assert options["authenticatorSelection"] == {
             "residentKey": "preferred", "requireResidentKey": False, "userVerification": "required"
         }
@@ -222,8 +225,18 @@ NEUTRAL = (
     "Passkey registration could not be confirmed. Try again. If the link cannot be used then, a new link is necessary."
 )
 OTHER_AUTHENTICATOR = (
-    "Passkey registration was not completed. Try again. If it fails again, use another authenticator."
+    "Passkey registration was not completed (NotAllowedError). It was cancelled, or the time ran out. "
+    "Try again. If it fails again, use another authenticator."
 )
+SETTING = "PVE_BROKER_PASSKEY_LEGACY_ALGORITHMS"
+CANCELLED = "It was cancelled, or the time ran out. Try again. "
+UNSUPPORTED = "The authenticator supports none of the offered algorithms. Use another one"
+MAY_NOT = (
+    "If it fails again: The authenticator may not support the permitted algorithms. Use another one, or ask the "
+    f"admin who invited you about the setting {SETTING}."
+)
+EXISTING = "The authenticator already has a passkey for this broker. Use another authenticator."
+OTHER = "Try again. If it fails again, use another authenticator."
 
 _HARNESS = """
 const input = JSON.parse(require('fs').readFileSync(0, 'utf8'));
@@ -242,7 +255,9 @@ const fetch = async (url, request) => {
 const buffer = new Uint8Array([1]).buffer;
 const navigator = {credentials: {create: async () => {
   calls.push(elements.register.disabled ? 'create' : 'create with an active button');
-  if (input.create_fails) throw new DOMException('', 'NotAllowedError');
+  // `true` is the usual refusal. A text is the name of another browser error.
+  const failure = input.create_fails === true ? 'NotAllowedError' : input.create_fails;
+  if (failure) throw new DOMException('', failure);
   return {id: 'AQ', rawId: buffer, type: 'public-key', response: {attestationObject: buffer, clientDataJSON: buffer}};
 }}};
 const names = ['document', 'location', 'history', 'window', 'navigator', 'fetch'];
@@ -289,7 +304,7 @@ def test_page_shows_the_code_and_removes_the_token_from_the_address(broker) -> N
 def test_page_can_try_again_after_a_failure(broker) -> None:  # noqa: F811
     store, client = broker
     options = client.post(OPTIONS, json={"token": _link(store).token})
-    shown, calls = _run(client, options, options, clicks=2, create_fails=True)
+    shown, calls = _run(client, options, options, clicks=2, create_fails="NotAllowedError")
     assert shown[1:] == [[OTHER_AUTHENTICATOR, "", False]] * 2
     assert calls[1:] == [f"POST {OPTIONS} demo-token", "create"] * 2
     # A lost reply, then a link that this page or another person used.
@@ -298,6 +313,30 @@ def test_page_can_try_again_after_a_failure(broker) -> None:  # noqa: F811
     assert shown[1:] == [[NEUTRAL, "", False], [DEAD_LINK, "", False]]
     # The link can also end while the authenticator waits for the person.
     assert _run(client, options, dead)[0][1] == [DEAD_LINK, "", False]
+
+
+@needs_node
+@pytest.mark.parametrize(
+    ("name", "invitation", "advice"),
+    [
+        ("NotAllowedError", True, f"{CANCELLED}{MAY_NOT}"),
+        ("AbortError", False, f"{CANCELLED}If it fails again, use another authenticator."),
+        ("InvalidStateError", True, EXISTING),
+        ("InvalidStateError", False, EXISTING),
+        ("NotSupportedError", True, f"{UNSUPPORTED}, or ask the admin who invited you about the setting {SETTING}."),
+        ("NotSupportedError", False, f"{UNSUPPORTED}."),
+        ("SecurityError", False, OTHER),
+        ("<b>Error</b>", True, f"Try again. {MAY_NOT}"),
+    ],
+)
+def test_page_shows_the_name_of_the_browser_error_as_text(broker, name, invitation, advice) -> None:  # noqa: F811
+    store, client = broker
+    options = client.post(OPTIONS, json={"token": _link(store).token})
+    assert options.status_code == 200
+    if invitation:  # Only the mark in the options tells the page that the link is an invitation.
+        options = httpx.Response(200, json=options.json() | {"invitation": True})
+    shown, _ = _run(client, options, create_fails=name)
+    assert shown[1] == [f"Passkey registration was not completed ({name}). {advice}", "", False]
 
 
 @needs_node

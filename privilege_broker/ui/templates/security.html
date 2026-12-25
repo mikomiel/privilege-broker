@@ -220,7 +220,8 @@ const askName = (kind, title, params, text = '', field = 'name', label = 'New na
 const CODE_ADVICE = 'Ask the invited person for the code, for example in a call. Do not accept it from the channel that you used for the link.';
 const WRONG_CODE = 'Check the code for a typing error. If the person reads the same code again, cancel the invitation, because another person possibly used the link.';
 const LEFT_OVER = 'If the authenticator stored a new passkey, delete it there.';
-const UNSUPPORTED = 'The authenticator may not support the permitted algorithms. Use another one, or ask the person who runs the broker about the setting PVE_BROKER_PASSKEY_LEGACY_ALGORITHMS.';
+const ASK_SETTING = 'ask the person who runs the broker about the setting PVE_BROKER_PASSKEY_LEGACY_ALGORITHMS';
+const UNSUPPORTED = `The authenticator may not support the permitted algorithms. Use another one, or ${ASK_SETTING}.`;
 // Create a passkey, which has no authority until the change that names it is confirmed.
 const addPasskey = async () => {
   say('Waiting for the new passkey...');
@@ -242,9 +243,15 @@ const addPasskey = async () => {
     askName('passkey.add', 'Name of the new passkey', {registration}, 'The new passkey has no authority yet. Give it a name, and then confirm it with a present passkey.');
   } catch (error) {
     if (step === 'create') {
-      say(error.name === 'InvalidStateError'
-        ? 'This authenticator already has a passkey for this broker. Nothing changed. Use another authenticator.'
-        : `The new passkey was cancelled, or it failed. Nothing changed. If you did not cancel it: ${UNSUPPORTED}`);
+      const failed = `The new passkey was not created (${error.name}). Nothing changed.`;
+      if (error.name === 'InvalidStateError') {
+        say(`${failed} This authenticator already has a passkey for this broker. Use another authenticator.`);
+      } else if (error.name === 'NotSupportedError') {
+        say(`${failed} The authenticator supports none of the offered algorithms. Use another one, or ${ASK_SETTING}.`);
+      } else if (error.name === 'NotAllowedError' || error.name === 'AbortError') {
+        // Some browsers report an authenticator without a permitted algorithm only in this way.
+        say(`${failed} It was cancelled, or the time ran out. If you did not cancel it: ${UNSUPPORTED}`);
+      } else say(`${failed} ${UNSUPPORTED}`);
     } else if (error.code === 'authentication_required') signedOut('Your session ended. Nothing changed.');
     else if (error.code === 'rate_limited') say('Too many attempts. Nothing changed. Wait one minute.');
     else {

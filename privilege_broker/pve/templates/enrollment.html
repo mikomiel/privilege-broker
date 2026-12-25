@@ -21,6 +21,7 @@ const id = JSON.parse(document.body.dataset.enrollmentId);
 const bytes = value => Uint8Array.from(atob(value.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
 const b64 = value => btoa(String.fromCharCode(...new Uint8Array(value))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const state = document.getElementById('state');
+const button = document.getElementById('enroll');
 const showRefusal = async reply => {
   const refusal = await reply.json();
   if (typeof refusal.detail !== 'string') throw new TypeError('no reason in the reply');
@@ -33,32 +34,49 @@ const showRefusal = async reply => {
     state.textContent = `Passkey not enrolled: ${refusal.detail}.`;
   }
 };
-document.getElementById('enroll').onclick = async () => {
+const advice = name => {
+  if (name === 'NotAllowedError' || name === 'AbortError') {
+    // Some browsers report an authenticator without a permitted algorithm only in this way.
+    return 'It was cancelled, or the time ran out. Try again. If it fails again, use another authenticator.';
+  }
+  if (name === 'InvalidStateError') return 'The authenticator already has a passkey for this broker. Use another authenticator.';
+  if (name === 'NotSupportedError') return 'The authenticator supports none of the offered algorithms. Use another authenticator.';
+  return 'Try again. If it fails again, use another authenticator.';
+};
+// Return true when the passkey is enrolled.
+const enroll = async () => {
+  const opened = await fetch(`/v1/broker/enrollments/${id}/options`);
+  if (!opened.ok) { await showRefusal(opened); return false; }
+  const options = await opened.json();
+  options.challenge = bytes(options.challenge); options.user.id = bytes(options.user.id); options.excludeCredentials.forEach(c => c.id = bytes(c.id));
+  let credential;
+  try {
+    credential = await navigator.credentials.create({publicKey: options});
+  } catch (error) {
+    state.textContent = `Passkey enrollment was not completed (${error.name}). ${advice(error.name)}`;
+    return false;
+  }
+  const payload = {id: credential.id, rawId: b64(credential.rawId), type: credential.type, response: {
+    attestationObject: b64(credential.response.attestationObject), clientDataJSON: b64(credential.response.clientDataJSON)
+  }};
+  const result = await fetch(`/v1/broker/enrollments/${id}/complete`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({credential: payload})});
+  if (!result.ok) { await showRefusal(result); return false; }
+  state.textContent = 'Passkey enrolled.';
+  return true;
+};
+button.onclick = async () => {
+  button.disabled = true;
   state.textContent = 'Waiting for passkey confirmation...';
   try {
-    const opened = await fetch(`/v1/broker/enrollments/${id}/options`);
-    if (!opened.ok) { await showRefusal(opened); return; }
-    const options = await opened.json();
-    options.challenge = bytes(options.challenge); options.user.id = bytes(options.user.id); options.excludeCredentials.forEach(c => c.id = bytes(c.id));
-    let credential;
-    try {
-      credential = await navigator.credentials.create({publicKey: options});
-    } catch (error) {
-      // Some browsers report an authenticator without a permitted algorithm only as a general error.
-      state.textContent = 'Passkey enrollment was not completed. Try again. If it fails again, use another authenticator.';
-      return;
-    }
-    const payload = {id: credential.id, rawId: b64(credential.rawId), type: credential.type, response: {
-      attestationObject: b64(credential.response.attestationObject), clientDataJSON: b64(credential.response.clientDataJSON)
-    }};
-    const result = await fetch(`/v1/broker/enrollments/${id}/complete`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({credential: payload})});
-    if (!result.ok) { await showRefusal(result); return; }
-    state.textContent = 'Passkey enrolled.';
+    button.disabled = await enroll();
   } catch (error) {
     // No usable reply, for example a proxy error or a lost connection. The passkey can be stored already.
     state.textContent = 'Passkey enrollment could not be confirmed. Try again.';
+    button.disabled = false;
   }
 };
+// Always set it: some browsers keep the earlier value after a reload.
+button.disabled = false;
 </script>
 </body>
 </html>

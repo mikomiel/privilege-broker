@@ -1542,6 +1542,8 @@ def create_broker_app(
                 user_verification=UserVerificationRequirement.REQUIRED,
             ),
             supported_pub_key_algs=start.algorithms,
+            # Milliseconds: the lifetime of the challenge. Without it, the library sends 60 seconds.
+            timeout=CHALLENGE_TTL_SECONDS * 1000,
         )
         mark = {"invitation": True} if start.purpose is RegistrationPurpose.INVITATION else {}
         return json.loads(options_to_json(options)) | mark
@@ -1658,6 +1660,7 @@ def create_broker_app(
             challenge=challenge,
             allow_credentials=[PublicKeyCredentialDescriptor(id=b64decode(k.credential_id)) for k in passkeys],
             user_verification=UserVerificationRequirement.REQUIRED,
+            timeout=CHALLENGE_TTL_SECONDS * 1000,
         )
         return json.loads(options_to_json(options))
 
