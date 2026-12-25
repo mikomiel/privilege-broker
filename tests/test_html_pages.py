@@ -12,6 +12,7 @@ _TOKEN = "__CSP_NONCE__"
 _PAGES = {
     "/": "console",
     "/v1/broker/enroll/{enrollment_id}": "enrollment",
+    "/v1/broker/register": "registration",
     "/v1/broker/requests/{request_id}/approval": "PVE approval",
     "/v1/unifi/requests/{request_id}/approval": "UniFi approval",
 }
@@ -32,6 +33,7 @@ def pages(tmp_path):
     urls = {
         "console": "/",
         "enrollment": f"/v1/broker/enroll/{_TOKEN}",
+        "registration": "/v1/broker/register",
         "PVE approval": f"/v1/broker/requests/{pve_id}/approval",
         "UniFi approval": f"/v1/unifi/requests/{unifi_id}/approval",
     }
@@ -67,7 +69,7 @@ def test_html_page_sends_browser_security_headers(pages, name):
         assert tags and all(tag.endswith(f' nonce="{nonce}">') for tag in tags)
         # Caller text that looks like the token never becomes the nonce.
         assert page.text.count(nonce) == len(tags)
-        assert (_TOKEN in page.text) == (name != "console")
+        assert (_TOKEN in page.text) == (name not in ("console", "registration"))
         nonces.append(nonce)
     assert nonces[0] != nonces[1]
     assert first.headers["x-content-type-options"] == "nosniff"

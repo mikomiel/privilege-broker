@@ -46,6 +46,7 @@ try:
     from webauthn.helpers.structs import (
         AuthenticatorSelectionCriteria,
         PublicKeyCredentialDescriptor,
+        ResidentKeyRequirement,
         UserVerificationRequirement,
     )
 except ModuleNotFoundError as exc:
@@ -96,6 +97,7 @@ from ..core.refusals import Refusal, install_refusal_format
 from ..core.registrations import (
     BOOTSTRAP_CLOSED,
     RegistrationKey,
+    accept_registration,
     begin_registration,
     complete_bootstrap,
     expiry_job,
@@ -213,6 +215,16 @@ class BeginEnrollment(BaseModel):
 
 
 class CompleteRegistration(BaseModel):
+    credential: JsonObject
+
+
+class LinkToken(BaseModel):
+    """The token of a registration link. Every text is accepted here, so that each wrong one gets the same refusal."""
+
+    token: str = Field(repr=False)
+
+
+class CompleteLinkRegistration(LinkToken):
     credential: JsonObject
 
 
@@ -1391,6 +1403,25 @@ def create_broker_app(
 
     # -- Enrollment -------------------------------------------------------
 
+    def registration_options(key: RegistrationKey) -> dict[str, Any]:
+        """Start one attempt and return its WebAuthn options, which are the same for each purpose."""
+        start = begin_registration(store, key)
+        options = generate_registration_options(
+            rp_id=rp_id,
+            rp_name="PVE SSH Broker",
+            user_name=start.name,
+            user_display_name=start.name,
+            user_id=start.user_handle,
+            challenge=start.challenge,
+            exclude_credentials=[PublicKeyCredentialDescriptor(id=b64decode(k.credential_id)) for k in start.exclude],
+            authenticator_selection=AuthenticatorSelectionCriteria(
+                resident_key=ResidentKeyRequirement.PREFERRED,
+                user_verification=UserVerificationRequirement.REQUIRED,
+            ),
+            supported_pub_key_algs=start.algorithms,
+        )
+        return json.loads(options_to_json(options))
+
     def enrollment_error(exc: ValueError) -> Refusal:
         """Say if a new enrollment can help. It cannot after the one-time bootstrap is closed."""
         if isinstance(exc, RefusedError) and exc.code is Code.REQUEST_STATE_CONFLICT:
@@ -1429,23 +1460,9 @@ def create_broker_app(
         try:
             if store.bootstrap_closed():
                 raise RefusedError(BOOTSTRAP_CLOSED, Code.REQUEST_STATE_CONFLICT)
-            start = begin_registration(store, RegistrationKey(enrollment_id))
+            return registration_options(RegistrationKey(enrollment_id))
         except ValueError as exc:
             raise enrollment_error(exc) from exc
-        options = generate_registration_options(
-            rp_id=rp_id,
-            rp_name="PVE SSH Broker",
-            user_name=start.name,
-            user_display_name=start.name,
-            user_id=start.user_handle,
-            challenge=start.challenge,
-            exclude_credentials=[PublicKeyCredentialDescriptor(id=b64decode(k.credential_id)) for k in start.exclude],
-            authenticator_selection=AuthenticatorSelectionCriteria(
-                user_verification=UserVerificationRequirement.REQUIRED,
-            ),
-            supported_pub_key_algs=start.algorithms,
-        )
-        return json.loads(options_to_json(options))
 
     @app.post("/v1/broker/enrollments/{enrollment_id}/complete")
     def complete_enrollment(enrollment_id: str, body: CompleteRegistration, request: Request) -> dict[str, str]:
@@ -1461,6 +1478,43 @@ def create_broker_app(
     @app.get("/v1/broker/enroll/{enrollment_id}", response_class=HTMLResponse)
     def enrollment_page(enrollment_id: str) -> HTMLResponse:
         return html_page(_ENROLLMENT_HTML_TEMPLATE, {"__ENROLLMENT_ID__": html_json_attribute(enrollment_id)})
+
+    # -- Registration with a link -----------------------------------------
+    # Only the host opens such a registration. These routes give no authority and no session.
+
+    def link_error(exc: ValueError) -> Refusal:
+        """Give one refusal for a used, expired, replaced or unknown token. The audit log has the reason."""
+        if isinstance(exc, RefusedError) and exc.code is Code.REQUEST_STATE_CONFLICT:
+            exc = RefusedError("registration link cannot be used", exc.code)
+        return _http_error(exc)
+
+    @app.get("/v1/broker/register", response_class=HTMLResponse, dependencies=operator_only)
+    @limiter.limit("60/minute", key_func=identity_key)
+    def registration_page(request: Request, response: Response) -> HTMLResponse:
+        return html_page(_REGISTRATION_HTML_TEMPLATE, {})
+
+    @app.post("/v1/broker/registrations/options", dependencies=operator_only)
+    @limiter.limit("20/minute", key_func=identity_key)
+    def link_registration_options(body: LinkToken, request: Request, response: Response) -> dict[str, Any]:
+        require_origin(request)
+        try:
+            return registration_options(RegistrationKey(token=body.token))
+        except ValueError as exc:
+            raise link_error(exc) from exc
+
+    @app.post("/v1/broker/registrations/complete", dependencies=operator_only)
+    @limiter.limit("10/minute", key_func=identity_key)
+    def complete_link_registration(
+        body: CompleteLinkRegistration, request: Request, response: Response
+    ) -> dict[str, str]:
+        require_origin(request)
+        try:
+            code = accept_registration(
+                store, RegistrationKey(token=body.token), body.credential, registration_verifier
+            )
+        except ValueError as exc:
+            raise link_error(exc) from exc
+        return {"comparison_code": code}
 
     # -- Approval ---------------------------------------------------------
 
@@ -1782,3 +1836,4 @@ def create_broker_app_from_env() -> FastAPI:
 # ---------------------------------------------------------------------------
 
 _ENROLLMENT_HTML_TEMPLATE = files(__package__).joinpath("templates/enrollment.html").read_text(encoding="utf-8")
+_REGISTRATION_HTML_TEMPLATE = files(__package__).joinpath("templates/registration.html").read_text(encoding="utf-8")

@@ -3,7 +3,8 @@
 A candidate is only a row of ``broker_registrations``. Sign-in and approval read
 ``ACTIVE_PASSKEYS``, which does not know this table. A later, authorized change
 gives the authority. Only the bootstrap enrollment does both in one transaction,
-because nobody can authorize it yet. The other purposes have no route yet. This
+because nobody can authorize it yet. A registration with a token has a page, but
+no route and no command opens a registration of the other purposes yet. This
 module needs the ``server`` extra.
 
 The functions that open or end a registration, and `require_candidate`, run in
