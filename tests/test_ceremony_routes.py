@@ -24,6 +24,8 @@ from privilege_broker.ui import operator
 MISSING = "challenge is expired or missing"
 FAILED = "passkey assertion verification failed"
 SIGN_IN = "/v1/operator/session"
+#: An identity change has no route yet.
+WITH_ROUTE = [purpose for purpose in Purpose if purpose is not Purpose.IDENTITY_CHANGE]
 
 
 @pytest.fixture
@@ -69,8 +71,8 @@ def _refusals(store) -> list[str]:
     return [row["summary"] for row in store.connection.execute(query)]
 
 
-@pytest.mark.parametrize("used", list(Purpose))
-@pytest.mark.parametrize("begun", list(Purpose))
+@pytest.mark.parametrize("used", WITH_ROUTE)
+@pytest.mark.parametrize("begun", WITH_ROUTE)
 def test_challenge_decides_only_on_its_own_route(broker, begun, used) -> None:
     store, client = broker
     own, other = _url(client, begun), _url(client, used)
@@ -83,7 +85,7 @@ def test_challenge_decides_only_on_its_own_route(broker, begun, used) -> None:
     assert _refusals(store) == []
 
 
-@pytest.mark.parametrize("purpose", list(Purpose))
+@pytest.mark.parametrize("purpose", WITH_ROUTE)
 def test_failed_attempt_uses_up_the_challenge_and_a_new_one_works(broker, purpose) -> None:
     store, client = broker
     url = _url(client, purpose)

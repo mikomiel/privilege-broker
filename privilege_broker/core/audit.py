@@ -10,6 +10,7 @@ from .store import Store
 #: Every name that the broker writes. The metrics show one total for each.
 EVENTS = frozenset(
     {
+        "admin_renamed",
         "approval_challenge_created",
         "certificate_gate_checked",
         "certificate_issued",
@@ -17,6 +18,7 @@ EVENTS = frozenset(
         "enrollment_bootstrap_rejected",
         "execution_report_conflict",
         "execution_reported",
+        "identity_proposal_refused",
         "lease_fetched",
         "notification_failed",
         "notification_sent",
@@ -25,6 +27,7 @@ EVENTS = frozenset(
         "passkey_ceremony_refused",
         "passkey_enrolled",
         "passkey_enrollment_started",
+        "passkey_renamed",
         "passkey_without_admin",
         "request_approved",
         "request_cancelled",
