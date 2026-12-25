@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import ipaddress
+import re
 import time
 import uuid
 from dataclasses import dataclass, replace
@@ -448,6 +449,9 @@ class CertificatePolicy:
         # A missing or unrestricted source would erase the SSH source boundary.
         if not isinstance(self.source, str) or not self.source:
             raise ValueError("certificate source restriction is required")
+        # ssh-keygen refuses a netmask and an IPv6 scope, which ipaddress accepts.
+        if not re.fullmatch(r"[0-9a-fA-F.:]+(/[0-9]+)?", self.source):
+            raise ValueError("certificate source restriction must be an address or a CIDR with a prefix length")
         network = ipaddress.ip_network(self.source)
         if network.prefixlen == 0:
             raise ValueError("certificate source restriction cannot allow every address")

@@ -57,10 +57,30 @@ def test_certificate_source_and_builder_have_no_implicit_default():
         CertificateCommandBuilder()
 
 
-@pytest.mark.parametrize("source", ["", None, "not-a-network", "0.0.0.0/0", "::/0"])
+@pytest.mark.parametrize(
+    "source",
+    [
+        "",
+        None,
+        "not-a-network",
+        "0.0.0.0/0",
+        "::/0",
+        "192.0.2.0/255.255.255.0",
+        "192.0.2.0/0.0.0.255",
+        "fe80::1%eth0",
+        "fe80::%1/64",
+    ],
+)
 def test_certificate_requires_a_valid_restricted_source(source):
     with pytest.raises(ValueError):
         CertificatePolicy(source=source)
+
+
+@pytest.mark.parametrize(
+    "source", ["192.0.2.10", "192.0.2.0/024", "2001:db8::/32", "2001:DB8::1/128", "::ffff:192.0.2.1"]
+)
+def test_certificate_accepts_what_ssh_keygen_accepts(source):
+    assert CertificatePolicy(source=source).source == source
 
 
 def test_certificate_source_is_immutable_and_preserves_other_restrictions():

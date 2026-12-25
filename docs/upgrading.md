@@ -18,6 +18,21 @@ because the first start runs all missing database steps.
 | 0.7.0 to 0.9.0 | First [From 0.7.0 to 0.8.0](#from-070-to-080), with the 0.9.0 files. Then the [changes in 0.9.0](#changes-in-090). |
 | 0.7.0 to 0.8.0 | [From 0.7.0 to 0.8.0](#from-070-to-080) |
 
+## Startup checks after 0.10.0
+
+The service now refuses some values that 0.10.0 accepted at start, and names the
+variable. Correct them before the upgrade:
+
+- `PVE_BROKER_ORIGIN` with a path, a slash at the end, a space, an upper-case
+  letter, the default port, an IP address, or `http://` for another host than
+  `localhost` or `*.localhost`.
+- `PVE_BROKER_RP_ID` that is not the host of the origin or a parent domain of it.
+- `PVE_BROKER_CERT_SOURCE` with a netmask or an IPv6 zone.
+- `PVE_BROKER_MTLS_CLIENTS_JSON` with the same identity twice.
+
+`privilege-broker-admin recover start` applies the same rule to
+`PVE_BROKER_ORIGIN`. See [the settings](configuration.md).
+
 ## From 0.9.0 to 0.10.0
 
 1. Wait until no request is pending or approved, and the worker has a result for

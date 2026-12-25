@@ -351,7 +351,7 @@ def test_start_that_fails_keeps_the_open_recovery(path, enrolled, capsys) -> Non
 @pytest.mark.parametrize(
     "value",
     [None, "http://broker.example.test", f"{ORIGIN}/", f"{ORIGIN}/a", "https://", "https://a@b", "https://A.test",
-     f"{ORIGIN}\x1b[2J", f"{ORIGIN}:x"],
+     f"{ORIGIN}\x1b[2J", f"{ORIGIN}:x", f"{ORIGIN}:443", "https://192.0.2.10", "http://127.0.0.1:8765"],
 )
 def test_start_refuses_a_wrong_origin_before_the_database_is_opened(path, monkeypatch, capsys, value) -> None:  # noqa: F811
     monkeypatch.delenv("PVE_BROKER_ORIGIN")
