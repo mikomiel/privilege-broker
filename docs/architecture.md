@@ -13,7 +13,7 @@ console import their shared parts from `privilege_broker.core`.
 - `privilege_broker.pve.common`: versioned target policy and the digest of the execution arguments.
 - `privilege_broker.pve.authorization`: immutable requests, signed leases and restricted certificate argv.
 - `privilege_broker.pve.service`: the application factory, PVE approval state in SQLite, one-time certificate fetch, and the WebAuthn verifiers, which the factory also gives to the UniFi provider and the operator console.
-- `privilege_broker.ui`: optional deployer-owned display labels (`labels`), pure semantic diff and history view models (`view_models`), passkey-gated read-only operator console at `/` (`operator`), the Security page and its routes for changes of the admins, off by default and not complete (`admin`), the session, cookie, origin check and passkey options that both use (`session`), page rendering with browser security headers (`pages`), and self-contained HTML templates (`templates/approval.html`, `templates/index.html`, `templates/security.html`).
+- `privilege_broker.ui`: optional deployer-owned display labels (`labels`), pure semantic diff and history view models (`view_models`), passkey-gated read-only operator console at `/` (`operator`), the Security page and its routes for changes of the admins, off by default and not complete (`admin`), the session, cookie, origin check and passkey options that both use (`session`), page rendering with browser security headers (`pages`), and HTML templates that load nothing else (`templates/approval.html`, `templates/index.html`, `templates/security.html`). `pages` puts the style of `templates/console.css` into the Security, enrollment and registration pages.
 - `privilege_broker.notifications`: server-owned Discord delivery with credential-safe errors and inert agent text.
 - `privilege_broker.identity_notices`: one notice for each identity change, with its delivery state and a limited number of attempts in the database.
 - `privilege_broker.pve.client`: mTLS broker HTTP client; the endpoint and trust material are explicit constructor input and transient failures classify separately from final refusals.
@@ -26,8 +26,8 @@ console import their shared parts from `privilege_broker.core`.
 - `privilege_broker.pve.dispatcher`: target-side typed dispatcher that re-verifies the lease and target policy, atomically claims it in a durable SQLite store and runs one fixed argv or the policy-bounded snapshot prune.
 - `privilege_broker.pve._ssh_capture` and `privilege_broker.pve._state`: internal helpers for bounded SSH output capture and private atomic JSON publication.
 - `privilege_broker.unifi`: optional UniFi firewall provider with its models, policy, SQLite state, HTTP routes and execution grants. It has no executor.
-- `privilege_broker.updater`: the `privilege-broker-updater` command; `check` reads the approved image, compares it with the running release and verifies the attestation of a newer one. It imports only the standard library.
-- `privilege_broker.updater_storage`: the files of an update: the state, the lock, `closed-by-updater` and the backup. No command uses it yet. It imports only the standard library.
+- `privilege_broker.updater`: the `privilege-broker-updater` command; `check` reads the approved image, compares it with the running release and verifies the attestation of a newer one. It also has the first steps of an update and the way back to the earlier version, which no command calls yet. It imports only the standard library.
+- `privilege_broker.updater_storage`: the files of an update: the state, the lock, `closed-by-updater` and the backup. Only the steps in `updater` use it. It imports only the standard library.
 
 A module in `core` imports only other `core` modules, and a test checks this rule.
 Providers call `core` with normal function calls. There is no provider registry and

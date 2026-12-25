@@ -4,7 +4,7 @@ The service account owns the directory of the database and is not trusted. A
 file there is only used by its name in an open directory, and a link is never
 followed. A change is on the disk before its function returns, and a function
 does not act on a state that an earlier run did not sync.
-No command uses this module yet. It imports only the standard library.
+``updater`` has the steps that use it. It imports only the standard library.
 """
 
 from __future__ import annotations
@@ -23,6 +23,7 @@ _STATE_DIRECTORY = "/var/lib/privilege-broker-updater"
 _STATE = "state.json"
 _BACKUP = "update-backup"
 _CLOSED = "closed-by-updater"
+_PERSON_CLOSED = "closed"  # A person creates and removes it. The updater only looks for it.
 _TEMPORARY = ".tmp"
 _SIDECARS = ("-wal", "-shm", "-journal")
 _ROOT_UID = 0
@@ -123,7 +124,7 @@ def _own_file(status: os.stat_result) -> bool:
     return stat.S_ISREG(status.st_mode) and status.st_uid == os.geteuid() and status.st_nlink == 1
 
 
-def _write_all(descriptor: int, content: bytes) -> None:
+def write_all(descriptor: int, content: bytes) -> None:
     rest = memoryview(content)
     while rest:
         rest = rest[os.write(descriptor, rest) :]
@@ -184,6 +185,24 @@ class Storage:
             raise UpdaterError("database: it has more than one hard link")
         return status
 
+    def closed_files(self) -> list[str]:
+        """Return the names of both closed files that exist, of any type and owner."""
+        with _step("closed file"):
+            return [name for name in (_PERSON_CLOSED, _CLOSED) if _lstat(self._data, name) is not None]
+
+    def database_bytes(self) -> int:
+        """Return the size of the database with its WAL file."""
+        size = self.database_status().st_size
+        with _step("database"):
+            wal = _lstat(self._data, self._name + _SIDECARS[0])
+        return size + (0 if wal is None else wal.st_size)
+
+    def free_bytes(self) -> tuple[int, int]:
+        """Return the free space next to the database and in the state directory."""
+        with _step("free space"):
+            data, state = os.fstatvfs(self._data), os.fstatvfs(self._state)
+        return data.f_bavail * data.f_frsize, state.f_bavail * state.f_frsize
+
     def load_state(self) -> State:
         """Return the state. Without a file it is idle; each other problem is a failure."""
         with _step("state"):
@@ -213,7 +232,7 @@ class Storage:
     def save_state(self, state: State) -> None:
         content = json.dumps(asdict(state), sort_keys=True).encode()
         with _step("state"):
-            _write_file(self._state, _STATE, lambda descriptor: _write_all(descriptor, content))
+            _write_file(self._state, _STATE, lambda descriptor: write_all(descriptor, content))
 
     def remove_temporary_files(self) -> None:
         """Remove the incomplete files of an earlier run."""
@@ -317,7 +336,7 @@ def open_storage(database: str) -> Iterator[Storage]:
     """Take the lock of the updater and open the directory of *database*."""
     directory, name = os.path.split(database)
     # Another name of the updater must not be the name of the database.
-    if name in ("", ".", "..", "closed") or name.startswith((_BACKUP, _CLOSED)):
+    if name in ("", ".", "..", _PERSON_CLOSED) or name.startswith((_BACKUP, _CLOSED)):
         raise UpdaterError(f"database: {name!r} is not a usable file name")
     descriptors: list[int] = []
     try:

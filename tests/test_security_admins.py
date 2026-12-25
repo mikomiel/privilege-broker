@@ -17,7 +17,7 @@ from test_core_algorithms import NUMBERS, Authenticator
 from test_pve_webauthn import ORIGIN, SoftwareAuthenticator
 from test_registration_page import COMPLETE as LINK_COMPLETE
 from test_registration_page import OPTIONS as LINK_OPTIONS
-from test_registration_page import OTHER_AUTHENTICATOR, REFUSED, _begin, _result
+from test_registration_page import OTHER_AUTHENTICATOR, REFUSED, _begin, _grouped, _result
 from test_registration_page import _run as _run_link
 from test_security_page import (  # noqa: F401
     CHANGES,
@@ -155,6 +155,13 @@ def test_invited_person_is_an_admin_only_after_the_confirmation(admins, caplog) 
     texts = ["\n".join(store.connection.iterdump()), *transport.sent, json.dumps(state), caplog.text]
     for secret in (token, code, code.lower(), f"{code[:6]}-{code[6:]}".lower()):
         assert not any(secret in text for text in texts)
+
+
+def test_confirmation_accepts_the_code_in_the_groups_that_the_page_shows(admins) -> None:  # noqa: F811
+    _, first, *_ = admins  # noqa: F811
+    invitation, code = _ready(first)
+    assert first.send(_confirm(first, invitation, _grouped(code)).json()).status_code == 200
+    assert "New demo" in {admin["name"] for admin in first.state()["admins"]}
 
 
 def test_intercepted_link_gives_no_authority(admins) -> None:  # noqa: F811
@@ -349,6 +356,82 @@ def test_two_admins_who_remove_each_other_at_the_same_time(admins) -> None:  # n
 
 
 # -- The scripts of the pages, in Node.js ----------------------------------
+
+
+@needs_node
+def test_page_loads_the_invitations_again_when_the_person_returns(admins) -> None:  # noqa: F811
+    _, first, *_ = admins  # noqa: F811
+    page, (_, token) = first.client.get(PAGE).text, _invite(first)
+    waiting = first.client.get(STATE)
+    assert _register(first, token).status_code == 200
+    registered = first.client.get(STATE)
+    back = ("visibility", "visible")
+    shown, calls = _run(
+        page, waiting, registered, None,
+        steps=[("visibility", "hidden"), back, back, ("wait", 5000), back],
+    )
+    assert ["Confirm: New demo" in step["labels"] for step in shown] == [False, False, True, True, True]
+    # One load at the start, one for the first return, and after the pause one that gets no reply.
+    assert calls == [["GET", STATE, None]] * 3
+    assert {(step["state"], tuple(step["visible"])) for step in shown} == {("", ("lists", "reload"))}
+
+    first.client.cookies.clear()
+    ended = first.client.get(STATE)
+    assert ended.status_code == 401
+    last = _run(page, waiting, ended, steps=[back])[0][-1]
+    assert last["state"].startswith("Your session ended.") and last["visible"] == []
+
+
+@needs_node
+def test_return_does_not_disturb_a_form_a_confirmation_or_a_link(admins) -> None:  # noqa: F811
+    _, first, *_ = admins  # noqa: F811
+    page, before = first.client.get(PAGE).text, first.client.get(STATE)
+    ending = first.propose("session.end-all")
+    proposed = first.propose("invitation.create", name="New demo")
+    applied = first.send(proposed.json())
+    back = ("visibility", "visible")
+    invite = [("click", "invite"), ("submit", "rename"), ("click", "confirm-button")]
+    for part, replies, steps in (
+        ("rename", [before], [("click", "invite"), ("type", "New")]),
+        ("confirm", [before, ending], [("click", "end-all")]),
+        ("link", [before, proposed, applied], invite),
+    ):
+        shown, calls = _run(page, *replies, steps=[*steps, back])
+        assert shown[-1]["visible"] == [part] and shown[-1] == shown[-2]
+        assert [call[:2] for call in calls].count(["GET", STATE]) == 1
+    _, calls = _run(page, before, ending, steps=[("click and return", "end-all")])
+    assert [call[:2] for call in calls].count(["GET", STATE]) == 1
+
+    # The person can act before the reply arrives. Its older list is then dropped.
+    _, token = _invite(first, "Other demo")
+    waiting = first.client.get(STATE)
+    assert _register(first, token).status_code == 200
+    registered = first.client.get(STATE)
+    label = "Cancel invitation: Other demo"
+    cancel = first.propose("invitation.cancel", invitation=first.state()["invitations"][-1]["invitation"])
+    last = _run(page, waiting, registered, cancel, steps=[("return and click", label)])[0][-1]
+    assert last["visible"] == ["confirm"] and "Confirm: Other demo" not in last["labels"]
+
+
+@needs_node
+def test_page_copies_the_link_or_keeps_it_to_select(admins) -> None:  # noqa: F811
+    _, first, *_ = admins  # noqa: F811
+    page, before = first.client.get(PAGE).text, first.client.get(STATE)
+    proposed = first.propose("invitation.create", name="New demo")
+    applied = first.send(proposed.json())
+    link, waiting = applied.json()["link"], first.client.get(STATE)
+    notes = {}
+    for clipboard in ("works", "denied", "missing"):
+        steps = [("clipboard", clipboard), ("click", "invite"), ("submit", "rename"), ("click", "confirm-button")]
+        shown, calls = _run(
+            page, before, proposed, applied, waiting, steps=[*steps, ("click", "link-copy"), ("click", "link-done")]
+        )
+        copied, done = shown[-2:]
+        assert copied["visible"] == ["link"] and link in copied["text"]
+        assert [call[1] for call in calls if call[0] == "copy"] == ([link] if clipboard == "works" else [])
+        notes[clipboard] = copied["note"]
+        assert done["note"] == "" and link not in done["text"]
+    assert notes["denied"] == notes["missing"] != notes["works"] != ""
 
 
 @needs_node
