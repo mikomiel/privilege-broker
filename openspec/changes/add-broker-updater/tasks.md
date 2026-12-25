@@ -10,7 +10,7 @@ Each task is one pull request of at most 400 net lines, with its tests and docum
 
 - [x] 2.1 Add `privilege-broker-updater check`. Test each refused file content, owner and mode, each version order, the digest of the release and of the platform, each failure and the time limit of `cosign`, that no command that changes something runs, and that the module imports only the standard library. [Issue #142](https://github.com/mikomiel/privilege-broker/issues/142)
 - [ ] 2.2 Add the sample service and timer, and the guide for the consent file, the installation without dependencies and the pinned `cosign`. Test that the sample unit uses the options and the status of the program, has a time limit and requires the mount of the database directory. [Issue #142](https://github.com/mikomiel/privilege-broker/issues/142)
-- [ ] 2.3 In a separate pull request that the operator merges, add a CI job without a token that calls the check function of the updater with the pinned `cosign` for one public release, and with a wrong version for the same digest. In the same pull request, let the image test close and open the service in the built image. [Issue #142](https://github.com/mikomiel/privilege-broker/issues/142)
+- [x] 2.3 In a separate pull request that the operator merges, add a CI job without a token that calls the check function of the updater with the pinned `cosign` for one public release, and with a wrong version for the same digest. In the same pull request, let the image test close and open the service in the built image. [Issue #142](https://github.com/mikomiel/privilege-broker/issues/142)
 
 ## 3. Exchange
 
