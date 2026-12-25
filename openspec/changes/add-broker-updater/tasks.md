@@ -4,7 +4,7 @@ Each task is one pull request of at most 400 net lines, with its tests and docum
 
 - [x] 1.1 Add the closed state. Test every route of the application, both monitoring pages with and without the token, each of the two files that appears and disappears while the service runs, a file that cannot be examined, and a start with a file. [Issue #142](https://github.com/mikomiel/privilege-broker/issues/142)
 - [x] 1.2a Add `privilege-broker-state` with `in-progress` and `backup`, and use `backup` in the upgrade guide. Test each state of both providers before and after its deadline, an old claim without a result, changes that are only in the `-wal` file, a damaged database and a closed output. [Issue #142](https://github.com/mikomiel/privilege-broker/issues/142)
-- [ ] 1.2b Add `ready` to `privilege-broker-state`. Test a missing token, a reply of 503, and `--closed` with an open service. [Issue #142](https://github.com/mikomiel/privilege-broker/issues/142)
+- [x] 1.2b Add `ready` to `privilege-broker-state`. Test a missing token, a reply of 503, and `--closed` with an open service. [Issue #142](https://github.com/mikomiel/privilege-broker/issues/142)
 
 ## 2. Check
 

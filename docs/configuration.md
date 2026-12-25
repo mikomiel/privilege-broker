@@ -110,6 +110,10 @@ broker can store a decision and issue a certificate. It needs the token from
 the setting, or with a wrong token, the reply is the same as for a path that
 does not exist. The service reads the file only at start, so a new token needs a
 restart. An empty setting counts as no setting.
+In the container of the service,
+[`privilege-broker-state ready`](database.md#check-that-the-service-is-ready)
+reads the same file and calls `/ready`. Releases 0.9.0 and earlier do not have
+this command.
 
 The reply has status 200, or 503 when a check fails, with one code for each
 check:
