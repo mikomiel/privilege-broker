@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import sqlite3
 import time
@@ -104,6 +105,9 @@ def describe_change(store: Store, row: sqlite3.Row) -> dict[str, Any]:
         text = "all sessions"
     else:
         name, owner = target_name(store, subject, target)
+        if subject == "invitation":
+            # Its row is deleted, but the document has the name of the invited person.
+            name = json.loads(row["document"])["params"]["name"]
         # A session is deleted, and a passkey without a record has no name.
         text = f"{subject} {name or target[:16]}"
     return {

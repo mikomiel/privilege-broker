@@ -81,7 +81,7 @@ find it there, and the lines of that logger appear twice.
 | `PVE_BROKER_OPERATOR_SESSION_TTL_SECONDS` | Optional integer lifetime for read-only operator console sessions on `/` (default `28800` / 8 hours, bounds `300` to `86400`) |
 | `PVE_BROKER_AUDIT_RETENTION_SECONDS` | Optional age in seconds, at least `7776000` (90 days), after which the service deletes [audit rows](#audit-retention) that no request needs. Without it, no row is deleted |
 | `PVE_BROKER_ADMIN_MANAGEMENT_ENABLED` | Defaults to disabled; only the value `true` enables the [Security page](#security-page-security). The page is not complete: keep it disabled in a real deployment |
-| `PVE_BROKER_PASSKEY_LEGACY_ALGORITHMS` | Defaults to disabled; only the value `true` also offers ES256 and EdDSA for a passkey that an admin adds on the [Security page](#add-replace-or-revoke-a-passkey) |
+| `PVE_BROKER_PASSKEY_LEGACY_ALGORITHMS` | Defaults to disabled; only the value `true` also offers ES256 and EdDSA for a passkey that an admin adds, or an invited person registers, with the [Security page](#add-replace-or-revoke-a-passkey) |
 | `PVE_BROKER_TRUST_CLIENT_ADDRESS_HEADER` | Defaults to disabled; only the value `true` makes the broker read `X-Broker-Client-Address` (see [request limits](#request-limits)) |
 | `PVE_BROKER_MONITORING_TOKEN_FILE` | Optional private file with the bearer token for [`GET /ready`](#readiness) and [`GET /metrics`](#metrics): at least 32 printable ASCII characters without spaces. The service does not start when it cannot use the file |
 
@@ -232,8 +232,8 @@ true:
   so their rows stay too. A row that belongs to no request, such as a refused
   sign-in, follows the same age limit.
 - The event does not change who can approve: it is not `passkey_enrolled`,
-  `passkey_added`, `passkey_adopted`, `passkey_revoked`, `admin_removed`, `admin_recovered` or
-  `enrollment_bootstrap_completed`.
+  `passkey_added`, `passkey_adopted`, `passkey_revoked`, `admin_added`, `admin_removed`,
+  `admin_recovered` or `enrollment_bootstrap_completed`.
 - The next row of the log is also older than this number of seconds. So the
   newest row always stays.
 
@@ -371,8 +371,8 @@ Each line that starts with `FOUND` gives the IDs or the file of one finding:
 
 - A row in the database is different.
 - An event that changes who can approve (`passkey_enrolled`, `passkey_added`,
-  `passkey_adopted`, `passkey_revoked`, `admin_removed`, `admin_recovered` or
-  `enrollment_bootstrap_completed`) is missing in the database.
+  `passkey_adopted`, `passkey_revoked`, `admin_added`, `admin_removed`, `admin_recovered`
+  or `enrollment_bootstrap_completed`) is missing in the database.
 - Another row that is less than 90 days old is missing in the database. An older
   row can be missing, and the command does not report it.
 - The newest rows are missing in the database.
@@ -685,7 +685,7 @@ worker announced it. The page asks every 15 seconds while it is visible, until
 the first report or until 30 minutes after the page was loaded. Load the page
 again to see a later change, for example two reports that differ.
 
-If the database has no passkey, nobody can sign in, and the console names the next step:
+If no admin has an active passkey, nobody can sign in, and the console names the next step:
 the bootstrap enrollment on a new installation, or the
 [recovery on the broker host](database.md#recover-an-admin) after the bootstrap is closed.
 
@@ -696,21 +696,23 @@ and empty or overlong labels fail closed at startup.
 
 ### Security page (`/security`)
 
-**This feature is not complete. Keep it disabled in a real deployment.** It cannot
-invite or remove an admin yet. Its test in a browser and the rest of its operator guide
-are also missing (tasks 4.3, 5.1 and 5.2 of the OpenSpec change
-`admin-passkey-management`).
+**This feature is not complete. Keep it disabled in a real deployment.** Its
+test in a browser and the rest of its operator guide are missing (tasks 5.1 and 5.2 of
+the OpenSpec change `admin-passkey-management`).
 
 `PVE_BROKER_ADMIN_MANAGEMENT_ENABLED=true` enables the page, and the console then has a
 link to it. Without the setting, its paths reply like paths that do not exist, and
 everything else works. To turn it off again, remove the setting and restart the service.
 This changes no data.
 
-The page uses the session of the console. It shows the active admins, the passkeys with
-their algorithm, the sessions that are valid, and the latest 20 changes with the state of
+The page uses the session of the console. It shows the active admins and who invited
+them, the open invitations, the passkeys with their algorithm, the sessions that are valid, and the latest 20 changes with the state of
 their [notice](#notices-of-identity-changes). For ES256 and EdDSA it recommends a
-replacement, but such a passkey continues to work. The page never shows a token, a
-credential ID or a public key. A removed admin and a revoked passkey are only in the
+replacement, but such a passkey continues to work. The page never shows a public
+key, and it shows a token only one time, in the link of a new invitation. The passkey
+options contain credential IDs, because WebAuthn needs them, but the page does not show
+them: those of the signed-in admin to confirm a change, and those of all active passkeys
+to add a new one. A removed admin and a revoked passkey are only in the
 latest changes.
 
 | Change | Permitted for |
@@ -718,6 +720,8 @@ latest changes.
 | Rename an admin or a passkey | The admin who owns the name |
 | Add a passkey | Each admin, only for the own identity, up to 10 passkeys |
 | Revoke a passkey | Each admin, also for another one. Another passkey must confirm it. Nobody can revoke the last passkey of an admin here |
+| Invite a person, cancel an invitation or confirm a new admin | Each admin, also for an invitation of another one. At most 20 admins and 5 open invitations |
+| Remove an admin | Each admin, also for the own identity. Nobody can remove the last admin with a passkey |
 | End one session, all sessions of one admin, or all sessions | Each admin, also for the own session |
 
 A session alone changes nothing. The broker stores the proposed change and shows its own
@@ -737,8 +741,35 @@ an approval that is already given.
 | `POST /v1/operator/changes` | Proposes a change. A new proposal replaces the earlier one of the same session |
 | `POST /v1/operator/changes/{change_id}/apply` | Applies the change with the assertion of a passkey |
 
-Only the page of the same release uses these routes. Their format can change. Without a
-valid session, all except the page reply with HTTP 401 and `authentication_required`.
+Only the page of the same release uses these routes. Their format can change. Each
+`POST` with a valid body checks the `Origin` header before the session, and replies with
+HTTP 403 and `access_denied` if it is not the origin of the broker. Then, without a valid
+session, all except the page reply with HTTP 401 and `authentication_required`.
+
+#### Invite or remove an admin
+
+1. Select **Invite an admin**, enter the name of the person and confirm with your passkey.
+   The page shows a link one time. The broker stores only its hash. If you lose the
+   link, or the reply does not arrive, cancel the invitation and make another one.
+2. Send the link only to this person, who must be able to reach the operator routes. The
+   person registers a passkey and sees a comparison code. The passkey has no authority.
+3. Get the code from the person through another channel than the one for the link, for
+   example a call in which you know the voice. The code shows that this person, and not a
+   person who took the link, registered the passkey.
+4. Select **Confirm** at the invitation, enter the code, read the summary and confirm with
+   your passkey. Only then is the person an admin, with the same rights as you. The
+   person signs in at the console.
+
+All steps together must end within 24 hours. A wrong code changes nothing: check it for a
+typing error and enter it again. If the person reads the same code again, or sees that the
+link is already used, another person possibly used the link: cancel the invitation. The
+invitation also ends if the admin who created it is removed.
+
+The removal of an admin ends all passkeys, sessions and open invitations of this admin in
+one step, and the summary shows their number. It does not recall an approval that is
+already given, which stays valid until its deadline. An open [recovery](database.md#recover-an-admin)
+from the host stays too. Admins that the removed admin invited before also stay: look at
+"Invited by" in the list if you do not trust them.
 
 #### Add, replace or revoke a passkey
 
@@ -758,7 +789,7 @@ If a passkey is stolen, revoke it with another one, or ask another admin. If it 
 last one of its admin, use the
 [host command](database.md#show-the-admins-revoke-a-passkey-and-end-sessions).
 
-For an added passkey, the broker offers ML-DSA-87, ML-DSA-65, ML-DSA-44, ES384 and RS256,
+For an added or invited passkey, the broker offers ML-DSA-87, ML-DSA-65, ML-DSA-44, ES384 and RS256,
 in this order. `PVE_BROKER_PASSKEY_LEGACY_ALGORITHMS=true` adds ES256 and EdDSA at the end
 of the list. The setting does not change the enrollment, a recovery or a present passkey.
 Many authenticators support only the two older algorithms, so many deployments need the

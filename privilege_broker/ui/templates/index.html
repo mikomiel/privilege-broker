@@ -262,7 +262,7 @@ if (!sessionData.authenticated) {
   if (!sessionData.has_passkey) {
     btn.disabled = true;
     msg.textContent = sessionData.bootstrap_closed
-      ? 'No passkey is active, so nobody can sign in. The bootstrap enrollment is closed. A person must recover an admin with "privilege-broker-admin recover" on the broker host.'
+      ? 'No passkey is active, so nobody can sign in. The bootstrap enrollment is closed. A person must recover an admin with "privilege-broker-admin recover start --admin NAME" on the broker host.'
       : 'No passkey is enrolled yet. Complete bootstrap enrollment first.';
   }
   btn.onclick = async () => {
