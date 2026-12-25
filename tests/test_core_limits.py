@@ -248,7 +248,12 @@ def test_every_pve_browser_route_has_the_operator_check(console):
         for method in route.methods
         if "operator_browser" in _checks(route)
     }
-    assert checked == {(method, path) for method, path, _ in BROWSER_ROUTES}
+    registration = {
+        ("GET", "/v1/broker/register"),
+        ("POST", "/v1/broker/registrations/options"),
+        ("POST", "/v1/broker/registrations/complete"),
+    }
+    assert checked == {(method, path) for method, path, _ in BROWSER_ROUTES} | registration
 
 
 @pytest.mark.parametrize("agent", [PVE_REQ, UNIFI_REQ, UNIFI_EXECUTOR], ids=["pve", "requester", "executor"])
