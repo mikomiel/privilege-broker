@@ -38,11 +38,15 @@ A new passkey MUST have no authority until an authorized change that contains th
 - **THEN** the broker refuses it and audits the refusal
 
 ### Requirement: The last passkey cannot be revoked
-Once an admin exists, a change from the network MUST leave at least one active admin with an active passkey, and MUST NOT take the last passkey from an active admin. The broker MUST check this in the transaction that applies the change. A passkey MUST NOT authorize its own revocation. Only the host command MAY revoke a last passkey.
+Once an admin exists, a change from the network MUST leave at least one active admin with an active passkey, and MUST NOT take the last passkey from an active admin. The broker MUST check this in the transaction that applies the change. A passkey MUST NOT authorize its own revocation, except when its admin removes themselves and another active admin has an active passkey. Only the host command MAY revoke a last passkey.
 
 #### Scenario: Last passkey
 - **WHEN** a revocation would leave an active admin without a passkey
 - **THEN** the broker refuses it and changes nothing
+
+#### Scenario: Passkey confirms its own revocation
+- **WHEN** an admin with two passkeys confirms the revocation of one of them with that same passkey
+- **THEN** the broker refuses it and changes nothing, and the other passkey can confirm the revocation
 
 #### Scenario: Another admin has no passkey
 - **WHEN** the host revoked the last passkey of one admin and another admin makes an unrelated change
@@ -118,6 +122,17 @@ Each applied change MUST commit together with one event that names the actor, ta
 #### Scenario: Audit write fails
 - **WHEN** the event cannot be stored
 - **THEN** the change is not applied
+
+#### Scenario: Challenge is unknown or belongs to something else
+- **WHEN** an assertion arrives for a challenge that does not exist or that belongs to another purpose or subject
+- **THEN** the broker refuses it and applies nothing, writes no audit row and consumes no challenge
+
+### Requirement: Host changes are recorded without an assertion
+The event of a change that the host command makes MUST name the host as the actor. It has no digest and no assertion evidence. On a database without the event table, which only an earlier release opened, the host command MUST write only the audit row. This is the only exception from the rule of one event for each applied change.
+
+#### Scenario: Database without the event table
+- **WHEN** the host command changes a database that only an earlier release opened
+- **THEN** the change commits together with its audit row, and the command adds no table
 
 ### Requirement: Existing passkeys survive the migration
 The migration MUST keep each existing passkey, its counter and its user handle, and create one admin for each existing operator. It MUST end existing sessions and MUST NOT reopen bootstrap enrolment. It MUST apply completely or not at all.

@@ -67,7 +67,9 @@ Release 0.7.0 and earlier do not know admins. Each passkey in `broker_passkeys`
 signs in and approves there, and an approval stores only the operator name.
 A session that such a release starts is not valid in a newer release.
 It keeps the tables `broker_identity_pending` and `broker_identity_events`, but
-does not use them.
+does not use them. A passkey that was revoked, or whose admin was removed, has no
+row in `broker_passkeys`, so such a release refuses it. Its record stays, because
+the public key verifies the earlier events.
 
 If such a release enrolls the first passkey, the next start of a newer release
 creates its admin and writes the audit event `passkey_adopted`. That is possible
