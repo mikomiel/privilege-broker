@@ -102,7 +102,7 @@ It is a library demonstration, not an authorization service.
 ## Documentation
 
 Read [architecture and extraction status](docs/architecture.md),
-[configuration](docs/configuration.md), [upgrade from 0.7.0](docs/upgrading.md),
+[configuration](docs/configuration.md), [upgrade](docs/upgrading.md),
 [broker database](docs/database.md),
 [repository tooling](docs/maintenance/repository-standards.md)
 and [the release process](docs/releases.md).
