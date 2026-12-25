@@ -180,7 +180,7 @@ only the base package. These are the supported surfaces at this stage:
 | Execution worker | `privilege_broker.pve.worker.WorkerConfig`, `process_pending_once`, `run` | Poll approvals, fetch the lease and certificate, dispatch, publish the result |
 | Admin command | `privilege-broker-admin` | Show the admins, their passkeys and their sessions on the broker host, revoke a passkey, end sessions and recover an admin |
 | Worker command | `privilege-broker-worker` | Run the worker from environment variables with one lock per state directory |
-| State command | `privilege-broker-state in-progress` or `backup` | Find work in progress, or write a checked copy of the database; it only reads the database |
+| State command | `privilege-broker-state in-progress`, `backup` or `ready` | Find work in progress, write a checked copy of the database, or check that the running service is ready; the command only reads the database |
 | Audit command | `privilege-broker-audit export` or `verify` | Copy new audit rows to files, or compare the files with the database; it only reads the database |
 | Target dispatcher | `privilege-broker-dispatcher` or `python -m privilege_broker.pve.dispatcher` | Verify the lease, claim it durably, run one fixed argv or the policy-bounded prune |
 | Policy and lease helpers | `privilege_broker.pve.common`, `privilege_broker.pve.authorization` | Version 2 policy, canonical payloads, lease signing and verification, certificate argv |

@@ -2,6 +2,9 @@
 
 A readiness check shows if the broker can store a decision. It gives no
 authority, and it is not a reason to restart the service.
+
+Starlette is imported only where a page is served, so that
+``privilege-broker-state`` can use ``load_token`` without the server extra.
 """
 
 from __future__ import annotations
@@ -14,13 +17,14 @@ import threading
 import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
-
-from starlette.concurrency import run_in_threadpool
-from starlette.datastructures import Headers
-from starlette.responses import JSONResponse, Response
-from starlette.types import ASGIApp, Receive, Scope, Send
+from typing import TYPE_CHECKING
 
 from .store import Store
+
+if TYPE_CHECKING:
+    from starlette.datastructures import Headers
+    from starlette.responses import Response
+    from starlette.types import ASGIApp, Receive, Scope, Send
 
 MIN_TOKEN_LENGTH = 32
 #: A small commit succeeds on a full disk, because it needs no new page.
@@ -126,6 +130,8 @@ class Readiness:
             return dict(self._codes)
 
     def reply(self) -> Response:
+        from starlette.responses import JSONResponse
+
         codes = self.codes()
         ready = all(code in (OK, NOT_REQUIRED) for code in codes.values())
         return JSONResponse(
@@ -154,6 +160,9 @@ class MonitoringLayer:
         self._pages = dict(pages)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        from starlette.concurrency import run_in_threadpool
+        from starlette.datastructures import Headers
+
         if (
             scope["type"] != "http"
             or scope["method"] != "GET"

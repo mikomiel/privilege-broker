@@ -51,9 +51,10 @@ the following:
 
 ## Check for work and make a backup
 
-`privilege-broker-state` works on the database file of the broker host. It only
-reads the database and never migrates it, so it can run while the service runs.
-Releases 0.9.0 and earlier do not have it.
+`privilege-broker-state` runs on the broker host. It only reads the database
+file and never migrates it, so it can run while the service runs. Releases 0.9.0
+and earlier do not have it. Its third command,
+[`ready`](#check-that-the-service-is-ready), calls the running service.
 
 | Command | Result |
 | --- | --- |
@@ -92,6 +93,25 @@ If the service is stopped, use a temporary container:
 ```sh
 docker run --rm --network none -v /STATE:/state --entrypoint privilege-broker-state \
   IMAGE backup --database /state/broker.sqlite3 > "$backup.part" &&
+```
+
+### Check that the service is ready
+
+`privilege-broker-state ready` calls [`/ready`](configuration.md#readiness) of
+the running service. Status 0 is only for a reply of 200. With `--closed`, a call
+of `/health` must also get the refusal of the
+[closed state](configuration.md#closed-state). Each other result is status 1, and
+a wrong command line is status 2. Releases 0.9.0 and earlier do not have this
+command.
+
+The command reads the token from the file that
+`PVE_BROKER_MONITORING_TOKEN_FILE` names. It calls `127.0.0.1:8940`, where the
+service listens in the image, so a service on another port cannot use it. It uses
+no proxy, follows no redirect and stops after 15 seconds. Run it in the
+container of the service:
+
+```sh
+docker exec BROKER privilege-broker-state ready
 ```
 
 ## Return to an earlier release
