@@ -762,3 +762,27 @@ def test_the_scanner_exception_admits_only_one_go_checksum_line() -> None:
         line.replace("v0.35.0", "token"),
     ):
         assert not re.search(expression, other), other
+
+
+def test_browser_flows_use_one_playwright_version_that_the_product_does_not_have() -> None:
+    texts = [(WORKFLOWS / "browser-pages.yml").read_text(encoding="utf-8")]
+    texts += [path.read_text(encoding="utf-8") for path in sorted((ROOT / "scripts").glob("browser_*_flow.py"))]
+    versions = [re.findall(r"playwright==([0-9.]+)", text) for text in texts]
+    assert len(texts) == 3 and all(versions)
+    assert len({version for found in versions for version in found}) == 1
+    for name in ("pyproject.toml", "uv.lock", "Containerfile"):
+        assert "playwright" not in (ROOT / name).read_text(encoding="utf-8").lower()
+
+
+def test_the_browser_workflow_runs_for_each_file_that_makes_a_page() -> None:
+    paths = triggers(workflow("browser-pages.yml"))["pull_request"]["paths"]
+    package = ROOT / "privilege_broker"
+    sources = [
+        path.relative_to(ROOT).as_posix()
+        for path in package.rglob("*")
+        if path.suffix in {".html", ".css", ".js"}
+        or (path.suffix == ".py" and re.search(r"html_page\(|raise CeremonyError", path.read_text(encoding="utf-8")))
+    ]
+    assert len(sources) > 8
+    for source in sources:
+        assert any(source == path or source.startswith(path.removesuffix("**")) for path in paths), source

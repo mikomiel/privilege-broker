@@ -62,6 +62,23 @@ Releases that were published before these steps do not have all of these files.
 Pin deployments to the verified digest. Deployment remains a separate
 maintainer decision.
 
+## Test a changed page before a release
+
+The workflow [`browser-pages.yml`](../.github/workflows/browser-pages.yml) runs only
+Chromium with virtual passkeys. Before you merge a release PR that changes a page, a
+page script, the security headers or the passkey ceremony, do these steps on a test
+deployment of that commit:
+
+1. In Safari and in Firefox, enroll or register a passkey, sign in, approve one
+   request, deny one request and open the history. Do this for each provider that
+   you use.
+2. Do step 1 on one phone. Make sure that you can read the complete change and use
+   both decision buttons.
+3. Do step 1 one time with a real passkey, for example a security key or the
+   passkey of a phone.
+4. In each browser, make sure that the console shows no error.
+5. Write the browsers, the devices and the results in the release PR.
+
 ## Continue a failed release
 
 Run the failed jobs again:
