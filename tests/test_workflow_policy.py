@@ -22,6 +22,8 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 DEFAULT_BRANCH = "${{ github.event.repository.default_branch }}"
 DEFAULT_RUNNER = "ubuntu-24.04"
 PINNED_ACTION = re.compile(r"^[^@]+@[0-9a-f]{40}$")
+LOCAL_RELEASE = "./.github/workflows/release-please.yml"
+SHARED_SCAN = "mikomiel/merge-guard/.github/workflows/reusable-public-content.yml"
 MERGE_GUARD_WORKFLOWS = ("merge-guard-review.yml", "merge-guard-merge.yml")
 
 
@@ -301,18 +303,51 @@ def test_validation_ci_is_read_only_and_runs_the_declared_checks() -> None:
     assert "uv sync --frozen" in commands
     checkout = next(step for step in jobs["checks"]["steps"] if step.get("uses", "").startswith("actions/checkout@"))
     assert checkout["with"]["persist-credentials"] is False
-    scan = [step["run"] for step in jobs["public-content"]["steps"] if "run" in step]
-    assert any("gitleaks" in command for command in scan)
-    assert any("python3 scripts/check_estate_identifiers.py" in command for command in scan)
-    assert any("git log --all --format= --patch" in command and "--stdin" in command for command in scan)
-    assert any("git log --all --format=%B" in command and "--stdin" in command for command in scan)
-    history = next(
-        step
-        for step in jobs["public-content"]["steps"]
-        if step.get("name") == "Scan tree, history and messages for private identifiers"
-    )
-    assert history["shell"] == "bash"
-    assert "set -euo pipefail" in history["run"]
+    # The exact keys: no `secrets`, no `if` and no `continue-on-error` on the scan.
+    assert jobs["shared-scan"] == {
+        "uses": jobs["shared-scan"]["uses"],
+        "with": {"check-identifiers": True, "blob-config": ".gitleaks.toml"},
+    }
+    assert jobs["shared-scan"]["uses"].startswith(f"{SHARED_SCAN}@")
+    # Without `always()` a failed scan skips the required job, and GitHub accepts a skipped job.
+    assert jobs["public-content"] == {
+        "name": "public-content",
+        "needs": "shared-scan",
+        "if": "always()",
+        "runs-on": DEFAULT_RUNNER,
+        "timeout-minutes": 5,
+        "steps": [
+            {
+                "name": "Require the shared scan to succeed",
+                "env": {"SCAN_RESULT": "${{ needs.shared-scan.result }}"},
+                "run": 'test "$SCAN_RESULT" = success',
+            }
+        ],
+    }
+
+
+def reusable_workflow_is_allowed(uses: str) -> bool:
+    """A workflow of this repository is addressed by path: it runs the default-branch file the
+    caller already trusts. The one workflow of another repository needs a full commit SHA."""
+    return uses == LOCAL_RELEASE or re.fullmatch(re.escape(SHARED_SCAN) + "@[0-9a-f]{40}", uses) is not None
+
+
+@pytest.mark.parametrize(
+    "uses",
+    [
+        f"{SHARED_SCAN}@v0.17.0",
+        f"{SHARED_SCAN}@main",
+        f"{SHARED_SCAN}@{'a' * 39}",
+        f"{SHARED_SCAN}@{'a' * 40}\n",
+        SHARED_SCAN,
+        f"mikomiel/merge-guard/.github/workflows/other.yml@{'a' * 40}",
+        f"example/merge-guard/.github/workflows/reusable-public-content.yml@{'a' * 40}",
+        "./.github/workflows/other.yml",
+    ],
+)
+def test_another_reusable_workflow_reference_is_refused(uses: str) -> None:
+    assert reusable_workflow_is_allowed(f"{SHARED_SCAN}@{'a' * 40}")
+    assert not reusable_workflow_is_allowed(uses)
 
 
 def test_every_action_reference_is_sha_pinned() -> None:
@@ -320,9 +355,7 @@ def test_every_action_reference_is_sha_pinned() -> None:
         document = yaml.safe_load(path.read_text(encoding="utf-8"))
         for job in document["jobs"].values():
             if "uses" in job:
-                # A reusable workflow in this repository is addressed by path: it
-                # runs the default-branch file the caller already trusts.
-                assert job["uses"] == "./.github/workflows/release-please.yml", f"{path.name}: {job['uses']}"
+                assert reusable_workflow_is_allowed(job["uses"]), f"{path.name}: {job['uses']}"
             for step in job.get("steps", ()):
                 if "uses" in step:
                     assert PINNED_ACTION.match(step["uses"]), f"{path.name}: unpinned {step['uses']}"
