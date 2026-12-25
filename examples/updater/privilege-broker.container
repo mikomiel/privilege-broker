@@ -1,0 +1,29 @@
+# Sample Quadlet file for the service. Review every value before you use it.
+# docs/updater.md has the installation. The updater moves the tag of the image,
+# so this file does not change with the version.
+[Unit]
+Description=privilege-broker approval service
+After=network-online.target
+Wants=network-online.target
+# Without this disk, the service would start with a new and empty database.
+RequiresMountsFor=/var/lib/privilege-broker
+
+[Container]
+ContainerName=privilege-broker
+Image=localhost/privilege-broker:current
+Pull=never
+# The service listens on 127.0.0.1:8940 of the host, behind your TLS frontend.
+Network=host
+ReadOnly=true
+DropCapability=all
+NoNewPrivileges=true
+Environment=PVE_BROKER_DATABASE=/state/broker.sqlite3
+EnvironmentFile=/etc/privilege-broker/broker.env
+Volume=/var/lib/privilege-broker:/state
+Volume=/etc/privilege-broker/service:/config:ro
+
+[Service]
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

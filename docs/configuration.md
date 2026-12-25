@@ -170,7 +170,8 @@ continues. Close the service for example before you examine a problem. An approv
 that nobody picked up before the closing can expire in this time.
 
 The file `closed-by-updater` has the same effect. It is for the update program.
-Do not create or remove it.
+Do not create it, and remove it only in the
+[manual recovery](updater.md#manual-recovery).
 
 `/health` also gets 503 while the service is closed. If something restarts the
 service after a failed health check, a restart does not open it.

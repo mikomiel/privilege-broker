@@ -1,0 +1,323 @@
+#!/usr/bin/env bash
+# Trial of the updater with real systemd and Podman, as root on a DISPOSABLE host:
+#   updater_trial.sh --this-host-is-disposable before-reboot    (it restarts the host at the end)
+#   updater_trial.sh --this-host-is-disposable after-reboot
+#   updater_trial.sh --this-host-is-disposable without-reboot   (both parts, for a host that cannot restart)
+# It changes the host and does not clean up. Use a new host for each trial.
+# It needs Podman, Python with venv, curl and the network.
+set -euo pipefail
+
+SOURCE=$(realpath "$(dirname "$0")/..")
+IMAGE=ghcr.io/mikomiel/privilege-broker
+SERVICE=privilege-broker.service
+UPDATER=privilege-broker-updater.service
+TIMER=privilege-broker-updater.timer
+PIN=/etc/privilege-broker/approved-image
+DATA=/var/lib/privilege-broker
+STATE=/var/lib/privilege-broker-updater/state.json
+LIB=/usr/local/lib/privilege-broker-updater
+COSIGN=/usr/local/bin/cosign
+TRIAL=/var/lib/privilege-broker-trial
+MAPPING=/etc/containers/registries.conf.d/privilege-broker-trial.conf
+APPLY=("$LIB/bin/privilege-broker-updater" apply --pin "$PIN" --container privilege-broker
+    --service "$SERVICE" --database "$DATA/broker.sqlite3")
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+step() { printf '\n== %s\n' "$*"; }
+wait_for() { # SECONDS COMMAND...
+    local end=$((SECONDS + $1))
+    until "${@:2}"; do
+        [ "$SECONDS" -lt "$end" ] || fail "not within $1 seconds: ${*:2}"
+        sleep 1
+    done
+}
+
+refuse_a_used_host() {
+    [ "$(id -u)" = 0 ] || fail "it must run as root"
+    [ -d /run/systemd/system ] || fail "systemd does not run"
+    local path unit
+    for path in "${PIN%/*}" "$DATA" "${STATE%/*}" "$LIB" "$COSIGN" "$TRIAL" "$MAPPING" \
+        /etc/containers/systemd/privilege-broker.container; do
+        if [ -e "$path" ] || [ -L "$path" ]; then fail "$path exists: this is not a new host"; fi
+    done
+    for unit in "$SERVICE" "$UPDATER" "$TIMER"; do
+        [ "$(systemctl show --property LoadState --value "$unit")" = not-found ] || fail "$unit exists"
+    done
+    podman info >/dev/null || fail "podman does not work"
+    if podman container exists privilege-broker; then fail "a container privilege-broker exists"; fi
+    if podman image exists localhost/privilege-broker:current; then fail "an image of the service exists"; fi
+}
+
+start_registry() {
+    systemd-run --quiet --unit=privilege-broker-trial-registry python3 "$TRIAL/registry.py"
+    wait_for 30 curl --silent --fail --output /dev/null http://127.0.0.1:5000/v2/
+}
+
+make_substitutes() {
+    install -d -m 0700 "$TRIAL" "$TRIAL/build"
+    # An OCI layout has each manifest and layer under its digest, so a file server is a sufficient registry.
+    cat >"$TRIAL/registry.py" <<'PY'
+import http.server
+
+
+class Registry(http.server.SimpleHTTPRequestHandler):
+    def translate_path(self, path):
+        digest = path.rpartition("/")[2].removeprefix("sha256:")
+        return f"/var/lib/privilege-broker-trial/images/blobs/sha256/{digest}"
+
+    def guess_type(self, path):
+        manifest = "/manifests/" in self.path
+        return "application/vnd.oci.image.manifest.v1+json" if manifest else "application/octet-stream"
+
+
+http.server.ThreadingHTTPServer(("127.0.0.1", 5000), Registry).serve_forever()
+PY
+    install -d /etc/containers/registries.conf.d
+    printf '[[registry]]\nprefix = "%s"\nlocation = "127.0.0.1:5000/privilege-broker"\ninsecure = true\n' \
+        "$IMAGE" >"$MAPPING"
+    # It accepts only the exact calls that build_release writes down.
+    printf '#!/bin/sh\nexec grep -Fxq -- "$*" %s/attested\n' "$TRIAL" >"$COSIGN"
+    chmod 0755 "$COSIGN"
+    podman build --quiet --tag localhost/updater-trial:base "$SOURCE"
+}
+
+build_release() { # VERSION [LINES OF A CONTAINERFILE]
+    local digest
+    printf 'FROM localhost/updater-trial:base\nLABEL org.opencontainers.image.version=%s\n%s\n' "$1" "${2-}" \
+        >"$TRIAL/build/Containerfile"
+    podman build --quiet --tag "localhost/updater-trial:$1" "$TRIAL/build"
+    podman push --quiet --digestfile "$TRIAL/digest-$1" "localhost/updater-trial:$1" "oci:$TRIAL/images:$1"
+    podman rmi "localhost/updater-trial:$1" >/dev/null # The updater must pull it.
+    digest=$(cat "$TRIAL/digest-$1")
+    echo "verify-attestation --type slsaprovenance1 --certificate-identity https://github.com/mikomiel/privilege-broker/.github/workflows/release.yml@refs/tags/v$1 --certificate-oidc-issuer https://token.actions.githubusercontent.com $IMAGE@$digest" >>"$TRIAL/attested"
+}
+
+approve() { # VERSION
+    printf '%s\n' "$IMAGE:$1@$(cat "$TRIAL/digest-$1")" >"$PIN"
+    chmod 0644 "$PIN"
+}
+
+set_up() {
+    install -d -o root -g root -m 0755 /etc/privilege-broker
+    install -d -o 10001 -g 10001 -m 0700 /var/lib/privilege-broker /etc/privilege-broker/service
+    podman run -i --rm --user 0 --volume /etc/privilege-broker/service:/config --entrypoint python \
+        localhost/updater-trial:base - <<'PY'
+import json, os, secrets
+from privilege_broker.pve.authorization import LeaseSigner
+
+policy = {"version": 2, "grants": {"ct.reboot": [9001]}, "snapshot_retention_days": 7}
+files = {"lease.pem": LeaseSigner.generate().to_pem(), "policy.json": json.dumps(policy).encode()}
+files["monitoring-token"] = secrets.token_urlsafe(32).encode()
+for name, content in files.items():
+    with open(f"/config/{name}", "wb", opener=lambda path, flags: os.open(path, flags, 0o600)) as file:
+        file.write(content)
+    os.chown(f"/config/{name}", 10001, 10001)
+PY
+    (umask 077 && cat >/etc/privilege-broker/broker.env) <<'ENV'
+PVE_BROKER_LEASE_KEY_PATH=/config/lease.pem
+PVE_BROKER_POLICY_FILE=/config/policy.json
+PVE_BROKER_MONITORING_TOKEN_FILE=/config/monitoring-token
+PVE_BROKER_RP_ID=broker.example.test
+PVE_BROKER_ORIGIN=https://broker.example.test
+PVE_BROKER_ENROLLMENT_KEY=synthetic-enrollment-key-for-the-trial
+ENV
+    local first
+    first="$IMAGE@$(cat "$TRIAL/digest-90.0.1")"
+    podman pull --quiet "$first"
+    podman tag "$first" localhost/privilege-broker:current
+    install -D -m 0644 "$SOURCE/examples/updater/privilege-broker.container" -t /etc/containers/systemd/
+    python3 -m venv "$TRIAL/venv"
+    "$TRIAL/venv/bin/pip" wheel --quiet --no-deps --wheel-dir "$TRIAL" "$SOURCE"
+    python3 -m venv "$LIB"
+    "$LIB/bin/pip" install --quiet --no-deps --no-index "$TRIAL"/privilege_broker-*.whl
+    install -m 0644 "$SOURCE/examples/updater/$UPDATER" "$SOURCE/examples/updater/$TIMER" /etc/systemd/system/
+    systemd-analyze verify "/etc/systemd/system/$UPDATER" "/etc/systemd/system/$TIMER"
+    systemctl daemon-reload
+    systemctl start "$SERVICE"
+    wait_for 60 ready
+    schema >"$TRIAL/schema"
+}
+
+ready() { podman exec privilege-broker privilege-broker-state ready 2>/dev/null; }
+closed_on_other_port() { curl --silent http://127.0.0.1:8941/health | grep -q service_closed; }
+in_phase() { grep -q "\"phase\": \"$1\"" "$STATE" 2>/dev/null; }
+version() {
+    podman image inspect --format '{{index .Labels "org.opencontainers.image.version"}}' \
+        "$(podman container inspect --format '{{.Image}}' privilege-broker)" 2>/dev/null
+}
+schema() {
+    podman exec privilege-broker python -c 'import os, sqlite3
+path = os.environ["PVE_BROKER_DATABASE"]
+print(sqlite3.connect(f"file:{path}?mode=ro", uri=True).execute("PRAGMA user_version").fetchone()[0])' 2>/dev/null
+}
+new_schema_in_trial() { in_phase trial && [ "$(schema)" = "$(($(cat "$TRIAL/schema") + 1))" ]; }
+runs_open() { # VERSION. Each version that opens in this trial has the first schema.
+    [ "$(version)" = "$1" ] && ready && curl --silent --fail --output /dev/null http://127.0.0.1:8940/health &&
+        [ ! -e "$DATA/closed-by-updater" ] && ! in_phase open && ! in_phase trial &&
+        [ "$(schema)" = "$(cat "$TRIAL/schema")" ]
+}
+expect_open() { runs_open "$1" || fail "$1 does not run open with its database"; echo "ok: $1 runs open"; }
+
+expect_failure() { # TEXT OF THE MESSAGE. It also waits for a run that already started.
+    if systemctl start "$UPDATER" 2>/dev/null; then fail "the updater succeeded"; fi
+    journalctl --sync
+    journalctl --output cat "_SYSTEMD_INVOCATION_ID=$(systemctl show --property InvocationID --value "$UPDATER")" \
+        >"$TRIAL/message"
+    grep -F -- "$1" "$TRIAL/message" || fail "another message than '$1': $(cat "$TRIAL/message")"
+}
+
+enter_trial() { # Put the version with the new schema on trial again.
+    approve 90.0.4
+    "${APPLY[@]}" --retry &
+    updater=$!
+    wait_for 180 new_schema_in_trial
+}
+stop_updater_hard() { kill -KILL "$updater"; wait "$updater" || true; }
+
+recover() { # IMAGE BACKUP: the commands of "Manual recovery" in docs/updater.md, without the updater.
+    local image=$1 backup=$2
+    systemctl disable --now privilege-broker-updater.timer
+    touch /var/lib/privilege-broker/closed
+    systemctl stop privilege-broker.service
+    podman container exists privilege-broker || echo "the service is stopped"
+    if podman container exists privilege-broker; then fail "the service is not stopped"; fi
+    evidence="$(mktemp -d /root/broker-recovery.XXXXXX)"
+    cp /var/lib/privilege-broker-updater/state.json "$evidence/"
+
+    database=/var/lib/privilege-broker/broker.sqlite3
+    owner="$(stat -c %u "$database")" group="$(stat -c %g "$database")"
+    for file in "$database" "$database-wal" "$database-shm" "$database-journal"; do
+        if [ -e "$file" ]; then mv "$file" "$evidence/"; fi
+    done
+    install -o "$owner" -g "$group" -m 0600 "$backup" "$database"
+
+    podman tag "$image" localhost/privilege-broker:current
+    sync
+    systemctl reset-failed privilege-broker.service || true
+    systemctl start privilege-broker.service
+    wait_for 60 podman exec privilege-broker privilege-broker-state ready --closed
+
+    rm -f /var/lib/privilege-broker/closed-by-updater
+    rm /var/lib/privilege-broker/closed
+    podman exec privilege-broker privilege-broker-state ready
+    rm /var/lib/privilege-broker-updater/state.json
+}
+
+before() {
+    cat <<'TEXT'
+This trial replaces:
+- the releases: local images 90.0.1 to 90.0.5 from this clone, each for one platform
+- the registry: a file server on 127.0.0.1:5000, to which Podman sends the calls for ghcr.io
+- cosign: a program that accepts only the calls for these images. NO signature is checked here
+- the wheel: built from this clone, without an attestation
+The updater, its units, systemd and Podman are real.
+TEXT
+    podman --version && systemctl --version
+    step "Build the images and set up the host"
+    make_substitutes
+    build_release 90.0.1
+    build_release 90.0.2
+    build_release 90.0.3 'ENTRYPOINT ["false"]'
+    # It changes the schema at its start. It listens on another port, so it runs but "ready" never succeeds.
+    build_release 90.0.4 "$(
+        cat <<'LINES'
+USER 0
+RUN echo 'STEPS = (*STEPS, lambda execute: execute("CREATE TABLE updater_trial (x)"))' >> "$(python -c 'import privilege_broker.core.migrations as m; print(m.__file__)')"
+USER 10001:10001
+ENTRYPOINT ["uvicorn", "privilege_broker.pve.service:create_broker_app_from_env", "--factory", "--port", "8941"]
+LINES
+    )"
+    build_release 90.0.5
+    start_registry
+    set_up
+    approve 90.0.1
+    "$LIB/bin/privilege-broker-updater" check --pin "$PIN" --container privilege-broker
+
+    step "A good update"
+    approve 90.0.2
+    systemctl start "$UPDATER"
+    expect_open 90.0.2
+
+    step "A version that does not start, and no second attempt"
+    approve 90.0.3
+    expect_failure "the earlier version runs again with its database"
+    expect_open 90.0.2
+    container=$(podman container inspect --format '{{.Id}}' privilege-broker)
+    expect_failure "had its attempt"
+    [ "$(podman container inspect --format '{{.Id}}' privilege-broker)" = "$container" ] || fail "the service stopped"
+
+    step "A version that changes the schema and is never ready, with a return (5 minutes)"
+    approve 90.0.4
+    systemctl start --no-block "$UPDATER"
+    wait_for 180 new_schema_in_trial
+    expect_failure "the earlier version runs again with its database"
+    expect_open 90.0.2
+
+    step "A restart in the trial"
+    enter_trial
+    cat /proc/sys/kernel/random/boot_id >"$TRIAL/boot"
+    sync
+}
+
+after() { # [WHAT WAS NOT TESTED]
+    step "After the restart: the version on trial is closed, and the next run returns"
+    mv "$TRIAL/boot" "$TRIAL/boot-before" # This part runs only once.
+    wait_for 120 new_schema_in_trial
+    wait_for 60 closed_on_other_port
+    expect_failure "an earlier run did not complete it; the earlier version runs again with its database"
+    expect_open 90.0.2
+
+    step "A return that only a person can complete"
+    enter_trial
+    stop_updater_hard
+    mv "$DATA/update-backup" "$TRIAL/backup-of-a-person"
+    expect_failure "the backup is lost"
+    in_phase trial || fail "the phase is not trial"
+    # The tag moved already. Without this file, the earlier version starts on the newer database.
+    mv "$DATA/closed-by-updater" "$TRIAL/"
+    expect_failure ""
+    expect_failure ""
+    if ready; then fail "the service runs"; fi
+
+    step "Manual recovery without the updater"
+    recover localhost/privilege-broker:previous "$TRIAL/backup-of-a-person"
+    expect_open 90.0.2
+
+    step "A manual return after a good update"
+    approve 90.0.5
+    systemctl start "$UPDATER"
+    expect_open 90.0.5
+    recover localhost/privilege-broker:previous "$DATA/update-backup"
+    expect_open 90.0.2
+
+    step "The timer again. The consent still names 90.0.5, so it installs this version again"
+    systemctl enable --now "$TIMER"
+    wait_for 600 runs_open 90.0.5
+    systemctl is-active "$TIMER"
+    echo "TRIAL PASSED${1:+ ($1)}"
+}
+
+if [ "$#" != 2 ] || [ "$1" != --this-host-is-disposable ]; then
+    fail "read the first lines of this script. It replaces a broker, so it needs --this-host-is-disposable"
+fi
+case $2 in
+before-reboot | without-reboot)
+    refuse_a_used_host
+    before
+    if [ "$2" = before-reboot ]; then
+        echo "The host restarts now. Then run this script with after-reboot."
+        systemctl reboot --force --force
+        exit
+    fi
+    stop_updater_hard
+    systemctl restart "$SERVICE"
+    after "the restart of the host was NOT tested, only a killed updater and a restarted service"
+    ;;
+after-reboot)
+    [ -e "$TRIAL/boot" ] || fail "before-reboot did not complete on this host"
+    [ "$(cat "$TRIAL/boot")" != "$(cat /proc/sys/kernel/random/boot_id)" ] || fail "the host did not restart"
+    start_registry
+    after
+    ;;
+*) fail "the second word must be before-reboot, after-reboot or without-reboot" ;;
+esac
