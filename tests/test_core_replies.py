@@ -10,14 +10,18 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from fastapi.testclient import TestClient
+from test_pve_service import _body
+from test_unifi import API_PREFIX, DESTINATION, PROXY_TOKEN, SOURCE, traffic_list_proposal
+from test_unifi import headers as agent_headers
 
-from privilege_broker.core.identity import VerifiedClient
+from privilege_broker.core.identity import TrustedProxyMtlsExtractor, VerifiedClient
 from privilege_broker.core.migrations import migrate
 from privilege_broker.core.replies import METHODS, HttpReplies, ReplyCounterLayer
 from privilege_broker.core.request_body import MAX_REQUEST_BODY_BYTES
 from privilege_broker.pve.authorization import LeaseSigner
 from privilege_broker.pve.common import Policy
 from privilege_broker.pve.service import BrokerStore, create_broker_app
+from privilege_broker.unifi import UniFiPolicy
 
 TOKEN = "synthetic-monitoring-token-000000"
 AUTHORIZED = {"Authorization": f"Bearer {TOKEN}"}
@@ -161,6 +165,54 @@ def test_no_text_of_a_request_is_in_the_metrics(client) -> None:
     text = re.sub(r"(?m)^privilege_broker_database_free_bytes \d+$", "", _page(client))
     assert _replies(client)[REQUESTS, "POST", 201] == 1
     for secret in ("marker", request_id, "4242", "203.0.113", key.split()[1], TOKEN):
+        assert secret not in text
+
+
+def test_request_data_of_each_provider_is_not_in_the_monitoring_pages(store) -> None:
+    ct_id, site = 987654321, "beefcafe-0000-4000-8000-000000000001"
+    unifi = UniFiPolicy(
+        requesters={"marker-unifi-identity": "203.0.113.178"},
+        executor="executor-example",
+        executor_sources=["192.0.2.12"],
+        targets=[{"site_id": site, "source_zone": SOURCE, "destination_zone": DESTINATION}],
+        traffic_list_sites=[site],
+    )
+    app = create_broker_app(
+        store,
+        LeaseSigner.generate(),
+        policy=Policy({"ct.start": frozenset({ct_id})}, 7),
+        extractor=TrustedProxyMtlsExtractor({"marker-pve-identity": "203.0.113.177"}),
+        unifi_policy=unifi,
+        unifi_operator_token=PROXY_TOKEN,
+        trust_client_address=True,
+        monitoring_token=TOKEN,
+    )
+    client = TestClient(app, base_url="https://broker.example.test", client=("127.0.0.1", 40000))
+    agent = agent_headers("marker-pve-identity", "203.0.113.177")
+    body = _body("ct.start", ct_id, "marker reason", "marker-requester", self_reported_hostname="marker-host")
+    created = client.post(REQUESTS, json=body, headers=agent)
+    assert created.status_code == 201, created.text
+    traffic = traffic_list_proposal(site_id=site, reason="marker unifi reason")
+    traffic["after"]["name"] = "marker list name"
+    listed = client.post(API_PREFIX, json=traffic, headers=agent_headers("marker-unifi-identity", "203.0.113.178"))
+    assert listed.status_code == 201, listed.text
+    request_ids = [created.json()["request_id"], listed.json()["request_id"]]
+    page = client.get(f"{REQUESTS}/{request_ids[0]}/approval", headers={"X-Broker-Client-Address": "203.0.113.179"})
+    assert page.status_code < 500
+    assert client.post(REQUESTS, json=body | {"ct_id": ct_id + 1}, headers=agent).status_code == 409
+    assert client.get("/marker-path").status_code == 404
+
+    replies = _replies(client)
+    assert replies[REQUESTS, "POST", 201] == replies[API_PREFIX, "POST", 201] == 1
+    assert replies[REQUESTS, "POST", 409] == replies["unmatched", "GET", 404] == 1
+    ready = client.get("/ready", headers=AUTHORIZED)
+    assert "checks" in ready.json()
+    metrics = _page(client)
+    for event in ("request_created", "unifi_request_created"):
+        assert f'privilege_broker_audit_events_total{{event="{event}"}} 1\n' in metrics
+    # The number of free bytes can contain any digits, so it is not a part of the search.
+    text = re.sub(r"(?m)^privilege_broker_database_free_bytes \d+$", "", metrics) + ready.text
+    for secret in ("marker", str(ct_id), "beefcafe", "203.0.113", *request_ids, TOKEN, PROXY_TOKEN):
         assert secret not in text
 
 
