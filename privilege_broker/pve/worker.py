@@ -5,7 +5,8 @@ On approval: fetches the lease and the one-time SSH certificate, dispatches to
 the typed dispatcher over SSH, and writes a result file. On denial, expiry or
 cancellation: writes a terminal status. The target container may live on any
 configured node; a node that does not host it answers ``not_on_this_node``
-(exit 3) without claiming the lease, and only then is the next node tried.
+(exit 3) without claiming the lease, and then the next node is tried. With
+several nodes, a node that accepts no TCP connection is skipped before any SSH.
 
 Terminal result statuses written to ``results/{request_id}.json``::
 
@@ -52,13 +53,14 @@ from __future__ import annotations
 
 import json
 import logging
+import socket
 import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
-from ._report import NO_VALID_REPLY, TARGET_NOT_FOUND, WORKER_STOPPED, dispatch_report, stored_report
+from ._report import NO_VALID_REPLY, TARGET_NOT_FOUND, WORKER_ERROR, WORKER_STOPPED, dispatch_report, stored_report
 from ._report_delivery import send_reports
 from ._ssh_capture import SshCaptureError, SshOutputLimitExceeded, run_ssh
 from ._state import request_files, write_state_json
@@ -72,6 +74,10 @@ _OUTPUT_LIMIT = 4096
 _REPORT_ENTRIES = 256
 #: SSH connect timeout; the overall dispatch timeout is ``WorkerConfig.ssh_timeout``.
 _CONNECT_TIMEOUT = 10
+#: Limit of the TCP connection test for one address.
+_TEST_TIMEOUT = 5.0
+#: No connection test starts later than this after the certificate, which is valid for 120 seconds.
+_TEST_PERIOD = 30.0
 
 #: Subdirectories of the state directory. The bridge does not use ``reports``.
 STATE_DIRECTORIES: tuple[str, ...] = ("input", "results", "keys", "reports")
@@ -177,6 +183,31 @@ def _failure_summary(exc: Exception, phase: str) -> str:
     return "broker status response unusable" if phase == "status" else "dispatch failed"
 
 
+def _may_accept_ssh(target: str, port: int, deadline: float) -> bool:
+    """Return ``False`` only when each address of *target* failed a TCP connection.
+
+    ``ssh -F /dev/null`` also connects directly to the part after the last "@".
+    Whenever this test cannot decide, the answer is ``True`` and SSH decides.
+    """
+    if target.startswith("ssh://"):
+        return True
+    try:
+        found = socket.getaddrinfo(target.rpartition("@")[2], port, type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError):
+        return True
+    for family, kind, protocol, _, address in found:
+        if time.monotonic() >= deadline:
+            return True
+        try:
+            with socket.socket(family, kind, protocol) as connection:
+                connection.settimeout(_TEST_TIMEOUT)
+                connection.connect(address)
+            return True
+        except OSError:
+            continue
+    return False
+
+
 def dispatch(
     client: BrokerClient,
     config: WorkerConfig,
@@ -225,7 +256,16 @@ def dispatch(
             "signature": signature,
         }
     )
+    # One target has no alternative, and a custom runner can use another route.
+    test_targets = len(config.targets) > 1 and ssh_runner is run_ssh
+    test_deadline = time.monotonic() + _TEST_PERIOD
+    skipped: list[str] = []
     for target in config.targets:
+        if test_targets and not _may_accept_ssh(target, config.ssh_port, test_deadline):
+            # SSH never starts for this target, so nothing can run there.
+            _LOG.warning("request %s: no connection to %s; skipped", request_id, target)
+            skipped.append(target)
+            continue
         _LOG.info(
             "request %s: dispatching %s on CT %s via %s",
             request_id,
@@ -296,6 +336,10 @@ def dispatch(
             **outcome,
             "report": report,
         }
+    if skipped:
+        # A skipped node can have the container, so this is not TARGET_NOT_FOUND.
+        error = f"no node started the operation; no connection to {', '.join(skipped)}"
+        return {"status": "error", "error": error, "report": WORKER_ERROR}
     return {"status": "error", "error": "container not found on any configured node", "report": TARGET_NOT_FOUND}
 
 
