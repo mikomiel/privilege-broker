@@ -436,6 +436,55 @@ def _step_11(execute: Execute) -> None:
     execute("UPDATE broker_identity_events SET notice = 'disabled'")
 
 
+def _step_12(execute: Execute) -> None:
+    """Index the approvals that wait, and store the expiry of requests that ended before the upgrade.
+
+    They get one event together, so that no alert fires for an old approval.
+    """
+    execute(
+        """
+        CREATE INDEX idx_broker_requests_waiting
+            ON broker_requests (expires_at, request_id)
+            WHERE status = 'approved' AND COALESCE(certificate_fetched, 0) = 0
+        """
+    )
+    execute(
+        """
+        CREATE INDEX idx_unifi_requests_waiting
+            ON unifi_broker_requests (expires_at, request_id)
+            WHERE status = 'approved' AND claimed_at IS NULL
+        """
+    )
+    now = int(time.time())
+    pve = execute(
+        """
+        UPDATE broker_requests SET status = 'expired'
+        WHERE expires_at < ?
+          AND (status = 'pending' OR (status = 'approved' AND COALESCE(certificate_fetched, 0) = 0))
+        """,
+        (now,),
+    ).rowcount
+    unifi = execute(
+        """
+        UPDATE unifi_broker_requests SET status = 'expired'
+        WHERE expires_at <= ? AND claimed_at IS NULL AND status IN ('pending', 'approved')
+        """,
+        (now,),
+    ).rowcount
+    if not pve + unifi:
+        return
+    summary = f"stored the expiry of {pve} PVE and {unifi} UniFi request(s) that ended before the upgrade"
+    execute(
+        "INSERT INTO broker_audit_events (created_at, request_id, event, summary) "
+        "VALUES (?, 'request-expiry', 'request_expired', ?)",
+        (now, summary),
+    )
+    execute(
+        "INSERT INTO broker_event_totals (event, total) VALUES ('request_expired', 1) "
+        "ON CONFLICT (event) DO UPDATE SET total = total + 1"
+    )
+
+
 #: Step 1 is the first entry. Only append: a released step never changes.
 STEPS: tuple[Callable[[Execute], None], ...] = (
     _step_1,
@@ -449,6 +498,7 @@ STEPS: tuple[Callable[[Execute], None], ...] = (
     _step_9,
     _step_10,
     _step_11,
+    _step_12,
 )
 
 

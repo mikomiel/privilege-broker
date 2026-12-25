@@ -13,7 +13,7 @@ Each task is one pull request of at most about 400 net lines, with its tests and
 ## 3. Maintenance
 
 - [x] 3.1 Add the maintenance task and move the UniFi retention into it, without a change of its rules. Test the batch size, a failed run, the shutdown during a run and the longest wait for the lock. [Issue #156](https://github.com/mikomiel/privilege-broker/issues/156)
-- [ ] 3.2 Store the expiry of both providers with the new event names and the schema step for old requests, and add the alerts for this task and for an approval that was not picked up. Test the deadline of each provider, a read at the same time, two processes, and an upgrade with old requests in each state. [Issue #156](https://github.com/mikomiel/privilege-broker/issues/156)
+- [x] 3.2 Store the expiry of both providers with the new event names and the schema step for old requests, and add the alerts for this task and for an approval that was not picked up. Test the deadline of each provider, a read at the same time, two processes, and an upgrade with old requests in each state. [Issue #156](https://github.com/mikomiel/privilege-broker/issues/156)
 
 ## 4. Audit copy and retention
 
