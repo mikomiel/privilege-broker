@@ -3,7 +3,8 @@
 # The virtualenv is built from uv.lock in a disposable stage and copied to the
 # runtime at the same path, because its scripts name the interpreter by absolute
 # path. Both stages use the same base image, so that interpreter exists in both.
-FROM python:3.12-slim AS build
+# The image is pinned by digest; Dependabot proposes the refreshes.
+FROM python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76 AS build
 
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
@@ -21,7 +22,7 @@ COPY privilege_broker ./privilege_broker
 # Not editable: the runtime stage has no source tree.
 RUN uv sync --frozen --no-dev --extra server --no-editable
 
-FROM python:3.12-slim AS runtime
+FROM python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76 AS runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
