@@ -54,6 +54,8 @@ EVENTS = frozenset(
         "unifi_execution_claimed",
         "unifi_approval_not_picked_up",
         "unifi_execution_result",
+        "unifi_execution_uncertain",
+        "unifi_outcome_checked",
         "unifi_request_approved",
         "unifi_request_created",
         "unifi_request_denied",
