@@ -31,6 +31,7 @@ from .core.limits import (
     bind_identity,
     identity_key,
 )
+from .core.outcomes import open_case, open_cases_job
 from .core.pickup import (
     UNIFI_GRANT_SECONDS,
     UNIFI_PICKUP_WINDOW_SECONDS,
@@ -83,7 +84,10 @@ _EXPIRED_SQL = """
 #: The claims whose outcome is unknown, but not marked. The partial index has only these and the active grants.
 #: The result route marks its own case, so one with a result comes from a release that does not do this.
 _UNKNOWN_OUTCOME_SQL = """
-    SELECT request_id, result, MIN(expires_at, claimed_at + :grant) AS ended_at FROM unifi_broker_requests
+    SELECT request_id, CASE
+        WHEN result IS NULL THEN 'no result when the grant ended at ' || MIN(expires_at, claimed_at + :grant)
+        ELSE 'the executor reported uncertain' END AS summary
+    FROM unifi_broker_requests
     WHERE claimed_at IS NOT NULL AND outcome_unknown_at IS NULL
       AND (result IS NULL OR instr(result, '"state":"uncertain"') > 0)
       AND (result IS NOT NULL OR MIN(expires_at, claimed_at + :grant) <= :now)
@@ -737,30 +741,7 @@ def request_expiry_job(store: BrokerStore) -> Job:
 
 def unknown_outcome_job(store: BrokerStore) -> Job:
     """Open the case of one batch of claims without a result in each step."""
-
-    def open_cases(now: int) -> bool:
-        with store.transaction():
-            rows = store.connection.execute(
-                _UNKNOWN_OUTCOME_SQL, {"grant": GRANT_TTL, "now": now, "batch": _EXPIRY_BATCH_SIZE}
-            ).fetchall()
-            for row in rows:
-                summary = "the executor reported uncertain"
-                if row["result"] is None:
-                    summary = f"no result when the grant ended at {row['ended_at']}"
-                _open_unknown_outcome(store, row["request_id"], summary, now)
-        return len(rows) == _EXPIRY_BATCH_SIZE
-
-    return open_cases
-
-
-def _open_unknown_outcome(store: BrokerStore, request_id: str, summary: str, now: int) -> None:
-    """Mark the request and write the event, only once for each request. Only an operator closes the case."""
-    opened = store.connection.execute(
-        "UPDATE unifi_broker_requests SET outcome_unknown_at = ? WHERE request_id = ? AND outcome_unknown_at IS NULL",
-        (now, request_id),
-    ).rowcount
-    if opened:
-        append_event(store, request_id, "unifi_execution_uncertain", summary, now)
+    return open_cases_job(store, "unifi", _UNKNOWN_OUTCOME_SQL, grant=GRANT_TTL)
 
 
 def install_unifi_routes(
@@ -1349,7 +1330,7 @@ def install_unifi_routes(
                 )
                 append_event(store, str(request_id), "unifi_execution_result", f"{body.state}: {body.code}", now)
                 if body.state == "uncertain":
-                    _open_unknown_outcome(store, str(request_id), f"the executor reported {body.code}", now)
+                    open_case(store, "unifi", str(request_id), f"the executor reported {body.code}", now)
             return _view(_row(request_id), now)
 
     return requesters, executor

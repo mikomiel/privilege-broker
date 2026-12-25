@@ -523,6 +523,27 @@ def _step_13(execute: Execute) -> None:
     )
 
 
+def _step_14(execute: Execute) -> None:
+    """Add the unknown outcomes of PVE requests, and mark those that exist at the upgrade without an event."""
+    for column in ("outcome_unknown_at INTEGER", "outcome_checked_at INTEGER", "outcome_checked_by TEXT"):
+        execute(f"ALTER TABLE broker_requests ADD COLUMN {column}")
+    execute(
+        """
+        UPDATE broker_requests SET outcome_unknown_at = :now
+        WHERE result_state = 'uncertain'
+           OR (report_expected = 1 AND result_state IS NULL AND expires_at <= :now - 90000)
+        """,
+        {"now": int(time.time())},
+    )
+    execute(
+        """
+        CREATE INDEX idx_broker_requests_report_due
+            ON broker_requests (expires_at, request_id)
+            WHERE report_expected = 1 AND result_state IS NULL AND outcome_unknown_at IS NULL
+        """
+    )
+
+
 #: Step 1 is the first entry. Only append: a released step never changes.
 STEPS: tuple[Callable[[Execute], None], ...] = (
     _step_1,
@@ -538,6 +559,7 @@ STEPS: tuple[Callable[[Execute], None], ...] = (
     _step_11,
     _step_12,
     _step_13,
+    _step_14,
 )
 
 
