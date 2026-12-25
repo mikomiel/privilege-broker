@@ -34,6 +34,7 @@ class Code(StrEnum):
     REQUEST_STATE_CONFLICT = "request_state_conflict"
     RESULT_CONFLICT = "result_conflict"
     ROUTE_NOT_FOUND = "route_not_found"
+    SERVICE_CLOSED = "service_closed"
 
 
 class RefusedError(ValueError):
