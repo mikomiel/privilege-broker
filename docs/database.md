@@ -131,6 +131,14 @@ Release 0.7.0 and earlier do not count audit events. If you use such a release
 and then upgrade again, the event totals in the [metrics](configuration.md#metrics)
 do not contain the events from that time.
 
+## Audit retention
+
+The service keeps each audit row, unless `PVE_BROKER_AUDIT_RETENTION_SECONDS`
+permits it to [delete old rows](configuration.md#audit-retention). The
+[audit export](configuration.md#audit-export) must then run more often than this
+limit. A row that is deleted before it is in a file is only in an earlier backup.
+The export reports such rows.
+
 ## Show the admins, revoke a passkey and end sessions
 
 `privilege-broker-admin` works on the broker host. It has no network route and
