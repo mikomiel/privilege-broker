@@ -1,12 +1,49 @@
-"""The SQLite connection of the broker, its lock and its write transaction."""
+"""The SQLite connection of the broker, its lock, its write transaction and the openings of a host command."""
 
 from __future__ import annotations
 
 import os
 import sqlite3
+import stat
 import threading
 from contextlib import contextmanager
 from pathlib import Path
+
+
+class DatabaseRefusedError(RuntimeError):
+    """A host command does not use this database."""
+
+
+def check_owner(path: Path, name: str) -> None:
+    """Refuse a database that is missing or belongs to another account. *name* names the path in the message.
+
+    Another account, also root, could leave files next to the database that the
+    service cannot open.
+    """
+    try:
+        status = path.stat()
+    except OSError as exc:
+        raise DatabaseRefusedError(f"{name} cannot be used: {exc.strerror}") from exc
+    if not stat.S_ISREG(status.st_mode):
+        raise DatabaseRefusedError(f"{name} is not a file")
+    if status.st_uid != os.geteuid():
+        raise DatabaseRefusedError(
+            f"the database belongs to user ID {status.st_uid}, but this command runs as user ID {os.geteuid()}; "
+            "run it as the account of the service"
+        )
+
+
+def open_read_only(path: Path) -> sqlite3.Connection:
+    """Open an existing database for reads only. :class:`Store` creates the file and sets its mode."""
+    connection = sqlite3.connect(f"{path.absolute().as_uri()}?mode=ro", uri=True, isolation_level=None)
+    connection.row_factory = sqlite3.Row
+    return connection
+
+
+def has_table(connection: sqlite3.Connection, name: str) -> bool:
+    """Return whether the database has this table. One of an earlier release can miss it."""
+    query = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?"
+    return connection.execute(query, (name,)).fetchone() is not None
 
 
 class Store:
@@ -50,8 +87,7 @@ class Store:
     def has_table(self, name: str) -> bool:
         """Return whether the database has this table. One of an earlier release can miss it."""
         with self._lock:
-            query = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?"
-            return self._connection.execute(query, (name,)).fetchone() is not None
+            return has_table(self._connection, name)
 
     def close(self) -> None:
         """Release the owned SQLite connection after its users have stopped."""

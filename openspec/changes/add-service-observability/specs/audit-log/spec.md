@@ -24,7 +24,7 @@ The broker MUST store the expiry of a request of each provider soon after its de
 - **THEN** it stores their expiry with one event for all of them
 
 ### Requirement: Retention deletes only what the deployer permits
-Without a retention setting, the broker MUST NOT delete a PVE request or an audit row. A value below the minimum MUST stop the start. The broker MUST NOT delete an audit row while its request exists, an identity event, or a request with an open unknown outcome. A deletion MUST write an audit event.
+Without a retention setting, the broker MUST NOT delete a PVE request or an audit row. A value below the minimum MUST stop the start. The broker MUST NOT delete an audit row while its request exists or while the next audit row is not older than the limit. It MUST NOT delete an identity event or a request with an open unknown outcome. A deletion MUST write an audit event.
 
 #### Scenario: Upgrade without a setting
 - **WHEN** a deployer upgrades and sets no retention
@@ -45,6 +45,10 @@ Without a retention setting, the broker MUST NOT delete a PVE request or an audi
 #### Scenario: Newest audit row
 - **WHEN** the newest audit row is older than the limit
 - **THEN** the row stays
+
+#### Scenario: Next row is not old enough
+- **WHEN** an audit row is older than the limit but the next row is not
+- **THEN** the row stays, so an export that runs more often than the limit can continue
 
 ### Requirement: Audit rows can be exported to a copy
 The product MUST supply a host command that writes new audit rows to new files and gives each file its final name only when it is complete. The command MUST NOT write to the database. It MUST record and report rows that were deleted before they were exported. It MUST refuse to continue a copy with a database that has another history.
