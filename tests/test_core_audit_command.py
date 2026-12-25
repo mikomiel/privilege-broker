@@ -443,6 +443,7 @@ def test_verify_reports_changed_and_missing_rows(service: Store, database: Path,
 @pytest.mark.parametrize(
     "event",
     [
+        "admin_added",
         "admin_recovered",
         "admin_removed",
         "enrollment_bootstrap_completed",

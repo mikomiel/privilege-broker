@@ -351,7 +351,8 @@ def install_operator_ui(
         if session is None:
             payload: dict[str, Any] = {
                 "authenticated": False,
-                "has_passkey": store.has_passkey(),
+                # A stored passkey without an active admin cannot sign in.
+                "has_passkey": bool(store.list_passkeys()),
                 "bootstrap_closed": store.bootstrap_closed(),
                 "providers": providers,
             }

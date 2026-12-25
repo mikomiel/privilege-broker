@@ -27,7 +27,13 @@ from .environment import ConfigurationError, Environment, absolute_path, https_o
 
 try:
     from ..core.algorithms import algorithm_name
-    from ..core.registrations import LIFETIME_SECONDS, RegistrationPurpose, finish_recovery, open_recovery
+    from ..core.registrations import (
+        LIFETIME_SECONDS,
+        RegistrationPurpose,
+        finish_recovery,
+        open_invitations,
+        open_recovery,
+    )
 except ModuleNotFoundError as exc:
     raise ModuleNotFoundError(
         f"privilege-broker-admin needs the server extra ({exc.name} is not installed); see docs/configuration.md",
@@ -111,6 +117,13 @@ def describe(store: PasskeyStore) -> Iterator[str]:
         yield f"  Expires: {_time(row['expires_at'])}"
     if not sessions:
         yield "No session"
+
+    for row in open_invitations(store, int(time.time())) if store.has_table("broker_registrations") else ():
+        yield f"Invitation: {row['registration_id']}"
+        yield f"  Name: {visible_text(row['name'])}"
+        yield f"  Invited by: {visible_text(row['invited_by'] or 'unknown')}"
+        yield f"  Status: waits for the {'confirmation of an admin' if row['registered'] else 'invited person'}"
+        yield f"  Expires: {_time(row['expires_at'])}"
 
 
 def _passkeys(store: PasskeyStore) -> list[sqlite3.Row]:
