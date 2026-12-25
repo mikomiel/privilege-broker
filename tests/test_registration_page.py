@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import re
 import shutil
 import subprocess
 import time
@@ -255,7 +254,8 @@ const show = () => shown.push([elements.state.textContent, elements.code.textCon
 
 def _run(client, *replies, clicks=1, token="demo-token", **options) -> tuple[list, list[str]]:
     """Return the text, the code and the state of the button after each click, and the calls of the script."""
-    script = re.search(r"<script[^>]*>(.*)</script>", client.get(PAGE).text, re.DOTALL).group(1)
+    script = client.get(PAGE).text.partition("<script")[2].partition(">")[2].partition("</script>")[0]
+    assert script
     replies = [reply and {"status": reply.status_code, "body": reply.text} for reply in replies]
     data = {"script": script, "hash": f"#{token}" if token else "", "replies": replies, "clicks": clicks, **options}
     result = subprocess.run(
