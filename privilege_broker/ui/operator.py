@@ -1,4 +1,4 @@
-"""Passkey-gated read-only operator console and unified request history API."""
+"""Passkey-gated operator console and unified request history API. It gives no authority."""
 
 from __future__ import annotations
 
@@ -42,6 +42,7 @@ _SIGN_IN_SUBJECT = "operator-session"
 _VALID_PROVIDERS = frozenset({"all", "pve", "unifi"})
 _VALID_STATUSES = frozenset({"all", "pending", "approved", "denied", "expired", "cancelled"})
 _PENDING_INBOX_LIMIT = 100
+_OPEN_CASES_LIMIT = 100
 _PVE_EFF_STATUS = (
     "CASE WHEN expires_at < ? AND "
     "(status = 'pending' OR (status = 'approved' AND COALESCE(certificate_fetched, 0) = 0)) "
@@ -57,7 +58,8 @@ _PVE_HISTORY_COLS = (
     "result_state, result_code, reported_at, report_expected"
 )
 _UNIFI_HISTORY_COLS = (
-    "request_id, proposal, requester, status, expires_at, approved_by, claimed_at, result, created_at, pickup_deadline"
+    "request_id, proposal, requester, status, expires_at, approved_by, claimed_at, result, created_at, "
+    "pickup_deadline, outcome_unknown_at"
 )
 _PVE_SEARCH_EXPR = (
     "instr(lower(request_id || ' ' || action || ' ct ' || ct_id || ' ' || "
@@ -70,7 +72,7 @@ APPROVAL_HTML_TEMPLATE = files(__package__).joinpath("templates/approval.html").
 
 
 class OperatorAssertion(BaseModel):
-    """WebAuthn assertion submitted to start a read-only operator session."""
+    """WebAuthn assertion submitted to start an operator session."""
 
     model_config = ConfigDict(extra="forbid")
     challenge_id: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)]
@@ -208,6 +210,17 @@ def install_operator_ui(
                 key=lambda entry: (entry["expires_at"], entry["request_id"]),
             )[:_PENDING_INBOX_LIMIT]
 
+            # Also without a UniFi policy, because the alert does not depend on it. The newest case comes first.
+            open_cases = table.execute(
+                f"SELECT {_UNIFI_HISTORY_COLS} FROM unifi_broker_requests "
+                "WHERE outcome_unknown_at IS NOT NULL AND outcome_checked_at IS NULL "
+                "ORDER BY outcome_unknown_at DESC, request_id ASC LIMIT ?",
+                (_OPEN_CASES_LIMIT,),
+            ).fetchall()
+            unknown_outcomes = [
+                _unifi_item(row, now) | {"outcome_unknown_at": row["outcome_unknown_at"]} for row in open_cases
+            ]
+
             pve_clauses: list[str] = []
             pve_params: list[Any] = []
             if status != "all":
@@ -336,6 +349,7 @@ def install_operator_ui(
 
         return {
             "pending": [_strip_internal(item) for item in pending],
+            "unknown_outcomes": [_strip_internal(item) for item in unknown_outcomes],
             "items": [_strip_internal(item) for item in page_items],
             "total": total,
             "limit": limit,
@@ -432,7 +446,7 @@ def install_operator_ui(
                     store,
                     _SIGN_IN_SUBJECT,
                     "operator_session_created",
-                    f"operator {passkey.operator} signed in (read-only console)",
+                    f"operator {passkey.operator} signed in to the console",
                     now,
                 )
         except CeremonyError as exc:
@@ -484,19 +498,9 @@ def install_operator_ui(
         if offset < 0:
             raise Refusal(400, Code.INVALID_REQUEST, "offset must be non-negative")
         if provider == "unifi" and unifi_policy is None:
-            return JSONResponse(
-                {
-                    "pending": [],
-                    "items": [],
-                    "total": 0,
-                    "limit": limit,
-                    "offset": offset,
-                    "counts": _query_history(
-                        provider="all", status="all", q="", limit=1, offset=0, now=now
-                    )["counts"],
-                },
-                headers=NO_STORE_HEADERS,
-            )
+            data = _query_history(provider="all", status="all", q="", limit=1, offset=0, now=now)
+            empty = {"pending": [], "items": [], "total": 0, "limit": limit, "offset": offset}
+            return JSONResponse(data | empty, headers=NO_STORE_HEADERS)
         data = _query_history(
             provider=provider,
             status=status,
@@ -506,3 +510,25 @@ def install_operator_ui(
             now=now,
         )
         return JSONResponse(data, headers=NO_STORE_HEADERS)
+
+    @app.post("/v1/operator/requests/{request_id}/checked")
+    @limiter.limit("60/minute")
+    def operator_outcome_checked(request_id: uuid.UUID, request: Request) -> JSONResponse:
+        """Close an unknown outcome. This changes no result and permits no operation."""
+        sessions.require_origin(request)
+        session = sessions.require(request)
+        key = str(request_id)
+        now = int(time.time())
+        with store.transaction():
+            closed = table.execute(
+                "UPDATE unifi_broker_requests SET outcome_checked_at = ?, outcome_checked_by = ? "
+                "WHERE request_id = ? AND outcome_unknown_at IS NOT NULL AND outcome_checked_at IS NULL",
+                (now, session["admin_id"], key),
+            ).rowcount
+            if not closed:
+                if not _fetch_by_ids("unifi_broker_requests", "request_id", [key]):
+                    raise Refusal(404, Code.REQUEST_NOT_FOUND, "request not found")
+                raise Refusal(409, Code.REQUEST_STATE_CONFLICT, "the request has no open unknown outcome")
+            summary = f"operator {session['operator']} checked the target"
+            append_event(store, key, "unifi_outcome_checked", summary, now)
+        return JSONResponse({"request_id": key, "outcome_checked_at": now}, headers=NO_STORE_HEADERS)

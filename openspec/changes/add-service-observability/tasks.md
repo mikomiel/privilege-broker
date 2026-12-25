@@ -23,7 +23,7 @@ Each task is one pull request of at most about 400 net lines, with its tests and
 
 ## 5. Unknown outcomes and PVE retention
 
-- [ ] 5.1 Store unknown UniFi outcomes once, show open cases in the console, add "checked" and the alert. Test a late result, a repeated run, a missing session, a wrong `Origin` and the cases that exist at the upgrade. Needs 3.1. [Issue #156](https://github.com/mikomiel/privilege-broker/issues/156)
+- [x] 5.1 Store unknown UniFi outcomes once, show open cases in the console, add "checked" and the alert. Test a late result, a repeated run, a missing session, a wrong `Origin` and the cases that exist at the upgrade. Needs 3.1. [Issue #156](https://github.com/mikomiel/privilege-broker/issues/156)
 - [ ] 5.2 Do the same for PVE. Test a missing report with and without the announcement, two different reports and a late result. Needs 5.1 and the PVE result of [issue #155](https://github.com/mikomiel/privilege-broker/issues/155). [Issue #156](https://github.com/mikomiel/privilege-broker/issues/156)
 - [ ] 5.3 Add the retention of PVE requests. Test each state, an open unknown outcome, the minimum value and an upgrade without the setting. Needs 5.2. [Issue #156](https://github.com/mikomiel/privilege-broker/issues/156)
 

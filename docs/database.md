@@ -162,6 +162,15 @@ release and then upgrade again, the first maintenance run stores the expiry of t
 requests that ended in the meantime, and the alert for an approval that was not picked
 up can fire for them. A release that knows only 11 steps does not start on this database.
 
+Schema step 13 adds the [unknown outcomes](configuration.md#unknown-outcomes) of UniFi
+operations: when a case was opened, and when and by which admin it was checked. It
+opens the cases that exist at the upgrade, and changes one index.
+Release 0.7.0 and earlier do not open a case. Their retention deletes a request with the
+result `uncertain`, also if its case is open, and keeps a claim without a result. If you
+use such a release and then upgrade again, the first maintenance run opens the missing
+cases, and the alert for an unknown outcome can fire for them. A release that knows only
+12 steps does not start on this database.
+
 The table `broker_enrollments` stays for earlier releases. This release does not
 use it, so an enrollment that was open during the upgrade must start again.
 
