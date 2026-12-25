@@ -24,6 +24,7 @@ from typing import Any
 
 from .audit import IDENTITY_EVENTS, MINIMUM_RETENTION_SECONDS
 from .migrations import STEPS
+from .store import open_read_only
 
 FORMAT = "privilege-broker-audit/1"
 ROWS_PER_FILE = 10_000
@@ -70,10 +71,8 @@ def _locked_directory(path: Path) -> Iterator[int]:
 
 
 def _open_database(path: Path) -> sqlite3.Connection:
-    """Open read-only. ``Store`` is not used, because it creates the file and sets its mode."""
-    connection = sqlite3.connect(f"{path.absolute().as_uri()}?mode=ro", uri=True, isolation_level=None)
+    connection = open_read_only(path)
     try:
-        connection.row_factory = sqlite3.Row
         number = connection.execute("PRAGMA user_version").fetchone()[0]
         if not 1 <= number <= len(STEPS):
             raise AuditCommandError(f"the database has schema number {number}; this release knows 1 to {len(STEPS)}")

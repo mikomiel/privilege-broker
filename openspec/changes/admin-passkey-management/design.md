@@ -173,7 +173,7 @@ A person with this access can already replace the database and read the signing 
 ### 8. Audit and notification
 
 - Each applied change, its event and its audit row commit together or not at all.
-- The audit row of each applied change has its own event name, in the list of event names in the source. `add-service-observability` never deletes these rows. A refusal has another name, because it follows the normal retention.
+- The audit row of each applied change has its own event name, in the list of event names in the source. `add-service-observability` never deletes the rows of a change that adds or removes an admin or a passkey. A new name, an ended session and a refusal follow the normal retention, so a refusal has another name than the change.
 - Refused assertions, refused changes and used or expired tokens create bounded audit events without secrets. Decision 3 names the exception for a challenge that the broker does not find.
 - Directly after the commit the broker makes the first attempt to send a notice. The reply to the admin does not wait for it. A crash can cause a second copy. A notice contains: kind, actor name, target name, time and broker origin. Names are neutralised as in request notices. It never contains a link that acts, a token or a comparison code.
 - The event stores the notice state: pending, sent, failed or disabled. A failed notice does not undo or delay the change. The maintenance task of `add-service-observability` repeats a pending notice a bounded number of times, also after a restart. There is no second loop.

@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
 import subprocess
+from html.parser import HTMLParser
 
 import pytest
 from test_pve_webauthn import BOOTSTRAP, SoftwareAuthenticator, begin_enrollment, service  # noqa: F401
@@ -52,6 +52,19 @@ elements.enroll.onclick().then(() => console.log(JSON.stringify([elements.state.
 """
 
 
+class _Script(HTMLParser):
+    """The text of the only script of a page."""
+
+    def __init__(self, page: str) -> None:
+        super().__init__()
+        self.text = ""
+        self.feed(page)
+
+    def handle_data(self, data: str) -> None:
+        if self.cdata_elem == "script":
+            self.text += data
+
+
 def _reply(response) -> dict:
     return {"status": response.status_code, "body": response.text}
 
@@ -59,8 +72,7 @@ def _reply(response) -> dict:
 def _click(client, *, options, complete=None, create_fails=False) -> tuple[str, list[str]]:
     """Return the text after a click on the button, and the calls that the script made."""
     page = client.get("/v1/broker/enroll/demo-id").text
-    script = re.search(r"<script[^>]*>(.*)</script>", page, re.DOTALL).group(1)
-    data = {"script": script, "options": options, "complete": complete, "create_fails": create_fails}
+    data = {"script": _Script(page).text, "options": options, "complete": complete, "create_fails": create_fails}
     result = subprocess.run(
         ["node", "-e", _HARNESS], input=json.dumps(data), capture_output=True, text=True, timeout=30, check=True
     )

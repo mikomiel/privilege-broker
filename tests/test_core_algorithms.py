@@ -17,12 +17,22 @@ from privilege_broker.core.canonical import b64encode
 from privilege_broker.core.passkeys import BrokerPasskey
 
 UNSUPPORTED = "this authenticator cannot be used; use another authenticator"
+
+
+def _short_rsa_key() -> rsa.RSAPrivateKey:
+    """Return a fixed test key of 2047 bits, one below the limit."""
+    p, q = 2**1023 + 1155, 2**1023 + 1493
+    d = pow(65537, -1, (p - 1) * (q - 1))
+    public = rsa.RSAPublicNumbers(65537, p * q)
+    return rsa.RSAPrivateNumbers(p, q, d, d % (p - 1), d % (q - 1), pow(q, -1, p), public).private_key()
+
+
 KEYS = {
     "ES256": lambda: ec.generate_private_key(ec.SECP256R1()),
     "ES384": lambda: ec.generate_private_key(ec.SECP384R1()),
     "EdDSA": Ed25519PrivateKey.generate,
     "RS256": lambda: rsa.generate_private_key(65537, 2048),
-    "RS256-2047": lambda: rsa.generate_private_key(65537, 2047),
+    "RS256-2047": _short_rsa_key,
     "ML-DSA-44": mldsa.MLDSA44PrivateKey.generate,
     "ML-DSA-65": mldsa.MLDSA65PrivateKey.generate,
     "ML-DSA-87": mldsa.MLDSA87PrivateKey.generate,

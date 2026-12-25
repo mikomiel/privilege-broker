@@ -57,7 +57,8 @@ except ModuleNotFoundError as exc:
 
 from ..core import monitoring
 from ..core.algorithms import PASSKEY_ALGORITHMS, check_new_key
-from ..core.audit import append_event, list_events
+from ..core.audit import MINIMUM_RETENTION_SECONDS, append_event, list_events
+from ..core.audit import retention_job as audit_retention_job
 from ..core.authenticator_data import check_assertion, check_registration
 from ..core.canonical import b64decode, b64encode
 from ..core.ceremony import AssertionVerifier, CeremonyError, Purpose, begin, decision
@@ -90,7 +91,7 @@ from ..core.passkeys import (
     RegistrationResult,
     RegistrationVerifier,
 )
-from ..core.pickup import pickup_view, poll_after_seconds, pve_pickup_deadline
+from ..core.pickup import pickup_view, poll_after_seconds, pve_expired, pve_pickup_deadline
 from ..core.refusals import Refusal, install_refusal_format
 from ..core.registrations import (
     BOOTSTRAP_CLOSED,
@@ -164,6 +165,7 @@ CONFLICTING_REPORTS = "CONFLICTING_REPORTS"
 
 #: A worker sends ``expected`` with its certificate request when it will report the result.
 EXECUTION_REPORT_HEADER = "Execution-Report"
+_AUDIT_RETENTION_TOO_SHORT = f"the audit retention must be at least {MINIMUM_RETENTION_SECONDS} seconds (90 days)"
 
 # ---------------------------------------------------------------------------
 # Pydantic models
@@ -628,10 +630,8 @@ class BrokerStore(PasskeyStore):
             if row is None:
                 raise RefusedError("request not found", Code.REQUEST_NOT_FOUND)
             request = dict(row)
-            if request["expires_at"] < now and (
-                request["status"] == "pending"
-                or (request["status"] == "approved" and not request["certificate_fetched"])
-            ):
+            picked_up = bool(request["certificate_fetched"])
+            if pve_expired(request["status"], request["expires_at"], now, picked_up=picked_up):
                 with nullcontext() if self._connection.in_transaction else self.transaction():
                     expired = self._connection.execute(
                         "UPDATE broker_requests SET status = 'expired' "
@@ -1096,6 +1096,7 @@ def create_broker_app(
     operator_session_ttl_seconds: int = DEFAULT_OPERATOR_SESSION_TTL_SECONDS,
     trust_client_address: bool = False,
     monitoring_token: str = "",
+    audit_retention_seconds: int | None = None,
 ) -> FastAPI:
     """Create the broker FastAPI application.
 
@@ -1144,9 +1145,14 @@ def create_broker_app(
     monitoring_token:
         Bearer token for ``GET /ready`` and ``GET /metrics``. Without it, the
         paths do not exist.
+    audit_retention_seconds:
+        Age at which the maintenance task deletes an audit row that no request
+        needs, at least 90 days. ``None`` deletes no row.
     """
     if store is None or signer is None:
         raise ValueError("an explicit store and lease signer are required")
+    if audit_retention_seconds is not None and audit_retention_seconds < MINIMUM_RETENTION_SECONDS:
+        raise ValueError(_AUDIT_RETENTION_TOO_SHORT)
     migrate(store)
     store.adopt_passkeys()
     effective_pve_labels = pve_labels if pve_labels is not None else PveDisplayLabels()
@@ -1159,6 +1165,8 @@ def create_broker_app(
     jobs = [expiry_job(store)]
     if unifi_policy is not None:
         jobs.append(retention_job(store, unifi_policy))
+    if audit_retention_seconds is not None:
+        jobs.append(audit_retention_job(store, audit_retention_seconds))
     maintenance = Maintenance(jobs)
 
     @asynccontextmanager
@@ -1712,6 +1720,18 @@ def create_broker_app_from_env() -> FastAPI:
         except ValueError as exc:
             raise RuntimeError(f"PVE_BROKER_OPERATOR_SESSION_TTL_SECONDS is invalid: {exc}") from exc
 
+    audit_retention = None
+    audit_retention_raw = os.environ.get("PVE_BROKER_AUDIT_RETENTION_SECONDS", "")
+    if audit_retention_raw:
+        try:
+            audit_retention = int(audit_retention_raw)
+            if str(audit_retention) != audit_retention_raw.strip():
+                raise ValueError("must be a plain integer")
+            if audit_retention < MINIMUM_RETENTION_SECONDS:
+                raise ValueError(_AUDIT_RETENTION_TOO_SHORT)
+        except ValueError as exc:
+            raise RuntimeError(f"PVE_BROKER_AUDIT_RETENTION_SECONDS is invalid: {exc}") from exc
+
     monitoring_token = ""
     monitoring_token_path = os.environ.get("PVE_BROKER_MONITORING_TOKEN_FILE", "")
     if monitoring_token_path:
@@ -1750,6 +1770,7 @@ def create_broker_app_from_env() -> FastAPI:
             operator_session_ttl_seconds=operator_session_ttl,
             trust_client_address=trust_client_address,
             monitoring_token=monitoring_token,
+            audit_retention_seconds=audit_retention,
         )
     except Exception:
         store.close()
