@@ -1439,8 +1439,8 @@ def create_broker_app(
     ) -> dict[str, str]:
         if not enrollment_enabled:
             raise Refusal(404, Code.ROUTE_NOT_FOUND, "not found")
-        if store.has_passkey():
-            store.audit_bootstrap_rejection("bootstrap attempted after a passkey existed")
+        if store.bootstrap_closed():
+            store.audit_bootstrap_rejection("bootstrap attempted after it was closed")
             raise Refusal(404, Code.ROUTE_NOT_FOUND, "not found")
         if not enrollment_key or not x_broker_enrollment_key:
             store.audit_bootstrap_rejection("enrollment key was missing")

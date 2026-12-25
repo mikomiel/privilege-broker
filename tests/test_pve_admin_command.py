@@ -287,6 +287,10 @@ def test_last_passkey_needs_the_option_and_keeps_bootstrap_closed(path, enrolled
         _run(capsys, "revoke", passkey.reference, "--last")
     assert not store.has_passkey()
     assert not store.consume_bootstrap(BOOTSTRAP)
+    # The enrollment does not even start.
+    start = {"json": {"operator": "third-demo"}, "headers": {"x-broker-enrollment-key": BOOTSTRAP}}
+    assert client.post("/v1/broker/enrollments", **start).status_code == 404
+    assert _rows(store, "broker_registrations") == []
     assert client.post("/v1/operator/session/options").json()["code"] == "no_passkey"
 
 
