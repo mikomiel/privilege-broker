@@ -425,6 +425,20 @@ def test_verify_reports_each_old_identity_event_that_is_missing(
     assert ": identity events that are missing in the database: 4\n" in capsys.readouterr().out
 
 
+def test_verify_reports_rows_before_the_first_id(service: Store, database: Path, copy: Path, capsys) -> None:
+    assert _run(database, copy) == 0
+    service.connection.execute(
+        "INSERT INTO broker_audit_events (event_id, created_at, request_id, event, summary) "
+        "VALUES (0, 1, 'other', 'request_created', ''), (-7, 1, 'other', 'request_created', '')"
+    )
+    capsys.readouterr()
+    assert _verify(database, copy) == 3
+    assert capsys.readouterr().out == (
+        "FOUND the database has rows with an ID below 1, which the service never writes: 2 rows, lowest ID -7\n"
+        "compared 3 rows of 1 files, IDs 1-3\n"
+    )
+
+
 def test_verify_reports_a_damaged_and_a_missing_file(service: Store, database: Path, copy: Path, capsys) -> None:
     for _ in range(3):
         assert _run(database, copy) == 0

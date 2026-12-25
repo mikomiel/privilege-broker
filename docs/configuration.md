@@ -284,6 +284,8 @@ Each line that starts with `FOUND` gives the IDs or the file of one finding:
 - Another row that is less than 90 days old is missing in the database. An older
   row can be missing, and the command does not report it.
 - The newest rows are missing in the database.
+- The database has rows with an ID below 1. The service never writes such rows, and
+  `export` does not copy them.
 - No row of the files is in the database, so its history cannot be compared.
 - A file is damaged or missing, or two files have the same IDs. The first file
   starts at ID 1.

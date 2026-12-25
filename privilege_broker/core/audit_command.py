@@ -244,7 +244,17 @@ def verify(database: Path, directory: Path) -> bool:
                 raise AuditCommandError("the directory has no exported file")
             expected, compared, common = 1, 0, 0
             used = _highest_used_id(connection)
-            newest = connection.execute("SELECT MAX(event_id) FROM broker_audit_events").fetchone()[0] or 0
+            newest = connection.execute(
+                "SELECT COALESCE(MAX(event_id), 0) FROM broker_audit_events WHERE event_id > 0"
+            ).fetchone()[0]
+            strange, lowest = connection.execute(
+                "SELECT COUNT(*), MIN(event_id) FROM broker_audit_events WHERE event_id < 1"
+            ).fetchone()
+            if strange:
+                report(
+                    "the database has rows with an ID below 1, which the service never writes: "
+                    f"{strange} rows, lowest ID {lowest}"
+                )
             if newest < used:
                 report(f"the newest rows are missing in the database: IDs {newest + 1}-{used}")
             for first, last, name in files:
