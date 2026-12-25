@@ -205,6 +205,7 @@ def _running_command(tmp_path: Path) -> Iterator[subprocess.Popen[str]]:
         **_example_environment(),
         "PATH": f"{tmp_path}:/usr/bin:/bin",
         "PVE_BROKER_STATE_DIR": str(tmp_path / "state"),
+        "PVE_WORKER_SSH_TARGETS": "pve-ai-ops@node-a.example.test",
         "PVE_WORKER_KNOWN_HOSTS": str(tmp_path / "known_hosts"),
         "PVE_WORKER_POLL_INTERVAL": "30",
     }
