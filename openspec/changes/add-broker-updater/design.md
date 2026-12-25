@@ -115,7 +115,7 @@ The program holds a lock on its state directory, `/var/lib/privilege-broker-upda
 
 Each file is written with a fixed temporary name, synced and renamed. Each change in both directories is on the disk before the next step starts, so a loss of power cannot change the order of the steps. Podman does not promise this for a tag. The program therefore syncs the file system of the image storage after it moves a tag, with `sync -f`, and the state has the ID of the image that must run.
 
-The state has one phase: `idle`, `open` or `trial`. It also has the image that must run in the phase `open`, the earlier image, the SHA-256 of the backup, and the last digest that was tried without success. Without a state file, the phase is `idle`. A state file that cannot be read is status 1 without a change.
+The state has one phase: `idle`, `open` or `trial`. It also has the image that must run in the phase `open`, the earlier image, the SHA-256 and the inode number of the backup, and the last digest that was tried without success. Without a state file, the phase is `idle`. A state file that cannot be read is status 1 without a change.
 
 | # | Step | If it fails |
 | --- | --- | --- |
@@ -150,9 +150,9 @@ If 1 or 2 fails, the service stays closed and the phase stays `open`. The run en
 4. Compare the backup with its SHA-256. Check again that no container of the service exists. Remove the `-wal`, `-shm` and `-journal` files, and sync the directory. Give the backup the owner of the database, sync it and rename it to the name of the database.
 5. Write the phase `open` with the earlier image, go to Open and end with status 1.
 
-If step 4 gets "no such file" for the backup, an earlier run already renamed it, and the return continues with step 5. The tag moves before the database, so the failed version cannot start on the restored database after a restart of the host.
+If step 4 gets "no such file" for the backup, the return continues with step 5 only if the database has the inode number of the backup. A rename keeps this number, so an earlier run already renamed the backup. With another number, the backup is lost, and step 4 fails. The tag moves before the database, so the failed version cannot start on the restored database after a restart of the host.
 
-If 1, 3 or 4 fails, or the phase cannot be written, the phase stays `trial` and the service stays closed. The next run does the return again. If the backup is damaged or the earlier image is missing, only a person can continue. The guide has both ways: accept the present database, or restore another backup.
+If 1, 3 or 4 fails, or the phase cannot be written, the phase stays `trial` and the service stays closed. The next run does the return again. If the backup is damaged or lost, or the earlier image is missing, only a person can continue. The guide has both ways: accept the present database, or restore another backup.
 
 Each digest gets one attempt. After an attempt without success, each run returns status 1 until the consent names another digest or a person gives `--retry`. The program writes this before it closes the service, so the timer cannot stop the service again and again, also when the attempt was interrupted.
 
@@ -199,7 +199,7 @@ The container holds the lease key, the SSH certificate key and the UniFi token. 
 | A program on an agent host | Delay updates with new requests | Start or approve an update, unless it can change the source of the consent |
 | Root on the broker host | Everything | - |
 
-Compared with an update by hand, the program always checks the attestation and always has a backup. But the person no longer looks at the host at the time of the update. If the source of the consent and the release are both compromised, nothing stops the update. The passkey approval of issue #142 closes this gap for the source of the consent.
+Compared with an update by hand, the program always checks the attestation and always has a backup. But the person no longer looks at the host at the time of the update. If the source of the consent and the release are both compromised, nothing stops the update. The passkey approval of issue #141 closes this gap for the source of the consent.
 
 Root starts commands in the container of the service, and new containers with its data. A defect in the container runtime or the kernel is thus a remaining risk, as it already is for the service itself. An update does not repair a compromised broker.
 
