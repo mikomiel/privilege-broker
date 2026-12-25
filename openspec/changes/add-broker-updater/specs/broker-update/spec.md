@@ -57,7 +57,7 @@ While a closed file exists, the service MUST refuse every call except its authen
 - **THEN** the updater does not open it, and reports a failure at the next run
 
 ### Requirement: Work in progress delays an update
-The updater MUST NOT exchange the image while a decision, a pickup or a grant is before its deadline. A case whose deadline is over MUST NOT delay an update.
+The updater MUST check for work in progress before it closes the service, and MUST NOT start the exchange while a decision, a pickup or a grant is before its deadline. A request that arrives after this check can expire while the service is closed. A case whose deadline is over MUST NOT delay an update.
 
 #### Scenario: Pending request
 - **WHEN** a request waits for a decision
@@ -91,7 +91,7 @@ The updater MUST close and stop the service before it makes a complete backup. I
 - **THEN** the updater does not stop the service
 
 ### Requirement: Interrupted update ends safely
-After a stop of the updater or the host at any point, the next run MUST complete or reverse the update. The updater MUST NOT restore a backup after the service opened. Until that run, a version on trial MUST stay closed. Each command that the updater starts MUST have a time limit.
+After a stop of the updater or the host at any point, the next run MUST complete or reverse the update. The updater MUST NOT restore a backup after it opened the service, or when its closed file does not exist at the time of the return. It cannot detect that the service account or root removed this file and created it again. Until that run, a version on trial MUST stay closed. Each command that the updater starts MUST have a time limit.
 
 #### Scenario: Host restarts during the trial
 - **WHEN** the host restarts while the new version is on trial
@@ -104,6 +104,10 @@ After a stop of the updater or the host at any point, the next run MUST complete
 #### Scenario: Somebody opened the service during the trial
 - **WHEN** a trial ends or was interrupted, and the closed file of the updater does not exist
 - **THEN** the updater does not restore the backup, keeps the version that ran and reports a failure
+
+#### Scenario: Backup is lost
+- **WHEN** a return finds no backup, and the database is not the renamed backup
+- **THEN** the service stays closed, and the updater reports a failure
 
 #### Scenario: Image tag is lost
 - **WHEN** the image tag does not name the image of the recorded state after a loss of power

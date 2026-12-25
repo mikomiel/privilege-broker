@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.9.0](https://github.com/mikomiel/privilege-broker/compare/v0.8.0...v0.9.0) (2026-12-25)
+
+
+### ⚠ BREAKING CHANGES
+
+* **core:** the service does not start when PVE_BROKER_NOTIFY_WEBHOOK_FILE is set and the file is missing, unreadable or empty. Before the upgrade, repair the file or remove the setting.
+* **core:** the service does not start when PVE_BROKER_NOTIFY_WEBHOOK_FILE is set and the file is missing, unreadable or empty. Before the upgrade, repair the file or remove the setting.
+
+### Features
+
+* add a command that exports the audit log to files ([#227](https://github.com/mikomiel/privilege-broker/issues/227)) ([2ec240e](https://github.com/mikomiel/privilege-broker/commit/2ec240e84e97ce4d8b89d0884222ab2c6433220e)), refs [#156](https://github.com/mikomiel/privilege-broker/issues/156)
+* **core:** add the admins and passkey records to the database ([#223](https://github.com/mikomiel/privilege-broker/issues/223)) ([24f8e9d](https://github.com/mikomiel/privilege-broker/commit/24f8e9d3f1bc9fd9cf16bd5c1f544f9259133d74)), refs [#185](https://github.com/mikomiel/privilege-broker/issues/185)
+* **core:** bind each sign-in and approval to an active admin and passkey ([#226](https://github.com/mikomiel/privilege-broker/issues/226)) ([7cc2209](https://github.com/mikomiel/privilege-broker/commit/7cc22098afefe537e17febb05905af53d27fcf0b))
+* run the retention of UniFi requests in a maintenance task ([#222](https://github.com/mikomiel/privilege-broker/issues/222)) ([e0adf28](https://github.com/mikomiel/privilege-broker/commit/e0adf28f8ea377fcc0a1b3f568c64477cd8de81a)), refs [#156](https://github.com/mikomiel/privilege-broker/issues/156)
+
+
+### Bug Fixes
+
+* **passkeys:** refuse CBOR tags in authenticator data ([#233](https://github.com/mikomiel/privilege-broker/issues/233)) ([899f059](https://github.com/mikomiel/privilege-broker/commit/899f059eb0bea1c748462954f9ccfe00e98180de))
+
 ## [0.8.0](https://github.com/mikomiel/privilege-broker/compare/v0.7.0...v0.8.0) (2026-12-24)
 
 
