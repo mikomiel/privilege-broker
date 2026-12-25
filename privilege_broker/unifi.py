@@ -31,7 +31,14 @@ from .core.limits import (
     bind_identity,
     identity_key,
 )
-from .core.pickup import UNIFI_PICKUP_WINDOW_SECONDS, pickup_view, poll_after_seconds
+from .core.pickup import (
+    UNIFI_GRANT_SECONDS,
+    UNIFI_PICKUP_WINDOW_SECONDS,
+    pickup_view,
+    poll_after_seconds,
+    unifi_expired,
+    unifi_grant_deadline,
+)
 from .core.refusals import Refusal
 from .core.request_body import InputError, JsonObject
 from .core.signing import SigningKey
@@ -56,7 +63,7 @@ if TYPE_CHECKING:
 API_PREFIX = "/v1/unifi/requests"
 GRANT_SCHEMA = "unifi-firewall-approval.v1"
 REQUEST_TTL = 300
-GRANT_TTL = 90
+GRANT_TTL = UNIFI_GRANT_SECONDS
 MAX_PROPOSAL_BYTES = 32_768
 _BACKFILL_BATCH_SIZE = 100
 _DEFAULT_REQUEST_RETENTION_SECONDS = 30 * 86400
@@ -844,7 +851,7 @@ def install_unifi_routes(
         return dict(row)
 
     def _state(row: dict[str, Any], now: int) -> str:
-        if row["claimed_at"] is None and row["status"] in ("pending", "approved") and now >= row["expires_at"]:
+        if unifi_expired(row["status"], row["expires_at"], now, claimed=row["claimed_at"] is not None):
             return "expired"
         return row["status"]
 
@@ -855,7 +862,7 @@ def install_unifi_routes(
         result = json.loads(row["result"]) if row["result"] else None
         execution = "not_executed"
         if row["claimed_at"] is not None:
-            deadline = min(row["expires_at"], row["claimed_at"] + GRANT_TTL)
+            deadline = unifi_grant_deadline(row["expires_at"], row["claimed_at"])
             execution = "executing" if now < deadline else "uncertain"
         if result is not None:
             execution = result["state"]
@@ -1169,7 +1176,7 @@ def install_unifi_routes(
             row = _row(request_id)
             if row["claimed_by"] != worker.identity or row["result"] is not None:
                 raise Refusal(409, Code.REQUEST_STATE_CONFLICT, "reconciliation is unavailable")
-            if int(time.time()) < min(row["expires_at"], row["claimed_at"] + GRANT_TTL):
+            if int(time.time()) < unifi_grant_deadline(row["expires_at"], row["claimed_at"]):
                 raise Refusal(409, Code.REQUEST_STATE_CONFLICT, "claim is still within its execution window")
             if hashlib.sha256(row["proposal"].encode()).hexdigest() != row["digest"]:
                 raise Refusal(409, Code.DIGEST_MISMATCH, "approval digest does not match")
