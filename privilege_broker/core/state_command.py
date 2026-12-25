@@ -1,25 +1,39 @@
-"""Command for the broker host that finds work in progress and copies the database.
+"""Command for the broker host: find work in progress, copy the database, check the service.
 
 It only reads the database, also while the service runs, and never migrates it.
+``ready`` does not open the database. It calls the running service.
 ``docs/database.md`` describes the commands and their status codes.
 """
 
 from __future__ import annotations
 
 import argparse
+import http.client
+import json
 import os
+import signal
 import sqlite3
 import sys
 import time
-from contextlib import closing
+from collections.abc import Iterator, Mapping
+from contextlib import closing, contextmanager
 from pathlib import Path
 
+from .codes import Code
 from .migrations import SchemaVersionError, schema_number
+from .monitoring import load_token
 from .pickup import pve_expired, unifi_expired, unifi_grant_deadline
 from .store import DatabaseRefusedError, check_owner, has_table, open_read_only
 
 _FAILED = 1
 _IN_PROGRESS = 3
+_TOKEN_SETTING = "PVE_BROKER_MONITORING_TOKEN_FILE"
+#: Where the service listens in its image. ``ready`` runs in that container.
+_SERVICE = ("127.0.0.1", 8940)
+#: For the whole check. ``/ready`` ends in less than 10 seconds.
+_READY_SECONDS = 15.0
+#: More than the refusal of a closed service needs.
+_REPLY_BYTES = 1024
 
 
 class StateCommandError(RuntimeError):
@@ -94,10 +108,68 @@ def _write_output(data: bytes) -> None:
         raise StateCommandError(f"the copy is not complete: {exc.strerror}") from exc
 
 
+@contextmanager
+def _time_limit(seconds: float) -> Iterator[None]:
+    """Raise ``TimeoutError`` after *seconds*, also when a reply arrives byte by byte."""
+
+    def expire(*_: object) -> None:
+        raise TimeoutError
+
+    previous = signal.signal(signal.SIGALRM, expire)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+def _get(path: str, headers: Mapping[str, str]) -> tuple[int, bytes]:
+    """Call the service directly: ``http.client`` uses no proxy and follows no redirect."""
+    with closing(http.client.HTTPConnection(*_SERVICE)) as connection:
+        connection.request("GET", path, headers=headers)
+        with connection.getresponse() as reply:
+            return reply.status, reply.read(_REPLY_BYTES)
+
+
+def _is_closed_refusal(status: int, body: bytes) -> bool:
+    try:
+        reply = json.loads(body)
+    except (ValueError, RecursionError):
+        return False
+    return status == 503 and isinstance(reply, dict) and reply.get("code") == Code.SERVICE_CLOSED
+
+
+def ready(*, closed: bool) -> None:
+    """Return only when the service is ready and, with *closed*, also refuses calls.
+
+    No message contains the token or a text that the service sent.
+    """
+    token_file = os.environ.get(_TOKEN_SETTING, "")
+    if not token_file:
+        raise StateCommandError(f"{_TOKEN_SETTING} is not set")
+    try:
+        with _time_limit(_READY_SECONDS):
+            try:
+                token = load_token(Path(token_file))
+            except ValueError as exc:
+                raise StateCommandError(f"{_TOKEN_SETTING} is invalid: {exc}") from None
+            status, _ = _get("/ready", {"Authorization": f"Bearer {token}"})
+            if status != 200:
+                raise StateCommandError(f"/ready replied with status {status}, not 200")
+            if closed and not _is_closed_refusal(*_get("/health", {})):
+                raise StateCommandError("the service is not closed")
+    except TimeoutError:
+        raise StateCommandError("the service did not answer in time") from None
+    except (OSError, http.client.HTTPException):
+        raise StateCommandError("the service did not give a usable reply") from None
+
+
 def main(argv: list[str] | None = None) -> int:
     """Return 0 for success, 1 when the command cannot do its work, 3 with work in progress."""
     parser = argparse.ArgumentParser(
-        prog="privilege-broker-state", description="Find work in progress of the broker and copy its database."
+        prog="privilege-broker-state",
+        description="Find work in progress of the broker, copy its database and check its service.",
     )
     commands = parser.add_subparsers(dest="command", required=True)
     for name, text in (
@@ -106,8 +178,13 @@ def main(argv: list[str] | None = None) -> int:
     ):
         command = commands.add_parser(name, help=text)
         command.add_argument("--database", type=Path, required=True, help="the database of the service; only read")
+    command = commands.add_parser("ready", help="end with status 0 only when the running service is ready")
+    command.add_argument("--closed", action="store_true", help="the service must also refuse calls as closed")
     arguments = parser.parse_args(argv)
     try:
+        if arguments.command == "ready":
+            ready(closed=arguments.closed)
+            return 0
         if arguments.command == "backup":
             # Without it, SQLite puts /dev/null in its place, and the copy would be lost without an error.
             if sys.stdout is None:
