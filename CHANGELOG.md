@@ -1,5 +1,64 @@
 # Changelog
 
+## [0.10.0](https://github.com/mikomiel/privilege-broker/compare/v0.9.0...v0.10.0) (2026-12-25)
+
+
+### ⚠ BREAKING CHANGES
+
+* the service does not start when PVE_BROKER_NOTIFY_WEBHOOK_FILE is set and the file is missing, unreadable or empty. Before the upgrade, repair the file or remove the setting.
+
+### ci
+
+* run the updater trial on a GitHub-hosted runner ([#268](https://github.com/mikomiel/privilege-broker/issues/268)) ([8c19a7f](https://github.com/mikomiel/privilege-broker/commit/8c19a7f986fc06591c71784e2a8838635bbd7fb4))
+
+
+### Features
+
+* add a command that checks for an approved release ([#228](https://github.com/mikomiel/privilege-broker/issues/228)) ([a16d4f3](https://github.com/mikomiel/privilege-broker/commit/a16d4f31c4022320d63963c224c88acdad68eb93)), refs [#142](https://github.com/mikomiel/privilege-broker/issues/142)
+* add a command that compares the exported audit files with the database ([#242](https://github.com/mikomiel/privilege-broker/issues/242)) ([738c873](https://github.com/mikomiel/privilege-broker/commit/738c87338e1f51e7618720482afafd5767edb1e3)), refs [#156](https://github.com/mikomiel/privilege-broker/issues/156)
+* add a host command that lists admins, passkeys and sessions ([#244](https://github.com/mikomiel/privilege-broker/issues/244)) ([98bba1c](https://github.com/mikomiel/privilege-broker/commit/98bba1c90bc9bc0cc69523743f77a3153e49c09c)), refs [#95](https://github.com/mikomiel/privilege-broker/issues/95)
+* add a local demo with a real approval page ([1eddf78](https://github.com/mikomiel/privilege-broker/commit/1eddf781e6e9ec068e3f98e72ad81e1355cc9ee9))
+* add a local demo with a real approval page ([#276](https://github.com/mikomiel/privilege-broker/issues/276)) ([1eddf78](https://github.com/mikomiel/privilege-broker/commit/1eddf781e6e9ec068e3f98e72ad81e1355cc9ee9))
+* add an optional retention of PVE requests ([dadb710](https://github.com/mikomiel/privilege-broker/commit/dadb710a16d17c1294e9ce0af57a8f7a03864381)), refs [#156](https://github.com/mikomiel/privilege-broker/issues/156)
+* add an optional retention of PVE requests ([#271](https://github.com/mikomiel/privilege-broker/issues/271)) ([dadb710](https://github.com/mikomiel/privilege-broker/commit/dadb710a16d17c1294e9ce0af57a8f7a03864381))
+* add and revoke passkeys on the Security page ([89004da](https://github.com/mikomiel/privilege-broker/commit/89004da7c23c3235fa999a4920404d5476aeb70c)), refs [#95](https://github.com/mikomiel/privilege-broker/issues/95)
+* add and revoke passkeys on the Security page ([#258](https://github.com/mikomiel/privilege-broker/issues/258)) ([89004da](https://github.com/mikomiel/privilege-broker/commit/89004da7c23c3235fa999a4920404d5476aeb70c))
+* add privilege-broker-state with in-progress and backup ([#247](https://github.com/mikomiel/privilege-broker/issues/247)) ([aa2c25d](https://github.com/mikomiel/privilege-broker/commit/aa2c25d7afb7e63ae986dc1ec4807747fb5a10bb)), refs [#142](https://github.com/mikomiel/privilege-broker/issues/142)
+* add the page for a registration link ([#252](https://github.com/mikomiel/privilege-broker/issues/252)) ([9fbe2f0](https://github.com/mikomiel/privilege-broker/commit/9fbe2f0ce045b86b2d0d3b63dbed5249fc387824)), refs [#95](https://github.com/mikomiel/privilege-broker/issues/95)
+* add the Security page, off by default ([#256](https://github.com/mikomiel/privilege-broker/issues/256)) ([d9de424](https://github.com/mikomiel/privilege-broker/commit/d9de4242750c3e62528c48500f48c3f76aff9e03)), refs [#95](https://github.com/mikomiel/privilege-broker/issues/95)
+* **core:** let a file close the service for all calls ([#241](https://github.com/mikomiel/privilege-broker/issues/241)) ([0461dbd](https://github.com/mikomiel/privilege-broker/commit/0461dbd3dbb26b2d82b9a283c560fedcc943db92)), refs [#142](https://github.com/mikomiel/privilege-broker/issues/142)
+* **core:** let an admin confirm an identity change with a passkey ([989d2d0](https://github.com/mikomiel/privilege-broker/commit/989d2d0a25e3183bc54ac19591d4afdd9d2f0c77)), refs [#95](https://github.com/mikomiel/privilege-broker/issues/95)
+* **core:** let an admin revoke passkeys, remove admins and end sessions ([#240](https://github.com/mikomiel/privilege-broker/issues/240)) ([e597fd3](https://github.com/mikomiel/privilege-broker/commit/e597fd31c846904df985a3795cd5c867b42836ff)), refs [#95](https://github.com/mikomiel/privilege-broker/issues/95)
+* delete old audit rows with a setting ([#248](https://github.com/mikomiel/privilege-broker/issues/248)) ([341bacf](https://github.com/mikomiel/privilege-broker/commit/341bacfbb742d1830f8a1eeff653f96068d49dcb)), refs [#156](https://github.com/mikomiel/privilege-broker/issues/156)
+* enroll the first passkey as a candidate ([#250](https://github.com/mikomiel/privilege-broker/issues/250)) ([7aa04f3](https://github.com/mikomiel/privilege-broker/commit/7aa04f37133f6c5fa93e8969260bace62da615d1)), refs [#95](https://github.com/mikomiel/privilege-broker/issues/95)
+* invite, confirm and remove admins on the Security page ([78a3e80](https://github.com/mikomiel/privilege-broker/commit/78a3e807353c62bb74ac70213605001786e1e0d6)), refs [#95](https://github.com/mikomiel/privilege-broker/issues/95)
+* invite, confirm and remove admins on the Security page ([#259](https://github.com/mikomiel/privilege-broker/issues/259)) ([78a3e80](https://github.com/mikomiel/privilege-broker/commit/78a3e807353c62bb74ac70213605001786e1e0d6))
+* offer quantum-resistant algorithms for a new passkey ([#246](https://github.com/mikomiel/privilege-broker/issues/246)) ([69a5fdc](https://github.com/mikomiel/privilege-broker/commit/69a5fdc278a807e5924596361ece6e87f6af9591)), refs [#95](https://github.com/mikomiel/privilege-broker/issues/95)
+* recover an admin with a command on the broker host ([#253](https://github.com/mikomiel/privilege-broker/issues/253)) ([f6b0ce4](https://github.com/mikomiel/privilege-broker/commit/f6b0ce4cfe853b1bd40aab131175948b8a77517c)), refs [#95](https://github.com/mikomiel/privilege-broker/issues/95)
+* revoke passkeys and end sessions on the broker host ([#245](https://github.com/mikomiel/privilege-broker/issues/245)) ([5141ce4](https://github.com/mikomiel/privilege-broker/commit/5141ce4395bf69d48cff130848893490220d8235)), refs [#95](https://github.com/mikomiel/privilege-broker/issues/95)
+* **security:** polish the passkey pages and add a browser trial ([0f2c4db](https://github.com/mikomiel/privilege-broker/commit/0f2c4dba190d79b00b31490dbebe9c29f99f4ed2)), refs [#95](https://github.com/mikomiel/privilege-broker/issues/95)
+* **security:** polish the passkey pages and add a browser trial ([#261](https://github.com/mikomiel/privilege-broker/issues/261)) ([0f2c4db](https://github.com/mikomiel/privilege-broker/commit/0f2c4dba190d79b00b31490dbebe9c29f99f4ed2))
+* send a notice for each change of the admins ([#254](https://github.com/mikomiel/privilege-broker/issues/254)) ([1db5996](https://github.com/mikomiel/privilege-broker/commit/1db5996523afe0fba63fa0f89fcbaf4cbb200de9)), refs [#95](https://github.com/mikomiel/privilege-broker/issues/95)
+* **state:** add the ready command ([#251](https://github.com/mikomiel/privilege-broker/issues/251)) ([23fa054](https://github.com/mikomiel/privilege-broker/commit/23fa0542b79c6d5edd9776f2197f7138b368c771)), refs [#142](https://github.com/mikomiel/privilege-broker/issues/142)
+* store a new passkey as a candidate without authority ([#249](https://github.com/mikomiel/privilege-broker/issues/249)) ([0dc6806](https://github.com/mikomiel/privilege-broker/commit/0dc680665fce8c91d99069d9916209304bb07144)), refs [#95](https://github.com/mikomiel/privilege-broker/issues/95)
+* store the expiry of requests and alert on an unused approval ([5e48a26](https://github.com/mikomiel/privilege-broker/commit/5e48a26dad1ec6f3b9cc149ec5a5c8047d9df4a6)), refs [#156](https://github.com/mikomiel/privilege-broker/issues/156)
+* store the expiry of requests and alert on an unused approval ([#262](https://github.com/mikomiel/privilege-broker/issues/262)) ([5e48a26](https://github.com/mikomiel/privilege-broker/commit/5e48a26dad1ec6f3b9cc149ec5a5c8047d9df4a6))
+* store unknown PVE outcomes and let an operator check them ([4569299](https://github.com/mikomiel/privilege-broker/commit/456929900d913690731c7031c5fed566d516ed0f)), refs [#156](https://github.com/mikomiel/privilege-broker/issues/156)
+* store unknown PVE outcomes and let an operator check them ([#269](https://github.com/mikomiel/privilege-broker/issues/269)) ([4569299](https://github.com/mikomiel/privilege-broker/commit/456929900d913690731c7031c5fed566d516ed0f))
+* store unknown UniFi outcomes and let an operator check them ([acceb09](https://github.com/mikomiel/privilege-broker/commit/acceb0962b9107bc2345f29682d3ad49890144bd)), refs [#156](https://github.com/mikomiel/privilege-broker/issues/156)
+* store unknown UniFi outcomes and let an operator check them ([#266](https://github.com/mikomiel/privilege-broker/issues/266)) ([acceb09](https://github.com/mikomiel/privilege-broker/commit/acceb0962b9107bc2345f29682d3ad49890144bd))
+* **updater:** add the host trial and the manual recovery guide ([9220db9](https://github.com/mikomiel/privilege-broker/commit/9220db939ef1b3e8778f4fed685445384a032f7c)), refs [#142](https://github.com/mikomiel/privilege-broker/issues/142)
+* **updater:** add the host trial and the manual recovery guide ([#272](https://github.com/mikomiel/privilege-broker/issues/272)) ([9220db9](https://github.com/mikomiel/privilege-broker/commit/9220db939ef1b3e8778f4fed685445384a032f7c))
+* **updater:** add the sample units and the installation guide ([3cb800e](https://github.com/mikomiel/privilege-broker/commit/3cb800e90369d9fab38b1cf01dc295bc63c71bdc)), refs [#142](https://github.com/mikomiel/privilege-broker/issues/142)
+* **updater:** add the sample units and the installation guide ([#267](https://github.com/mikomiel/privilege-broker/issues/267)) ([3cb800e](https://github.com/mikomiel/privilege-broker/commit/3cb800e90369d9fab38b1cf01dc295bc63c71bdc))
+* **updater:** add the steps until the backup and the way back ([ca86c9e](https://github.com/mikomiel/privilege-broker/commit/ca86c9ed3816734d9c8027882c2ca4a160e3e612)), refs [#142](https://github.com/mikomiel/privilege-broker/issues/142)
+* **updater:** add the steps until the backup and the way back ([#260](https://github.com/mikomiel/privilege-broker/issues/260)) ([ca86c9e](https://github.com/mikomiel/privilege-broker/commit/ca86c9ed3816734d9c8027882c2ca4a160e3e612))
+* **updater:** add the trial, the return and the command apply ([40dbb91](https://github.com/mikomiel/privilege-broker/commit/40dbb91ae0e5ca37859abaae5c3c646be78d8fc5)), refs [#142](https://github.com/mikomiel/privilege-broker/issues/142)
+* **updater:** add the trial, the return and the command apply ([#264](https://github.com/mikomiel/privilege-broker/issues/264)) ([40dbb91](https://github.com/mikomiel/privilege-broker/commit/40dbb91ae0e5ca37859abaae5c3c646be78d8fc5))
+* **updater:** end the trial at once when the new version is open ([ec16a55](https://github.com/mikomiel/privilege-broker/commit/ec16a5510c4baaf8c10998fbe7b799ca610e356e)), refs [#142](https://github.com/mikomiel/privilege-broker/issues/142)
+* **updater:** end the trial at once when the new version is open ([#270](https://github.com/mikomiel/privilege-broker/issues/270)) ([ec16a55](https://github.com/mikomiel/privilege-broker/commit/ec16a5510c4baaf8c10998fbe7b799ca610e356e))
+* **updater:** keep the state and the backup of an update safely ([#255](https://github.com/mikomiel/privilege-broker/issues/255)) ([2e086db](https://github.com/mikomiel/privilege-broker/commit/2e086db2c9c41b522524ccf1021fa2e6159daeb7)), refs [#142](https://github.com/mikomiel/privilege-broker/issues/142)
+
 ## [0.9.0](https://github.com/mikomiel/privilege-broker/compare/v0.8.0...v0.9.0) (2026-12-25)
 
 
