@@ -832,7 +832,7 @@ cancel it and make another one. The setting does not change the
 or a present passkey.
 
 The browser trial of the page, [`scripts/browser_admin_flow.py`](../scripts/browser_admin_flow.py),
-uses only Chromium with virtual authenticators. It does not show that a physical
+also runs in CI. It uses only Chromium with virtual authenticators. It does not show that a physical
 authenticator, a password manager or another browser works. Test yours.
 
 This table shows the reported support for ML-DSA, checked on 2026-12-23. "Reported" means

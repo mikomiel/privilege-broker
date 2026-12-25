@@ -132,7 +132,9 @@ has the local commands.
 
 Optional community features, a second administrator, coverage quotas and
 artifact publication are not installed merely to improve a score. There is
-no browser or hardware-passkey acceptance claim: the approval UI is packaged,
-but its local tests use software authenticator crypto and HTML checks.
+no acceptance claim for a hardware passkey or a browser other than Chromium. The
+workflow `browser-pages.yml` runs the pages in headless Chromium with virtual passkeys
+on each pull request that changes them. Playwright is only a tool of that workflow:
+it is not in the lockfile, the wheel or the image.
 [The release process](../releases.md) describes how a maintainer authorizes the
 GitHub Release and the verified container image published from its tag.
