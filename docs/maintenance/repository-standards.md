@@ -56,7 +56,9 @@ Only root README/CHANGELOG, direct `docs/*.md` and the named OpenSpec change
 documents can be ordinary. Broker code, tests, scripts, dependencies, workflows,
 licences, agent instructions and every unknown path are sensitive. The automated
 merge workflow never merges them. A person merges them, unless the delegation
-below applies. A rename does not remove sensitivity from its old path.
+below applies. A rename does not remove sensitivity from its old path. This page
+is in a subdirectory of `docs/`, so it is sensitive itself: the automated
+workflow cannot change the rules that bind it.
 
 The repository owner can delegate the merge of sensitive paths to one maintainer
 agent session. That session is not the author of the change. It merges only when
@@ -110,12 +112,16 @@ does not weaken these protections.
 
 ## Security and supply chain
 
-[SECURITY.md](../SECURITY.md) owns private reporting and runtime boundaries.
-Dependabot groups uv, Go module and Actions updates with bounded PR counts. Dependency
+[SECURITY.md](../../SECURITY.md) owns private reporting and runtime boundaries.
+Dependabot groups uv, Go module and Actions updates with bounded PR counts, and
+refreshes the digest that pins the base image in `Containerfile`. Dependency
 review rejects newly introduced high/critical vulnerabilities. The workflow
 `go-vulnerabilities.yml` runs `govulncheck` after a change of `mcp-server/` on
 `main`, once a week and on demand. It is not a pull request check: the merge policy
-refuses every red check, and the scan needs an external database. CodeQL uses
+refuses every red check, and the scan needs an external database. For the same
+reason `image-vulnerabilities.yml` scans the image of `main` for both platforms
+once a week, after a change of its dependencies and on demand. It fails on a
+high-severity vulnerability that has a fix. CodeQL uses
 GitHub's repository-managed default setup, not a private self-hosted runner.
 Gitleaks and the private-identifier scanner inspect trees, history and commit
 messages before public push and in CI.
@@ -124,5 +130,5 @@ Optional community features, a second administrator, coverage quotas and
 artifact publication are not installed merely to improve a score. There is
 no browser or hardware-passkey acceptance claim: the approval UI is packaged,
 but its local tests use software authenticator crypto and HTML checks.
-[The release process](releases.md) describes how a maintainer authorizes the
+[The release process](../releases.md) describes how a maintainer authorizes the
 GitHub Release and the verified container image published from its tag.

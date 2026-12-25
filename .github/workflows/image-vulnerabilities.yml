@@ -1,0 +1,55 @@
+name: Image vulnerabilities
+
+# Never add a pull request trigger: the merge policy refuses every red check, and
+# a new advisory would fail a pull request that changed nothing.
+on:
+  push:
+    branches: [main]
+    paths: [Containerfile, pyproject.toml, uv.lock]
+  schedule:
+    - cron: '17 4 * * 1'
+  workflow_dispatch:
+
+concurrency:
+  group: image-vulnerabilities
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  image-vulnerabilities:
+    name: image-vulnerabilities (${{ matrix.arch }})
+    # A manual run on another branch would add its result to a pull request.
+    if: github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          file: Containerfile
+          platforms: linux/${{ matrix.arch }}
+          load: true
+          push: false
+          tags: privilege-broker:scan
+      - name: Known vulnerabilities with a fix
+        # A finding without a fixed version cannot be acted on here.
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          image: privilege-broker:scan
+          only-fixed: true
+          severity-cutoff: high
+          output-format: table
