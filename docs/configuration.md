@@ -1476,6 +1476,10 @@ target and closes it before it starts `ssh`. It sends nothing on this connection
   from 30 seconds after the worker received the certificate. The last limit leaves time
   to use the certificate, which is valid for 120 seconds.
 
+The connection tests can add up to 35 seconds to one operation (30 seconds to start them
+and 5 seconds for the last one), plus the time to resolve the names, so include them in
+the stop time limit of the service (`TimeoutStopSec`).
+
 If a target was skipped and no other target has the container, the local result is
 `error`, and its text names the skipped targets. No operation ran. The report is
 `uncertain` with `WORKER_ERROR` and not `TARGET_NOT_FOUND`, because a skipped node can
