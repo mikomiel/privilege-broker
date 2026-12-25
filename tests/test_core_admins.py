@@ -94,9 +94,9 @@ def _create(client, provider: str) -> tuple[str, str, dict]:
     return request_id, f"/v1/broker/requests/{request_id}/approval", {}
 
 
-def _sign_in(client, authenticator, count=1, **response):
+def _sign_in(client, authenticator, count=1, extensions=b"", **response):
     opened = client.post(f"{SIGN_IN}/options").json()
-    credential = authenticator.credential(opened["options"]["challenge"], count=count)
+    credential = authenticator.credential(opened["options"]["challenge"], count=count, extensions=extensions)
     credential["response"].update(response)
     return client.post(SIGN_IN, json={"challenge_id": opened["challenge_id"], "credential": credential})
 

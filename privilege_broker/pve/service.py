@@ -57,6 +57,7 @@ except ModuleNotFoundError as exc:
 
 from ..core import monitoring
 from ..core.audit import append_event, list_events
+from ..core.authenticator_data import check_assertion, check_registration
 from ..core.canonical import b64decode, b64encode
 from ..core.ceremony import AssertionVerifier, CeremonyError, Purpose, begin, decision
 from ..core.closed import ClosedLayer
@@ -237,6 +238,7 @@ class WebAuthnAssertionVerifier:
 
     def verify(self, credential: dict[str, Any], challenge: bytes, passkey: BrokerPasskey) -> tuple[str, int]:
         try:
+            check_assertion(credential)
             verified = verify_authentication_response(
                 credential=credential,
                 expected_challenge=challenge,
@@ -246,7 +248,7 @@ class WebAuthnAssertionVerifier:
                 credential_current_sign_count=passkey.sign_count,
                 require_user_verification=True,
             )
-        except WebAuthnException:
+        except (ValueError, WebAuthnException):
             raise ValueError("passkey assertion verification failed") from None
         if not _own_page(credential):
             raise ValueError("passkey assertion verification failed")
@@ -262,6 +264,7 @@ class WebAuthnRegistrationVerifier:
 
     def verify(self, credential: dict[str, Any], challenge: bytes) -> RegistrationResult:
         try:
+            check_registration(credential)
             verified = verify_registration_response(
                 credential=credential,
                 expected_challenge=challenge,
@@ -270,7 +273,7 @@ class WebAuthnRegistrationVerifier:
                 require_user_verification=True,
                 supported_pub_key_algs=list(PASSKEY_ALGORITHMS),
             )
-        except WebAuthnException:
+        except (ValueError, WebAuthnException):
             raise ValueError("passkey registration verification failed") from None
         if not _own_page(credential):
             raise ValueError("passkey registration verification failed")
