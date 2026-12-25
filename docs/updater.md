@@ -91,7 +91,7 @@ Do these steps in this order. For a service that already runs in another way,
 
 4. Read [the Quadlet file](../examples/updater/privilege-broker.container), install
    it and start the service. If the policy grants a PVE operation, the service is
-   ready only with the key of `PVE_BROKER_CA_KEY_PATH`. The last command must end with
+   ready only with `PVE_BROKER_CA_KEY_PATH` and `PVE_BROKER_CERT_SOURCE`. The last command must end with
    status 0. If it does not, find the failed check in [Readiness](configuration.md#readiness):
 
    ```sh

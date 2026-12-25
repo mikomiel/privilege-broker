@@ -119,6 +119,7 @@ PY
     (umask 077 && cat >/etc/privilege-broker/broker.env) <<'ENV'
 PVE_BROKER_LEASE_KEY_PATH=/config/lease.pem
 PVE_BROKER_CA_KEY_PATH=/config/ca
+PVE_BROKER_CERT_SOURCE=192.0.2.10/32
 PVE_BROKER_POLICY_FILE=/config/policy.json
 PVE_BROKER_MONITORING_TOKEN_FILE=/config/monitoring-token
 PVE_BROKER_RP_ID=broker.example.test
