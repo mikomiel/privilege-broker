@@ -4,13 +4,18 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width">
 <title>Register broker passkey</title>
+<style nonce="__CSP_NONCE__">
+__CONSOLE_STYLE__
+</style>
 </head>
 <body>
 <main>
 <h1>Register broker passkey</h1>
-<p id="state"></p>
+<section>
+<p id="state" role="status"></p>
 <p><strong id="code"></strong></p>
 <button id="register">Register passkey</button>
+</section>
 </main>
 <script nonce="__CSP_NONCE__">
 const bytes = value => Uint8Array.from(atob(value.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
@@ -59,7 +64,8 @@ const register = async () => {
   }
   const code = (await result.json()).comparison_code;
   if (typeof code !== 'string') throw new TypeError('no code in the reply');
-  document.getElementById('code').textContent = code;
+  // Groups are easier to read aloud. The broker ignores the hyphens.
+  document.getElementById('code').textContent = code.match(/.{1,4}/g).join('-');
   state.textContent = `Passkey registered. It cannot sign in or approve yet. Give this comparison code to ${invitation ? 'the admin who invited you' : 'the person who runs the command on the broker host'}. Do not send it in the same way as the link. The page shows the code only once.`;
   return true;
 };

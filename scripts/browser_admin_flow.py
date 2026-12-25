@@ -116,8 +116,10 @@ class Person:
     def __init__(self, lab: Lab, browser, who: str) -> None:
         self.lab, self.who, self.keys, self.plugged = lab, who, {}, None
         context = browser.new_context(ignore_https_errors=True)
+        context.grant_permissions(["clipboard-read", "clipboard-write"], origin=lab.origin)
         context.add_init_script(ONLY_ES256)
-        self.page = context.new_page()
+        self.page, self.blocked = context.new_page(), []
+        self.page.on("console", lambda line: "Content Security Policy" in line.text and self.blocked.append(line.text))
         self.cdp = context.new_cdp_session(self.page)
         self.cdp.send("WebAuthn.enable")
 
@@ -187,7 +189,9 @@ class Person:
         self.key(label)
         self.open(link)
         self.press("Register passkey", "Passkey registered")
-        return self.page.inner_text("#code")
+        code = self.page.inner_text("#code")
+        check(f"{self.who} sees the code in groups", bool(re.fullmatch(r"(\w{4}-){2}\w{4}", code)))
+        return code
 
     def shot(self, out: Path, name: str) -> None:
         self.page.screenshot(path=out / f"{name}.png", full_page=True)
@@ -239,12 +243,16 @@ def flow(lab: Lab, a: Person, b: Person, previous: Path, older: Path, out: Path)
     a.fill("Admin B")
     a.confirm("The invitation is open")
     link = a.page.inner_text("#link-text")
+    a.press("Copy the link", "Copied", "#link-note")
+    check("the clipboard has the link", a.page.evaluate("navigator.clipboard.readText()") == link)
     a.press("I have the link", "Admin B", "#invitations")
     code = b.register(link, "B-key")
+    b.shot(out, "comparison-code")
     b.page.goto("about:blank")  # a new fragment alone does not load the page again
     b.open(link)
     b.press("Register passkey", "This link cannot be used")
-    a.security()
+    # A headless browser does not hide a page, so the event is sent by the script.
+    a.page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
     a.page.get_by_role("button", name="Confirm: Admin B", exact=True).click()
     a.fill("0000-0000-0000", "comparison code does not match")
     a.fill(code)
@@ -337,6 +345,8 @@ def main() -> None:
         a, b = Person(lab, browser, "A"), Person(lab, browser, "B")
         try:
             flow(lab, a, b, arguments.previous.resolve(), arguments.older.resolve(), out)
+            blocked = "; ".join(a.blocked + b.blocked)
+            check("no page breaks its content security policy", not blocked, blocked)
             print("the complete flow passed")
         except BaseException:
             a.shot(out, "failure-a")

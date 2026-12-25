@@ -84,6 +84,17 @@ def test_html_page_sends_browser_security_headers(pages, name):
     assert first.headers["referrer-policy"] == "no-referrer"
 
 
+def test_passkey_pages_have_the_style_of_the_security_page(pages):
+    client, urls, _ = pages
+    styles = [
+        re.findall(r"<style\b[^>]*>(.*?)</style>", client.get(urls[name]).text, re.DOTALL)
+        for name in ("security", "enrollment", "registration")
+    ]
+    assert styles[0] == styles[1] == styles[2]
+    [style] = styles[0]
+    assert "{" in style and not re.search(r"__[A-Z_]+__", style)
+
+
 def test_enrollment_page_has_no_template_leftovers(pages):
     client, _, _ = pages
     page = client.get("/v1/broker/enroll/demo-id").text

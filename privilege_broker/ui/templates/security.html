@@ -5,41 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Privilege Broker · Security</title>
 <style nonce="__CSP_NONCE__">
-:root {
-  color-scheme: dark;
-  --bg: #0b1120; --surface: #131c31; --surface-2: #1b2740; --border: #2a3a5c;
-  --text: #e2e8f0; --muted: #94a3b8; --focus: #93c5fd; --warn: #fcd34d;
-}
-* { margin: 0; padding: 0; box-sizing: border-box; }
-[hidden] { display: none !important; }
-body {
-  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  background: var(--bg); color: var(--text); padding: 1.5rem 1rem 3rem; line-height: 1.45;
-}
-main { max-width: 760px; margin: 0 auto; display: flex; flex-direction: column; gap: 1.1rem; }
-header { display: flex; align-items: center; justify-content: space-between; gap: .75rem; flex-wrap: wrap; }
-h1 { font-size: 1.35rem; }
-h2 { font-size: 1rem; margin-bottom: .6rem; }
-a { color: var(--focus); }
-section, form { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 1.1rem; }
-#lists { display: flex; flex-direction: column; gap: 1.1rem; }
-ul { list-style: none; }
-li { padding: .65rem 0; border-top: 1px solid var(--border); }
-li p, dd, #state, #link-text { overflow-wrap: anywhere; white-space: pre-wrap; }
-.detail, dt { color: var(--muted); font-size: .84rem; }
-.warn { color: var(--warn); font-size: .84rem; }
-dd { margin-bottom: .6rem; }
-label { display: block; margin-bottom: .3rem; }
-input {
-  width: 100%; padding: .6rem; font-size: 1rem; color: var(--text); background: var(--bg);
-  border: 1px solid var(--border); border-radius: 8px;
-}
-button {
-  min-height: 2.75rem; padding: .5rem .9rem; margin: .5rem .5rem 0 0; font-size: .9rem; font-weight: 600;
-  color: var(--text); background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; cursor: pointer;
-}
-button:disabled { opacity: .4; cursor: not-allowed; }
-:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+__CONSOLE_STYLE__
 </style>
 </head>
 <body>
@@ -83,6 +49,8 @@ button:disabled { opacity: .4; cursor: not-allowed; }
 <section id="link" aria-labelledby="link-title" hidden>
   <h2 id="link-title">Invitation link</h2>
   <p id="link-text"></p>
+  <p id="link-note" class="detail" role="status"></p>
+  <button id="link-copy" type="button">Copy the link</button>
   <button id="link-done" type="button">I have the link</button>
 </section>
 </main>
@@ -123,12 +91,13 @@ const call = async (path, body) => {
   throw new Refused(data);
 };
 
-let busy = false;
+let busy = false, actions = 0;
 // One action at a time, so a second click cannot start another one.
 const run = action => async event => {
   if (event) event.preventDefault();
   if (busy) return;
   busy = true;
+  actions += 1;
   try { await action(); } finally { busy = false; }
 };
 
@@ -153,6 +122,25 @@ const button = (text, about, action) => {
 };
 const NOTICES = {pending: 'not sent yet', sent: 'sent', failed: 'failed', disabled: 'delivery was off'};
 
+let invitationsShown = '';
+const showInvitations = invitations => {
+  invitationsShown = JSON.stringify(invitations);
+  byId('invitations').replaceChildren(...(invitations.length ? [] : [el('li', 'None', 'detail')]), ...invitations.map(({invitation, name, ...open}) => row(
+    name,
+    [
+      [`Invited by: ${open.invited_by || 'unknown'}`],
+      [open.registered ? 'A passkey is registered. Confirm it with the comparison code.' : 'The link is not used yet.'],
+      [`Ends: ${time(open.expires_at)}`],
+      [`Invitation: ${invitation.slice(0, 8)}`]
+    ],
+    ...(open.registered ? [button('Confirm', name, async () => askName('admin.add', `Confirm: ${name}`, {invitation}, CODE_ADVICE, 'code', 'Comparison code'))] : []),
+    button('Cancel invitation', name, () => propose('invitation.cancel', {invitation}))
+  )));
+};
+
+// An admin and the host have different labels, so no admin name can look like the host.
+const actor = name => name.startsWith('admin ') ? `Actor: ${name.slice(6)}` : `Source: ${name}`;
+
 const render = data => {
   byId('admins').replaceChildren(...data.admins.map(admin => row(
     admin.current ? `${admin.name} (you)` : admin.name,
@@ -164,17 +152,7 @@ const render = data => {
     button('End all sessions', admin.name, () => propose('admin.sign-out', {admin: admin.admin_id})),
     button('Remove', admin.name, () => propose('admin.remove', {admin: admin.admin_id}))
   )));
-  byId('invitations').replaceChildren(...(data.invitations.length ? [] : [el('li', 'None', 'detail')]), ...data.invitations.map(({invitation, name, ...open}) => row(
-    name,
-    [
-      [`Invited by: ${open.invited_by || 'unknown'}`],
-      [open.registered ? 'A passkey is registered. Confirm it with the comparison code.' : 'The link is not used yet.'],
-      [`Ends: ${time(open.expires_at)}`],
-      [`Invitation: ${invitation.slice(0, 8)}`]
-    ],
-    ...(open.registered ? [button('Confirm', name, async () => askName('admin.add', `Confirm: ${name}`, {invitation}, CODE_ADVICE, 'code', 'Comparison code'))] : []),
-    button('Cancel invitation', name, () => propose('invitation.cancel', {invitation}))
-  )));
+  showInvitations(data.invitations);
   byId('passkeys').replaceChildren(...data.passkeys.map(key => row(
     key.name || 'Passkey without a name',
     [
@@ -200,10 +178,10 @@ const render = data => {
     button('End session', `${session.admin}, ${session.session_id.slice(0, 8)}`, () => propose('session.end', {session: session.session_id}))
   )));
   byId('changes').replaceChildren(...data.changes.map(change => row(
-    change.kind,
+    data.titles[change.kind] || change.kind,
     [
-      [`Actor: ${change.actor}`],
-      [`Target: ${change.target}`],
+      [actor(change.actor)],
+      [`Target: ${change.target.replace(/^admin /, '')}`],
       ...(change.owner ? [[`Owner of the target: ${change.owner}`]] : []),
       [`Time: ${time(change.created_at)}`],
       [`Notice: ${NOTICES[change.notice] || 'unknown'}`]
@@ -346,14 +324,41 @@ byId('reload').onclick = run(() => refresh(''));
 byId('end-all').onclick = run(() => propose('session.end-all', {}));
 byId('rename').onsubmit = run(() => propose(renaming.kind, {...renaming.params, [renaming.field]: byId('new-name').value}));
 byId('invite').onclick = run(async () => askName('invitation.create', 'Name of the new admin', {}));
+byId('link-copy').onclick = run(async () => {
+  try {
+    await navigator.clipboard.writeText(byId('link-text').textContent);
+    byId('link-note').textContent = 'Copied. Send the link only to the invited person.';
+  } catch (error) {
+    // No clipboard, or no permission to use it. The link stays on the page.
+    byId('link-note').textContent = 'The link could not be copied. Select the link above and copy it.';
+  }
+});
 byId('link-done').onclick = run(() => {
   byId('link-text').textContent = '';
+  byId('link-note').textContent = '';
   return refresh('');
 });
 byId('add').onclick = run(addPasskey);
 byId('rename-cancel').onclick = cancel;
 byId('confirm-cancel').onclick = cancel;
 byId('confirm-button').onclick = run(confirmChange);
+// The invited person registers while the admin is elsewhere, so load the invitations again on return.
+// Only with the lists: a form, a confirmation and a link stay as they are.
+let returnedAt = 0;
+document.addEventListener('visibilitychange', async () => {
+  // The route permits 60 loads each minute. The pause lets returns use at most 12.
+  if (document.visibilityState !== 'visible' || busy || byId('lists').hidden || Date.now() - returnedAt < 5000) return;
+  returnedAt = Date.now();
+  const before = actions;
+  try {
+    const {invitations} = await call('security');
+    // An action that started meanwhile shows a newer state. An unchanged list keeps the keyboard focus.
+    if (actions === before && JSON.stringify(invitations) !== invitationsShown) showInvitations(invitations);
+  } catch (error) {
+    // After any other failure the old list stays, and the person can load it again.
+    if (actions === before && error.code === 'authentication_required') signedOut('Your session ended.');
+  }
+});
 run(() => refresh(''))();
 </script>
 </body>
