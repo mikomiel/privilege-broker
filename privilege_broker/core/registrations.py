@@ -3,9 +3,9 @@
 A candidate is only a row of ``broker_registrations``. Sign-in and approval read
 ``ACTIVE_PASSKEYS``, which does not know this table. A later, authorized change
 gives the authority. Only the bootstrap enrollment does both in one transaction,
-because nobody can authorize it yet. A registration with a token has a page, but
-no route and no command opens a registration of the other purposes yet. This
-module needs the ``server`` extra.
+because nobody can authorize it yet. The host command opens and finishes a
+recovery. Nothing opens a registration of the other purposes yet. This module
+needs the ``server`` extra.
 
 The functions that open or end a registration, and `require_candidate`, run in
 the transaction of the caller, together with the decision that permits them.
@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
-from .admins import HOST, free_admin_name, normalized_name, session_admin
+from .admins import HOST, free_admin_name, normalized_name, recover_on_host, session_admin, store_plain_event
 from .algorithms import PASSKEY_ALGORITHMS, algorithm_name
 from .audit import append_event
 from .canonical import b64encode, canonical_json, sha256
@@ -266,7 +266,8 @@ def complete_bootstrap(
         passkey = BrokerPasskey(
             row["credential_id"], row["name"], row["public_key"], row["sign_count"], user_handle=row["user_handle"]
         )
-        store.add_passkey(passkey, created_at=checked_at, created_by=row["created_by"])
+        admin_id = store.add_passkey(passkey, created_at=checked_at, created_by=row["created_by"])
+        store_plain_event(store, "admin.bootstrap", row["created_by"], admin_id, checked_at)
         registration_id = row["registration_id"]
         store.connection.execute("DELETE FROM broker_registrations WHERE registration_id = ?", (registration_id,))
         summary = f"passkey enrolled for {passkey.operator}"
@@ -324,6 +325,43 @@ def require_candidate(
     if (code is not None or row["token_hash"] is not None) and not _same_code(code or "", expected):
         raise CeremonyError("comparison code does not match")
     return row
+
+
+def finish_recovery(
+    store: PasskeyStore, code: str, now: int, *, remove_others: bool = False
+) -> tuple[BrokerPasskey, int]:
+    """Give authority to the candidate of the open recovery, if *code* is its comparison code.
+
+    Return the passkey with the present name of its admin, and the number of
+    removed admins. A refusal changes nothing, so the code can be entered again.
+    """
+    registration_id, execute = HOST, store.connection.execute
+    try:
+        with store.transaction():
+            query = "SELECT registration_id FROM broker_registrations WHERE purpose = ? AND expires_at >= ?"
+            opened = execute(query, (RegistrationPurpose.RECOVERY, now)).fetchone()
+            if opened is None:
+                raise CeremonyError("no recovery is open", Code.REQUEST_STATE_CONFLICT)
+            registration_id = opened["registration_id"]
+            row = require_candidate(store, registration_id, now, code)
+            name = row["name"]
+            if row["admin_id"] is not None:
+                query = "SELECT display_name FROM broker_admins WHERE admin_id = ?"
+                name = execute(query, (row["admin_id"],)).fetchone()[0]
+            passkey = BrokerPasskey(
+                row["credential_id"],
+                name,
+                row["public_key"],
+                row["sign_count"],
+                row["admin_id"] or "",
+                row["user_handle"],
+            )
+            removed = recover_on_host(store, passkey, now, remove_others=remove_others)
+            execute("DELETE FROM broker_registrations WHERE registration_id = ?", (registration_id,))
+            return passkey, removed
+    except CeremonyError as exc:
+        append_event(store, registration_id, "passkey_registration_refused", f"recovery: {exc}", now)
+        raise
 
 
 def _find(store: PasskeyStore, key: RegistrationKey, now: int) -> sqlite3.Row:

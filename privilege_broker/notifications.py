@@ -20,6 +20,8 @@ from .core.text import visible_text
 USER_AGENT = "privilege-broker-notify/1"
 TIMEOUT_SECONDS = 5
 REASON_LIMIT = 300
+#: A new name has at most 100 characters. A migrated one can have more.
+NAME_LIMIT = 160
 _MARKDOWN = re.compile(r"([\\*_~`|>#\[\]()-])")
 Transport = Callable[[str, dict[str, Any]], None]
 
@@ -66,13 +68,13 @@ def neutralise(text: str, limit: int = REASON_LIMIT) -> str:
     return escaped.replace("@", "@\u200b").replace("://", ":\u200b//")
 
 
-def _reason(text: str) -> str:
+def _visible(text: str, limit: int = REASON_LIMIT) -> str:
     # Line breaks and other white space become one space, so only the remaining characters need a code point.
     shown = visible_text(" ".join(text.split()))
-    if len(shown) > REASON_LIMIT:
+    if len(shown) > limit:
         # Do not cut a code point in the middle.
-        shown = re.sub("⟦[^⟧]*$", "", shown[: REASON_LIMIT - 1]) + "…"
-    return neutralise(shown)
+        shown = re.sub("⟦[^⟧]*$", "", shown[: limit - 1]) + "…"
+    return neutralise(shown, limit)
 
 
 def approval_message(
@@ -88,7 +90,7 @@ def approval_message(
     target = f"CT {int(ct_id)} ({neutralise(ct_label, 64)})" if ct_label else f"CT {int(ct_id)}"
     return (
         f"🔐 Approval requested: {neutralise(action, 64)} on {target}\n"
-        f"Reason: {_reason(reason)}\n"
+        f"Reason: {_visible(reason)}\n"
         f"Expires: {expiry}\n"
         f"{approval_url}"
     )
@@ -108,9 +110,24 @@ def unifi_approval_message(
         f"🔐 UniFi approval requested: {neutralise(operation, 64)}\n"
         f"Target: {neutralise(target_summary, 160)}\n"
         f"Change: {neutralise(change_summary, 200)}\n"
-        f"Reason: {_reason(reason)}\n"
+        f"Reason: {_visible(reason)}\n"
         f"Expires: {expiry}\n"
         f"{approval_url}"
+    )
+
+
+def identity_message(
+    *, kind: str, actor: str, target: str, owner: str | None, created_at: int, origin: str
+) -> str:
+    """Describe a change of the admins that is already applied. Each name has its own line, and no link acts."""
+    created = datetime.fromtimestamp(created_at, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    return (
+        f"🔑 Identity change: {neutralise(kind, 64)}\n"
+        f"Actor: {_visible(actor, NAME_LIMIT)}\n"
+        f"Target: {_visible(target, NAME_LIMIT)}\n"
+        + (f"Owner of the target: admin {_visible(owner, NAME_LIMIT)}\n" if owner is not None else "")
+        + f"Time: {created}\n"
+        f"Broker: {origin}"
     )
 
 

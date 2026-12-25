@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
 import secrets
 import time
 import uuid
@@ -13,20 +11,16 @@ from typing import TYPE_CHECKING, Annotated, Any
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, StringConstraints
-from webauthn import generate_authentication_options
-from webauthn.helpers import options_to_json
-from webauthn.helpers.structs import PublicKeyCredentialDescriptor, UserVerificationRequirement
 
 from ..core.audit import append_event
-from ..core.canonical import b64decode
 from ..core.ceremony import CeremonyError, Purpose, begin, decision
 from ..core.codes import Code
-from ..core.passkeys import ACTIVE_SESSIONS
 from ..core.pickup import pickup_view
 from ..core.refusals import Refusal
 from ..core.request_body import JsonObject
 from .labels import PveDisplayLabels, UniFiDisplayLabels
 from .pages import html_page
+from .session import NO_STORE_HEADERS, OperatorSessions, hash_token, passkey_options
 from .view_models import (
     build_pve_history_item,
     build_unifi_history_item,
@@ -47,7 +41,6 @@ _MAX_ACTIVE_CHALLENGES = 100
 _SIGN_IN_SUBJECT = "operator-session"
 _VALID_PROVIDERS = frozenset({"all", "pve", "unifi"})
 _VALID_STATUSES = frozenset({"all", "pending", "approved", "denied", "expired", "cancelled"})
-_NO_STORE_HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 _PENDING_INBOX_LIMIT = 100
 _PVE_EFF_STATUS = (
     "CASE WHEN expires_at < ? AND "
@@ -84,10 +77,6 @@ class OperatorAssertion(BaseModel):
     credential: JsonObject
 
 
-def _hash_token(token: str) -> str:
-    return hashlib.sha256(token.encode("utf-8")).hexdigest()
-
-
 def _strip_internal(item: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in item.items() if key != "search_text"}
 
@@ -119,29 +108,14 @@ def install_operator_ui(
     unifi_request_ttl_seconds: int,
     unifi_grant_ttl_seconds: int,
     session_ttl_seconds: int = DEFAULT_OPERATOR_SESSION_TTL_SECONDS,
+    security_page: bool = False,
 ) -> None:
     """Install the passkey-gated operator console at ``/`` and ``/v1/operator/*``."""
     session_ttl = validate_session_ttl(session_ttl_seconds)
-    secure_cookie = origin.startswith("https://")
-    cookie_name = "__Host-broker_session" if secure_cookie else "broker_session"
+    sessions = OperatorSessions(store, origin)
     unifi_labels = unifi_policy.labels if unifi_policy is not None else UniFiDisplayLabels()
     providers = ["pve", "unifi"] if unifi_policy is not None else ["pve"]
     table = store.connection
-
-    def _require_origin(request: Request) -> None:
-        if request.headers.get("origin") != origin:
-            raise Refusal(403, Code.ACCESS_DENIED, "valid origin header is required")
-
-    def _current_session(request: Request, now: int) -> dict[str, Any] | None:
-        raw_token = request.cookies.get(cookie_name)
-        if not raw_token:
-            return None
-        token_hash = _hash_token(raw_token)
-        with store.lock:
-            row = table.execute(
-                f"{ACTIVE_SESSIONS} WHERE s.token_hash = ? AND s.expires_at > ?", (token_hash, now)
-            ).fetchone()
-        return dict(row) if row is not None else None
 
     def _pve_item(row: Any, now: int) -> dict[str, Any]:
         item = build_pve_history_item(row, pve_labels, now, grant_ttl_seconds=pve_grant_ttl_seconds)
@@ -373,11 +347,12 @@ def install_operator_ui(
     @limiter.limit("60/minute")
     def operator_index(request: Request) -> HTMLResponse:
         now = int(time.time())
-        session = _current_session(request, now)
+        session = sessions.current(request)
         if session is None:
             payload: dict[str, Any] = {
                 "authenticated": False,
                 "has_passkey": store.has_passkey(),
+                "bootstrap_closed": store.bootstrap_closed(),
                 "providers": providers,
             }
         else:
@@ -395,12 +370,15 @@ def install_operator_ui(
                     now=now,
                 ),
             }
-        return html_page(_INDEX_HTML_TEMPLATE, {"__SESSION__": html_json_attribute(payload)})
+        link = '<a class="ghost-btn" href="/security">Security</a>' if security_page and session else ""
+        return html_page(
+            _INDEX_HTML_TEMPLATE, {"__SESSION__": html_json_attribute(payload), "__SECURITY_LINK__": link}
+        )
 
     @app.post("/v1/operator/session/options")
     @limiter.limit("20/minute")
     def operator_session_options(request: Request) -> JSONResponse:
-        _require_origin(request)
+        sessions.require_origin(request)
         now = int(time.time())
         with store.transaction():
             passkeys = store.list_passkeys()
@@ -415,21 +393,15 @@ def install_operator_ui(
                 expires_at=now + OPERATOR_CHALLENGE_TTL_SECONDS,
                 limit=_MAX_ACTIVE_CHALLENGES,
             )
-        options = generate_authentication_options(
-            rp_id=rp_id,
-            challenge=challenge,
-            allow_credentials=[PublicKeyCredentialDescriptor(id=b64decode(key.credential_id)) for key in passkeys],
-            user_verification=UserVerificationRequirement.REQUIRED,
-        )
         return JSONResponse(
-            {"challenge_id": challenge_id, "options": json.loads(options_to_json(options))},
-            headers=_NO_STORE_HEADERS,
+            {"challenge_id": challenge_id, "options": passkey_options(rp_id, challenge, passkeys)},
+            headers=NO_STORE_HEADERS,
         )
 
     @app.post("/v1/operator/session")
     @limiter.limit("10/minute")
     def operator_session_create(body: OperatorAssertion, request: Request) -> JSONResponse:
-        _require_origin(request)
+        sessions.require_origin(request)
         raw_token = secrets.token_urlsafe(32)
         try:
             with decision(
@@ -446,7 +418,7 @@ def install_operator_ui(
                     VALUES (?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
-                        _hash_token(raw_token),
+                        hash_token(raw_token),
                         passkey.operator,
                         now,
                         expires_at,
@@ -467,38 +439,24 @@ def install_operator_ui(
 
         response = JSONResponse(
             {"authenticated": True, "operator": passkey.operator, "expires_at": expires_at},
-            headers=_NO_STORE_HEADERS,
+            headers=NO_STORE_HEADERS,
         )
-        response.set_cookie(
-            key=cookie_name,
-            value=raw_token,
-            max_age=session_ttl,
-            path="/",
-            secure=secure_cookie,
-            httponly=True,
-            samesite="strict",
-        )
+        sessions.set_cookie(response, raw_token, session_ttl)
         return response
 
     @app.post("/v1/operator/logout")
     @limiter.limit("20/minute")
     def operator_logout(request: Request) -> JSONResponse:
-        _require_origin(request)
-        raw_token = request.cookies.get(cookie_name)
+        sessions.require_origin(request)
+        raw_token = request.cookies.get(sessions.cookie_name)
         if raw_token:
             with store.transaction():
                 table.execute(
                     "DELETE FROM broker_operator_sessions WHERE token_hash = ?",
-                    (_hash_token(raw_token),),
+                    (hash_token(raw_token),),
                 )
-        response = JSONResponse({"authenticated": False}, headers=_NO_STORE_HEADERS)
-        response.delete_cookie(
-            key=cookie_name,
-            path="/",
-            secure=secure_cookie,
-            httponly=True,
-            samesite="strict",
-        )
+        response = JSONResponse({"authenticated": False}, headers=NO_STORE_HEADERS)
+        sessions.delete_cookie(response)
         return response
 
     @app.get("/v1/operator/requests")
@@ -512,9 +470,7 @@ def install_operator_ui(
         offset: int = 0,
     ) -> JSONResponse:
         now = int(time.time())
-        session = _current_session(request, now)
-        if session is None:
-            raise Refusal(401, Code.AUTHENTICATION_REQUIRED, "operator authentication required")
+        sessions.require(request)
         if provider not in _VALID_PROVIDERS:
             raise Refusal(400, Code.INVALID_REQUEST, "invalid provider filter")
         if status not in _VALID_STATUSES:
@@ -538,7 +494,7 @@ def install_operator_ui(
                         provider="all", status="all", q="", limit=1, offset=0, now=now
                     )["counts"],
                 },
-                headers=_NO_STORE_HEADERS,
+                headers=NO_STORE_HEADERS,
             )
         data = _query_history(
             provider=provider,
@@ -548,4 +504,4 @@ def install_operator_ui(
             offset=offset,
             now=now,
         )
-        return JSONResponse(data, headers=_NO_STORE_HEADERS)
+        return JSONResponse(data, headers=NO_STORE_HEADERS)

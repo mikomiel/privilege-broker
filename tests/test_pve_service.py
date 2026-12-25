@@ -2912,6 +2912,15 @@ class TestFactoryFromEnv:
         reply = client.get("/ready", headers={"Authorization": "Bearer " + "t" * 32})
         assert reply.json()["checks"]["certificate_authority"] == "missing"
 
+    @pytest.mark.parametrize(
+        ("value", "status"), [(None, 404), ("", 404), ("false", 404), ("1", 404), ("true", 200), ("TRUE", 200)]
+    )
+    def test_admin_management_setting(self, complete_env, monkeypatch, client_factory, value, status):
+        monkeypatch.delenv("PVE_BROKER_ADMIN_MANAGEMENT_ENABLED", raising=False)
+        if value is not None:
+            monkeypatch.setenv("PVE_BROKER_ADMIN_MANAGEMENT_ENABLED", value)
+        assert client_factory(svc.create_broker_app_from_env()).get("/security").status_code == status
+
     @pytest.mark.parametrize("value", ["7775999", "0", "90d", "7_776_000"])
     def test_wrong_audit_retention_refuses_to_start(self, complete_env, monkeypatch, value):
         monkeypatch.setenv("PVE_BROKER_AUDIT_RETENTION_SECONDS", value)

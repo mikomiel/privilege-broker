@@ -57,6 +57,7 @@ except ModuleNotFoundError as exc:
     ) from exc
 
 from ..core import monitoring
+from ..core.admins import revision
 from ..core.algorithms import PASSKEY_ALGORITHMS, check_new_key
 from ..core.audit import MINIMUM_RETENTION_SECONDS, append_event, list_events
 from ..core.audit import retention_job as audit_retention_job
@@ -105,7 +106,9 @@ from ..core.registrations import (
 )
 from ..core.replies import HttpReplies, ReplyCounterLayer
 from ..core.request_body import InputError, JsonObject, install_request_body_rules
+from ..identity_notices import IdentityNotices
 from ..notifications import DiscordNotifier, approval_message, describe_error
+from ..ui.admin import install_admin_ui
 from ..ui.labels import PveDisplayLabels, load_pve_labels
 from ..ui.operator import (
     APPROVAL_HTML_TEMPLATE,
@@ -1109,6 +1112,7 @@ def create_broker_app(
     trust_client_address: bool = False,
     monitoring_token: str = "",
     audit_retention_seconds: int | None = None,
+    admin_management_enabled: bool = False,
 ) -> FastAPI:
     """Create the broker FastAPI application.
 
@@ -1143,9 +1147,10 @@ def create_broker_app(
         Which typed actions and containers may be requested.  Required: there
         is no permissive default.
     notifier:
-        Sends each new request's approval link to the operator.  ``None``
-        disables notification. FastAPI owns the after-response delivery task;
-        a delivery failure does not approve or invalidate the request.
+        Sends each new request's approval link and a notice of each identity
+        change to the operator.  ``None`` disables both. FastAPI owns the
+        after-response delivery task; a delivery failure does not approve or
+        invalidate the request, or undo the change.
     lifespan:
         Optional FastAPI lifespan for caller-owned resource cleanup. The
         environment factory uses it to close its store at shutdown. The
@@ -1160,6 +1165,9 @@ def create_broker_app(
     audit_retention_seconds:
         Age at which the maintenance task deletes an audit row that no request
         needs, at least 90 days. ``None`` deletes no row.
+    admin_management_enabled:
+        Serve the Security page and its routes. Without it, the paths do not
+        exist, and everything else works.
     """
     if store is None or signer is None:
         raise ValueError("an explicit store and lease signer are required")
@@ -1179,6 +1187,9 @@ def create_broker_app(
         jobs.append(retention_job(store, unifi_policy))
     if audit_retention_seconds is not None:
         jobs.append(audit_retention_job(store, audit_retention_seconds))
+    # The last job, because it can wait for the transport.
+    notices = IdentityNotices(store, origin, notifier)
+    jobs.append(notices.attempt)
     maintenance = Maintenance(jobs)
 
     @asynccontextmanager
@@ -1439,8 +1450,8 @@ def create_broker_app(
     ) -> dict[str, str]:
         if not enrollment_enabled:
             raise Refusal(404, Code.ROUTE_NOT_FOUND, "not found")
-        if store.has_passkey():
-            store.audit_bootstrap_rejection("bootstrap attempted after a passkey existed")
+        if store.bootstrap_closed():
+            store.audit_bootstrap_rejection("bootstrap attempted after it was closed")
             raise Refusal(404, Code.ROUTE_NOT_FOUND, "not found")
         if not enrollment_key or not x_broker_enrollment_key:
             store.audit_bootstrap_rejection("enrollment key was missing")
@@ -1465,7 +1476,9 @@ def create_broker_app(
             raise enrollment_error(exc) from exc
 
     @app.post("/v1/broker/enrollments/{enrollment_id}/complete")
-    def complete_enrollment(enrollment_id: str, body: CompleteRegistration, request: Request) -> dict[str, str]:
+    def complete_enrollment(
+        enrollment_id: str, body: CompleteRegistration, request: Request, background_tasks: BackgroundTasks
+    ) -> dict[str, str]:
         require_origin(request)
         try:
             passkey = complete_bootstrap(
@@ -1473,6 +1486,7 @@ def create_broker_app(
             )
         except ValueError as exc:
             raise enrollment_error(exc) from exc
+        background_tasks.add_task(notices.send_first, revision(store))
         return {"status": "enrolled", "operator": passkey.operator}
 
     @app.get("/v1/broker/enroll/{enrollment_id}", response_class=HTMLResponse)
@@ -1483,7 +1497,7 @@ def create_broker_app(
     # Only the host opens such a registration. These routes give no authority and no session.
 
     def link_error(exc: ValueError) -> Refusal:
-        """Give one refusal for a used, expired, replaced or unknown token. The audit log has the reason."""
+        """Give one refusal for each token that cannot be used. The audit log has the reason if the row exists."""
         if isinstance(exc, RefusedError) and exc.code is Code.REQUEST_STATE_CONFLICT:
             exc = RefusedError("registration link cannot be used", exc.code)
         return _http_error(exc)
@@ -1619,7 +1633,12 @@ def create_broker_app(
         pve_grant_ttl_seconds=BROKER_GRANT_TTL_SECONDS,
         unifi_request_ttl_seconds=UNIFI_REQUEST_TTL,
         unifi_grant_ttl_seconds=UNIFI_GRANT_TTL,
+        security_page=admin_management_enabled,
     )
+    if admin_management_enabled:
+        install_admin_ui(
+            app, store, verifier, limiter, notices, rp_id=rp_id, origin=origin, operator_only=operator_only
+        )
     # Added before the monitoring layer, so its pages also answer while the service is closed.
     app.add_middleware(ClosedLayer, directory=store.directory)
     if monitoring_token:
@@ -1795,6 +1814,7 @@ def create_broker_app_from_env() -> FastAPI:
             raise RuntimeError(f"PVE_BROKER_MONITORING_TOKEN_FILE is invalid: {exc}") from None
 
     trust_client_address = os.environ.get("PVE_BROKER_TRUST_CLIENT_ADDRESS_HEADER", "false").lower() == "true"
+    admin_management = os.environ.get("PVE_BROKER_ADMIN_MANAGEMENT_ENABLED", "false").lower() == "true"
     signer = LeaseSigner.from_pem_file(key_path)
     store = BrokerStore(Path(database_path), enrollment_key)
 
@@ -1825,6 +1845,7 @@ def create_broker_app_from_env() -> FastAPI:
             trust_client_address=trust_client_address,
             monitoring_token=monitoring_token,
             audit_retention_seconds=audit_retention,
+            admin_management_enabled=admin_management,
         )
     except Exception:
         store.close()
