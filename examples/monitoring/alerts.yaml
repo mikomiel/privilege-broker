@@ -34,3 +34,25 @@ groups:
         expr: increase(privilege_broker_audit_events_total{job="privilege-broker", event="passkey_ceremony_refused"}[15m]) > 10
         annotations:
           summary: More than 10 passkey attempts were refused in 15 minutes.
+
+      - alert: PrivilegeBrokerApprovalNotPickedUp
+        expr: >-
+          increase(privilege_broker_audit_events_total{job="privilege-broker", event="approval_not_picked_up"}[15m]) > 0
+          or increase(privilege_broker_audit_events_total{job="privilege-broker", event="unifi_approval_not_picked_up"}[15m]) > 0
+        annotations:
+          summary: An approval ended and nobody picked it up.
+
+      - alert: PrivilegeBrokerUnknownOutcome
+        # The rule reads new events, not open cases, so an old case does not hide a new one.
+        expr: >-
+          increase(privilege_broker_audit_events_total{job="privilege-broker", event="pve_execution_uncertain"}[15m]) > 0
+          or increase(privilege_broker_audit_events_total{job="privilege-broker", event="unifi_execution_uncertain"}[15m]) > 0
+        annotations:
+          summary: The outcome of an approved operation is unknown.
+
+      - alert: PrivilegeBrokerMaintenanceDoesNotRun
+        # The value is 0 until the first success after a start. "for" gives that run its time.
+        expr: time() - privilege_broker_maintenance_last_success_timestamp_seconds{job="privilege-broker"} > 600
+        for: 5m
+        annotations:
+          summary: The maintenance task had no success for 15 minutes.

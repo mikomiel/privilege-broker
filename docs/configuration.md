@@ -78,8 +78,11 @@ find it there, and the lines of that logger appear twice.
 | `PVE_BROKER_CERT_SOURCE` | Required when CA signing is configured: one explicit restricted CIDR (lists are not supported) |
 | `PVE_BROKER_NOTIFY_WEBHOOK_FILE` | Optional private file containing the server-owned Discord webhook URL. The service does not start when it cannot use the file (see [operator notifications](#operator-notifications)) |
 | `PVE_BROKER_LABELS_FILE` | Optional version-1 JSON file mapping positive container ID strings to deployer-owned display labels (never grants authority; PVE `policy.json` remains unchanged) |
-| `PVE_BROKER_OPERATOR_SESSION_TTL_SECONDS` | Optional integer lifetime for read-only operator console sessions on `/` (default `28800` / 8 hours, bounds `300` to `86400`) |
+| `PVE_BROKER_OPERATOR_SESSION_TTL_SECONDS` | Optional integer lifetime for operator console sessions on `/` (default `28800` / 8 hours, bounds `300` to `86400`) |
+| `PVE_BROKER_REQUEST_RETENTION_SECONDS` | Optional time in seconds, at least `172800` (2 days), after which the service deletes [old PVE requests](#retention-of-pve-requests). Without it, no PVE request is deleted |
 | `PVE_BROKER_AUDIT_RETENTION_SECONDS` | Optional age in seconds, at least `7776000` (90 days), after which the service deletes [audit rows](#audit-retention) that no request needs. Without it, no row is deleted |
+| `PVE_BROKER_ADMIN_MANAGEMENT_ENABLED` | Defaults to disabled; only the value `true` enables the [Security page](#security-page-security). Read [before you enable it](#before-you-enable-it) |
+| `PVE_BROKER_PASSKEY_LEGACY_ALGORITHMS` | Defaults to disabled; only the value `true` also offers ES256 and EdDSA for a passkey that an admin adds, or an invited person registers, with the [Security page](#add-replace-or-revoke-a-passkey) |
 | `PVE_BROKER_TRUST_CLIENT_ADDRESS_HEADER` | Defaults to disabled; only the value `true` makes the broker read `X-Broker-Client-Address` (see [request limits](#request-limits)) |
 | `PVE_BROKER_MONITORING_TOKEN_FILE` | Optional private file with the bearer token for [`GET /ready`](#readiness) and [`GET /metrics`](#metrics): at least 32 printable ASCII characters without spaces. The service does not start when it cannot use the file |
 
@@ -168,7 +171,8 @@ continues. Close the service for example before you examine a problem. An approv
 that nobody picked up before the closing can expire in this time.
 
 The file `closed-by-updater` has the same effect. It is for the update program.
-Do not create or remove it.
+Do not create it, and remove it only in the
+[manual recovery](updater.md#manual-recovery).
 
 `/health` also gets 503 while the service is closed. If something restarts the
 service after a failed health check, a restart does not open it.
@@ -207,16 +211,106 @@ label contains a request ID, reason, target, identity or address.
 
 The service does its regular work on the database at the start and then 60 seconds
 after the end of each run. This is the
+[stored expiry of requests](#stored-expiry), the
+[unknown outcomes](#unknown-outcomes) of PVE and UniFi operations, the
+[retention of PVE requests](#retention-of-pve-requests), the
 [retention of UniFi requests](#unifi-firewall-approvals), the
-[audit retention](#audit-retention) and the deletion of expired passkey
-registrations, of which only a few exist. The work runs in
+[audit retention](#audit-retention), the deletion of expired passkey
+registrations, of which only a few exist, and the
+[notices of identity changes](#notices-of-identity-changes) that are not sent yet. The work runs in
 transactions of at most 100 rows with a pause between them, so that a decision does
 not wait for the whole run. At shutdown, the service completes the present
-transaction and does the remaining work after the next start.
+transaction or attempt to send a notice, and does the remaining work after the next start.
 
 A failed run writes a warning with the class of the error to the log and does not stop
 the service. The next run tries again. No decision depends on this work, because each
 one checks its own deadline.
+
+### Stored expiry
+
+The [maintenance](#maintenance) stores the status `expired` for each PVE and
+UniFi request whose deadline for the decision or for the pickup is over, also
+when nobody reads the request. It writes one audit event for each request:
+
+| Request | PVE event | UniFi event |
+| --- | --- | --- |
+| Nobody decided it | `request_expired` | `unifi_request_expired` |
+| It was approved, and nobody picked it up | `approval_not_picked_up` | `unifi_approval_not_picked_up` |
+
+A read of a PVE request that finds it expired stores the same, and only one of
+the two writes the event. Each decision and each pickup still checks its own
+deadline, so no approval lasts longer if this work does not run.
+
+The first start with this function stores the expiry of the requests that ended
+before it, and writes one `request_expired` event under `request-expiry` with
+their numbers. So no alert fires for an old approval.
+
+### Unknown outcomes
+
+The outcome of an operation is unknown in these cases:
+
+| Case | PVE | UniFi |
+| --- | --- | --- |
+| The result is `uncertain`. The case opens at once. | The worker reported it, or it sent two different reports | The executor reported it |
+| There is no result. The [maintenance](#maintenance) finds this case. | The worker announced a report, and none arrived until 90000 seconds (25 hours) after the last deadline of the request, `expires_at` | The executor claimed the request, and its grant ended |
+
+A PVE worker tries to send its report until 24 hours after the deadline. A worker that
+does not announce a report, such as one of an early release, opens no case when it
+sends none.
+
+The broker then writes the audit event `pve_execution_uncertain` or
+`unifi_execution_uncertain`, once for each request, and the
+[console](#operator-history-console-) shows the case as open.
+
+1. Check on the target whether the change was made. Do this before a new request.
+2. Select **Mark as checked** in the console. This needs a signed-in session, but no
+   passkey. The broker stores who did it and when, and writes the audit event
+   `pve_outcome_checked` or `unifi_outcome_checked`. This cannot be undone.
+
+To mark a case as checked gives no authority, starts nothing and does not change the
+reported result. A result that arrives later is still stored, before and after this.
+It does not close the case, and it does not open a checked case again.
+
+The retention of requests never deletes an open case. It can delete a checked
+case, also without a result. If the request is older than the limit, the next
+maintenance run deletes it. The audit events stay. PVE requests have a retention
+only [with its setting](#retention-of-pve-requests).
+
+The first start with this function opens the cases that exist at that time. The console
+shows them, but there is no event for them, so no alert fires. If you
+[restore a backup](database.md#restore-a-backup), a case that was checked after the
+backup is open again.
+
+### Retention of PVE requests
+
+Without `PVE_BROKER_REQUEST_RETENTION_SECONDS`, the service deletes no PVE request.
+With it, the [maintenance](#maintenance) deletes a request when its last deadline,
+`expires_at`, is at least this number of seconds ago and one of these is true:
+
+- It was denied or cancelled, or it expired.
+- The worker fetched its certificate.
+
+It never deletes these requests:
+
+- A request with an open [unknown outcome](#unknown-outcomes). Mark the case as
+  checked first.
+- A request whose announced report did not arrive. The report can still arrive, or the
+  request becomes an unknown outcome.
+- A request with a status that this release does not know.
+
+The smallest value is `172800` (2 days). It is longer than the time in which a worker
+sends its report and in which a client can repeat an `Idempotency-Key`. With a smaller
+value, or with text that is not a number, the service does not start.
+
+A deleted request is no longer in the console, and its approval page and its status no
+longer exist. For the agent and the worker, the reply is `request_not_found`. The worker
+does not try again and keeps its local result. A create call with the key of a deleted
+request makes a new request, which needs its own approval.
+
+Each transaction that deletes requests writes one `pve_requests_pruned` event under
+`pve-retention`, with their number. The audit events of the requests stay until the
+[audit retention](#audit-retention) deletes them. Deleted requests come back only from
+a backup. If you restore one, the next maintenance run deletes its old requests again.
 
 ### Audit retention
 
@@ -225,12 +319,13 @@ With it, the [maintenance](#maintenance) deletes a row only when all of this is
 true:
 
 - The row is older than this number of seconds.
-- No PVE request and no UniFi request has the ID of the row. PVE requests stay,
-  so their rows stay too. A row that belongs to no request, such as a refused
+- No PVE request and no UniFi request has the ID of the row. Without the
+  [retention of PVE requests](#retention-of-pve-requests), these requests stay, so
+  their rows stay too. A row that belongs to no request, such as a refused
   sign-in, follows the same age limit.
 - The event does not change who can approve: it is not `passkey_enrolled`,
-  `passkey_adopted`, `passkey_revoked`, `admin_removed` or
-  `enrollment_bootstrap_completed`.
+  `passkey_added`, `passkey_adopted`, `passkey_revoked`, `admin_added`, `admin_removed`,
+  `admin_recovered` or `enrollment_bootstrap_completed`.
 - The next row of the log is also older than this number of seconds. So the
   newest row always stays.
 
@@ -290,12 +385,15 @@ this copy.
 | `PrivilegeBrokerNotificationFailed` | Open the operator console, because a request can wait there. Then check the webhook file and the egress of the service. |
 | `PrivilegeBrokerServerErrors` | Read the service log at the time of the error. |
 | `PrivilegeBrokerManyRefusedPasskeys` | Check the origin in the browser and the clock of the broker. If you find no cause, treat it as an attack and close the access to the frontend. |
+| `PrivilegeBrokerApprovalNotPickedUp` | Check that the PVE worker or the UniFi executor runs and can reach the service. The approval has ended, so the requester must send a new request. |
+| `PrivilegeBrokerUnknownOutcome` | Check the target before a new request, because the change was possibly made. Then [mark the case as checked](#unknown-outcomes) in the operator console. |
+| `PrivilegeBrokerMaintenanceDoesNotRun` | Call `/ready`, and read the service log for `maintenance failed`. |
 
 The rules have no severity and no receiver. Add the labels that your alert
 manager uses, and send one test alert to a person before you depend on them.
 
 After you restore a backup, the event totals are lower than before. Prometheus
-reads this as a new start of the counter, so the two alerts for events can fire
+reads this as a new start of the counter, so the four alerts for events can fire
 once without a new event.
 
 An alert never changes a request. It does not approve, deny or repeat one.
@@ -367,9 +465,9 @@ broker host.
 Each line that starts with `FOUND` gives the IDs or the file of one finding:
 
 - A row in the database is different.
-- An event that changes who can approve (`passkey_enrolled`, `passkey_adopted`,
-  `passkey_revoked`, `admin_removed` or `enrollment_bootstrap_completed`) is
-  missing in the database.
+- An event that changes who can approve (`passkey_enrolled`, `passkey_added`,
+  `passkey_adopted`, `passkey_revoked`, `admin_added`, `admin_removed`, `admin_recovered`
+  or `enrollment_bootstrap_completed`) is missing in the database.
 - Another row that is less than 90 days old is missing in the database. An older
   row can be missing, and the command does not report it.
 - The newest rows are missing in the database.
@@ -505,15 +603,24 @@ seconds, and only while a report that the worker announced is missing. A route
 without its own limit has the default limit: 60 per minute for each address and
 URL path.
 
+The page for the link of a [recovery](database.md#recover-an-admin) has the default
+limit. Its options have a limit of 20 per minute and its completion one of 10 per minute.
+
+The [Security page](#security-page-security) has these limits per minute for each
+address and URL path: 60 for the page and 60 for its data, 20 for the proposal of a
+change and 5 for its confirmation, 20 for the options of a new passkey and 10 for its
+completion.
+
 The PVE approval page, its options and status, the approval and the denial are
 for the browser of an operator. The broker refuses a caller with a configured
 mTLS identity, of either provider, on these five routes with HTTP 403. It does
 this before it reads the request. An agent reads
 `GET /v1/broker/requests/{request_id}` and withdraws its own pending request with
-`POST /v1/broker/requests/{request_id}/cancel`. An operator must thus not use a
-browser with a client certificate of an agent. This rule separates roles; it is
-not a barrier. A caller without a certificate that can reach these routes counts
-as a browser, and an approval always needs a passkey.
+`POST /v1/broker/requests/{request_id}/cancel`. The three routes of the recovery page
+and the six routes of the Security page refuse such a caller in the same way. An
+operator must thus not use a browser with a client certificate of an agent. This
+rule separates roles; it is not a barrier. A caller without a certificate that can
+reach these routes counts as a browser, and an approval always needs a passkey.
 
 Calls that the broker refuses because of the role have their own count: 60 per
 minute for each identity, or for each address without a configured identity, for
@@ -583,13 +690,14 @@ WebAuthn library. Bootstrap consumption and passkey counters persist in SQLite;
 restarts or key rotation do not create another initial-enrollment entitlement.
 A new enrollment replaces an open one. If the broker refuses an authenticator, the
 enrollment stays open for another one until its deadline, 5 minutes after the start.
-After the first passkey, or after a revocation on the host, each enrollment link
-answers `enrollment bootstrap is unavailable`. Disable enrollment after provisioning. The
-[host command](database.md#show-the-admins-revoke-a-passkey-and-end-sessions)
-revokes a passkey. Passkey administration in the browser and recovery are not
-implemented.
+After the first passkey, or after a revocation or a recovery on the host, each
+enrollment link answers `enrollment bootstrap is unavailable`. Disable enrollment
+after provisioning. The [host command](database.md#show-the-admins-revoke-a-passkey-and-end-sessions)
+revokes a passkey, and [recovers an admin](database.md#recover-an-admin) who has no
+usable passkey. In the browser, the [Security page](#security-page-security) can also
+add, rename and revoke a passkey.
 
-The enrollment offers these algorithms, in this order: ML-DSA-87, ML-DSA-65,
+The enrollment and a recovery offer these algorithms, in this order: ML-DSA-87, ML-DSA-65,
 ML-DSA-44, RS256, ES256 and EdDSA. The authenticator selects the first one that
 it supports. Many authenticators support only ES256 or EdDSA today. The broker
 refuses a new key that does not match its algorithm, and an RSA key with less
@@ -624,10 +732,11 @@ The browser status endpoint reports the state of the authorization. For PVE it
 also returns `report_state`, the result that the worker claims. This is not proof
 of an execution.
 Recipients of an opaque approval URL can deny a pending request without a
-passkey; denial grants no authority. Approval, denial and the completion of an
-enrollment require an `Origin` header that matches the configured origin. A
-browser sends it, and a proxy must not remove it. Protect these
-URLs against unwanted cancellation and metadata disclosure. There is no
+passkey; denial grants no authority. Approval, denial, the completion of an
+enrollment, both calls of the recovery page and each `POST` of the Security page
+require an `Origin` header that
+matches the configured origin. A browser sends it, and a proxy must not remove
+it. Protect these URLs against unwanted cancellation and metadata disclosure. There is no
 authenticated generic execution-outcome API yet.
 
 ### Browser security headers
@@ -643,7 +752,7 @@ scripts to the pages.
 
 ### Operator history console (`/`)
 
-`GET /` serves a passkey-gated read-only console listing pending and historical
+`GET /` serves a passkey-gated console listing pending and historical
 requests across PVE and (when enabled) UniFi. Unauthenticated requests to `/`
 receive only the sign-in screen with no request IDs, targets, counts, or rules;
 `GET /v1/operator/requests` returns `401`.
@@ -656,7 +765,10 @@ verification required, and issues a server-stored session token in an
 over HTTPS). `POST /v1/operator/logout` revokes the session server-side and
 clears the cookie. The session ends when its passkey or its admin is not active.
 
-The session grants **read-only history access only**. Approving any request
+The session gives access to the history and can mark an
+[unknown outcome](#unknown-outcomes) as checked, with `POST` to
+`/v1/operator/requests/{request_id}/checked` and the matching `Origin` header. It
+can do nothing else without a passkey. Approving any request
 still requires a fresh per-request, digest-bound passkey assertion, and direct
 approval URLs remain reachable without signing in first. A PVE row shows the
 state and the code that the worker reported, with the words `reported by the
@@ -671,10 +783,220 @@ worker announced it. The page asks every 15 seconds while it is visible, until
 the first report or until 30 minutes after the page was loaded. Load the page
 again to see a later change, for example two reports that differ.
 
+If no admin has an active passkey, nobody can sign in, and the console names the next step:
+the bootstrap enrollment on a new installation, or the
+[recovery on the broker host](database.md#recover-an-admin) after the bootstrap is closed.
+
 `PVE_BROKER_LABELS_FILE` uses the shape
 `{"version": 1, "containers": {"9001": "app-example"}}`. Unreadable files,
 extra keys, non-integer versions, non-positive or non-decimal container keys,
 and empty or overlong labels fail closed at startup.
+
+### Security page (`/security`)
+
+`PVE_BROKER_ADMIN_MANAGEMENT_ENABLED=true` enables the page, and the console then has a
+link to it. Without the setting, which is the default, its paths reply like paths that do
+not exist, and everything else works.
+
+#### Before you enable it
+
+1. [Make a backup](database.md#check-for-work-and-make-a-backup). Also keep the backup
+   from [before the upgrade](database.md#upgrade): releases 0.8.0 and 0.9.0 need it for a
+   [rollback](#backup-recovery-and-rollback). Keep each passkey from before the upgrade in
+   its authenticator until you are sure that you need no rollback.
+2. Make sure that you have access to the broker host, and that you can run
+   [`privilege-broker-admin`](database.md#show-the-admins-revoke-a-passkey-and-end-sessions)
+   there. It is the only way back if no passkey works. Try a
+   [recovery](database.md#recover-an-admin) before you need one. It revokes the earlier
+   passkeys of that admin, so use another authenticator and keep the earlier one.
+3. Read [authenticator support](#authenticator-support).
+4. Set `PVE_BROKER_ADMIN_MANAGEMENT_ENABLED=true` and restart the service.
+5. Soon after, [add a second passkey](#add-replace-or-revoke-a-passkey) on another
+   authenticator. Do not use one that keeps an earlier passkey of yours: the new passkey
+   can overwrite it. A second admin helps too, because each admin can revoke a passkey of
+   another one.
+
+To switch the page off, remove the setting and restart the service. This changes no data.
+Admins and passkeys that you added continue to sign in and approve, and the host command
+and the recovery still work.
+
+#### Authenticator support
+
+**Many authenticators create only ES256 passkeys, and by default the broker refuses ES256
+for a passkey that an admin adds or an invited person registers.** For these passkeys it
+offers ML-DSA-87, ML-DSA-65, ML-DSA-44, ES384 and RS256, in this order.
+`PVE_BROKER_PASSKEY_LEGACY_ALGORITHMS=true` adds ES256 and EdDSA at the end of the list.
+Restart the service after you set it. An invitation that is already open keeps its list, so
+cancel it and make another one. The setting does not change the
+[enrollment or a recovery](#enrollment-and-approval), which always offer ES256 and EdDSA,
+or a present passkey.
+
+The browser trial of the page, [`scripts/browser_admin_flow.py`](../scripts/browser_admin_flow.py),
+uses only Chromium with virtual authenticators. It does not show that a physical
+authenticator, a password manager or another browser works. Test yours.
+
+This table shows the reported support for ML-DSA, checked on 2026-12-23. "Reported" means
+only one [secondary source](https://www.corbado.com/blog/are-passkeys-quantum-safe).
+
+| Authenticator | Creates passkeys with ML-DSA |
+| --- | --- |
+| 1Password 8.12.44 and later | Yes, except on iOS and through the native macOS autofill extension ([vendor](https://1password.com/blog/post-quantum-passkeys)) |
+| YubiKey | New model: beta only, not for production ([vendor](https://www.yubico.com/pqc-beta-program/)). Version 5 and earlier: reported no |
+| Dashlane | Reported yes |
+| Google Password Manager, Apple Passwords, Windows Hello | Reported no |
+| Others | Unknown |
+
+#### What the page does
+
+The page uses the session of the console. It shows the active admins and who invited
+them, the open invitations, the passkeys with their algorithm, the sessions that are valid, and the latest 20 changes with the state of
+their [notice](#notices-of-identity-changes). For ES256 and EdDSA it recommends a
+replacement, but such a passkey continues to work. The page never shows a public
+key, and it shows a token only one time, in the link of a new invitation. The passkey
+options contain credential IDs, because WebAuthn needs them, but the page does not show
+them: those of the signed-in admin to confirm a change, and those of all active passkeys
+to add a new one. The registration page also gets those of all active passkeys, so a person
+with an open invitation link can read them. They give no access. A removed admin and a
+revoked passkey are only in the latest changes.
+
+| Change | Permitted for |
+| --- | --- |
+| Rename an admin or a passkey | The admin who owns the name |
+| Add a passkey | Each admin, only for the own identity, up to 10 passkeys |
+| Revoke a passkey | Each admin, also for another one. Another passkey must confirm it. Nobody can revoke the last passkey of an admin here |
+| Invite a person, cancel an invitation or confirm a new admin | Each admin, also for an invitation of another one. At most 20 admins and 5 open invitations |
+| Remove an admin | Each admin, also for the own identity. Nobody can remove the last admin with a passkey |
+| End one session, all sessions of one admin, or all sessions | Each admin, also for the own session |
+
+A session alone changes nothing. The broker stores the proposed change and shows its own
+summary of it. The admin then confirms exactly this change with a passkey, within
+5 minutes. The broker refuses it if another change was applied meanwhile, and the admin
+must look again. An applied change commits together with its event and audit row, and then
+gives one [notice](#notices-of-identity-changes). If the reply is lost, the change can be
+applied: load the list again before you repeat it. The end of a session does not recall
+an approval that is already given.
+
+| Route | Effect |
+| --- | --- |
+| `GET /security` | The page, without data |
+| `GET /v1/operator/security` | The data of the page |
+| `POST /v1/operator/passkeys/options` | Starts the registration of a new passkey. It replaces the earlier one of the same session |
+| `POST /v1/operator/passkeys/complete` | Stores the new passkey without authority |
+| `POST /v1/operator/changes` | Proposes a change. A new proposal replaces the earlier one of the same session |
+| `POST /v1/operator/changes/{change_id}/apply` | Applies the change with the assertion of a passkey |
+
+Only the page of the same release uses these routes. Their format can change. Each
+`POST` with a valid body checks the `Origin` header before the session, and replies with
+HTTP 403 and `access_denied` if it is not the origin of the broker. Then, without a valid
+session, all except the page reply with HTTP 401 and `authentication_required`.
+
+#### Invite or remove an admin
+
+1. Select **Invite an admin**, enter the name of the person and confirm with your passkey.
+   The page shows a link one time. The broker stores only its hash. If you lose the
+   link, or the reply does not arrive, cancel the invitation and make another one.
+2. Send the link only to this person, who must be able to reach the operator routes. The
+   person registers a passkey and sees a comparison code. The passkey has no authority.
+3. Get the code from the person through another channel than the one for the link, for
+   example a call in which you know the voice. The code shows that this person, and not a
+   person who took the link, registered the passkey.
+4. Select **Confirm** at the invitation, enter the code, read the summary and confirm with
+   your passkey. Only then is the person an admin, with the same rights as you. The
+   person signs in at the console.
+
+All steps together must end within 24 hours. A wrong code changes nothing: check it for a
+typing error and enter it again. If the person reads the same code again, or sees that the
+link is already used, another person possibly used the link: cancel the invitation. The
+invitation also ends if the admin who created it is removed.
+
+The removal of an admin ends all passkeys, sessions and open invitations of this admin in
+one step, and the summary shows their number. It does not recall an approval that is
+already given, which stays valid until its deadline. An open [recovery](database.md#recover-an-admin)
+from the host stays too. Admins that the removed admin invited before also stay: look at
+"Invited by" in the list if you do not trust them.
+
+#### Add, replace or revoke a passkey
+
+1. Select **Add a passkey**. The authenticator creates it, and the broker stores it
+   without authority.
+2. Give it a name, and read the summary. It names the algorithm and the fingerprint of
+   exactly this key.
+3. Confirm with a present passkey. Only then can the new one sign in and approve.
+
+You have 5 minutes for the creation, and 10 minutes for all steps together. If you stop
+before step 3, delete the new passkey in the authenticator.
+
+To replace a passkey, add another one, sign in with it, and then revoke the old one. An
+authenticator that already has a passkey of the broker cannot add a second one. To change
+the algorithm on your only authenticator, first add a passkey on a second authenticator.
+If a passkey is stolen, see [a stolen passkey](#a-stolen-passkey).
+
+#### Backup, recovery and rollback
+
+- **Backup:** [make one](database.md#check-for-work-and-make-a-backup) after a change of
+  admins or passkeys. A restored backup does not contain what you added after it.
+- **Recovery:** if an admin has no usable passkey, [recover the admin](database.md#recover-an-admin)
+  on the broker host.
+- **Rollback:** first [switch the page off](#before-you-enable-it). If you must run an
+  earlier release, read [return to an earlier release](database.md#return-to-an-earlier-release).
+
+| Rollback | Effect |
+| --- | --- |
+| Release 0.7.0 or earlier, on the same database | It starts. Each active passkey signs in and approves, except an [ES384](#authenticator-support) passkey in release 0.6.2 and earlier. Revoked passkeys and those of removed admins stay refused. There is no Security page |
+| Release 0.8.0 or 0.9.0, on the same database | It does not start. [Restore the backup](database.md#restore-a-backup) from before the upgrade |
+| A restored backup | Passkeys that were revoked, admins who were removed and sessions that were ended after the backup are valid again. Passkeys and admins that were added after it are gone |
+
+After you restore a backup, and before the service is reachable:
+
+1. Follow [restore a backup](database.md#restore-a-backup). It ends all sessions.
+2. Run `list` with the host command of the newer release. Revoke each passkey that must
+   not be active, also each passkey of an admin who was removed. The last passkey of an
+   admin needs `--last`.
+3. If no passkey that you can use remains, an earlier release has no way in. Stay on the
+   newer release with the page switched off, and [recover an admin](database.md#recover-an-admin).
+
+**ES384:** release 0.6.2 and earlier cannot verify it, so such a passkey does not work
+there. Keep a passkey with another algorithm for each admin until you are sure that you
+need no rollback. The page tells you when you add a passkey with ES384, and when you revoke
+the last one with another algorithm. `privilege-broker-admin list` shows the algorithms. If
+only ES384 is left, [recover the admin](database.md#recover-an-admin) on the host before the
+rollback. An authenticator cannot register again while its passkey is active. To use the
+same authenticator, first [revoke](database.md#show-the-admins-revoke-a-passkey-and-end-sessions)
+its ES384 passkey, with `--last` if it is the last one of the admin. Nobody can sign in
+with it until the recovery is finished.
+
+#### A stolen passkey
+
+If you suspect that a passkey is stolen, act at once. To stop each pickup first,
+[close the service](#closed-state). The page and the console then do not answer, so use only
+the host command. Each action on the page or in the console below applies only while the
+service is open.
+
+1. **Revoke the passkey.** On the page, confirm with another passkey, or ask another admin.
+   If it is the last passkey of its admin, another admin can remove that admin. On the host,
+   use [`revoke`](database.md#show-the-admins-revoke-a-passkey-and-end-sessions), with
+   `--last` for a last passkey.
+2. **End the sessions.** The revocation ends the sessions that this passkey opened. Also
+   select **End all sessions of all admins**, or run `privilege-broker-admin sign-out --all`.
+3. **Check what the thief changed:** passkeys, invitations and admins. Use `list` on the
+   host, or the latest changes on the page. The [notices](#notices-of-identity-changes) and
+   the [audit log](#audit-export) show the changes too. Revoke, cancel or remove each one that you do
+   not trust. If you cannot, for example because the thief removed you,
+   [recover an admin](database.md#recover-an-admin) with `--remove-others`.
+4. **Check the approvals that are not picked up.** The console at `/` shows them as
+   `Waiting for worker` or `Waiting for executor`, with the name of the admin who approved.
+   **The broker cannot deny or cancel them.** A revocation does not end them. Each one ends
+   as follows:
+
+| Approval | Ends |
+| --- | --- |
+| PVE | The pickup ends 5 minutes after the request was created, or 60 seconds after the approval, whichever is later. That is at most 5 minutes after the approval |
+| UniFi | The pickup ends 90 seconds after the approval. A grant that was picked up ends 90 seconds after the pickup |
+
+Only a [closed](#closed-state) or stopped service prevents the pickup earlier. To let the
+approvals expire, keep the service closed or stopped until 5 minutes after you revoked the
+passkey. A recovery needs an open service. The broker cannot recall an operation that was
+already picked up: check its result on the target.
 
 ## UniFi firewall approvals
 
@@ -748,10 +1070,10 @@ The [maintenance task](#maintenance) deletes old rows from
 is left. Eligible rows are strictly at least
 `request_retention_seconds` past their deadline: unclaimed rows in `pending`,
 `approved`, `denied`, or `expired` with `expires_at <= now - retention`, and
-claimed rows with a recorded `result` and
-`max(expires_at, claimed_at + 90) <= now - retention`. Active rows, recently
-terminal rows, unknown statuses, and unreconciled claims (`claimed_at IS NOT
-NULL AND result IS NULL`) are never deleted. This retention does not delete
+claimed rows with `max(expires_at, claimed_at + 90) <= now - retention` that have a
+recorded `result` or a checked [unknown outcome](#unknown-outcomes). Active rows,
+recently terminal rows, unknown statuses, claims without a result that are not
+checked, and open unknown outcomes are never deleted. This retention does not delete
 `broker_audit_events` rows; only the [audit retention](#audit-retention) does.
 Each transaction that deletes requests appends one `unifi_requests_pruned` audit
 record under `unifi-retention`.
@@ -1238,10 +1560,49 @@ uses English labels and explicit UTC expiry, and applies a transport timeout.
 Audit records distinguish successful delivery from failure without storing
 the webhook URL or raw provider error. Neither outcome approves the request.
 
-FastAPI owns after-response delivery tasks. This is not a durable notification
-queue: a crash can lose delivery, and an HTTP response is not evidence that a
-message reached an operator. Approval, notification and execution remain
+FastAPI owns after-response delivery tasks. For a request, this is not a durable
+notification queue: a crash can lose delivery, and an HTTP response is not evidence
+that a message reached an operator. Approval, notification and execution remain
 separate states. No Discord or PVE request is made by the test suite.
+
+### Notices of identity changes
+
+The service sends one notice to the same destination for each change of the admins,
+their passkeys or their sessions: the bootstrap enrollment, each change of the
+[Security page](#security-page-security) and each change of
+[`privilege-broker-admin`](database.md#show-the-admins-revoke-a-passkey-and-end-sessions).
+If you do not expect a notice, treat it as an attack: check the admins and passkeys with
+`privilege-broker-admin list`, and see [Recover an admin](database.md#recover-an-admin).
+
+A notice contains the kind of the change, the actor, the target, the time and the
+origin of the broker. The actor `host` is the command on the broker host. For a passkey,
+the notice also names its admin. It shows an ended session only by the first characters
+of its ID. It contains no link to a page, code or secret.
+
+The notice never delays or undoes the change. The database stores its state:
+
+| State | Meaning |
+| --- | --- |
+| `pending` | The notice is not sent yet |
+| `sent` | The destination accepted the notice. This does not show that a person read it |
+| `failed` | The last of 7 attempts started, and none was successful. The service does not try again |
+| `disabled` | Delivery was off when the service handled the change. The notice is never sent, also if you turn delivery on later. A change of the host command waits as `pending` until the service runs |
+
+The service makes the first attempt directly after its own change. The
+[maintenance](#maintenance) makes the first attempt for a change of the host command, usually
+within about one minute, or after the next start if the service is stopped. The first
+pause after a failed attempt is 2 minutes, and each pause is twice as long as the one before.
+The last attempt is thus about 2 hours after the first one. If the service stops during
+an attempt, the operators can get the same notice twice.
+
+Each failed attempt writes a warning to the log, with the number of the change and the
+class of the error. The audit log and the metrics contain only the notifications for
+requests. To see the changes without a notice, run this command as the service account:
+
+```sh
+sqlite3 "file:$PVE_BROKER_DATABASE?mode=ro" \
+  "SELECT sequence, datetime(created_at, 'unixepoch'), kind, notice FROM broker_identity_events WHERE notice != 'sent'"
+```
 
 ## Container image
 

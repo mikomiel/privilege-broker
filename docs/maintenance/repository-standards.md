@@ -21,7 +21,7 @@ No automatic stale-issue closer is installed.
 
 ## Review and merge
 
-Required checks are `checks`, `public-content`, `dependency-review` and
+Required checks are `checks`, `public-content`, `dependency-review`, `go` and
 `review`, all bound to GitHub Actions. Main requires strict current-base checks and keeps admin
 enforcement, conversation resolution and force-push/deletion protection.
 The native approval count is zero: the required `review` status enforces
@@ -124,7 +124,11 @@ once a week, after a change of its dependencies and on demand. It fails on a
 high-severity vulnerability that has a fix. CodeQL uses
 GitHub's repository-managed default setup, not a private self-hosted runner.
 Gitleaks and the private-identifier scanner inspect trees, history and commit
-messages before public push and in CI.
+messages before public push and in CI. CI uses the reusable scan workflow of
+[merge-guard](https://github.com/mikomiel/merge-guard), pinned by commit. The
+required check `public-content` fails when that scan has any result other than
+success. [CONTRIBUTING.md](../../CONTRIBUTING.md#public-content-check-before-every-push)
+has the local commands.
 
 Optional community features, a second administrator, coverage quotas and
 artifact publication are not installed merely to improve a score. There is

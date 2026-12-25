@@ -264,7 +264,7 @@ def test_revocation_takes_effect_in_the_running_service(path, enrolled, capsys) 
     # The event makes each open proposal stale. It has no evidence.
     assert revision(store) == before + 1
     columns = "kind, actor, target, document, digest, passkey, signature"
-    assert _rows(store, "broker_identity_events", columns) == [
+    assert _rows(store, "broker_identity_events", columns)[1:] == [
         ("passkey.revoke", "host", reference, None, None, None, None)
     ]
     assert _events(store, "passkey_revoked") == [f"host, target {reference[:36]}"]
@@ -279,7 +279,7 @@ def test_last_passkey_needs_the_option_and_keeps_bootstrap_closed(path, enrolled
     # Another admin does not make it less final for this one.
     error = _refused(capsys, command=("revoke", reference))
     assert "the last passkey of operator-demo" in error
-    assert "recovery on this host is the only way back, and this release has no recovery command" in error
+    assert "'recover start' on this host is the only way back" in error
     assert _dump(path) == before
 
     store.connection.execute("DELETE FROM broker_bootstrap_state")
@@ -287,6 +287,10 @@ def test_last_passkey_needs_the_option_and_keeps_bootstrap_closed(path, enrolled
         _run(capsys, "revoke", passkey.reference, "--last")
     assert not store.has_passkey()
     assert not store.consume_bootstrap(BOOTSTRAP)
+    # The enrollment does not even start.
+    start = {"json": {"operator": "third-demo"}, "headers": {"x-broker-enrollment-key": BOOTSTRAP}}
+    assert client.post("/v1/broker/enrollments", **start).status_code == 404
+    assert _rows(store, "broker_registrations") == []
     assert client.post("/v1/operator/session/options").json()["code"] == "no_passkey"
 
 
@@ -346,7 +350,7 @@ def test_sign_out_ends_one_session_or_all(path, enrolled, capsys) -> None:  # no
     assert client.get("/v1/operator/requests").status_code == 401
     # Nothing to end is not a change.
     assert _run(capsys, "sign-out", "--all") == "Ended sessions: 0\n"
-    assert _rows(store, "broker_identity_events", "kind, actor, target") == [
+    assert _rows(store, "broker_identity_events", "kind, actor, target")[1:] == [
         ("session.end", "host", present[0]),
         ("session.end-all", "host", "all"),
     ]

@@ -241,14 +241,14 @@ def test_audit_retention_deletes_only_old_rows_that_nothing_needs(store) -> None
     _add_audit(store)  # 1: a refused sign-in belongs to no request
     _add_audit(store, request_id="pve-0", event="request_created")  # 2
     _add_audit(store, request_id="old-0", event="unifi_request_created")  # 3
-    for event in sorted(IDENTITY_EVENTS):  # 4 to 8
+    for event in sorted(IDENTITY_EVENTS):  # 4 to 11
         _add_audit(store, event=event)
-    _add_audit(store, created_at=int(time.time()))  # 9
-    _add_audit(store)  # 10: old, but the newest row
+    _add_audit(store, created_at=int(time.time()))  # 12
+    _add_audit(store)  # 13: old, but the newest row
     totals = event_totals(store)
     job = audit_retention_job(store, MINIMUM_RETENTION_SECONDS)
     assert job(int(time.time())) is False
-    assert _audit_ids(store) == [2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    assert _audit_ids(store) == [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
     assert _summaries(store) == ["deleted 1 audit row(s), first ID 1, last ID 1"]
     assert event_totals(store) == totals | {"audit_rows_pruned": 1}
 

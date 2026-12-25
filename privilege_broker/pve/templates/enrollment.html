@@ -4,12 +4,17 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width">
 <title>Enroll broker passkey</title>
+<style nonce="__CSP_NONCE__">
+__CONSOLE_STYLE__
+</style>
 </head>
 <body data-enrollment-id="__ENROLLMENT_ID__">
 <main>
 <h1>Enroll broker passkey</h1>
-<p id="state">Ready to enroll a passkey.</p>
+<section>
+<p id="state" role="status">Ready to enroll a passkey.</p>
 <button id="enroll">Enroll passkey</button>
+</section>
 </main>
 <script nonce="__CSP_NONCE__">
 const id = JSON.parse(document.body.dataset.enrollmentId);

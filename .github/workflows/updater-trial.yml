@@ -1,0 +1,103 @@
+name: Updater trial
+
+# The updater with real systemd and Podman. The runner is a new virtual machine that
+# GitHub deletes after the job, so the script may change it. A job ends when its host
+# restarts, so the second job restarts a virtual machine in the runner.
+on:
+  pull_request:
+    paths:
+      - 'privilege_broker/updater*.py'
+      - 'privilege_broker/core/state_command.py'
+      - 'examples/updater/**'
+      - 'scripts/updater_trial.sh'
+      - '.github/workflows/updater-trial.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: updater-trial-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  updater-trial:
+    name: updater-trial
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Try the updater, a return and the manual recovery
+        run: sudo scripts/updater_trial.sh --this-host-is-disposable without-reboot
+      - name: Show the logs of the units after a failure
+        if: failure()
+        run: |
+          sudo journalctl --no-pager --lines 200 --unit privilege-broker.service \
+            --unit privilege-broker-updater.service --unit privilege-broker-trial-registry.service
+          sudo podman ps --all
+          sudo cat /var/lib/privilege-broker-updater/state.json || true
+
+  updater-trial-restart:
+    name: updater-trial-restart
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Start a virtual machine
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -qq --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils >/dev/null
+          mkdir "$RUNNER_TEMP/vm" && cd "$RUNNER_TEMP/vm"
+          curl --fail --location --silent --show-error --max-time 600 --output disk.img \
+            https://cloud-images.ubuntu.com/releases/noble/release-20261213/ubuntu-24.04-server-cloudimg-amd64.img
+          echo 'ce8aacfc51dca2628edf87901336f21d0443bb9961d8523e727f33d76c2c77e2  disk.img' | sha256sum --check -
+          qemu-img resize -q disk.img 24G
+          ssh-keygen -q -t ed25519 -N '' -f key
+          ssh-keygen -q -t ed25519 -N '' -f host_key
+          {
+            printf '#cloud-config\ndisable_root: false\nusers:\n  - name: root\n    ssh_authorized_keys: ["%s"]\n' "$(cat key.pub)"
+            printf 'ssh_keys:\n  ed25519_public: "%s"\n  ed25519_private: |\n' "$(cat host_key.pub)"
+            sed 's/^/    /' host_key
+          } >user-data
+          cloud-localds seed.img user-data
+          printf '[127.0.0.1]:2222 %s\n' "$(cut -d ' ' -f 1,2 host_key.pub)" >known_hosts
+          cat >vm <<'SH'
+          #!/bin/sh
+          exec ssh -i "$RUNNER_TEMP/vm/key" -o UserKnownHostsFile="$RUNNER_TEMP/vm/known_hosts" \
+            -o ConnectTimeout=5 -o ServerAliveInterval=5 -o BatchMode=yes -p 2222 root@127.0.0.1 "$@"
+          SH
+          chmod +x vm
+          sudo qemu-system-x86_64 -enable-kvm -cpu host -smp 2 -m 4096 -display none \
+            -serial "file:$PWD/console.log" -daemonize \
+            -drive file=disk.img,if=virtio -drive file=seed.img,if=virtio,format=raw \
+            -nic user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:2222-:22
+          timeout 300 sh -c 'until ./vm true 2>/dev/null; do sleep 3; done'
+          ./vm 'cloud-init status --wait >/dev/null; apt-get update -qq &&
+            DEBIAN_FRONTEND=noninteractive apt-get install -qq podman python3-venv curl >/dev/null'
+          git -C "$GITHUB_WORKSPACE" archive --prefix=trial/ HEAD | ./vm tar -x -C /root
+      - name: Try the updater until the restart
+        run: |
+          set -euo pipefail
+          vm="$RUNNER_TEMP/vm/vm"
+          before=$("$vm" cat /proc/sys/kernel/random/boot_id)
+          # The restart is abrupt and ends the connection, so only the new boot and the next step show success.
+          "$vm" trial/scripts/updater_trial.sh --this-host-is-disposable before-reboot || true
+          export vm before
+          # shellcheck disable=SC2016  # The inner shell reads the two exported variables.
+          timeout 300 bash -c 'until now=$("$vm" cat /proc/sys/kernel/random/boot_id 2>/dev/null) && [ "$now" != "$before" ]; do sleep 3; done'
+      - name: Try the return after the restart and the manual recovery
+        run: |
+          "$RUNNER_TEMP/vm/vm" trial/scripts/updater_trial.sh --this-host-is-disposable after-reboot
+      - name: Show the logs of the virtual machine after a failure
+        if: failure()
+        run: |
+          "$RUNNER_TEMP/vm/vm" 'journalctl --no-pager --lines 200 --unit privilege-broker.service \
+            --unit privilege-broker-updater.service; podman ps --all' || true
+          sudo tail -n 60 "$RUNNER_TEMP/vm/console.log" || true

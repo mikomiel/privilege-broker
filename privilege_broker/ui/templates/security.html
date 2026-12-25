@@ -1,0 +1,365 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privilege Broker · Security</title>
+<style nonce="__CSP_NONCE__">
+__CONSOLE_STYLE__
+</style>
+</head>
+<body>
+<main>
+<header>
+  <h1>Privilege Broker &middot; Security</h1>
+  <a href="/">Request console</a>
+</header>
+<p id="state" role="status" tabindex="-1">Loading...</p>
+<div><button id="reload" type="button" hidden>Load the list again</button></div>
+<div id="lists" hidden>
+  <section aria-labelledby="admins-title"><h2 id="admins-title">Admins</h2><ul id="admins"></ul>
+    <button id="invite" type="button">Invite an admin</button>
+  </section>
+  <section aria-labelledby="invitations-title"><h2 id="invitations-title">Open invitations</h2><ul id="invitations"></ul></section>
+  <section aria-labelledby="passkeys-title"><h2 id="passkeys-title">Passkeys</h2><ul id="passkeys"></ul>
+    <button id="add" type="button">Add a passkey</button>
+    <p class="detail">To replace a passkey, add another one, sign in with it, and then revoke the old one. An authenticator that already has a passkey for you cannot add a second one.</p>
+  </section>
+  <section aria-labelledby="sessions-title">
+    <h2 id="sessions-title">Sessions</h2>
+    <ul id="sessions"></ul>
+    <button id="end-all" type="button">End all sessions of all admins</button>
+  </section>
+  <section aria-labelledby="changes-title"><h2 id="changes-title">Latest changes</h2><ul id="changes"></ul></section>
+</div>
+<form id="rename" hidden>
+  <h2 id="rename-title"></h2>
+  <label id="new-label" for="new-name"></label>
+  <input id="new-name" autocomplete="off" required>
+  <button type="submit">Continue</button>
+  <button id="rename-cancel" type="button">Cancel</button>
+</form>
+<section id="confirm" aria-labelledby="confirm-title" hidden>
+  <h2 id="confirm-title"></h2>
+  <dl id="confirm-details"></dl>
+  <p id="confirm-effect"></p>
+  <button id="confirm-button" type="button">Confirm with passkey</button>
+  <button id="confirm-cancel" type="button">Cancel</button>
+</section>
+<section id="link" aria-labelledby="link-title" hidden>
+  <h2 id="link-title">Invitation link</h2>
+  <p id="link-text"></p>
+  <p id="link-note" class="detail" role="status"></p>
+  <button id="link-copy" type="button">Copy the link</button>
+  <button id="link-done" type="button">I have the link</button>
+</section>
+</main>
+<script nonce="__CSP_NONCE__">
+const bytes = value => Uint8Array.from(atob(value.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+const b64 = value => btoa(String.fromCharCode(...new Uint8Array(value))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const byId = name => document.getElementById(name);
+const el = (tag, text, cls) => {
+  const node = document.createElement(tag);
+  node.textContent = text;
+  if (cls) node.className = cls;
+  return node;
+};
+const time = seconds => typeof seconds === 'number' ? new Date(seconds * 1000).toLocaleString() : 'unknown';
+
+// Show one part of the page. The keyboard focus goes to the text that tells what happened.
+const view = name => {
+  for (const part of ['lists', 'rename', 'confirm', 'link']) byId(part).hidden = part !== name;
+  byId('reload').hidden = name !== 'lists' && name !== 'failed';
+};
+const say = text => {
+  byId('state').textContent = text;
+  if (text) byId('state').focus();
+};
+
+class Refused extends Error {
+  constructor(refusal) { super(refusal.detail); this.code = refusal.code; }
+}
+// Return the reply, or throw Refused. Any other error means that the broker gave no usable reply.
+const call = async (path, body) => {
+  const request = body === undefined ? {} : {
+    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)
+  };
+  const reply = await fetch(`/v1/operator/${path}`, request);
+  const data = await reply.json();
+  if (reply.ok) return data;
+  if (typeof data.code !== 'string') throw new TypeError('no reason in the reply');
+  throw new Refused(data);
+};
+
+let busy = false, actions = 0;
+// One action at a time, so a second click cannot start another one.
+const run = action => async event => {
+  if (event) event.preventDefault();
+  if (busy) return;
+  busy = true;
+  actions += 1;
+  try { await action(); } finally { busy = false; }
+};
+
+const signedOut = text => {
+  for (const list of ['admins', 'invitations', 'passkeys', 'sessions', 'changes', 'confirm-details']) byId(list).replaceChildren();
+  view('signed-out');
+  say(`${text} You are not signed in. Sign in at the request console.`.trim());
+};
+
+const row = (title, details, ...buttons) => {
+  const item = el('li', '');
+  item.append(el('p', title), ...details.map(([text, cls]) => el('p', text, cls || 'detail')), ...buttons);
+  return item;
+};
+// Buttons with the same text differ in their label for a screen reader.
+const button = (text, about, action) => {
+  const node = el('button', text);
+  node.type = 'button';
+  node.setAttribute('aria-label', `${text}: ${about}`);
+  node.onclick = run(action);
+  return node;
+};
+const NOTICES = {pending: 'not sent yet', sent: 'sent', failed: 'failed', disabled: 'delivery was off'};
+
+let invitationsShown = '';
+const showInvitations = invitations => {
+  invitationsShown = JSON.stringify(invitations);
+  byId('invitations').replaceChildren(...(invitations.length ? [] : [el('li', 'None', 'detail')]), ...invitations.map(({invitation, name, ...open}) => row(
+    name,
+    [
+      [`Invited by: ${open.invited_by || 'unknown'}`],
+      [open.registered ? 'A passkey is registered. Confirm it with the comparison code.' : 'The link is not used yet.'],
+      [`Ends: ${time(open.expires_at)}`],
+      [`Invitation: ${invitation.slice(0, 8)}`]
+    ],
+    ...(open.registered ? [button('Confirm', name, async () => askName('admin.add', `Confirm: ${name}`, {invitation}, CODE_ADVICE, 'code', 'Comparison code'))] : []),
+    button('Cancel invitation', name, () => propose('invitation.cancel', {invitation}))
+  )));
+};
+
+// An admin and the host have different labels, so no admin name can look like the host.
+const actor = name => name.startsWith('admin ') ? `Actor: ${name.slice(6)}` : `Source: ${name}`;
+
+const render = data => {
+  byId('admins').replaceChildren(...data.admins.map(admin => row(
+    admin.current ? `${admin.name} (you)` : admin.name,
+    [
+      [`Created: ${time(admin.created_at)}`],
+      [`${(admin.created_by || '').startsWith('admin ') ? 'Invited' : 'Created'} by: ${admin.created_by || 'unknown'}`]
+    ],
+    ...(admin.current ? [button('Rename', admin.name, async () => askName('admin.rename', `Rename: ${admin.name}`, {}))] : []),
+    button('End all sessions', admin.name, () => propose('admin.sign-out', {admin: admin.admin_id})),
+    button('Remove', admin.name, () => propose('admin.remove', {admin: admin.admin_id}))
+  )));
+  showInvitations(data.invitations);
+  byId('passkeys').replaceChildren(...data.passkeys.map(key => row(
+    key.name || 'Passkey without a name',
+    [
+      [`Admin: ${key.admin}`],
+      [`Algorithm: ${key.algorithm}`],
+      ...(key.replacement_recommended ? [['Replacement recommended. The passkey continues to work.', 'warn']] : []),
+      ...(key.active ? [] : [['No active admin has this passkey. It cannot sign in or approve here, but an earlier release accepts it. Revoke it on the broker host.', 'warn']]),
+      [`Created: ${time(key.created_at)}`],
+      [`Last used: ${time(key.last_used_at)}`],
+      [`Reference: ${key.reference.slice(0, 16)}`]
+    ],
+    ...(key.own ? [button('Rename', key.name, async () => askName('passkey.rename', `Rename: ${key.name}`, {passkey: key.reference}))] : []),
+    ...(key.active ? [button('Revoke', `${key.name}, ${key.admin}`, () => propose('passkey.revoke', {passkey: key.reference}))] : [])
+  )));
+  byId('sessions').replaceChildren(...data.sessions.map(session => row(
+    session.current ? `${session.admin} (this session)` : session.admin,
+    [
+      [`Passkey: ${session.passkey || 'unknown'}`],
+      [`Signed in: ${time(session.created_at)}`],
+      [`Ends: ${time(session.expires_at)}`],
+      [`Session: ${session.session_id.slice(0, 8)}`]
+    ],
+    button('End session', `${session.admin}, ${session.session_id.slice(0, 8)}`, () => propose('session.end', {session: session.session_id}))
+  )));
+  byId('changes').replaceChildren(...data.changes.map(change => row(
+    data.titles[change.kind] || change.kind,
+    [
+      [actor(change.actor)],
+      [`Target: ${change.target.replace(/^admin /, '')}`],
+      ...(change.owner ? [[`Owner of the target: ${change.owner}`]] : []),
+      [`Time: ${time(change.created_at)}`],
+      [`Notice: ${NOTICES[change.notice] || 'unknown'}`]
+    ]
+  )));
+};
+
+// Load the lists. *text* tells what happened before, and stays visible.
+const refresh = async text => {
+  try {
+    render(await call('security'));
+  } catch (error) {
+    if (error.code === 'authentication_required') { signedOut(text); return; }
+    // Do not show a list from before.
+    view('failed');
+    say(`${text} The list could not be loaded. Load it again.`.trim());
+    return;
+  }
+  view('lists');
+  say(text);
+};
+
+let renaming, proposal, adding = false;
+// Ask for the one value that a change needs from the person: a name, or the code of an invitation.
+const askName = (kind, title, params, text = '', field = 'name', label = 'New name') => {
+  renaming = {kind, params, field};
+  adding = kind === 'passkey.add';
+  byId('rename-title').textContent = title;
+  byId('new-label').textContent = label;
+  byId('new-name').value = '';
+  say(text);
+  view('rename');
+  byId('new-name').focus();
+};
+
+const CODE_ADVICE = 'Ask the invited person for the code, for example in a call. Do not accept it from the channel that you used for the link.';
+const WRONG_CODE = 'Check the code for a typing error. If the person reads the same code again, cancel the invitation, because another person possibly used the link.';
+const LEFT_OVER = 'If the authenticator stored a new passkey, delete it there.';
+const UNSUPPORTED = 'The authenticator may not support the permitted algorithms. Use another one, or ask the person who runs the broker about the setting PVE_BROKER_PASSKEY_LEGACY_ALGORITHMS.';
+// Create a passkey, which has no authority until the change that names it is confirmed.
+const addPasskey = async () => {
+  say('Waiting for the new passkey...');
+  let step = 'options';
+  try {
+    const {registration_id: registration, options} = await call('passkeys/options', {});
+    options.challenge = bytes(options.challenge);
+    options.user.id = bytes(options.user.id);
+    options.excludeCredentials.forEach(c => c.id = bytes(c.id));
+    step = 'create';
+    const credential = await navigator.credentials.create({publicKey: options});
+    step = 'complete';
+    await call('passkeys/complete', {registration_id: registration, credential: {
+      id: credential.id, rawId: b64(credential.rawId), type: credential.type, response: {
+        attestationObject: b64(credential.response.attestationObject), clientDataJSON: b64(credential.response.clientDataJSON)
+      }
+    }});
+    // Only the ID for this own call of create(). Another session or script could have opened another one.
+    askName('passkey.add', 'Name of the new passkey', {registration}, 'The new passkey has no authority yet. Give it a name, and then confirm it with a present passkey.');
+  } catch (error) {
+    if (step === 'create') {
+      say(error.name === 'InvalidStateError'
+        ? 'This authenticator already has a passkey for this broker. Nothing changed. Use another authenticator.'
+        : `The new passkey was cancelled, or it failed. Nothing changed. If you did not cancel it: ${UNSUPPORTED}`);
+    } else if (error.code === 'authentication_required') signedOut('Your session ended. Nothing changed.');
+    else if (error.code === 'rate_limited') say('Too many attempts. Nothing changed. Wait one minute.');
+    else {
+      const reason = error instanceof Refused ? `The broker refused the new passkey: ${error.message}.` : 'The broker did not answer.';
+      const hint = reason.includes('this authenticator cannot be used') ? ` ${UNSUPPORTED}` : '';
+      say(`${reason} Nothing changed.${hint}${step === 'complete' ? ` ${LEFT_OVER}` : ''}`);
+    }
+  }
+};
+
+const propose = async (kind, params) => {
+  adding = kind === 'passkey.add';
+  say('Preparing the change...');
+  try {
+    proposal = await call('changes', {kind, params});
+    const {options, summary} = proposal;
+    options.challenge = bytes(options.challenge);
+    options.allowCredentials.forEach(c => c.id = bytes(c.id));
+    const lines = [...summary.details, {label: 'Confirm before', value: time(proposal.expires_at)}, {label: 'Digest', value: proposal.digest}];
+    byId('confirm-title').textContent = summary.title;
+    byId('confirm-details').replaceChildren(...lines.flatMap(({label, value}) => [el('dt', label), el('dd', value)]));
+    byId('confirm-effect').textContent = summary.effect;
+  } catch (error) {
+    if (error.code === 'authentication_required') signedOut('Your session ended. Nothing changed.');
+    else if (error.code === 'rate_limited') say('Too many attempts. Nothing changed. Wait one minute.');
+    // The form stays, so the person can correct the value.
+    else if (error instanceof Refused) say(`This change is not possible: ${error.message}. Nothing changed.${error.message === 'comparison code does not match' ? ` ${WRONG_CODE}` : ''}`);
+    else say('The broker did not answer. Nothing changed. Try again.');
+    return;
+  }
+  view('confirm');
+  say('Read the change. Then confirm it with your passkey.');
+};
+
+const confirmChange = async () => {
+  say('Waiting for passkey confirmation...');
+  let credential;
+  try {
+    credential = await navigator.credentials.get({publicKey: proposal.options});
+  } catch (error) {
+    say('The passkey confirmation was cancelled, or it failed. Nothing changed. You can try again.');
+    return;
+  }
+  const response = credential.response;
+  let result;
+  try {
+    result = await call(`changes/${proposal.change_id}/apply`, {credential: {
+      id: credential.id, rawId: b64(credential.rawId), type: credential.type, response: {
+        authenticatorData: b64(response.authenticatorData), clientDataJSON: b64(response.clientDataJSON),
+        signature: b64(response.signature), userHandle: response.userHandle ? b64(response.userHandle) : null
+      }
+    }});
+  } catch (error) {
+    const reasons = {
+      authentication_required: 'Your session ended. Nothing changed.',
+      passkey_refused: `The broker refused the passkey: ${error.message}. Nothing changed. Start the change again.`,
+      rate_limited: 'Too many attempts. Nothing changed. Wait one minute.',
+      request_state_conflict: `The change is not applied, because something else changed meanwhile: ${error.message}. Look at the new list and start again.`
+    };
+    if (!(error instanceof Refused)) await refresh('The broker did not answer. The change can be applied. Check the list before you try again.');
+    else await refresh(`${reasons[error.code] || `The broker refused the change: ${error.message}. Nothing changed.`}${adding ? ` ${LEFT_OVER}` : ''}`);
+    return;
+  }
+  if (result.link) {
+    byId('link-text').textContent = result.link;
+    view('link');
+    say('The invitation is open for 24 hours. Copy the link now and send it only to the invited person. The page shows it only once. The person then gives you a comparison code. Get it through another channel than the one for the link.');
+  } else if (result.signed_out) signedOut('The change is applied.');
+  else await refresh('The change is applied.');
+};
+
+const cancel = run(async () => {
+  view('lists');
+  say(`Cancelled. Nothing changed.${adding ? ` ${LEFT_OVER}` : ''}`);
+});
+byId('reload').onclick = run(() => refresh(''));
+byId('end-all').onclick = run(() => propose('session.end-all', {}));
+byId('rename').onsubmit = run(() => propose(renaming.kind, {...renaming.params, [renaming.field]: byId('new-name').value}));
+byId('invite').onclick = run(async () => askName('invitation.create', 'Name of the new admin', {}));
+byId('link-copy').onclick = run(async () => {
+  try {
+    await navigator.clipboard.writeText(byId('link-text').textContent);
+    byId('link-note').textContent = 'Copied. Send the link only to the invited person.';
+  } catch (error) {
+    // No clipboard, or no permission to use it. The link stays on the page.
+    byId('link-note').textContent = 'The link could not be copied. Select the link above and copy it.';
+  }
+});
+byId('link-done').onclick = run(() => {
+  byId('link-text').textContent = '';
+  byId('link-note').textContent = '';
+  return refresh('');
+});
+byId('add').onclick = run(addPasskey);
+byId('rename-cancel').onclick = cancel;
+byId('confirm-cancel').onclick = cancel;
+byId('confirm-button').onclick = run(confirmChange);
+// The invited person registers while the admin is elsewhere, so load the invitations again on return.
+// Only with the lists: a form, a confirmation and a link stay as they are.
+let returnedAt = 0;
+document.addEventListener('visibilitychange', async () => {
+  // The route permits 60 loads each minute. The pause lets returns use at most 12.
+  if (document.visibilityState !== 'visible' || busy || byId('lists').hidden || Date.now() - returnedAt < 5000) return;
+  returnedAt = Date.now();
+  const before = actions;
+  try {
+    const {invitations} = await call('security');
+    // An action that started meanwhile shows a newer state. An unchanged list keeps the keyboard focus.
+    if (actions === before && JSON.stringify(invitations) !== invitationsShown) showInvitations(invitations);
+  } catch (error) {
+    // After any other failure the old list stays, and the person can load it again.
+    if (actions === before && error.code === 'authentication_required') signedOut('Your session ended.');
+  }
+});
+run(() => refresh(''))();
+</script>
+</body>
+</html>

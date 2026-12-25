@@ -29,8 +29,20 @@ ACTIVE_PASSKEYS = """
 
 #: The sessions whose passkey and admin are still active. The caller checks the deadline.
 ACTIVE_SESSIONS = f"""
-    SELECT p.operator, p.admin_id, s.created_at, s.expires_at FROM broker_operator_sessions s
+    SELECT p.operator, p.admin_id, s.created_at, s.expires_at, s.session_id, s.credential_id
+    FROM broker_operator_sessions s
     JOIN ({ACTIVE_PASSKEYS}) p ON p.credential_id = s.credential_id AND p.admin_id = s.admin_id
+"""
+
+#: Each stored passkey, to show it. One without a record or an active admin gives no authority,
+#: but it is in the list too, because an earlier release accepts it.
+STORED_PASSKEYS = """
+    SELECT p.credential_id, p.public_key, COALESCE(a.display_name, p.operator) AS operator,
+           a.admin_id, r.name, r.created_at, r.last_used_at
+    FROM broker_passkeys p
+    LEFT JOIN broker_passkey_records r ON r.credential_id = p.credential_id AND r.revoked_at IS NULL
+    LEFT JOIN broker_admins a ON a.admin_id = r.admin_id AND a.removed_at IS NULL
+    ORDER BY operator, p.rowid
 """
 
 
@@ -172,8 +184,8 @@ class PasskeyStore(Store):
 
     def add_passkey(
         self, passkey: BrokerPasskey, *, created_at: int | None = None, created_by: str | None = None
-    ) -> None:
-        """Give *passkey* authority, for the active admin with the name of its operator.
+    ) -> str:
+        """Give *passkey* authority and return the ID of its admin, the active one with the name of its operator.
 
         The first passkey of a name creates its admin, with the user handle of
         *passkey* or else that of an earlier release. The caller has verified the
@@ -208,6 +220,7 @@ class PasskeyStore(Store):
                 "INSERT OR IGNORE INTO broker_passkeys VALUES (?, ?, ?, ?)",
                 (passkey.credential_id, passkey.operator, passkey.public_key, passkey.sign_count),
             )
+            return admin_id
 
     def adopt_passkeys(self) -> None:
         """Give an admin to the passkeys that an earlier release enrolled on this schema.

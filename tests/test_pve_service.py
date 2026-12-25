@@ -2576,9 +2576,11 @@ class TestRequestExpiry:
             assert (row["status"], row["pickup_state"], row["pickup_deadline"]) == (status, None, None)
 
     def test_request_approved_before_the_migration_keeps_its_deadline(
-        self, store, signer, extractor, tmp_path, resources
+        self, store, signer, extractor, tmp_path, resources, monkeypatch
     ) -> None:
         now = 1_000_000
+        # The upgrade happens before the deadline.
+        monkeypatch.setattr("time.time", lambda: float(now))
         request_id = self._create(store, extractor, now)
         self._approve(store, signer, request_id, now)
         deadline = now + svc.BROKER_GRANT_TTL_SECONDS
@@ -2743,7 +2745,8 @@ class TestRequestExpiry:
         for at in (now + svc.BROKER_GRANT_TTL_SECONDS + 1, now + 1):
             with pytest.raises(ValueError, match="request has expired"):
                 fetch(at)
-        assert [event["event"] for event in store.audit_events(request_id)].count("request_expired") == 1
+        events = [event["event"] for event in store.audit_events(request_id)]
+        assert (events.count("approval_not_picked_up"), events.count("request_expired")) == (1, 0)
 
     def test_status_endpoints_report_pickup(self, client: TestClient, store, signer) -> None:
         request_id = client.post("/v1/broker/requests", json=_body()).json()["request_id"]
@@ -2912,6 +2915,26 @@ class TestFactoryFromEnv:
         reply = client.get("/ready", headers={"Authorization": "Bearer " + "t" * 32})
         assert reply.json()["checks"]["certificate_authority"] == "missing"
 
+    @pytest.mark.parametrize(
+        ("value", "status"), [(None, 404), ("", 404), ("false", 404), ("1", 404), ("true", 200), ("TRUE", 200)]
+    )
+    def test_admin_management_setting(self, complete_env, monkeypatch, client_factory, value, status):
+        monkeypatch.delenv("PVE_BROKER_ADMIN_MANAGEMENT_ENABLED", raising=False)
+        if value is not None:
+            monkeypatch.setenv("PVE_BROKER_ADMIN_MANAGEMENT_ENABLED", value)
+        assert client_factory(svc.create_broker_app_from_env()).get("/security").status_code == status
+
+    @pytest.mark.parametrize(("value", "legacy"), [(None, False), ("false", False), ("1", False), ("true", True)])
+    def test_legacy_algorithms_setting(self, complete_env, monkeypatch, value, legacy):
+        monkeypatch.delenv("PVE_BROKER_PASSKEY_LEGACY_ALGORITHMS", raising=False)
+        if value is not None:
+            monkeypatch.setenv("PVE_BROKER_PASSKEY_LEGACY_ALGORITHMS", value)
+        given = {}
+        monkeypatch.setattr(svc, "create_broker_app", lambda **options: given.update(options))
+        svc.create_broker_app_from_env()
+        assert given["passkey_legacy_algorithms"] is legacy
+        given["store"].close()
+
     @pytest.mark.parametrize("value", ["7775999", "0", "90d", "7_776_000"])
     def test_wrong_audit_retention_refuses_to_start(self, complete_env, monkeypatch, value):
         monkeypatch.setenv("PVE_BROKER_AUDIT_RETENTION_SECONDS", value)
@@ -2925,6 +2948,22 @@ class TestFactoryFromEnv:
             monkeypatch.setenv("PVE_BROKER_AUDIT_RETENTION_SECONDS", value)
         given = []
         monkeypatch.setattr(svc, "audit_retention_job", lambda _store, seconds: given.append(seconds))
+        client_factory(svc.create_broker_app_from_env())
+        assert given == expected
+
+    @pytest.mark.parametrize("value", ["172799", "0", "2d", "172_800"])
+    def test_wrong_request_retention_refuses_to_start(self, complete_env, monkeypatch, value):
+        monkeypatch.setenv("PVE_BROKER_REQUEST_RETENTION_SECONDS", value)
+        with pytest.raises(RuntimeError, match="PVE_BROKER_REQUEST_RETENTION_SECONDS is invalid"):
+            svc.create_broker_app_from_env()
+        assert not complete_env.with_name("broker.sqlite3").exists()
+
+    @pytest.mark.parametrize(("value", "expected"), [(None, []), ("", []), ("172800", [172800])])
+    def test_request_retention_setting(self, complete_env, monkeypatch, client_factory, value, expected):
+        if value is not None:
+            monkeypatch.setenv("PVE_BROKER_REQUEST_RETENTION_SECONDS", value)
+        given = []
+        monkeypatch.setattr(svc, "request_retention_job", lambda _store, seconds: given.append(seconds))
         client_factory(svc.create_broker_app_from_env())
         assert given == expected
 

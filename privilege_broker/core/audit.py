@@ -11,11 +11,14 @@ from .store import Store
 #: Every name that the broker writes. The metrics show one total for each.
 EVENTS = frozenset(
     {
+        "admin_added",
+        "admin_recovered",
         "admin_removed",
         "admin_renamed",
         "admin_signed_out",
         "all_sessions_ended",
         "approval_challenge_created",
+        "approval_not_picked_up",
         "audit_rows_pruned",
         "certificate_gate_checked",
         "certificate_issued",
@@ -24,10 +27,13 @@ EVENTS = frozenset(
         "execution_report_conflict",
         "execution_reported",
         "identity_proposal_refused",
+        "invitation_cancelled",
+        "invitation_created",
         "lease_fetched",
         "notification_failed",
         "notification_sent",
         "operator_session_created",
+        "passkey_added",
         "passkey_adopted",
         "passkey_candidate_registered",
         "passkey_ceremony_refused",
@@ -39,6 +45,9 @@ EVENTS = frozenset(
         "passkey_renamed",
         "passkey_revoked",
         "passkey_without_admin",
+        "pve_execution_uncertain",
+        "pve_outcome_checked",
+        "pve_requests_pruned",
         "request_approved",
         "request_cancelled",
         "request_created",
@@ -46,10 +55,14 @@ EVENTS = frozenset(
         "request_expired",
         "session_ended",
         "unifi_execution_claimed",
+        "unifi_approval_not_picked_up",
         "unifi_execution_result",
+        "unifi_execution_uncertain",
+        "unifi_outcome_checked",
         "unifi_request_approved",
         "unifi_request_created",
         "unifi_request_denied",
+        "unifi_request_expired",
         "unifi_requests_pruned",
     }
 )
@@ -57,8 +70,11 @@ EVENTS = frozenset(
 #: The events that change who can approve. They are never deleted.
 IDENTITY_EVENTS = frozenset(
     {
+        "admin_added",
+        "admin_recovered",
         "admin_removed",
         "enrollment_bootstrap_completed",
+        "passkey_added",
         "passkey_adopted",
         "passkey_enrolled",
         "passkey_revoked",

@@ -6,7 +6,7 @@ passkey continues to work, whatever its key is.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Iterable
 from typing import Any
 
 from cryptography.hazmat.primitives.asymmetric.ec import SECP256R1, SECP384R1, EllipticCurvePublicKey
@@ -28,6 +28,17 @@ PASSKEY_ALGORITHMS = (
     Algorithm.EDDSA,
 )
 
+#: Offered for an added or invited passkey. Release 0.7.0 is the first one that can verify ES384.
+ADDED_PASSKEY_ALGORITHMS = (
+    Algorithm.ML_DSA_87,
+    Algorithm.ML_DSA_65,
+    Algorithm.ML_DSA_44,
+    Algorithm.ECDSA_SHA_384,
+    Algorithm.RSASSA_PKCS1_v1_5_SHA_256,
+)
+#: At the end of that list, if the deployment permits them.
+LEGACY_ALGORITHMS = (Algorithm.ECDSA_SHA_256, Algorithm.EDDSA)
+
 MIN_RSA_BITS = 2048
 
 #: Names from the COSE registry, for each algorithm that a release can have enrolled.
@@ -46,6 +57,9 @@ _NAMES = {
     Algorithm.RSASSA_PKCS1_v1_5_SHA_384: "RS384",
     Algorithm.RSASSA_PKCS1_v1_5_SHA_512: "RS512",
 }
+
+#: Names of the algorithms that a new passkey should not use. A present passkey continues to work.
+REPLACEMENT_RECOMMENDED = frozenset({"ES256", "EdDSA"})
 
 
 def _curve(curve: type) -> Callable[[Any], bool]:
@@ -70,6 +84,10 @@ def algorithm_name(public_key: bytes) -> str:
         return _NAMES.get(decode_credential_public_key(public_key).alg, "unknown")
     except Exception:
         return "unknown"
+
+
+def describe_algorithms(numbers: Iterable[int]) -> str:
+    return ", ".join(_NAMES.get(number, "unknown") for number in numbers)
 
 
 def check_new_key(public_key: bytes, offered: Collection[int]) -> None:

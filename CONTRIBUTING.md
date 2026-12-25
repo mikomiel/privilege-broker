@@ -71,7 +71,9 @@ test claims to prove.
 ## Public-content check before every push
 
 Install Gitleaks 8.30.1 from its official release and verify the archive
-checksum. The CI workflow pins the Linux x86-64 archive and its SHA-256.
+checksum. CI runs the shared scan of
+[merge-guard](https://github.com/mikomiel/merge-guard), pinned by commit in
+`.github/workflows/ci.yml`. The shared scan pins the same Gitleaks version.
 Run from this repository with a clean, committed task branch:
 
 ```sh
@@ -90,6 +92,12 @@ Each Gitleaks command prints how much it scanned, and that size must be
 plausible. The tracked-file scan reads the whole tree, more than a megabyte. A
 few hundred bytes means that the loop did not read the files, and then
 "no leaks found" proves nothing.
+
+The shared scan is wider than these commands. It also reads every blob of the
+history, tag texts and author names, and it ignores `gitleaks:allow` comments.
+Only for the blobs does it use `.gitleaks.toml`, and on a pull request it takes
+that file from the base commit. Do not add a `.gitleaksignore` file: the scan
+then fails.
 
 Keep deployment-specific forbidden-name patterns in a local, git-ignored
 `.estate-identifiers` file, one regular expression per line. The scanner

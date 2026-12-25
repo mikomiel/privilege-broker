@@ -3,9 +3,9 @@
 A candidate is only a row of ``broker_registrations``. Sign-in and approval read
 ``ACTIVE_PASSKEYS``, which does not know this table. A later, authorized change
 gives the authority. Only the bootstrap enrollment does both in one transaction,
-because nobody can authorize it yet. A registration with a token has a page, but
-no route and no command opens a registration of the other purposes yet. This
-module needs the ``server`` extra.
+because nobody can authorize it yet. The host command opens and finishes a
+recovery, and the Security page opens one for an added passkey. A confirmed
+change opens an invitation. This module needs the ``server`` extra.
 
 The functions that open or end a registration, and `require_candidate`, run in
 the transaction of the caller, together with the decision that permits them.
@@ -25,7 +25,16 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
-from .admins import HOST, free_admin_name, normalized_name, session_admin
+from .admins import (
+    HOST,
+    free_admin_name,
+    normalized_name,
+    open_candidate,
+    recover_on_host,
+    require_passkey_slot,
+    session_admin,
+    store_plain_event,
+)
 from .algorithms import PASSKEY_ALGORITHMS, algorithm_name
 from .audit import append_event
 from .canonical import b64encode, canonical_json, sha256
@@ -83,6 +92,7 @@ class RegistrationStart:
     challenge: bytes
     user_handle: bytes
     name: str
+    purpose: RegistrationPurpose
     algorithms: list[int]
     #: The active passkeys of all admins.
     exclude: list[BrokerPasskey]
@@ -102,6 +112,8 @@ def open_bootstrap(store: PasskeyStore, name: str, now: int) -> RegistrationKey:
 def open_addition(store: PasskeyStore, session_id: str, algorithms: Sequence[int], now: int) -> RegistrationKey:
     """Open the registration of one more passkey for the admin of an active session."""
     admin_id = session_admin(store, session_id, now)
+    # Before the authenticator creates a passkey that cannot be used.
+    require_passkey_slot(store, admin_id)
     return _open(
         store, RegistrationPurpose.ADD, admin_id, now, algorithms, session_id=session_id, admin_id=admin_id
     )
@@ -134,6 +146,18 @@ def end_registration(store: PasskeyStore, purpose: RegistrationPurpose, registra
     if not store.connection.execute(query, (registration_id, purpose)).rowcount:
         raise CeremonyError("registration is not open", Code.REQUEST_STATE_CONFLICT)
     append_event(store, registration_id, "passkey_registration_ended", purpose, now)
+
+
+def open_invitations(store: PasskeyStore, now: int) -> list[sqlite3.Row]:
+    """Return what a person can see of each invitation: no token, no code and no key."""
+    query = """
+        SELECT r.registration_id, r.name, a.display_name AS invited_by, r.expires_at,
+               r.credential_id IS NOT NULL AS registered
+        FROM broker_registrations r LEFT JOIN broker_admins a ON a.admin_id = r.created_by
+        WHERE r.purpose = ? AND r.expires_at >= ? ORDER BY r.expires_at
+    """
+    with store.lock:
+        return store.connection.execute(query, (RegistrationPurpose.INVITATION, now)).fetchall()
 
 
 def expiry_job(store: PasskeyStore) -> Job:
@@ -226,7 +250,12 @@ def begin_registration(store: PasskeyStore, key: RegistrationKey, now: int | Non
                 query = "SELECT display_name FROM broker_admins WHERE admin_id = ?"
                 name = store.connection.execute(query, (row["admin_id"],)).fetchone()[0]
             return RegistrationStart(
-                challenge, row["user_handle"], name, json.loads(row["algorithms"]), store.list_passkeys()
+                challenge,
+                row["user_handle"],
+                name,
+                RegistrationPurpose(row["purpose"]),
+                json.loads(row["algorithms"]),
+                store.list_passkeys(),
             )
 
 
@@ -266,7 +295,8 @@ def complete_bootstrap(
         passkey = BrokerPasskey(
             row["credential_id"], row["name"], row["public_key"], row["sign_count"], user_handle=row["user_handle"]
         )
-        store.add_passkey(passkey, created_at=checked_at, created_by=row["created_by"])
+        admin_id = store.add_passkey(passkey, created_at=checked_at, created_by=row["created_by"])
+        store_plain_event(store, "admin.bootstrap", row["created_by"], admin_id, checked_at)
         registration_id = row["registration_id"]
         store.connection.execute("DELETE FROM broker_registrations WHERE registration_id = ?", (registration_id,))
         summary = f"passkey enrolled for {passkey.operator}"
@@ -313,17 +343,48 @@ def require_candidate(
     An invitation and a recovery need the comparison code, because another
     person could have used the link first.
     """
-    row = store.connection.execute(
-        "SELECT * FROM broker_registrations "
-        "WHERE registration_id = ? AND expires_at >= ? AND credential_id IS NOT NULL",
-        (registration_id, now),
-    ).fetchone()
-    if row is None:
-        raise CeremonyError("registration has no open candidate", Code.REQUEST_STATE_CONFLICT)
+    row = open_candidate(store, registration_id, now)
     expected = _comparison_code(registration_id, row["credential_id"], row["public_key"])
     if (code is not None or row["token_hash"] is not None) and not _same_code(code or "", expected):
         raise CeremonyError("comparison code does not match")
     return row
+
+
+def finish_recovery(
+    store: PasskeyStore, code: str, now: int, *, remove_others: bool = False
+) -> tuple[BrokerPasskey, int]:
+    """Give authority to the candidate of the open recovery, if *code* is its comparison code.
+
+    Return the passkey with the present name of its admin, and the number of
+    removed admins. A refusal changes nothing, so the code can be entered again.
+    """
+    registration_id, execute = HOST, store.connection.execute
+    try:
+        with store.transaction():
+            query = "SELECT registration_id FROM broker_registrations WHERE purpose = ? AND expires_at >= ?"
+            opened = execute(query, (RegistrationPurpose.RECOVERY, now)).fetchone()
+            if opened is None:
+                raise CeremonyError("no recovery is open", Code.REQUEST_STATE_CONFLICT)
+            registration_id = opened["registration_id"]
+            row = require_candidate(store, registration_id, now, code)
+            name = row["name"]
+            if row["admin_id"] is not None:
+                query = "SELECT display_name FROM broker_admins WHERE admin_id = ?"
+                name = execute(query, (row["admin_id"],)).fetchone()[0]
+            passkey = BrokerPasskey(
+                row["credential_id"],
+                name,
+                row["public_key"],
+                row["sign_count"],
+                row["admin_id"] or "",
+                row["user_handle"],
+            )
+            removed = recover_on_host(store, passkey, now, remove_others=remove_others)
+            execute("DELETE FROM broker_registrations WHERE registration_id = ?", (registration_id,))
+            return passkey, removed
+    except CeremonyError as exc:
+        append_event(store, registration_id, "passkey_registration_refused", f"recovery: {exc}", now)
+        raise
 
 
 def _find(store: PasskeyStore, key: RegistrationKey, now: int) -> sqlite3.Row:

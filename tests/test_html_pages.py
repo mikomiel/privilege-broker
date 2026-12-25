@@ -11,6 +11,7 @@ from test_operator_ui import ORIGIN, PVE_REQ, UNIFI_OP, _create_unifi_create, _m
 _TOKEN = "__CSP_NONCE__"
 _PAGES = {
     "/": "console",
+    "/security": "security",
     "/v1/broker/enroll/{enrollment_id}": "enrollment",
     "/v1/broker/register": "registration",
     "/v1/broker/requests/{request_id}/approval": "PVE approval",
@@ -20,7 +21,7 @@ _PAGES = {
 
 @pytest.fixture
 def pages(tmp_path):
-    store, client = _make_app(tmp_path)
+    store, client = _make_app(tmp_path, admin_management_enabled=True)
     body = {
         "action": "ct.reboot",
         "ct_id": 9001,
@@ -32,6 +33,7 @@ def pages(tmp_path):
     unifi_id = _create_unifi_create(client, reason=_TOKEN)
     urls = {
         "console": "/",
+        "security": "/security",
         "enrollment": f"/v1/broker/enroll/{_TOKEN}",
         "registration": "/v1/broker/register",
         "PVE approval": f"/v1/broker/requests/{pve_id}/approval",
@@ -69,7 +71,7 @@ def test_html_page_sends_browser_security_headers(pages, name):
         assert tags and all(tag.endswith(f' nonce="{nonce}">') for tag in tags)
         # Caller text that looks like the token never becomes the nonce.
         assert page.text.count(nonce) == len(tags)
-        assert (_TOKEN in page.text) == (name not in ("console", "registration"))
+        assert (_TOKEN in page.text) == (name not in ("console", "registration", "security"))
         nonces.append(nonce)
     assert nonces[0] != nonces[1]
     assert first.headers["x-content-type-options"] == "nosniff"
@@ -80,6 +82,17 @@ def test_html_page_sends_browser_security_headers(pages, name):
     )
     assert first.headers["cache-control"] == "no-store"
     assert first.headers["referrer-policy"] == "no-referrer"
+
+
+def test_passkey_pages_have_the_style_of_the_security_page(pages):
+    client, urls, _ = pages
+    styles = [
+        re.findall(r"<style\b[^>]*>(.*?)</style>", client.get(urls[name]).text, re.DOTALL)
+        for name in ("security", "enrollment", "registration")
+    ]
+    assert styles[0] == styles[1] == styles[2]
+    [style] = styles[0]
+    assert "{" in style and not re.search(r"__[A-Z_]+__", style)
 
 
 def test_enrollment_page_has_no_template_leftovers(pages):

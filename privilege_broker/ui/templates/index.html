@@ -59,7 +59,7 @@ body {
 .session-meta { display: flex; align-items: center; gap: .7rem; flex-wrap: wrap; font-size: .83rem; color: var(--muted); }
 .ghost-btn {
   background: var(--surface-2); border: 1px solid var(--border); color: var(--text);
-  padding: .4rem .75rem; border-radius: 7px; font-size: .8rem; font-weight: 600; cursor: pointer;
+  padding: .4rem .75rem; border-radius: 7px; font-size: .8rem; font-weight: 600; cursor: pointer; text-decoration: none;
 }
 .ghost-btn:hover:not(:disabled) { border-color: var(--info-bd); }
 .ghost-btn:disabled { opacity: .4; cursor: not-allowed; }
@@ -137,7 +137,7 @@ tr.req-row:hover { background: rgba(27,39,64,.65); }
 <body data-session="__SESSION__">
 <div id="signin-view" class="signin-wrap hidden">
   <div class="signin-card">
-    <div class="signin-badge"><span class="pill info">Read-only console</span></div>
+    <div class="signin-badge"><span class="pill info">Operator console</span></div>
     <h1>Privilege Broker</h1>
     <p>Sign in with an enrolled passkey to view pending and historical requests.</p>
     <button id="signin-btn" class="primary-btn">Sign in with passkey</button>
@@ -152,6 +152,7 @@ tr.req-row:hover { background: rgba(27,39,64,.65); }
       <h1>Privilege Broker &middot; Requests</h1>
     </div>
     <div class="session-meta">
+      __SECURITY_LINK__
       <span id="operator-label"></span>
       <button id="logout-btn" class="ghost-btn">Sign out</button>
     </div>
@@ -163,6 +164,15 @@ tr.req-row:hover { background: rgba(27,39,64,.65); }
       <span class="refresh-note">Auto-refresh &middot; 10s</span>
     </div>
     <div id="pending-list" class="pending-list"></div>
+  </section>
+
+  <section class="card hidden" id="unknown-section">
+    <div class="section-head">
+      <span class="section-title" id="unknown-heading">Unknown outcome</span>
+    </div>
+    <p class="pending-sub">The broker does not know whether these changes were made. Check the target before a new request, then mark the case as checked. This does not change the reported result and starts nothing.</p>
+    <div id="unknown-msg" class="signin-msg"></div>
+    <div id="unknown-list" class="pending-list"></div>
   </section>
 
   <section class="card">
@@ -260,7 +270,9 @@ if (!sessionData.authenticated) {
   const tooMany = 'Too many attempts, wait one minute.';
   if (!sessionData.has_passkey) {
     btn.disabled = true;
-    msg.textContent = 'No passkey is enrolled yet. Complete bootstrap enrollment first.';
+    msg.textContent = sessionData.bootstrap_closed
+      ? 'No passkey is active, so nobody can sign in. The bootstrap enrollment is closed. A person must recover an admin with "privilege-broker-admin recover start --admin NAME" on the broker host.'
+      : 'No passkey is enrolled yet. Complete bootstrap enrollment first.';
   }
   btn.onclick = async () => {
     btn.disabled = true;
@@ -331,8 +343,52 @@ if (!sessionData.authenticated) {
     });
   };
 
+  const markChecked = async (item, button) => {
+    if (!window.confirm('Did you check the target? A checked case cannot be opened again.')) return;
+    button.disabled = true;
+    const message = document.getElementById('unknown-msg');
+    message.textContent = '';
+    try {
+      const r = await fetch(`/v1/operator/requests/${item.request_id}/checked`, {method: 'POST'});
+      if (r.status === 401) { window.location.reload(); return; }
+      if (!r.ok) message.textContent = (await r.json()).detail;
+    } catch (_) {
+      message.textContent = 'The broker did not answer. Try again.';
+    }
+    button.disabled = false;
+    load();
+  };
+
+  const renderUnknown = items => {
+    document.getElementById('unknown-section').classList.toggle('hidden', !items.length);
+    document.getElementById('unknown-heading').textContent = `Unknown outcome (${items.length})`;
+    const list = document.getElementById('unknown-list');
+    list.textContent = '';
+    items.forEach(item => {
+      const card = el('div', 'pending-item');
+      const main = el('div', 'pending-main');
+      main.append(execBadge(item));
+      main.append(el('div', 'pending-title', `${item.operation} · ${item.title}`));
+      main.append(el('div', 'pending-sub', subtitleText(item)));
+      main.append(el('div', 'row-meta', `${item.requester} · unknown since ${formatTs(item.outcome_unknown_at)}`));
+      card.append(main);
+      // The page of a request does not exist while its provider is disabled.
+      if (providers.includes(item.provider)) {
+        const link = el('a', 'ghost-btn', 'Details');
+        link.href = item.approval_url;
+        card.append(link);
+      }
+      const button = el('button', 'ghost-btn', 'Mark as checked');
+      button.type = 'button';
+      button.onclick = () => markChecked(item, button);
+      card.append(button);
+      list.append(card);
+    });
+  };
+
   const renderData = data => {
     renderTabs(data.counts);
+    renderUnknown(data.unknown_outcomes || []);
     const pendingList = document.getElementById('pending-list');
     pendingList.textContent = '';
     const pending = data.pending || [];

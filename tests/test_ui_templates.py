@@ -44,7 +44,7 @@ def _audit(markup: str) -> _CspAudit:
 
 def test_every_packaged_page_is_checked():
     names = [path.name for path in _TEMPLATES]
-    assert names == ["enrollment.html", "registration.html", "approval.html", "index.html"]
+    assert names == ["enrollment.html", "registration.html", "approval.html", "index.html", "security.html"]
 
 
 @pytest.mark.parametrize("path", _TEMPLATES, ids=lambda path: path.name)

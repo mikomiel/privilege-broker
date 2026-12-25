@@ -104,6 +104,7 @@ It is a library demonstration, not an authorization service.
 Read [architecture and extraction status](docs/architecture.md),
 [configuration](docs/configuration.md), [upgrade](docs/upgrading.md),
 [broker database](docs/database.md),
+[updater](docs/updater.md) (for release 0.10.0 or later),
 [repository tooling](docs/maintenance/repository-standards.md)
 and [the release process](docs/releases.md).
 The [GitHub issue backlog](https://github.com/mikomiel/privilege-broker/issues)

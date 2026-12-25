@@ -111,24 +111,24 @@ This replaces a stop of the TLS frontend:
 
 ### 7. Exchange
 
-The program holds a lock on its state directory, `/var/lib/privilege-broker-updater`. The directory belongs to root and is not visible in the container. It has the state file and the cache of `cosign`. The backup is next to the database with the name `update-backup`, belongs to root and has the mode `0600`.
+The program holds a lock on its state directory, `/var/lib/privilege-broker-updater`. The directory belongs to root and is not visible in the container. It has the state file and the cache of `cosign`: `apply` gives it to its tools as the home directory, because a systemd unit has none. The backup is next to the database with the name `update-backup`, belongs to root and has the mode `0600`.
 
 Each file is written with a fixed temporary name, synced and renamed. Each change in both directories is on the disk before the next step starts, so a loss of power cannot change the order of the steps. Podman does not promise this for a tag. The program therefore syncs the file system of the image storage after it moves a tag, with `sync -f`, and the state has the ID of the image that must run.
 
-The state has one phase: `idle`, `open` or `trial`. It also has the image that must run in the phase `open`, the earlier image, the SHA-256 and the inode number of the backup, and the last digest that was tried without success. Without a state file, the phase is `idle`. A state file that cannot be read is status 1 without a change.
+The state has one phase: `idle`, `open` or `trial`. It also has the image that must run in the phase `open`, the earlier image, the SHA-256 and the inode number of the backup, the last digest that was tried without success, and the path of the database. An unfinished update with another `--database` is refused without a change, because the closed file and the backup are not in that directory. Without a state file, the phase is `idle`. A state file that cannot be read is status 1 without a change.
 
 | # | Step | If it fails |
 | --- | --- | --- |
-| 1 | Remove the helper container and the temporary files of an earlier run. Then complete an unfinished update: phase `open` goes to Open, phase `trial` goes to Return. Without one, refuse to continue if `closed` or `closed-by-updater` exists | Status 1 |
+| 1 | Remove the helper container and the temporary files of an earlier run. Then complete an unfinished update: phase `open` goes to Open, phase `trial` goes to Return. Without one, refuse to continue if `closed` or `closed-by-updater` exists. Also refuse if `--database` is not the file that `PVE_BROKER_DATABASE` names in the running container, through its mounts | Status 1 |
 | 2 | Consent and attestation, as in `check`. Refuse the digest of the last attempt without success, unless the person gives `--retry` | No change, status 1 |
 | 3 | Pull the image. Check that both images have `privilege-broker-state`, and that `ready` succeeds now | No change, status 1 |
 | 4 | Check the free space for the backup. Then `in-progress` | No change; status 3 for work in progress, else 1 |
 | 5 | Phase `open` with the image that runs now, and the new digest as an attempt without success | No change, status 1 |
 | 6 | Create `closed-by-updater`. `ready --closed`: the running service refuses calls. Stop the service | Open |
 | 7 | When no container of the service exists: `backup` | Open |
-| 8 | Tag the earlier image as `previous`. Create `closed-by-updater` again if it is missing. Phase `trial` | Open |
+| 8 | Tag the earlier image as `previous`. Refuse to continue if `closed-by-updater` is missing, because the service can then have decisions that are not in the backup. Phase `trial` | Open |
 | 9 | Move the tag `current` to the new image, sync, start the service | Return |
-| 10 | Within 5 minutes, `ready --closed` succeeds for 30 seconds without a break, in one container with the new image | Return |
+| 10 | Within 5 minutes, `ready --closed` succeeds for 30 seconds without a break, in one container with the new image. A version that is ready but open ends the trial at once | Return |
 | 11 | Phase `open` with the new image, and no attempt without success | Stop here. The next run returns |
 | 12 | Open | The next run repeats it |
 
@@ -212,7 +212,7 @@ An attestation says which workflow built the image. It does not say that the cod
 - **The service is not available during the exchange,** usually for less than 2 minutes, and until the next run after a stop. Requests are refused, not lost.
 - **Somebody starts the service during a return.** The program checks that no container exists, but a start in the moment between this check and the rename can damage the restored database. The guide says to stop the timer and to wait for its run before a manual start.
 - **A return fails too.** The service stays closed or stopped, and the unit fails. The guide has the manual steps, which need neither the broker nor the updater. They start with a stop of the timer and end with the removal of the state file.
-- **A new version does not respect the closed state.** It is open for the seconds until `ready --closed` fails, and a return loses what it accepted in that time. A test of the image checks the closed state before each release.
+- **A new version does not respect the closed state.** If it is ready, it is open only for the seconds until `ready` succeeds and `ready --closed` fails. If it answers calls but never becomes ready, the updater cannot see that it is open, and it stays open until the end of the trial, about 5 minutes. A return loses what it accepted in that time. A test of the image checks the closed state before each release.
 - **A version works in the trial and fails later.** The person decides. A newer release is the best answer. Before a manual return, the person stops the timer or removes the consent, because the next run would install the same version again.
 - **`cosign` is large,** about 148 MB, and its options can change. The version is pinned, and a test runs it against a real release.
 - **A busy broker never updates.** The status stays 3. The guide says how a person finds the cause.

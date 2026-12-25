@@ -40,6 +40,24 @@ Make a backup before each upgrade:
 
 Protect the backup in the same way as the database.
 
+### The backup of the updater
+
+The [updater](updater.md) makes its own backup before each exchange: the file
+`update-backup` next to the database. It belongs to root and stays until the next
+update, or until a return puts it in the place of the database. Do not remove it while
+an update is not complete, because it is then the only way back.
+
+After an accepted update, the updater never restores this file. A person can, but
+**its use after the opening is dangerous:** it does not have the decisions, sign-ins
+and changes of passkeys since the update, and the points of
+[Restore a backup](#restore-a-backup) apply. A passkey that you revoked after the
+update is active again. The time of the file shows how old it is.
+
+To use it, follow the [manual recovery](updater.md#manual-recovery). Do not only
+copy it over the database: an old `-wal` file can damage it. If the service was open
+after the backup, also do steps 3 to 6 of [Restore a backup](#restore-a-backup)
+while the service is closed.
+
 The first start of release 0.9.0 or later on the database of an earlier release also does
 the following:
 
@@ -140,10 +158,42 @@ the public key verifies the earlier events.
 
 Schema step 10 adds the empty table `broker_registrations`. It is for a new passkey
 that waits for its confirmation. Such a passkey has no row in `broker_passkeys`, so
-it cannot sign in or approve in any release. Only the bootstrap enrollment uses
-the table so far. It stores the first admin and its passkey in one transaction, without
-a separate confirmation. Release 0.7.0 and earlier keep the table but do not use it.
+it cannot sign in or approve in any release. The bootstrap enrollment and the
+[recovery](#recover-an-admin) use the table. The enrollment stores the first admin and
+its passkey in one transaction, without a separate confirmation. Release 0.7.0 and
+earlier keep the table but do not use it.
 A release that knows only 9 steps does not start on this database.
+
+Schema step 11 adds the state of the
+[notice](configuration.md#notices-of-identity-changes) and the name of the actor to
+`broker_identity_events`. Release 0.7.0 and earlier send no such notice. If you use
+such a release and then upgrade again, the newer release sends the notices that are
+still `pending`. A release that knows only 10 steps does not start on this database.
+A restored backup can contain a notice as `pending` that was sent after the backup, so
+the operators can get it again.
+
+Schema step 12 adds two indexes for the approvals that wait, and
+[stores the expiry](configuration.md#stored-expiry) of the requests that ended before
+the upgrade. It changes their status to `expired`.
+Release 0.7.0 and earlier do not store the expiry of a UniFi request. If you use such a
+release and then upgrade again, the first maintenance run stores the expiry of the
+requests that ended in the meantime, and the alert for an approval that was not picked
+up can fire for them. A release that knows only 11 steps does not start on this database.
+
+Schema step 13 adds the [unknown outcomes](configuration.md#unknown-outcomes) of UniFi
+operations: when a case was opened, and when and by which admin it was checked. It
+opens the cases that exist at the upgrade, and changes one index.
+Release 0.7.0 and earlier do not open a case. Their retention deletes a request with the
+result `uncertain`, also if its case is open, and keeps a claim without a result. If you
+use such a release and then upgrade again, the first maintenance run opens the missing
+cases, and the alert for an unknown outcome can fire for them. A release that knows only
+12 steps does not start on this database.
+
+Schema step 14 adds the same three columns and one index for the unknown outcomes of PVE
+operations, and opens the cases that exist at the upgrade.
+Release 0.7.0 and earlier do not open a PVE case. They also store no report and no
+announcement of one, so a request that such a release handles is no case after the next
+upgrade. A release that knows only 13 steps does not start on this database.
 
 The table `broker_enrollments` stays for earlier releases. This release does not
 use it, so an enrollment that was open during the upgrade must start again.
@@ -176,24 +226,25 @@ needs no passkey.
 
 | Command | Effect |
 | --- | --- |
-| `list` | Shows the admins, their passkeys with the algorithm, and their sessions. Changes no data |
+| `list` | Shows the admins, their passkeys with the algorithm, their sessions and the open invitations. Changes no data |
 | `revoke REFERENCE` | Revokes one passkey and ends its sessions |
 | `revoke REFERENCE --last` | The same, also for the last passkey of an admin |
 | `sign-out SESSION` | Ends one session |
 | `sign-out --all` | Ends all sessions |
+| `recover start` and `recover finish` | [Recover an admin](#recover-an-admin) |
 
 `REFERENCE` and `SESSION` come from `list`. The first characters are sufficient
 if only one passkey or session starts with them. The command refuses an empty
 value, and `sign-out` without a value or `--all`.
 
 **The last passkey:** if you revoke the last passkey of the broker, nobody can
-sign in or approve, and the bootstrap enrollment stays closed. Recovery on the
-host is then the only way back, and **this release has no recovery command**.
-Until a later release adds it, only the restore of a backup helps.
+sign in or approve, and the bootstrap enrollment stays closed.
+[Recovery on the host](#recover-an-admin) is then the only way back.
 Revoke the last passkey only if it is stolen or unknown.
 
 The commands read the path from `PVE_BROKER_DATABASE` and never migrate the
-database, so they also work on the database of an earlier release. They can run
+database, so they also work on the database of an earlier release, except
+`recover`. They can run
 while the service runs. A revocation has effect on the next decision of the
 service. An approval from before the revocation stays usable until its deadline.
 Each change writes an audit event with the actor `host`.
@@ -235,13 +286,72 @@ next start of the service also adopts the passkey: it creates its admin, and the
 passkey can sign in and approve. If the passkey must not become active, revoke
 it before that start.
 
+## Recover an admin
+
+Use the recovery if an admin has no usable passkey, or if a person with a stolen
+passkey has access. It needs access to the broker host and no passkey. It also works
+while the bootstrap enrollment is disabled or used. Releases 0.9.0 and earlier do
+not have these commands.
+
+| Command | Effect |
+| --- | --- |
+| `recover start --admin NAME` | Prints a link for an admin, with the name that `list` shows. An admin that was removed becomes active again at the end |
+| `recover start --new-admin NAME` | Prints a link for a new admin |
+| `recover finish --code CODE` | Makes the registered passkey the only one of the admin, and ends the admin's sessions |
+| `recover finish --code CODE --remove-others` | The same. It also removes all other admins and passkeys, and ends all sessions |
+
+Run the commands as [described above](#show-the-admins-revoke-a-passkey-and-end-sessions).
+`recover start` also needs `PVE_BROKER_ORIGIN` with the value of the service, and it
+is already set in the container of the service. A temporary container needs it as
+another `-e`. The service of this release must have opened the
+database one time. An authenticator cannot register again while its passkey is active.
+To use the same one, first revoke that passkey, with `--last` if necessary.
+
+1. If a passkey was stolen, first take its authority away. The service can be closed
+   or open during this step:
+
+   ```sh
+   privilege-broker-admin revoke REFERENCE --last
+   privilege-broker-admin sign-out --all
+   ```
+
+   Also do this for each other admin or passkey that you do not trust.
+2. If the service is [closed](configuration.md#closed-state) or stopped, open or start
+   it. The page for the new passkey works only while the service is open. After step 1, a
+   person with the stolen passkey cannot sign in or approve in this time. A passkey
+   that this person added before, or a hostile admin, keeps its authority until you
+   revoke it or until step 5 with `--remove-others`.
+3. Start the recovery. The link is shown one time, works for one passkey and is valid
+   for 15 minutes. A new start replaces an open recovery:
+
+   ```sh
+   privilege-broker-admin recover start --admin NAME
+   ```
+
+4. Open the link in a browser and register the new passkey. The page shows a comparison
+   code. The passkey has no authority yet, also if another person used the link.
+5. Before the 15 minutes are over, enter the code of the person who must have access:
+
+   ```sh
+   privilege-broker-admin recover finish --code CODE
+   ```
+
+   Add `--remove-others` if another admin or passkey can be hostile. A refusal changes
+   no admin, passkey or session. If the page said that the link cannot be used, another
+   person possibly used it, and you have no correct code: start again from step 3.
+6. Sign in one time with the new passkey. Then run `privilege-broker-admin list`, and
+   check each admin and passkey.
+7. Check the recent approvals. The recovery does not recall an approval that was not
+   picked up yet. It stays usable for at most 5 minutes after the approval. To
+   prevent the pickup, close or stop the service.
+
 ## Restore a backup
 
 A restored database does not contain the decisions that were made after the
 backup:
 
-- A passkey that was removed is active again, and so is an ended operator
-  session.
+- A passkey that was removed is active again, and so are a removed admin and an
+  ended operator session.
 - A denied or cancelled request can be pending again.
 - A certificate or a UniFi grant that was already picked up can be available a
   second time, so an operation can run twice.

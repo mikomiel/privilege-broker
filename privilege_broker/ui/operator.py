@@ -1,9 +1,7 @@
-"""Passkey-gated read-only operator console and unified request history API."""
+"""Passkey-gated operator console and unified request history API. It gives no authority."""
 
 from __future__ import annotations
 
-import hashlib
-import json
 import secrets
 import time
 import uuid
@@ -13,20 +11,17 @@ from typing import TYPE_CHECKING, Annotated, Any
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, StringConstraints
-from webauthn import generate_authentication_options
-from webauthn.helpers import options_to_json
-from webauthn.helpers.structs import PublicKeyCredentialDescriptor, UserVerificationRequirement
 
 from ..core.audit import append_event
-from ..core.canonical import b64decode
 from ..core.ceremony import CeremonyError, Purpose, begin, decision
 from ..core.codes import Code
-from ..core.passkeys import ACTIVE_SESSIONS
+from ..core.outcomes import close_case
 from ..core.pickup import pickup_view
 from ..core.refusals import Refusal
 from ..core.request_body import JsonObject
 from .labels import PveDisplayLabels, UniFiDisplayLabels
 from .pages import html_page
+from .session import NO_STORE_HEADERS, OperatorSessions, hash_token, passkey_options
 from .view_models import (
     build_pve_history_item,
     build_unifi_history_item,
@@ -47,8 +42,8 @@ _MAX_ACTIVE_CHALLENGES = 100
 _SIGN_IN_SUBJECT = "operator-session"
 _VALID_PROVIDERS = frozenset({"all", "pve", "unifi"})
 _VALID_STATUSES = frozenset({"all", "pending", "approved", "denied", "expired", "cancelled"})
-_NO_STORE_HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 _PENDING_INBOX_LIMIT = 100
+_OPEN_CASES_LIMIT = 100
 _PVE_EFF_STATUS = (
     "CASE WHEN expires_at < ? AND "
     "(status = 'pending' OR (status = 'approved' AND COALESCE(certificate_fetched, 0) = 0)) "
@@ -61,10 +56,11 @@ _UNIFI_EFF_STATUS = (
 _PVE_HISTORY_COLS = (
     "request_id, action, ct_id, reason, requester, mtls_identity, "
     "status, expires_at, approved_by, certificate_fetched, created_at, pickup_deadline, "
-    "result_state, result_code, reported_at, report_expected"
+    "result_state, result_code, reported_at, report_expected, outcome_unknown_at"
 )
 _UNIFI_HISTORY_COLS = (
-    "request_id, proposal, requester, status, expires_at, approved_by, claimed_at, result, created_at, pickup_deadline"
+    "request_id, proposal, requester, status, expires_at, approved_by, claimed_at, result, created_at, "
+    "pickup_deadline, outcome_unknown_at"
 )
 _PVE_SEARCH_EXPR = (
     "instr(lower(request_id || ' ' || action || ' ct ' || ct_id || ' ' || "
@@ -77,15 +73,11 @@ APPROVAL_HTML_TEMPLATE = files(__package__).joinpath("templates/approval.html").
 
 
 class OperatorAssertion(BaseModel):
-    """WebAuthn assertion submitted to start a read-only operator session."""
+    """WebAuthn assertion submitted to start an operator session."""
 
     model_config = ConfigDict(extra="forbid")
     challenge_id: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)]
     credential: JsonObject
-
-
-def _hash_token(token: str) -> str:
-    return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
 def _strip_internal(item: dict[str, Any]) -> dict[str, Any]:
@@ -119,29 +111,14 @@ def install_operator_ui(
     unifi_request_ttl_seconds: int,
     unifi_grant_ttl_seconds: int,
     session_ttl_seconds: int = DEFAULT_OPERATOR_SESSION_TTL_SECONDS,
+    security_page: bool = False,
 ) -> None:
     """Install the passkey-gated operator console at ``/`` and ``/v1/operator/*``."""
     session_ttl = validate_session_ttl(session_ttl_seconds)
-    secure_cookie = origin.startswith("https://")
-    cookie_name = "__Host-broker_session" if secure_cookie else "broker_session"
+    sessions = OperatorSessions(store, origin)
     unifi_labels = unifi_policy.labels if unifi_policy is not None else UniFiDisplayLabels()
     providers = ["pve", "unifi"] if unifi_policy is not None else ["pve"]
     table = store.connection
-
-    def _require_origin(request: Request) -> None:
-        if request.headers.get("origin") != origin:
-            raise Refusal(403, Code.ACCESS_DENIED, "valid origin header is required")
-
-    def _current_session(request: Request, now: int) -> dict[str, Any] | None:
-        raw_token = request.cookies.get(cookie_name)
-        if not raw_token:
-            return None
-        token_hash = _hash_token(raw_token)
-        with store.lock:
-            row = table.execute(
-                f"{ACTIVE_SESSIONS} WHERE s.token_hash = ? AND s.expires_at > ?", (token_hash, now)
-            ).fetchone()
-        return dict(row) if row is not None else None
 
     def _pve_item(row: Any, now: int) -> dict[str, Any]:
         item = build_pve_history_item(row, pve_labels, now, grant_ttl_seconds=pve_grant_ttl_seconds)
@@ -233,6 +210,23 @@ def install_operator_ui(
                 + [_unifi_item(row, now) for row in unifi_pending_rows],
                 key=lambda entry: (entry["expires_at"], entry["request_id"]),
             )[:_PENDING_INBOX_LIMIT]
+
+            # Also without a UniFi policy, because the alert does not depend on it. The newest case comes first.
+            unknown_outcomes = [
+                item(row, now) | {"outcome_unknown_at": row["outcome_unknown_at"]}
+                for table_name, cols, item in (
+                    ("broker_requests", _PVE_HISTORY_COLS, _pve_item),
+                    ("unifi_broker_requests", _UNIFI_HISTORY_COLS, _unifi_item),
+                )
+                for row in table.execute(
+                    f"SELECT {cols} FROM {table_name} "
+                    "WHERE outcome_unknown_at IS NOT NULL AND outcome_checked_at IS NULL "
+                    "ORDER BY outcome_unknown_at DESC, request_id ASC LIMIT ?",
+                    (_OPEN_CASES_LIMIT,),
+                ).fetchall()
+            ]
+            unknown_outcomes.sort(key=lambda entry: (-entry["outcome_unknown_at"], entry["request_id"]))
+            del unknown_outcomes[_OPEN_CASES_LIMIT:]
 
             pve_clauses: list[str] = []
             pve_params: list[Any] = []
@@ -362,6 +356,7 @@ def install_operator_ui(
 
         return {
             "pending": [_strip_internal(item) for item in pending],
+            "unknown_outcomes": [_strip_internal(item) for item in unknown_outcomes],
             "items": [_strip_internal(item) for item in page_items],
             "total": total,
             "limit": limit,
@@ -373,11 +368,13 @@ def install_operator_ui(
     @limiter.limit("60/minute")
     def operator_index(request: Request) -> HTMLResponse:
         now = int(time.time())
-        session = _current_session(request, now)
+        session = sessions.current(request)
         if session is None:
             payload: dict[str, Any] = {
                 "authenticated": False,
-                "has_passkey": store.has_passkey(),
+                # A stored passkey without an active admin cannot sign in.
+                "has_passkey": bool(store.list_passkeys()),
+                "bootstrap_closed": store.bootstrap_closed(),
                 "providers": providers,
             }
         else:
@@ -395,12 +392,15 @@ def install_operator_ui(
                     now=now,
                 ),
             }
-        return html_page(_INDEX_HTML_TEMPLATE, {"__SESSION__": html_json_attribute(payload)})
+        link = '<a class="ghost-btn" href="/security">Security</a>' if security_page and session else ""
+        return html_page(
+            _INDEX_HTML_TEMPLATE, {"__SESSION__": html_json_attribute(payload), "__SECURITY_LINK__": link}
+        )
 
     @app.post("/v1/operator/session/options")
     @limiter.limit("20/minute")
     def operator_session_options(request: Request) -> JSONResponse:
-        _require_origin(request)
+        sessions.require_origin(request)
         now = int(time.time())
         with store.transaction():
             passkeys = store.list_passkeys()
@@ -415,21 +415,15 @@ def install_operator_ui(
                 expires_at=now + OPERATOR_CHALLENGE_TTL_SECONDS,
                 limit=_MAX_ACTIVE_CHALLENGES,
             )
-        options = generate_authentication_options(
-            rp_id=rp_id,
-            challenge=challenge,
-            allow_credentials=[PublicKeyCredentialDescriptor(id=b64decode(key.credential_id)) for key in passkeys],
-            user_verification=UserVerificationRequirement.REQUIRED,
-        )
         return JSONResponse(
-            {"challenge_id": challenge_id, "options": json.loads(options_to_json(options))},
-            headers=_NO_STORE_HEADERS,
+            {"challenge_id": challenge_id, "options": passkey_options(rp_id, challenge, passkeys)},
+            headers=NO_STORE_HEADERS,
         )
 
     @app.post("/v1/operator/session")
     @limiter.limit("10/minute")
     def operator_session_create(body: OperatorAssertion, request: Request) -> JSONResponse:
-        _require_origin(request)
+        sessions.require_origin(request)
         raw_token = secrets.token_urlsafe(32)
         try:
             with decision(
@@ -446,7 +440,7 @@ def install_operator_ui(
                     VALUES (?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
-                        _hash_token(raw_token),
+                        hash_token(raw_token),
                         passkey.operator,
                         now,
                         expires_at,
@@ -459,7 +453,7 @@ def install_operator_ui(
                     store,
                     _SIGN_IN_SUBJECT,
                     "operator_session_created",
-                    f"operator {passkey.operator} signed in (read-only console)",
+                    f"operator {passkey.operator} signed in to the console",
                     now,
                 )
         except CeremonyError as exc:
@@ -467,38 +461,24 @@ def install_operator_ui(
 
         response = JSONResponse(
             {"authenticated": True, "operator": passkey.operator, "expires_at": expires_at},
-            headers=_NO_STORE_HEADERS,
+            headers=NO_STORE_HEADERS,
         )
-        response.set_cookie(
-            key=cookie_name,
-            value=raw_token,
-            max_age=session_ttl,
-            path="/",
-            secure=secure_cookie,
-            httponly=True,
-            samesite="strict",
-        )
+        sessions.set_cookie(response, raw_token, session_ttl)
         return response
 
     @app.post("/v1/operator/logout")
     @limiter.limit("20/minute")
     def operator_logout(request: Request) -> JSONResponse:
-        _require_origin(request)
-        raw_token = request.cookies.get(cookie_name)
+        sessions.require_origin(request)
+        raw_token = request.cookies.get(sessions.cookie_name)
         if raw_token:
             with store.transaction():
                 table.execute(
                     "DELETE FROM broker_operator_sessions WHERE token_hash = ?",
-                    (_hash_token(raw_token),),
+                    (hash_token(raw_token),),
                 )
-        response = JSONResponse({"authenticated": False}, headers=_NO_STORE_HEADERS)
-        response.delete_cookie(
-            key=cookie_name,
-            path="/",
-            secure=secure_cookie,
-            httponly=True,
-            samesite="strict",
-        )
+        response = JSONResponse({"authenticated": False}, headers=NO_STORE_HEADERS)
+        sessions.delete_cookie(response)
         return response
 
     @app.get("/v1/operator/requests")
@@ -512,9 +492,7 @@ def install_operator_ui(
         offset: int = 0,
     ) -> JSONResponse:
         now = int(time.time())
-        session = _current_session(request, now)
-        if session is None:
-            raise Refusal(401, Code.AUTHENTICATION_REQUIRED, "operator authentication required")
+        sessions.require(request)
         if provider not in _VALID_PROVIDERS:
             raise Refusal(400, Code.INVALID_REQUEST, "invalid provider filter")
         if status not in _VALID_STATUSES:
@@ -527,19 +505,9 @@ def install_operator_ui(
         if offset < 0:
             raise Refusal(400, Code.INVALID_REQUEST, "offset must be non-negative")
         if provider == "unifi" and unifi_policy is None:
-            return JSONResponse(
-                {
-                    "pending": [],
-                    "items": [],
-                    "total": 0,
-                    "limit": limit,
-                    "offset": offset,
-                    "counts": _query_history(
-                        provider="all", status="all", q="", limit=1, offset=0, now=now
-                    )["counts"],
-                },
-                headers=_NO_STORE_HEADERS,
-            )
+            data = _query_history(provider="all", status="all", q="", limit=1, offset=0, now=now)
+            empty = {"pending": [], "items": [], "total": 0, "limit": limit, "offset": offset}
+            return JSONResponse(data | empty, headers=NO_STORE_HEADERS)
         data = _query_history(
             provider=provider,
             status=status,
@@ -548,4 +516,20 @@ def install_operator_ui(
             offset=offset,
             now=now,
         )
-        return JSONResponse(data, headers=_NO_STORE_HEADERS)
+        return JSONResponse(data, headers=NO_STORE_HEADERS)
+
+    @app.post("/v1/operator/requests/{request_id}/checked")
+    @limiter.limit("60/minute")
+    def operator_outcome_checked(request_id: uuid.UUID, request: Request) -> JSONResponse:
+        """Close an unknown outcome. This changes no result and permits no operation."""
+        sessions.require_origin(request)
+        session = sessions.require(request)
+        key = str(request_id)
+        now = int(time.time())
+        with store.transaction():
+            if not close_case(store, key, session["admin_id"], session["operator"], now):
+                tables = ("broker_requests", "unifi_broker_requests")
+                if not any(_fetch_by_ids(name, "request_id", [key]) for name in tables):
+                    raise Refusal(404, Code.REQUEST_NOT_FOUND, "request not found")
+                raise Refusal(409, Code.REQUEST_STATE_CONFLICT, "the request has no open unknown outcome")
+        return JSONResponse({"request_id": key, "outcome_checked_at": now}, headers=NO_STORE_HEADERS)
