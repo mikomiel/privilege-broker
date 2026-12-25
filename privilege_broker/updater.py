@@ -475,8 +475,28 @@ def back_up(storage: Storage, service: Service, pin: str, *, retry: bool = False
     return Exchange(release, running, image, sha256, inode)
 
 
+def _is_open(container: str) -> bool:
+    """After a failed ``ready --closed``: return whether the service is ready but does not refuse calls.
+
+    The service can have become ready after that call, so only a second failure counts.
+    """
+    ready = ["exec", container, _STATE_COMMAND, "ready"]
+    try:
+        _tool("ready", "podman", ready, _COMMAND_SECONDS, quiet=True)
+    except UpdaterError:
+        return False
+    try:
+        _ready(container, closed=True)
+    except UpdaterError:
+        return True
+    return False
+
+
 def _try(service: Service, image: str) -> None:
-    """Step 10: one container with the new image is ready and closed for ``_STABLE_SECONDS`` without a break."""
+    """Step 10: one container with the new image is ready and closed for ``_STABLE_SECONDS`` without a break.
+
+    A version that is ready but open ends the trial at once: a return loses what it accepts.
+    """
     deadline = time.monotonic() + _TRIAL_SECONDS
     seen, since = None, 0.0
     while True:
@@ -487,6 +507,8 @@ def _try(service: Service, image: str) -> None:
             found = _require_running(service.container, image)
         except UpdaterError as exc:
             found, failure = None, exc
+            if _is_open(service.container):
+                raise UpdaterError("trial: the new version is ready but not closed") from exc
         now = time.monotonic()
         if found != seen:
             seen, since = found, now

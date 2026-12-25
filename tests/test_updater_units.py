@@ -89,8 +89,8 @@ def test_the_time_limit_is_longer_than_the_longest_run(tmp_path, monkeypatch) ->
     counted("_tool", lambda args: args[3])
     counted("_copy_output", lambda args: args[3])
     counted("_wait", lambda args: OPEN + RETRY)
-    # The last check can start at the end of the trial. It has two commands, and the failed one is counted.
-    counted("_try", lambda args: TRIAL + RETRY + updater._PODMAN_SECONDS)
+    # The last check can start at the end of the trial. It has four commands, and the two that fail here are counted.
+    counted("_try", lambda args: TRIAL + RETRY + updater._PODMAN_SECONDS + updater._COMMAND_SECONDS)
     assert apply(host) == 1
     assert host.state().phase == "idle" and host.calls().count("run backup") == 1
     longest = sum(spent)
