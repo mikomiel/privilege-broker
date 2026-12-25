@@ -279,7 +279,7 @@ def test_last_passkey_needs_the_option_and_keeps_bootstrap_closed(path, enrolled
     # Another admin does not make it less final for this one.
     error = _refused(capsys, command=("revoke", reference))
     assert "the last passkey of operator-demo" in error
-    assert "recovery on this host is the only way back, and this release has no recovery command" in error
+    assert "'recover start' on this host is the only way back" in error
     assert _dump(path) == before
 
     store.connection.execute("DELETE FROM broker_bootstrap_state")
@@ -287,6 +287,10 @@ def test_last_passkey_needs_the_option_and_keeps_bootstrap_closed(path, enrolled
         _run(capsys, "revoke", passkey.reference, "--last")
     assert not store.has_passkey()
     assert not store.consume_bootstrap(BOOTSTRAP)
+    # The enrollment does not even start.
+    start = {"json": {"operator": "third-demo"}, "headers": {"x-broker-enrollment-key": BOOTSTRAP}}
+    assert client.post("/v1/broker/enrollments", **start).status_code == 404
+    assert _rows(store, "broker_registrations") == []
     assert client.post("/v1/operator/session/options").json()["code"] == "no_passkey"
 
 

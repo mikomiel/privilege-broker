@@ -172,8 +172,8 @@ class PasskeyStore(Store):
 
     def add_passkey(
         self, passkey: BrokerPasskey, *, created_at: int | None = None, created_by: str | None = None
-    ) -> None:
-        """Give *passkey* authority, for the active admin with the name of its operator.
+    ) -> str:
+        """Give *passkey* authority and return the ID of its admin, the active one with the name of its operator.
 
         The first passkey of a name creates its admin, with the user handle of
         *passkey* or else that of an earlier release. The caller has verified the
@@ -208,6 +208,7 @@ class PasskeyStore(Store):
                 "INSERT OR IGNORE INTO broker_passkeys VALUES (?, ?, ?, ?)",
                 (passkey.credential_id, passkey.operator, passkey.public_key, passkey.sign_count),
             )
+            return admin_id
 
     def adopt_passkeys(self) -> None:
         """Give an admin to the passkeys that an earlier release enrolled on this schema.

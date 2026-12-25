@@ -1439,8 +1439,8 @@ def create_broker_app(
     ) -> dict[str, str]:
         if not enrollment_enabled:
             raise Refusal(404, Code.ROUTE_NOT_FOUND, "not found")
-        if store.has_passkey():
-            store.audit_bootstrap_rejection("bootstrap attempted after a passkey existed")
+        if store.bootstrap_closed():
+            store.audit_bootstrap_rejection("bootstrap attempted after it was closed")
             raise Refusal(404, Code.ROUTE_NOT_FOUND, "not found")
         if not enrollment_key or not x_broker_enrollment_key:
             store.audit_bootstrap_rejection("enrollment key was missing")
@@ -1483,7 +1483,7 @@ def create_broker_app(
     # Only the host opens such a registration. These routes give no authority and no session.
 
     def link_error(exc: ValueError) -> Refusal:
-        """Give one refusal for a used, expired, replaced or unknown token. The audit log has the reason."""
+        """Give one refusal for each token that cannot be used. The audit log has the reason if the row exists."""
         if isinstance(exc, RefusedError) and exc.code is Code.REQUEST_STATE_CONFLICT:
             exc = RefusedError("registration link cannot be used", exc.code)
         return _http_error(exc)

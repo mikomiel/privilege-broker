@@ -1,7 +1,8 @@
-"""Command for the broker host that shows the admins, revokes a passkey and ends sessions.
+"""Command for the broker host that shows the admins, revokes a passkey, ends sessions and recovers an admin.
 
 It works on the database file and has no network route. It never migrates the
-database, so it also works on one that only an earlier release opened.
+database, so it also works on one that only an earlier release opened. Only the
+recovery needs the schema of this release.
 """
 
 from __future__ import annotations
@@ -17,14 +18,16 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from ..core.admins import revoke_on_host, sign_out_on_host
-from ..core.migrations import SchemaVersionError, schema_number
+from ..core.ceremony import CeremonyError
+from ..core.migrations import STEPS, SchemaVersionError, schema_number
 from ..core.passkeys import BrokerPasskey, PasskeyStore
 from ..core.store import DatabaseRefusedError, check_owner
 from ..core.text import visible_text
-from .environment import ConfigurationError, Environment, absolute_path
+from .environment import ConfigurationError, Environment, absolute_path, https_origin
 
 try:
     from ..core.algorithms import algorithm_name
+    from ..core.registrations import LIFETIME_SECONDS, RegistrationPurpose, finish_recovery, open_recovery
 except ModuleNotFoundError as exc:
     raise ModuleNotFoundError(
         f"privilege-broker-admin needs the server extra ({exc.name} is not installed); see docs/configuration.md",
@@ -166,8 +169,8 @@ def _revoke(store: PasskeyStore, text: str, last: bool) -> str:
         if not last and _is_last(row, list(passkeys.values())):
             raise CommandRefusedError(
                 f"this is the last passkey of {visible_text(row['operator'])}, who then cannot sign in or approve. "
-                "If no other admin has a passkey, recovery on this host is the only way back, and this release has "
-                "no recovery command. To revoke the passkey, add --last"
+                "If no other admin has a passkey, 'recover start' on this host is the only way back. "
+                "To revoke the passkey, add --last"
             )
         ended = revoke_on_host(store, row["credential_id"], int(time.time()))
     return f"Revoked passkey {reference} of {visible_text(row['operator'])}. Ended sessions: {ended}"
@@ -186,11 +189,67 @@ def _sign_out(store: PasskeyStore, text: str | None) -> str:
     return f"Ended sessions: {ended}"
 
 
+def _require_present_schema(store: PasskeyStore) -> None:
+    if schema_number(store.connection) != len(STEPS):
+        raise CommandRefusedError(
+            "this release did not open the database yet, and a recovery needs its present schema; "
+            "start the service of this release one time"
+        )
+
+
+def _find_admin(store: PasskeyStore, name: str) -> str:
+    """Return the ID of the active admin with this name, as ``list`` shows it, or else of the only removed one."""
+    for state in ("removed_at IS NULL", "removed_at IS NOT NULL"):
+        rows = store.connection.execute(f"SELECT admin_id, display_name FROM broker_admins WHERE {state}")
+        matches = [row["admin_id"] for row in rows if visible_text(row["display_name"]) == name]
+        if len(matches) > 1:
+            raise CommandRefusedError("more than one admin has this name; use --new-admin with another name")
+        if matches:
+            return matches[0]
+    raise CommandRefusedError("no admin has this name; 'list' shows the names, and --new-admin creates an admin")
+
+
+def _start_recovery(store: PasskeyStore, origin: str, admin: str | None, new_admin: str | None) -> str:
+    _require_present_schema(store)
+    now = int(time.time())
+    with store.transaction():
+        admin_id = None if admin is None else _find_admin(store, admin)
+        key = open_recovery(store, now, admin_id=admin_id, name=new_admin)
+    return (
+        f"Link: {origin}/v1/broker/register#{key.token}\n"
+        f"Valid until: {_time(now + LIFETIME_SECONDS[RegistrationPurpose.RECOVERY])}\n"
+        "The link is shown only now and works one time. An earlier recovery link is not valid any more.\n"
+        "Next: open the link in a browser while the service runs and is not closed, and register the new passkey.\n"
+        "Then run 'recover finish --code CODE' with the code from the page, before the same time. "
+        "Until then, the new passkey has no authority."
+    )
+
+
+def _finish_recovery(store: PasskeyStore, code: str, remove_others: bool) -> str:
+    _require_present_schema(store)
+    try:
+        passkey, removed = finish_recovery(store, code, int(time.time()), remove_others=remove_others)
+    except CeremonyError as exc:
+        raise CommandRefusedError(
+            f"{exc}. No admin, passkey or session changed. If the code is correct but another person used the link, "
+            "or if the time is over, run 'recover start' again. If another admin blocks the name or the limit, "
+            "add --remove-others"
+        ) from None
+    return (
+        f"Recovered admin: {visible_text(passkey.operator)}\n"
+        f"New passkey: {passkey.reference}\n"
+        "The earlier passkeys and sessions of this admin are not valid any more.\n"
+        + (f"Removed other admins: {removed}. All sessions ended.\n" if remove_others else "")
+        + "Next: sign in one time with the new passkey. Then run 'list' and check each admin and passkey. "
+        "Then check the approvals that are not picked up: they stay valid until their deadline."
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run one command; return 2 for a wrong configuration and 1 for a database that cannot be used."""
     parser = argparse.ArgumentParser(
         prog="privilege-broker-admin",
-        description="Show the admins of the broker, revoke a passkey or end sessions. "
+        description="Show the admins of the broker, revoke a passkey, end sessions or recover an admin. "
         "PVE_BROKER_DATABASE gives the path of the database.",
     )
     commands = parser.add_subparsers(dest="command", required=True)
@@ -203,22 +262,40 @@ def main(argv: list[str] | None = None) -> int:
     sessions = sign_out.add_mutually_exclusive_group(required=True)
     sessions.add_argument("session", nargs="?", help="the ID of one session, or its first characters")
     sessions.add_argument("--all", action="store_true", help="end all sessions")
+    recover = commands.add_parser("recover", help="register a new passkey for an admin who has none that is usable")
+    steps = recover.add_subparsers(dest="step", required=True)
+    start = steps.add_parser("start", help="print a link that registers a passkey", allow_abbrev=False)
+    target = start.add_mutually_exclusive_group(required=True)
+    target.add_argument("--admin", metavar="NAME", help="an admin that is present, or that was removed")
+    target.add_argument("--new-admin", metavar="NAME", help="the name of a new admin")
+    finish = steps.add_parser("finish", help="give authority to the registered passkey", allow_abbrev=False)
+    finish.add_argument("--code", required=True, help="the comparison code that the page showed")
+    finish.add_argument(
+        "--remove-others", action="store_true", help="also remove all other admins and passkeys, and end all sessions"
+    )
     arguments = parser.parse_args(argv)
+    starts = arguments.command == "recover" and arguments.step == "start"
     try:
         env = Environment(os.environ)
         path = env.read("PVE_BROKER_DATABASE", absolute_path, "an absolute path")
+        if starts:
+            origin = env.read("PVE_BROKER_ORIGIN", https_origin, "an https:// origin without a path")
         env.check()
         with closing(open_database(Path(path))) as store:
             if arguments.command == "revoke":
                 print(_revoke(store, arguments.reference, arguments.last))
             elif arguments.command == "sign-out":
                 print(_sign_out(store, arguments.session))
+            elif starts:
+                print(_start_recovery(store, origin, arguments.admin, arguments.new_admin))
+            elif arguments.command == "recover":
+                print(_finish_recovery(store, arguments.code, arguments.remove_others))
             else:
                 _list(store)
     except ConfigurationError as exc:
         print(f"privilege-broker-admin: {exc}", file=sys.stderr)
         return 2
-    except (DatabaseRefusedError, SchemaVersionError) as exc:
+    except (CeremonyError, DatabaseRefusedError, SchemaVersionError) as exc:
         print(f"privilege-broker-admin: {exc}", file=sys.stderr)
         return 1
     except (OSError, sqlite3.Error) as exc:

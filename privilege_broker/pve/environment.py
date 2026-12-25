@@ -9,6 +9,7 @@ value.
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
@@ -57,6 +58,13 @@ def absolute_path(value: str) -> str:
 
 def https_url(value: str) -> str:
     if not value.startswith("https://"):
+        raise ValueError
+    return value
+
+
+def https_origin(value: str) -> str:
+    """Accept an origin as a browser sends it: no path, no slash at the end and no uppercase letter."""
+    if not re.fullmatch(r"https://[a-z0-9.-]+(:[0-9]{1,5})?", value):
         raise ValueError
     return value
 
