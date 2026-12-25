@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import secrets
 import time
 import uuid
+from collections.abc import Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -19,19 +21,22 @@ from typing import Any, Literal, Protocol
 from .audit import append_event
 from .canonical import b64decode, b64encode, canonical_json
 from .codes import Code, RefusedError
-from .passkeys import BrokerPasskey, PasskeyStore
+from .passkeys import BrokerPasskey, PasskeyStore, RegistrationResult, RegistrationVerifier
+
+_LOG = logging.getLogger(__name__)
 
 #: Open approvals of one request. One more replaces the oldest.
 MAX_OPEN_CEREMONIES = 20
 
 
 class Purpose(StrEnum):
-    """What an assertion decides. The database does not check this list."""
+    """What a passkey decides, or that it is new. The database does not check this list."""
 
     SIGN_IN = "sign-in"
     PVE_APPROVAL = "pve-approval"
     UNIFI_APPROVAL = "unifi-approval"
     IDENTITY_CHANGE = "identity-change"
+    REGISTRATION = "registration"
 
 
 class CeremonyError(RefusedError):
@@ -56,7 +61,7 @@ class Ceremony:
     subject: str
     nonce: bytes
     expires_at: int
-    #: Set by verify(). Without it, decision() does not commit.
+    #: Set by verify() and verify_registration(). Without it, decision() does not commit.
     verified: bool = field(default=False, init=False)
 
     def challenge(self, digest: str) -> bytes:
@@ -98,6 +103,21 @@ class Ceremony:
         store.set_sign_count(passkey.credential_id, sign_count)
         self.verified = True
         return passkey
+
+    def verify_registration(
+        self, credential: dict[str, Any], digest: str, verifier: RegistrationVerifier, algorithms: Sequence[int]
+    ) -> RegistrationResult:
+        """Verify a new passkey, whose algorithm must be one of *algorithms*. This gives it no authority."""
+        try:
+            result = verifier.verify(credential, self.challenge(digest), algorithms)
+        except RefusedError as exc:
+            raise CeremonyError(str(exc), exc.code) from None
+        except ValueError as exc:
+            # Do not log the repr of the exception: a codec error has the complete text in it.
+            _LOG.warning("passkey registration failed: %s: %r", type(exc).__name__, str(exc))
+            raise CeremonyError("passkey registration verification failed") from None
+        self.verified = True
+        return result
 
 
 def begin(

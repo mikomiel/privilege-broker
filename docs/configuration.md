@@ -79,6 +79,7 @@ find it there, and the lines of that logger appear twice.
 | `PVE_BROKER_NOTIFY_WEBHOOK_FILE` | Optional private file containing the server-owned Discord webhook URL. The service does not start when it cannot use the file (see [operator notifications](#operator-notifications)) |
 | `PVE_BROKER_LABELS_FILE` | Optional version-1 JSON file mapping positive container ID strings to deployer-owned display labels (never grants authority; PVE `policy.json` remains unchanged) |
 | `PVE_BROKER_OPERATOR_SESSION_TTL_SECONDS` | Optional integer lifetime for read-only operator console sessions on `/` (default `28800` / 8 hours, bounds `300` to `86400`) |
+| `PVE_BROKER_AUDIT_RETENTION_SECONDS` | Optional age in seconds, at least `7776000` (90 days), after which the service deletes [audit rows](#audit-retention) that no request needs. Without it, no row is deleted |
 | `PVE_BROKER_TRUST_CLIENT_ADDRESS_HEADER` | Defaults to disabled; only the value `true` makes the broker read `X-Broker-Client-Address` (see [request limits](#request-limits)) |
 | `PVE_BROKER_MONITORING_TOKEN_FILE` | Optional private file with the bearer token for [`GET /ready`](#readiness) and [`GET /metrics`](#metrics): at least 32 printable ASCII characters without spaces. The service does not start when it cannot use the file |
 
@@ -109,6 +110,10 @@ broker can store a decision and issue a certificate. It needs the token from
 the setting, or with a wrong token, the reply is the same as for a path that
 does not exist. The service reads the file only at start, so a new token needs a
 restart. An empty setting counts as no setting.
+In the container of the service,
+[`privilege-broker-state ready`](database.md#check-that-the-service-is-ready)
+reads the same file and calls `/ready`. Releases 0.9.0 and earlier do not have
+this command.
 
 The reply has status 200, or 503 when a check fails, with one code for each
 check:
@@ -134,6 +139,40 @@ Refuse `/ready` and `/metrics` in the TLS frontend, on the listeners for
 browsers and for agents. The monitoring system must reach the loopback port on
 the broker host, or a separate listener that you protect.
 
+### Closed state
+
+While a file with the name `closed` is in the directory of the database, the
+service refuses each call with HTTP 503 and the code `service_closed`. Only
+`/ready` and `/metrics`, with their token, answer as usual. The state stays after
+a restart.
+
+Run the commands where `PVE_BROKER_DATABASE` has the same value and the same
+directory as for the service, for example in its container. The account needs write
+access to the directory. If the variable is not set, the commands stop with an
+error and change nothing. To close the service:
+
+```sh
+directory=$(dirname "${PVE_BROKER_DATABASE:?}") && touch "$directory/closed"
+```
+
+Then confirm that `GET /health` replies with status 503 and the code
+`service_closed`. With each other reply, do not assume that the service is closed.
+To open it:
+
+```sh
+directory=$(dirname "${PVE_BROKER_DATABASE:?}") && rm "$directory/closed"
+```
+
+A call that already runs is completed. The [maintenance](#maintenance) also
+continues. Close the service for example before you examine a problem. An approval
+that nobody picked up before the closing can expire in this time.
+
+The file `closed-by-updater` has the same effect. It is for the update program.
+Do not create or remove it.
+
+`/health` also gets 503 while the service is closed. If something restarts the
+service after a failed health check, a restart does not open it.
+
 ### Metrics
 
 `GET /metrics` gives the state of the broker in the Prometheus text format. It
@@ -158,7 +197,8 @@ that match no route count together as `unmatched`, which includes `/ready` and
 `/metrics` without the correct token. A method that HTTP seldom uses counts as
 `other`. The status 500 is always present for each route.
 
-The event totals are in the database and stay after a restart. Each name is
+The event totals are in the database and stay after a restart. The
+[audit retention](#audit-retention) does not lower them. Each name is
 always present, also with the value 0. The name `other` counts events that this
 release does not know. A restored backup also restores its earlier totals. No
 label contains a request ID, reason, target, identity or address.
@@ -166,8 +206,10 @@ label contains a request ID, reason, target, identity or address.
 ### Maintenance
 
 The service does its regular work on the database at the start and then 60 seconds
-after the end of each run. Today this is only the
-[retention of UniFi requests](#unifi-firewall-approvals). The work runs in
+after the end of each run. This is the
+[retention of UniFi requests](#unifi-firewall-approvals), the
+[audit retention](#audit-retention) and the deletion of expired passkey
+registrations, of which only a few exist. The work runs in
 transactions of at most 100 rows with a pause between them, so that a decision does
 not wait for the whole run. At shutdown, the service completes the present
 transaction and does the remaining work after the next start.
@@ -175,6 +217,52 @@ transaction and does the remaining work after the next start.
 A failed run writes a warning with the class of the error to the log and does not stop
 the service. The next run tries again. No decision depends on this work, because each
 one checks its own deadline.
+
+### Audit retention
+
+Without `PVE_BROKER_AUDIT_RETENTION_SECONDS`, the service deletes no audit row.
+With it, the [maintenance](#maintenance) deletes a row only when all of this is
+true:
+
+- The row is older than this number of seconds.
+- No PVE request and no UniFi request has the ID of the row. PVE requests stay,
+  so their rows stay too. A row that belongs to no request, such as a refused
+  sign-in, follows the same age limit.
+- The event does not change who can approve: it is not `passkey_enrolled`,
+  `passkey_adopted`, `passkey_revoked`, `admin_removed` or
+  `enrollment_bootstrap_completed`.
+- The next row of the log is also older than this number of seconds. So the
+  newest row always stays.
+
+The smallest value is `7776000` (90 days). With a smaller value, or with text
+that is not a number, the service does not start.
+
+Each transaction that deletes rows writes one `audit_rows_pruned` event under
+`audit-retention`, with the number of rows and the first and last ID. Rows between
+these two IDs can stay. This event belongs to no request, so a later run can
+delete it after the same time.
+
+A run reads 100 rows, and continues with the next 100 while it deletes rows. The
+next run reads on from there, and after the newest row it starts again at the
+first one. A row can thus stay longer than the limit: one pass over 100,000 rows
+that all stay takes about 17 hours.
+
+Deleted rows come back only from a backup or from the files of the
+[audit export](#audit-export). The database file does not become smaller, but
+SQLite uses the free space again.
+
+If you use the audit export:
+
+1. Before you set the limit, run `export` until it ends with status 0. The service
+   starts to delete rows directly after its start.
+2. Then run it more often than the limit, and correct a failed run before the limit
+   is over.
+
+Then each row is in a file before the service deletes it, `verify` reports nothing
+for the rows that retention deleted, and `export` can continue, because the last
+row of its newest file stays. Without these steps, `export` can stop with status 1,
+because the rows of its newest file are not in the database. Then keep the
+directory as evidence and start a new one.
 
 ### Alerts
 
@@ -233,6 +321,9 @@ The directory must exist, belong to the account that runs the command and have
 mode `0700`. The command writes its files only there. In the container image, run it in the
 container of the service and mount a writable directory for the files.
 
+After a restore of the database, start a new directory, as the
+[restore guide](database.md#restore-a-backup) shows.
+
 **The files contain the reasons of requests, names of operators, identities of
 agents, digests and key fingerprints. Protect them in the same way as the
 database.** A person who can change the database and the files can change both.
@@ -258,7 +349,53 @@ incomplete file, which the next run removes.
 While the service is stopped, SQLite creates an empty `-wal` and a `-shm` file next
 to the database, and the next start of the service uses them. The command
 therefore needs write access to the directory of the database at that time, and
-returns status 1 without it.
+returns status 1 without it. This is also true for `verify`.
+
+#### Compare the files with the database
+
+`privilege-broker-audit verify` compares all files in a directory with the
+database, or with a backup of it. It writes no file in the directory, so the
+directory can be read-only and can belong to another account:
+
+```sh
+privilege-broker-audit verify --database "$PVE_BROKER_DATABASE" --directory /var/lib/privilege-broker-audit
+```
+
+For evidence, compare the copy from the other host and not the directory on the
+broker host.
+
+Each line that starts with `FOUND` gives the IDs or the file of one finding:
+
+- A row in the database is different.
+- An event that changes who can approve (`passkey_enrolled`, `passkey_adopted`,
+  `passkey_revoked`, `admin_removed` or `enrollment_bootstrap_completed`) is
+  missing in the database.
+- Another row that is less than 90 days old is missing in the database. An older
+  row can be missing, and the command does not report it.
+- The newest rows are missing in the database.
+- The database has rows with an ID below 1. The service never writes such rows, and
+  `export` does not copy them.
+- No row of the files is in the database, so its history cannot be compared.
+- A file is damaged or missing, or two files have the same IDs. The first file
+  starts at ID 1.
+- The database ends before the files. It is probably an older backup.
+
+When the database has no row of the last file, `export` stops with status 1,
+because it must not add rows to files that can have another history. `verify` adds
+nothing, so it still checks all files.
+
+The command also prints the IDs that were deleted before an export. This is not a
+finding, because `export` reports it with status 3, unless that run stops early.
+The last line gives the number of the compared rows and the ID range of the files.
+Check that the range reaches the last export: the command cannot know that the
+newest file is missing.
+
+| Status | Meaning | What to do |
+| --- | --- | --- |
+| 0 | No finding | Check the range in the last line |
+| 1 | The command could not do its work, for example because the directory has no files, and the reason is on stderr | Correct the cause and run it again |
+| 2 | The arguments are wrong | Correct the command |
+| 3 | There is at least one finding | Keep the database and the files, and find the cause. If a file is damaged or missing, get it from your other copy and run the command again |
 
 ### Request bodies
 
@@ -315,6 +452,7 @@ Each JSON refusal has a text for a person in `detail` and a `code` for a program
 | `request_state_conflict` | 409 | The state of the request or enrollment does not permit this call |
 | `result_conflict` | 409 | The caller has no claim for this result, or another result is stored |
 | `route_not_found` | 404 | The path does not exist or is not available |
+| `service_closed` | 503 | The service is [closed](#closed-state) for an update or by a person. The same call can succeed later |
 
 A code never gets another meaning, but a text can change. A client must decide
 from the HTTP status when `code` is missing or unknown. A `rate_limited` reply
@@ -443,8 +581,21 @@ an explicitly enabled enrollment mode. Registration and authentication verify
 the stored challenge, RP, origin, user presence and user verification with the
 WebAuthn library. Bootstrap consumption and passkey counters persist in SQLite;
 restarts or key rotation do not create another initial-enrollment entitlement.
-Disable enrollment after provisioning. General passkey administration and
-recovery are not implemented.
+A new enrollment replaces an open one. If the broker refuses an authenticator, the
+enrollment stays open for another one until its deadline, 5 minutes after the start.
+After the first passkey, or after a revocation on the host, each enrollment link
+answers `enrollment bootstrap is unavailable`. Disable enrollment after provisioning. The
+[host command](database.md#show-the-admins-revoke-a-passkey-and-end-sessions)
+revokes a passkey. Passkey administration in the browser and recovery are not
+implemented.
+
+The enrollment offers these algorithms, in this order: ML-DSA-87, ML-DSA-65,
+ML-DSA-44, RS256, ES256 and EdDSA. The authenticator selects the first one that
+it supports. Many authenticators support only ES256 or EdDSA today. The broker
+refuses a new key that does not match its algorithm, and an RSA key with less
+than 2048 bits. The page then tells the person to use another authenticator, and
+the log of the service has the reason. This check is only for a new passkey. A
+present passkey continues to work, whatever its algorithm is.
 
 Each click on an approval page starts a new challenge. It is valid for at most
 5 minutes, and only for that request with its content at that time. A request
@@ -600,9 +751,10 @@ is left. Eligible rows are strictly at least
 claimed rows with a recorded `result` and
 `max(expires_at, claimed_at + 90) <= now - retention`. Active rows, recently
 terminal rows, unknown statuses, and unreconciled claims (`claimed_at IS NOT
-NULL AND result IS NULL`) are never deleted. Matching `broker_audit_events`
-rows are preserved, and each transaction that deletes rows appends one
-`unifi_requests_pruned` audit record under `unifi-retention`.
+NULL AND result IS NULL`) are never deleted. This retention does not delete
+`broker_audit_events` rows; only the [audit retention](#audit-retention) does.
+Each transaction that deletes requests appends one `unifi_requests_pruned` audit
+record under `unifi-retention`.
 
 ## Agent bridge and worker
 

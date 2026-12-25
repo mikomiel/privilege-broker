@@ -14,3 +14,10 @@ The configured notification transport MUST attempt at least once to send the ope
 #### Scenario: Recovery on the host
 - **WHEN** recovery finishes while the broker service is stopped
 - **THEN** the broker sends the notice after its next start
+
+### Requirement: A change without an event has no notice
+The broker MUST NOT send a notice for a change that the host command makes in a database without the event table, which only an earlier release opened. This is the only exception from the rule of one notice for each applied change.
+
+#### Scenario: Database without the event table
+- **WHEN** the host command changes a database that only an earlier release opened
+- **THEN** the change has an audit row, and the broker sends no notice for it, also after an upgrade

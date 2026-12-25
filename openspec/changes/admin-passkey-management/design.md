@@ -21,9 +21,9 @@ The maintainer decided the admin model: several equal admins, named passkeys, th
 | --- | --- |
 | `broker_admins` | `admin_id` (random UUID), `user_handle` (unique), `display_name`, `created_at`, `created_by`, `removed_at` |
 | `broker_passkey_records` | One row per credential ever accepted: `credential_id`, `admin_id`, `name`, `public_key`, `backup_eligible`, `backed_up`, `created_at`, `last_used_at`, `revoked_at`, `revoked_by` |
-| `broker_registrations` | Open registrations: purpose (`bootstrap`, `add`, `invitation`, `recovery`), session, admin or proposed name, user handle, token hash, challenge, candidate credential, state, deadline |
-| `broker_identity_pending` | One proposed change per session: canonical document, digest, deadline |
-| `broker_identity_events` | Applied changes, append-only: sequence number, time, kind, actor, target, canonical document, reference to the authorizing passkey, assertion evidence, notice state |
+| `broker_registrations` | Open registrations: purpose (`bootstrap`, `add`, `invitation`, `recovery`), creator, session, admin or proposed name, user handle, token hash, offered algorithms, candidate credential, deadline. A row with a credential ID is a candidate. The challenge is in `broker_ceremonies`, so a page can start again after a failed attempt |
+| `broker_identity_pending` | One proposed change per session: canonical document, deadline. The broker computes the digest from the document |
+| `broker_identity_events` | Applied changes, append-only: sequence number, time, kind, actor, target, canonical document, its digest, reference to the authorizing passkey, assertion evidence, notice state |
 
 Each table comes with the task that first uses it, in its own schema step, because a released step never changes: the admins and the passkey records in task 2.1, the pending changes and the events in task 2.3, and the registrations in task 3.2.
 
@@ -34,8 +34,9 @@ Both request tables gain nullable `approved_admin_id` and `approved_passkey` col
 - `broker_passkeys.operator` is a copy of the admin's display name for older releases and existing history columns. `admin_id` is the identity. Decisions never use the name, as [WebAuthn §5.4.3](https://www.w3.org/TR/webauthn-3/#dictionary-user-credential-params) requires.
 - The identity revision is the highest sequence number in `broker_identity_events`.
 - Display names are 1 to 100 characters after normalization, contain no control, bidirectional or zero-width characters, and are unique among active admins. The broker checks this again when it applies a change. These rules apply only to a name that is added or changed. A migrated name stays valid.
-- The algorithm of a passkey is not stored. The broker derives it from the public key when it shows the passkey. If it cannot, it shows "unknown", and the passkey stays in the list and can be revoked.
+- The passkey record does not contain the algorithm. The change document and the registration contain it. For a stored passkey, the broker derives it from the public key when it shows the passkey. If it cannot, it shows "unknown", and the passkey stays in the list and can be revoked.
 - Limits: 20 active admins, 10 passkeys per admin, 5 open invitations.
+- Two names are the same when they differ only in case, width (NFKC) or the number of spaces. A passkey name is unique among the active passkeys of its admin.
 - New user handles are 64 random bytes ([WebAuthn §14.6.1](https://www.w3.org/TR/webauthn-3/#sctn-user-handle-privacy)). A credential ID that has a record, active or revoked, cannot be registered again.
 - The interface, logs and audit show a passkey by its name and a short SHA-256 reference. They never contain a credential ID, public key, token, challenge or assertion. The raw evidence in `broker_identity_events` is internal: no page, log, audit row or notice shows it. Sign-in and approval options still carry the active credential IDs, because existing passkeys may not be discoverable.
 
@@ -87,7 +88,7 @@ This follows the OWASP rules that a change of authorization method uses the curr
 | Rename a passkey or an admin | The owner | No admin edits another admin's names |
 | Add a passkey | The owner | No admin adds a passkey to another admin |
 | Revoke a passkey | Any admin | Asserted with a different passkey; refused for an admin's last passkey |
-| Remove an admin | Any admin | Refused for the last active admin with a passkey; revokes all passkeys of that admin |
+| Remove an admin | Any admin | Refused for the last active admin with a passkey; revokes all passkeys of that admin. An admin can remove themselves, also with the passkey that goes |
 | Create, cancel or confirm an invitation | Any admin | See decision 5 |
 | Revoke one session, an admin's sessions or all sessions | Any admin | Takes effect at once, including for the caller |
 
@@ -97,7 +98,7 @@ Asserting with a different passkey proves that a working passkey remains. That i
 
 ### 4. Adding a passkey
 
-Registration comes before authorization. The browser creates the credential, the broker verifies it and stores it as a candidate without authority. The change document then contains the SHA-256 of the candidate's credential ID and public key, its name and its algorithm. The assertion therefore covers the exact key that becomes active. If the assertion came first, script in the page could register a different key afterwards. The page confirms only the registration ID that it received for its own `create()` call. It never loads open registrations of this kind from the server, because a stolen cookie could have started them.
+The registration and its confirmation have 5 minutes each. Registration comes before authorization. The browser creates the credential, the broker verifies it and stores it as a candidate without authority. The change document then contains the SHA-256 of the candidate's credential ID and public key, its name and its algorithm. The assertion therefore covers the exact key that becomes active. If the assertion came first, script in the page could register a different key afterwards. The page confirms only the registration ID that it received for its own `create()` call. It never loads open registrations of this kind from the server, because a stolen cookie could have started them.
 
 - `excludeCredentials` lists the active credentials of all admins. It discourages the use of one authenticator for two admins, but the broker cannot enforce this. The broker enforces that a credential ID is unique and belongs to one admin. That each approval names one person is thus an assumption about how admins use their authenticators.
 - Options request `userVerification: required`, `residentKey: preferred` and attestation `none`.
@@ -153,24 +154,26 @@ If someone intercepts the link and registers first, the invited person sees a us
 | Command | Effect |
 | --- | --- |
 | `list` | Shows admins, passkey names, references and algorithms, sessions and open invitations |
-| `revoke <reference>` | Revokes one passkey, also the last one, and records bootstrap as consumed |
-| `sign-out` | Deletes all sessions |
+| `revoke <reference> [--last]` | Revokes one passkey and records bootstrap as consumed. The last passkey of an admin needs `--last` |
+| `sign-out (<session> \| --all)` | Deletes the session with this ID, or all sessions |
 | `recover start (--admin <name> \| --new-admin <name>)` | Prints a one-time registration link, valid for 15 minutes |
 | `recover finish --code <code> [--remove-others]` | Activates the candidate with that comparison code and revokes all earlier passkeys and sessions of the same admin |
 
 - The new passkey has no authority until `finish` runs on the host. The printed link alone is useless to a person who reads a terminal log.
 - `--remove-others` removes every other admin and passkey and all sessions in the same transaction. A hostile admin cannot act between two steps, delete the registration, or block `finish` with a name or a limit: the broker checks both after the removal.
 - Recovery works while bootstrap enrolment is disabled or consumed, and while the management feature is off. It does not reopen bootstrap. Its registration page is not part of the feature switch.
-- If the only passkey is stolen, `revoke` and `sign-out` stop the thief at once, and `recover start` creates the way back in.
+- If the only passkey is stolen, `revoke` and `sign-out --all` stop the thief at once, and `recover start` creates the way back in.
 - The command can run while the service runs. Every authority decision reads its rows inside the write transaction, so a second process cannot leave a stale decision. This applies to PVE and UniFi approval and to sign-in as well.
-- On a migrated database, commands write the same events with the actor `host`. The command only stores the event. The maintenance task of the service sends the notice. On a database without the event table, a command writes only the audit row.
+- On a migrated database, commands write the same events with the actor `host`. The command only stores the event. The maintenance task of the service sends the notice. On a database without the event table, a command writes only the audit row, and no notice follows. This is the only exception from the rule of one event and one notice for each applied change.
+
+A reference or a session ID can be shortened to a prefix that fits only one. An empty value is refused, and so is `sign-out` without a value or `--all`, so an empty shell variable cannot end all sessions. A session of an earlier release has no ID, so only `--all` ends it.
 
 A person with this access can already replace the database and read the signing keys. The command adds no authority; it replaces manual SQL edits.
 
 ### 8. Audit and notification
 
 - Each applied change, its event and its audit row commit together or not at all.
-- The audit row of each applied change has its own event name, in the list of event names in the source. `add-service-observability` never deletes these rows. A refusal has another name, because it follows the normal retention.
+- The audit row of each applied change has its own event name, in the list of event names in the source. `add-service-observability` never deletes the rows of a change that adds or removes an admin or a passkey. A new name, an ended session and a refusal follow the normal retention, so a refusal has another name than the change.
 - Refused assertions, refused changes and used or expired tokens create bounded audit events without secrets. Decision 3 names the exception for a challenge that the broker does not find.
 - Directly after the commit the broker makes the first attempt to send a notice. The reply to the admin does not wait for it. A crash can cause a second copy. A notice contains: kind, actor name, target name, time and broker origin. Names are neutralised as in request notices. It never contains a link that acts, a token or a comparison code.
 - The event stores the notice state: pending, sent, failed or disabled. A failed notice does not undo or delay the change. The maintenance task of `add-service-observability` repeats a pending notice a bounded number of times, also after a restart. There is no second loop.
@@ -228,7 +231,7 @@ Accepted residual risks:
 
 **Backups.** A restored backup does not contain the passkeys, admins and identity events that were added after it. Those passkeys stop working, whatever their algorithm. Each admin therefore keeps one passkey from before the upgrade until the upgrade is confirmed. If nobody has one, use step 1. Keep the replaced database file as evidence.
 
-Restoring a backup also restores its passkeys and sessions, including those revoked since. Before the service is reachable, run `list`, `revoke` and `sign-out` from the newer release on the restored database. They do not migrate it, so the older release can still open it. If no passkey remains, the older release has no way in, so use step 1.
+Restoring a backup also restores its passkeys and sessions, including those revoked since. Before the service is reachable, run `list`, `revoke` and `sign-out --all` from the newer release on the restored database. They do not migrate it, so the older release can still open it. If no passkey remains, the older release has no way in, so use step 1.
 
 ## Alternatives
 

@@ -6,14 +6,21 @@ import logging
 import sqlite3
 import threading
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 
 import pytest
 from fastapi.testclient import TestClient
 
 from privilege_broker import unifi
 from privilege_broker.core import maintenance, monitoring
-from privilege_broker.core.audit import list_events
+from privilege_broker.core.audit import (
+    IDENTITY_EVENTS,
+    MINIMUM_RETENTION_SECONDS,
+    append_event,
+    event_totals,
+    list_events,
+)
+from privilege_broker.core.audit import retention_job as audit_retention_job
 from privilege_broker.core.maintenance import Maintenance
 from privilege_broker.core.migrations import migrate
 from privilege_broker.pve.authorization import LeaseSigner
@@ -77,8 +84,7 @@ def _app(store, **options):
         policy=Policy({}, 7),
         unifi_policy=POLICY,
         unifi_operator_token="synthetic-operator-proxy-test-value",
-        monitoring_token=TOKEN,
-        **options,
+        **{"monitoring_token": TOKEN, **options},
     )
 
 
@@ -204,3 +210,141 @@ def test_longest_wait_for_the_lock_is_the_present_step(store) -> None:
     assert max(count for count, _ in waits) <= 2
     # A longer wait would also make `/ready` report a busy database.
     assert max(seconds for _, seconds in waits) < monitoring.LOCK_WAIT_SECONDS
+
+
+# -- Audit retention -----------------------------------------------------------
+
+
+def _add_audit(store, count=1, *, request_id="demo-subject", event="passkey_ceremony_refused", created_at=1) -> None:
+    with store.transaction():
+        for _ in range(count):
+            append_event(store, request_id, event, "synthetic", created_at)
+
+
+def _audit_ids(store) -> list[int]:
+    with store.lock:
+        rows = store.connection.execute("SELECT event_id FROM broker_audit_events ORDER BY event_id")
+        return [row[0] for row in rows]
+
+
+def _summaries(store) -> list[str]:
+    return [event["summary"] for event in list_events(store, "audit-retention")]
+
+
+def test_audit_retention_deletes_only_old_rows_that_nothing_needs(store) -> None:
+    _add_old(store, 1)
+    store.connection.execute(
+        "INSERT INTO broker_requests (request_id, action, ct_id, reason, requester, self_reported_hostname, "
+        "mtls_identity, observed_source_ip, ssh_public_key, ssh_fingerprint, request_nonce, canonical, digest, "
+        "status, expires_at) VALUES ('pve-0', '', 101, '', '', '', '', '', '', '', '', '', '', 'denied', 1)"
+    )
+    _add_audit(store)  # 1: a refused sign-in belongs to no request
+    _add_audit(store, request_id="pve-0", event="request_created")  # 2
+    _add_audit(store, request_id="old-0", event="unifi_request_created")  # 3
+    for event in sorted(IDENTITY_EVENTS):  # 4 to 8
+        _add_audit(store, event=event)
+    _add_audit(store, created_at=int(time.time()))  # 9
+    _add_audit(store)  # 10: old, but the newest row
+    totals = event_totals(store)
+    job = audit_retention_job(store, MINIMUM_RETENTION_SECONDS)
+    assert job(int(time.time())) is False
+    assert _audit_ids(store) == [2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    assert _summaries(store) == ["deleted 1 audit row(s), first ID 1, last ID 1"]
+    assert event_totals(store) == totals | {"audit_rows_pruned": 1}
+
+
+def test_audit_retention_keeps_the_newest_row(store) -> None:
+    _add_audit(store)
+    job = audit_retention_job(store, MINIMUM_RETENTION_SECONDS)
+    for _ in range(2):
+        assert job(int(time.time())) is False
+    assert _audit_ids(store) == [1]
+    assert _summaries(store) == []
+
+
+@pytest.mark.parametrize("retention", [MINIMUM_RETENTION_SECONDS, 2 * MINIMUM_RETENTION_SECONDS])
+def test_audit_retention_keeps_each_row_up_to_the_configured_age(store, retention: int) -> None:
+    now = 4 * MINIMUM_RETENTION_SECONDS
+    old, at_limit = now - retention - 1, now - retention
+    # Row 1 stays for the age of row 2, and row 2 for its own age. Row 4 is the newest.
+    for created_at in (old, at_limit, old, old):
+        _add_audit(store, created_at=created_at)
+    audit_retention_job(store, retention)(now)
+    assert _audit_ids(store)[:3] == [1, 2, 4]
+
+
+def test_audit_retention_longer_than_the_clock_deletes_nothing(store) -> None:
+    _add_audit(store, 2)
+    audit_retention_job(store, 10**30)(int(time.time()))
+    assert _audit_ids(store) == [1, 2]
+
+
+@pytest.mark.parametrize("retention", [0, MINIMUM_RETENTION_SECONDS - 1])
+def test_audit_retention_below_the_minimum_is_refused_before_a_migration(tmp_path, retention: int) -> None:
+    with closing(BrokerStore(tmp_path / "broker.sqlite")) as store:
+        with pytest.raises(ValueError, match="at least 7776000 seconds"):
+            _app(store, audit_retention_seconds=retention)
+        assert store.connection.execute("PRAGMA user_version").fetchone()[0] == 0
+
+
+def test_app_deletes_audit_rows_only_with_the_setting(store) -> None:
+    _add_audit(store, 3)
+    for options, left in (({}, 3), ({"audit_retention_seconds": MINIMUM_RETENTION_SECONDS}, 1)):
+        with TestClient(_app(store, **options), base_url="https://broker.example.test") as client:
+            _until(lambda: _metrics(client)["last_success_timestamp_seconds"] > 0)
+        assert len([number for number in _audit_ids(store) if number <= 3]) == left
+
+
+def test_audit_retention_drains_a_backlog_in_one_run_and_then_stops(store) -> None:
+    _add_audit(store, 250)
+    task = Maintenance([audit_retention_job(store, MINIMUM_RETENTION_SECONDS)])
+    task.run()
+    # Row 250 stays, because the event of the first step follows it and is young.
+    assert _summaries(store) == [
+        "deleted 100 audit row(s), first ID 1, last ID 100",
+        "deleted 100 audit row(s), first ID 101, last ID 200",
+        "deleted 49 audit row(s), first ID 201, last ID 249",
+    ]
+    left = _audit_ids(store)
+    task.run()
+    assert (_audit_ids(store), task.failures) == (left, 0)
+
+
+def test_audit_retention_reads_on_from_the_last_step(store) -> None:
+    """A whole batch of rows that stay must not hide the rows behind it."""
+    _add_audit(store, 100, event="passkey_enrolled")
+    _add_audit(store, 5)
+    job = audit_retention_job(store, MINIMUM_RETENTION_SECONDS)
+    assert job(int(time.time())) is False
+    # A step that deletes nothing writes nothing.
+    assert (len(_audit_ids(store)), _summaries(store)) == (105, [])
+    job(int(time.time()))
+    assert _summaries(store) == ["deleted 4 audit row(s), first ID 101, last ID 104"]
+
+
+def test_audit_retention_finds_a_row_whose_request_is_deleted_later(store) -> None:
+    _add_old(store, 1)
+    _add_audit(store, request_id="old-0", event="unifi_request_created")
+    _add_audit(store, 150)
+    job = audit_retention_job(store, MINIMUM_RETENTION_SECONDS)
+    now = int(time.time())
+    assert job(now) is True
+    Maintenance([retention_job(store, POLICY)]).run()
+    assert job(now) is False
+    assert _audit_ids(store)[0] == 1
+    job(now)
+    assert _audit_ids(store)[0] > 1
+
+
+def test_audit_retention_batch_and_its_event_are_one_transaction(store) -> None:
+    _add_audit(store, 150)
+    store.connection.execute(
+        "CREATE TRIGGER refuse BEFORE INSERT ON broker_audit_events BEGIN SELECT RAISE(ABORT, 'synthetic'); END"
+    )
+    job = audit_retention_job(store, MINIMUM_RETENTION_SECONDS)
+    with pytest.raises(sqlite3.IntegrityError):
+        job(int(time.time()))
+    assert len(_audit_ids(store)) == 150
+    store.connection.execute("DROP TRIGGER refuse")
+    job(int(time.time()))
+    assert _audit_ids(store)[0] == 101
