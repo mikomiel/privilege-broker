@@ -26,3 +26,43 @@ The authenticated agent MUST be able to read its request's approval state and ex
 #### Scenario: Approval precedes dispatch
 - **WHEN** an operator approves a request but its executor has not completed
 - **THEN** agent status identifies the authorization state without claiming successful execution
+
+### Requirement: A configured destination is usable at start
+When a notification destination file is configured, the broker MUST NOT start if the file is missing, unreadable or empty. The error MUST name the setting and the kind of problem, and MUST NOT contain the path or any part of the content.
+
+#### Scenario: The file cannot be used
+- **WHEN** the setting has a value and the file is missing, unreadable or empty
+- **THEN** the broker does not start, opens no database and reports the setting and the kind of problem
+
+#### Scenario: The operator repairs the file
+- **WHEN** the operator repairs the file or removes the setting and starts the broker again
+- **THEN** the broker starts
+
+### Requirement: Disabled notifications are visible
+Notifications are optional. When no destination file is configured, the broker MUST start and MUST write one visible log line that notifications are off.
+
+#### Scenario: No destination is configured
+- **WHEN** the broker starts without the setting or with an empty value
+- **THEN** it serves requests, and its log has one line that notifications are off
+
+### Requirement: Identity changes are notified
+The configured notification transport MUST attempt at least once to send the operators a notice for each applied identity change, including a change made on the broker host. The notice MUST name the kind of change, the actor, the target and the time. A notice MUST NOT delay or undo the change. It MUST NOT contain a token, a comparison code, a credential identifier or a link that performs an action. The broker MUST record the delivery state and MUST NOT report a disabled transport as delivered.
+
+#### Scenario: Passkey is added
+- **WHEN** an admin adds a passkey and notifications are configured
+- **THEN** the operators receive a notice that names the admin and the passkey name
+
+#### Scenario: Transport is unavailable
+- **WHEN** the transport fails after an identity change was applied
+- **THEN** the change stays applied, the failed delivery is recorded, delivery is retried a bounded number of times and the console shows the change
+
+#### Scenario: Recovery on the host
+- **WHEN** recovery finishes while the broker service is stopped
+- **THEN** the broker sends the notice after its next start
+
+### Requirement: A change without an event has no notice
+The broker MUST NOT send a notice for a change that the host command makes in a database without the event table, which only an earlier release opened. This is the only exception from the rule of one notice for each applied change.
+
+#### Scenario: Database without the event table
+- **WHEN** the host command changes a database that only an earlier release opened
+- **THEN** the change has an audit row, and the broker sends no notice for it, also after an upgrade
