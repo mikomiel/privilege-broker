@@ -1,0 +1,263 @@
+"""Changes of the admins and their passkeys: propose, confirm with a passkey, apply.
+
+A session proposes one change. The broker stores it as a canonical document and
+applies exactly this document, after a passkey of the same admin confirms its
+digest. The rules of a change run in the transaction that applies it. The
+proposal runs the same rules and rolls them back.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+import unicodedata
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+from .audit import append_event
+from .canonical import b64decode, canonical_json, sha256
+from .ceremony import AssertionVerifier, Ceremony, CeremonyError, Purpose, begin, decision
+from .codes import Code, RefusedError
+from .passkeys import ACTIVE_SESSIONS, CHALLENGE_TTL_SECONDS, BrokerPasskey, PasskeyStore
+from .text import visible_text
+
+DOCUMENT_SCHEMA = "privilege-broker/identity-change/v1"
+MAX_NAME_LENGTH = 100
+
+
+@dataclass(frozen=True)
+class Proposal:
+    """A stored change that waits for a passkey of its admin."""
+
+    change_id: str
+    #: The canonical document. The admin confirms its digest.
+    document: str
+    challenge: bytes
+    passkeys: list[BrokerPasskey]
+
+
+def propose_change(
+    store: PasskeyStore, session_id: str, kind: str, params: dict[str, Any], *, origin: str, now: int | None = None
+) -> Proposal:
+    """Store a change for the admin of *session_id*. It replaces the earlier one of this session."""
+    checked_at = now if now is not None else int(time.time())
+    # The admin is not known if the session ended.
+    change_id, actor = str(uuid.uuid4()), "unknown"
+    execute = store.connection.execute
+    try:
+        with store.transaction():
+            actor = _session_admin(store, session_id, checked_at)
+            params = _run_rules(store, kind, actor, params)
+            document = canonical_json(
+                {
+                    "actor": actor,
+                    "change_id": change_id,
+                    "expires_at": checked_at + CHALLENGE_TTL_SECONDS,
+                    "kind": kind,
+                    "origin": origin,
+                    "params": params,
+                    "revision": revision(store),
+                    "schema": DOCUMENT_SCHEMA,
+                    "session": session_id,
+                }
+            )
+            execute("DELETE FROM broker_identity_pending WHERE expires_at < ?", (checked_at,))
+            execute(
+                "INSERT OR REPLACE INTO broker_identity_pending (session_id, change_id, document, expires_at) "
+                "VALUES (?, ?, ?, ?)",
+                (session_id, change_id, document, checked_at + CHALLENGE_TTL_SECONDS),
+            )
+            _, challenge = begin(
+                store,
+                Purpose.IDENTITY_CHANGE,
+                change_id,
+                sha256(document.encode()),
+                now=checked_at,
+                expires_at=checked_at + CHALLENGE_TTL_SECONDS,
+            )
+    except RefusedError as exc:
+        append_event(store, change_id, "identity_proposal_refused", f"admin {actor}: {exc}", checked_at)
+        raise
+    return Proposal(change_id, document, challenge, [key for key in store.list_passkeys() if key.admin_id == actor])
+
+
+def apply_change(
+    store: PasskeyStore,
+    session_id: str,
+    change_id: str,
+    credential: dict[str, Any],
+    verifier: AssertionVerifier,
+    now: int | None = None,
+) -> int:
+    """Apply a proposed change with its event and its audit row, or nothing. Return the new revision."""
+    with decision(store, Purpose.IDENTITY_CHANGE, change_id, credential, now) as ceremony:
+        checked_at = now if now is not None else int(time.time())
+        actor = _session_admin(store, session_id, checked_at)
+        row = store.connection.execute(
+            "SELECT document FROM broker_identity_pending WHERE session_id = ? AND change_id = ?",
+            (session_id, change_id),
+        ).fetchone()
+        if row is None:
+            raise CeremonyError("identity change is not pending", Code.REQUEST_STATE_CONFLICT)
+        document, digest = json.loads(row["document"]), sha256(row["document"].encode())
+        passkey = ceremony.verify(store, credential, digest, verifier)
+        if not (passkey.admin_id == actor == document["actor"]):
+            raise CeremonyError("passkey does not belong to the admin of the session")
+        if document["revision"] != revision(store):
+            raise CeremonyError("another identity change was applied", Code.REQUEST_STATE_CONFLICT)
+        change = _CHANGES[document["kind"]]
+        target = change.apply(store, actor, document["params"])
+        store.connection.execute("DELETE FROM broker_identity_pending WHERE session_id = ?", (session_id,))
+        _store_event(store, ceremony, passkey, credential, row["document"], target, checked_at)
+        summary = f"admin {actor}, passkey {passkey.reference[:16]}, target {target[:36]}, digest {digest}"
+        change.audit(store, change_id, summary, checked_at)
+        return revision(store)
+
+
+def revision(store: PasskeyStore) -> int:
+    """Return the number of the last applied change, or 0. Each change makes all open proposals stale."""
+    with store.lock:
+        row = store.connection.execute("SELECT COALESCE(MAX(sequence), 0) FROM broker_identity_events").fetchone()
+    return row[0]
+
+
+def normalized_name(value: Any) -> str:
+    """Return a new name as the broker stores it, or refuse it. An earlier name can break these rules."""
+    name = unicodedata.normalize("NFC", value).strip(" ") if isinstance(value, str) else ""
+    if not 1 <= len(name) <= MAX_NAME_LENGTH:
+        raise CeremonyError(f"name must contain 1 to {MAX_NAME_LENGTH} characters", Code.INVALID_REQUEST)
+    if visible_text(name) != name:
+        raise CeremonyError("name contains a hidden character", Code.INVALID_REQUEST)
+    return name
+
+
+def _name_key(name: str) -> str:
+    """Return the value to compare. Names that differ only in case, width or spaces are the same."""
+    return " ".join(unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", name).casefold()).split())
+
+
+def _require_free_name(name: str, others: list[Any]) -> None:
+    if _name_key(name) in {_name_key(row[0]) for row in others}:
+        raise CeremonyError("name is already in use", Code.REQUEST_STATE_CONFLICT)
+
+
+def _session_admin(store: PasskeyStore, session_id: str, now: int) -> str:
+    """Return the admin of a session whose admin and passkey are active."""
+    with store.lock:
+        row = store.connection.execute(
+            f"{ACTIVE_SESSIONS} WHERE s.session_id = ? AND s.expires_at > ?", (session_id, now)
+        ).fetchone()
+    if row is None:
+        raise CeremonyError("operator session is not active", Code.AUTHENTICATION_REQUIRED)
+    return row["admin_id"]
+
+
+def _run_rules(store: PasskeyStore, kind: str, actor: str, params: dict[str, Any]) -> dict[str, Any]:
+    """Apply the change, roll it back and return its canonical parameters."""
+    change = _CHANGES.get(kind)
+    if change is None or set(params) != change.params or not all(isinstance(value, str) for value in params.values()):
+        raise CeremonyError("identity change is not valid", Code.INVALID_REQUEST)
+    if "name" in params:
+        params = params | {"name": normalized_name(params["name"])}
+    store.connection.execute("SAVEPOINT identity_rules")
+    try:
+        change.apply(store, actor, params)
+    finally:
+        store.connection.execute("ROLLBACK TO identity_rules")
+        store.connection.execute("RELEASE identity_rules")
+    return params
+
+
+def _store_event(
+    store: PasskeyStore,
+    ceremony: Ceremony,
+    passkey: BrokerPasskey,
+    credential: dict[str, Any],
+    document: str,
+    target: str,
+    now: int,
+) -> None:
+    """Store the change with everything that a later check of the signature needs, except the public key.
+
+    The key is in the record of the passkey. Only this table has the raw evidence.
+    """
+    response = credential["response"]
+    store.connection.execute(
+        """
+        INSERT INTO broker_identity_events (
+            created_at, kind, actor, target, document, digest, purpose, nonce, passkey,
+            authenticator_data, client_data, signature
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            now,
+            json.loads(document)["kind"],
+            passkey.admin_id,
+            target,
+            document,
+            sha256(document.encode()),
+            ceremony.purpose,
+            ceremony.nonce,
+            passkey.reference,
+            *(b64decode(response[name]) for name in ("authenticatorData", "clientDataJSON", "signature")),
+        ),
+    )
+
+
+def _rename_admin(store: PasskeyStore, actor: str, params: dict[str, Any]) -> str:
+    """Give the actor a new name. The identity, the passkeys and earlier records do not change."""
+    name, execute = normalized_name(params["name"]), store.connection.execute
+    others = execute("SELECT display_name FROM broker_admins WHERE removed_at IS NULL AND admin_id != ?", (actor,))
+    _require_free_name(name, others.fetchall())
+    execute("UPDATE broker_admins SET display_name = ? WHERE admin_id = ?", (name, actor))
+    # An earlier release shows this copy.
+    execute(
+        "UPDATE broker_passkeys SET operator = ? "
+        "WHERE credential_id IN (SELECT credential_id FROM broker_passkey_records WHERE admin_id = ?)",
+        (name, actor),
+    )
+    return actor
+
+
+def _rename_passkey(store: PasskeyStore, actor: str, params: dict[str, Any]) -> str:
+    """Give a new name to an active passkey of the actor."""
+    name, execute = normalized_name(params["name"]), store.connection.execute
+    passkeys = {key.reference: key for key in store.list_passkeys() if key.admin_id == actor}
+    passkey = passkeys.get(params["passkey"])
+    if passkey is None:
+        raise CeremonyError("passkey is not an active passkey of the admin", Code.REQUEST_STATE_CONFLICT)
+    others = execute(
+        "SELECT name FROM broker_passkey_records WHERE admin_id = ? AND revoked_at IS NULL AND credential_id != ?",
+        (actor, passkey.credential_id),
+    )
+    _require_free_name(name, others.fetchall())
+    execute("UPDATE broker_passkey_records SET name = ? WHERE credential_id = ?", (name, passkey.credential_id))
+    return passkey.reference
+
+
+@dataclass(frozen=True)
+class _Change:
+    """One kind of change. ``apply`` checks its own rules and returns the target.
+
+    ``audit`` gives the event name as text, because a test reads all names from the source.
+    """
+
+    params: frozenset[str]
+    apply: Callable[[PasskeyStore, str, dict[str, Any]], str]
+    audit: Callable[[PasskeyStore, str, str, int], None]
+
+
+_CHANGES = {
+    "admin.rename": _Change(
+        frozenset({"name"}),
+        _rename_admin,
+        lambda store, change, summary, now: append_event(store, change, "admin_renamed", summary, now),
+    ),
+    "passkey.rename": _Change(
+        frozenset({"name", "passkey"}),
+        _rename_passkey,
+        lambda store, change, summary, now: append_event(store, change, "passkey_renamed", summary, now),
+    ),
+}
