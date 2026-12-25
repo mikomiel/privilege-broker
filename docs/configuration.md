@@ -79,6 +79,7 @@ find it there, and the lines of that logger appear twice.
 | `PVE_BROKER_NOTIFY_WEBHOOK_FILE` | Optional private file containing the server-owned Discord webhook URL. The service does not start when it cannot use the file (see [operator notifications](#operator-notifications)) |
 | `PVE_BROKER_LABELS_FILE` | Optional version-1 JSON file mapping positive container ID strings to deployer-owned display labels (never grants authority; PVE `policy.json` remains unchanged) |
 | `PVE_BROKER_OPERATOR_SESSION_TTL_SECONDS` | Optional integer lifetime for operator console sessions on `/` (default `28800` / 8 hours, bounds `300` to `86400`) |
+| `PVE_BROKER_REQUEST_RETENTION_SECONDS` | Optional time in seconds, at least `172800` (2 days), after which the service deletes [old PVE requests](#retention-of-pve-requests). Without it, no PVE request is deleted |
 | `PVE_BROKER_AUDIT_RETENTION_SECONDS` | Optional age in seconds, at least `7776000` (90 days), after which the service deletes [audit rows](#audit-retention) that no request needs. Without it, no row is deleted |
 | `PVE_BROKER_ADMIN_MANAGEMENT_ENABLED` | Defaults to disabled; only the value `true` enables the [Security page](#security-page-security). Read [before you enable it](#before-you-enable-it) |
 | `PVE_BROKER_PASSKEY_LEGACY_ALGORITHMS` | Defaults to disabled; only the value `true` also offers ES256 and EdDSA for a passkey that an admin adds, or an invited person registers, with the [Security page](#add-replace-or-revoke-a-passkey) |
@@ -211,6 +212,7 @@ The service does its regular work on the database at the start and then 60 secon
 after the end of each run. This is the
 [stored expiry of requests](#stored-expiry), the
 [unknown outcomes](#unknown-outcomes) of PVE and UniFi operations, the
+[retention of PVE requests](#retention-of-pve-requests), the
 [retention of UniFi requests](#unifi-firewall-approvals), the
 [audit retention](#audit-retention), the deletion of expired passkey
 registrations, of which only a few exist, and the
@@ -268,14 +270,46 @@ To mark a case as checked gives no authority, starts nothing and does not change
 reported result. A result that arrives later is still stored, before and after this.
 It does not close the case, and it does not open a checked case again.
 
-The retention of UniFi requests never deletes an open case. It can delete a checked
+The retention of requests never deletes an open case. It can delete a checked
 case, also without a result. If the request is older than the limit, the next
-maintenance run deletes it. The audit events stay. No PVE request is deleted.
+maintenance run deletes it. The audit events stay. PVE requests have a retention
+only [with its setting](#retention-of-pve-requests).
 
 The first start with this function opens the cases that exist at that time. The console
 shows them, but there is no event for them, so no alert fires. If you
 [restore a backup](database.md#restore-a-backup), a case that was checked after the
 backup is open again.
+
+### Retention of PVE requests
+
+Without `PVE_BROKER_REQUEST_RETENTION_SECONDS`, the service deletes no PVE request.
+With it, the [maintenance](#maintenance) deletes a request when its last deadline,
+`expires_at`, is at least this number of seconds ago and one of these is true:
+
+- It was denied or cancelled, or it expired.
+- The worker fetched its certificate.
+
+It never deletes these requests:
+
+- A request with an open [unknown outcome](#unknown-outcomes). Mark the case as
+  checked first.
+- A request whose announced report did not arrive. The report can still arrive, or the
+  request becomes an unknown outcome.
+- A request with a status that this release does not know.
+
+The smallest value is `172800` (2 days). It is longer than the time in which a worker
+sends its report and in which a client can repeat an `Idempotency-Key`. With a smaller
+value, or with text that is not a number, the service does not start.
+
+A deleted request is no longer in the console, and its approval page and its status no
+longer exist. For the agent and the worker, the reply is `request_not_found`. The worker
+does not try again and keeps its local result. A create call with the key of a deleted
+request makes a new request, which needs its own approval.
+
+Each transaction that deletes requests writes one `pve_requests_pruned` event under
+`pve-retention`, with their number. The audit events of the requests stay until the
+[audit retention](#audit-retention) deletes them. Deleted requests come back only from
+a backup. If you restore one, the next maintenance run deletes its old requests again.
 
 ### Audit retention
 
@@ -284,8 +318,9 @@ With it, the [maintenance](#maintenance) deletes a row only when all of this is
 true:
 
 - The row is older than this number of seconds.
-- No PVE request and no UniFi request has the ID of the row. PVE requests stay,
-  so their rows stay too. A row that belongs to no request, such as a refused
+- No PVE request and no UniFi request has the ID of the row. Without the
+  [retention of PVE requests](#retention-of-pve-requests), these requests stay, so
+  their rows stay too. A row that belongs to no request, such as a refused
   sign-in, follows the same age limit.
 - The event does not change who can approve: it is not `passkey_enrolled`,
   `passkey_added`, `passkey_adopted`, `passkey_revoked`, `admin_added`, `admin_removed`,

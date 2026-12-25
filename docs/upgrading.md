@@ -65,6 +65,8 @@ New and optional. Each new setting is off without a value:
   compares the exported audit files with the database.
 - [`privilege-broker-updater check`](architecture.md#implemented-source-boundary)
   reports an approved newer release and changes nothing.
+- `PVE_BROKER_REQUEST_RETENTION_SECONDS` permits the deletion of
+  [old PVE requests](configuration.md#retention-of-pve-requests).
 - `PVE_BROKER_AUDIT_RETENTION_SECONDS` permits the deletion of
   [old audit rows](configuration.md#audit-retention).
 - A file can [close the service](configuration.md#closed-state).
