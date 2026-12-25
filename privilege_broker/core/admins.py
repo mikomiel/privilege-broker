@@ -35,6 +35,7 @@ class Proposal:
     #: The canonical document. The admin confirms its digest.
     document: str
     challenge: bytes
+    #: The passkeys that can confirm this change.
     passkeys: list[BrokerPasskey]
 
 
@@ -49,7 +50,8 @@ def propose_change(
     try:
         with store.transaction():
             actor = _session_admin(store, session_id, checked_at)
-            params = _run_rules(store, kind, actor, params)
+            params = _run_rules(store, kind, actor, params, checked_at)
+            passkeys = [key for key in store.list_passkeys() if key.admin_id == actor and _can_sign(key, kind, params)]
             document = canonical_json(
                 {
                     "actor": actor,
@@ -80,7 +82,7 @@ def propose_change(
     except RefusedError as exc:
         append_event(store, change_id, "identity_proposal_refused", f"admin {actor}: {exc}", checked_at)
         raise
-    return Proposal(change_id, document, challenge, [key for key in store.list_passkeys() if key.admin_id == actor])
+    return Proposal(change_id, document, challenge, passkeys)
 
 
 def apply_change(
@@ -107,8 +109,10 @@ def apply_change(
             raise CeremonyError("passkey does not belong to the admin of the session")
         if document["revision"] != revision(store):
             raise CeremonyError("another identity change was applied", Code.REQUEST_STATE_CONFLICT)
+        if not _can_sign(passkey, document["kind"], document["params"]):
+            raise CeremonyError("another passkey must confirm this revocation")
         change = _CHANGES[document["kind"]]
-        target = change.apply(store, actor, document["params"])
+        target = _change(store, change, actor, document["params"], checked_at)
         store.connection.execute("DELETE FROM broker_identity_pending WHERE session_id = ?", (session_id,))
         _store_event(store, ceremony, passkey, credential, row["document"], target, checked_at)
         summary = f"admin {actor}, passkey {passkey.reference[:16]}, target {target[:36]}, digest {digest}"
@@ -154,7 +158,28 @@ def _session_admin(store: PasskeyStore, session_id: str, now: int) -> str:
     return row["admin_id"]
 
 
-def _run_rules(store: PasskeyStore, kind: str, actor: str, params: dict[str, Any]) -> dict[str, Any]:
+def _can_sign(passkey: BrokerPasskey, kind: str, params: dict[str, Any]) -> bool:
+    """Refuse a passkey that confirms its own revocation. Thus a working passkey remains."""
+    return kind != "passkey.revoke" or passkey.reference != params["passkey"]
+
+
+def _change(store: PasskeyStore, change: _Change, actor: str, params: dict[str, Any], now: int) -> str:
+    """Apply *change* in the transaction of the caller, then check the state that it leaves.
+
+    The host can have taken the last passkey of an admin before. That does not
+    stop a later change of another admin.
+    """
+    before = {key.admin_id for key in store.list_passkeys()}
+    target = change.apply(store, actor, params, now)
+    after = {key.admin_id for key in store.list_passkeys()}
+    if any(_is_active_admin(store, admin_id) for admin_id in before - after):
+        raise CeremonyError("the last passkey of an admin cannot be revoked", Code.REQUEST_STATE_CONFLICT)
+    if not after:
+        raise CeremonyError("the last admin with a passkey cannot be removed", Code.REQUEST_STATE_CONFLICT)
+    return target
+
+
+def _run_rules(store: PasskeyStore, kind: str, actor: str, params: dict[str, Any], now: int) -> dict[str, Any]:
     """Apply the change, roll it back and return its canonical parameters."""
     change = _CHANGES.get(kind)
     if change is None or set(params) != change.params or not all(isinstance(value, str) for value in params.values()):
@@ -163,7 +188,7 @@ def _run_rules(store: PasskeyStore, kind: str, actor: str, params: dict[str, Any
         params = params | {"name": normalized_name(params["name"])}
     store.connection.execute("SAVEPOINT identity_rules")
     try:
-        change.apply(store, actor, params)
+        _change(store, change, actor, params, now)
     finally:
         store.connection.execute("ROLLBACK TO identity_rules")
         store.connection.execute("RELEASE identity_rules")
@@ -206,7 +231,7 @@ def _store_event(
     )
 
 
-def _rename_admin(store: PasskeyStore, actor: str, params: dict[str, Any]) -> str:
+def _rename_admin(store: PasskeyStore, actor: str, params: dict[str, Any], now: int) -> str:
     """Give the actor a new name. The identity, the passkeys and earlier records do not change."""
     name, execute = normalized_name(params["name"]), store.connection.execute
     others = execute("SELECT display_name FROM broker_admins WHERE removed_at IS NULL AND admin_id != ?", (actor,))
@@ -221,13 +246,12 @@ def _rename_admin(store: PasskeyStore, actor: str, params: dict[str, Any]) -> st
     return actor
 
 
-def _rename_passkey(store: PasskeyStore, actor: str, params: dict[str, Any]) -> str:
+def _rename_passkey(store: PasskeyStore, actor: str, params: dict[str, Any], now: int) -> str:
     """Give a new name to an active passkey of the actor."""
     name, execute = normalized_name(params["name"]), store.connection.execute
-    passkeys = {key.reference: key for key in store.list_passkeys() if key.admin_id == actor}
-    passkey = passkeys.get(params["passkey"])
-    if passkey is None:
-        raise CeremonyError("passkey is not an active passkey of the admin", Code.REQUEST_STATE_CONFLICT)
+    passkey = _active_passkey(store, params["passkey"])
+    if passkey.admin_id != actor:
+        raise CeremonyError("passkey belongs to another admin", Code.ACCESS_DENIED)
     others = execute(
         "SELECT name FROM broker_passkey_records WHERE admin_id = ? AND revoked_at IS NULL AND credential_id != ?",
         (actor, passkey.credential_id),
@@ -235,6 +259,87 @@ def _rename_passkey(store: PasskeyStore, actor: str, params: dict[str, Any]) -> 
     _require_free_name(name, others.fetchall())
     execute("UPDATE broker_passkey_records SET name = ? WHERE credential_id = ?", (name, passkey.credential_id))
     return passkey.reference
+
+
+def _revoke_passkey(store: PasskeyStore, actor: str, params: dict[str, Any], now: int) -> str:
+    """End the authority of one passkey of any admin, and the sessions that it opened."""
+    passkey = _active_passkey(store, params["passkey"])
+    _revoke(store, actor, "credential_id", passkey.credential_id, now)
+    return passkey.reference
+
+
+def _remove_admin(store: PasskeyStore, actor: str, params: dict[str, Any], now: int) -> str:
+    """Remove an admin, who can be the actor, with all passkeys and sessions."""
+    admin_id = _active_admin(store, params["admin"])
+    store.connection.execute("UPDATE broker_admins SET removed_at = ? WHERE admin_id = ?", (now, admin_id))
+    _revoke(store, actor, "admin_id", admin_id, now)
+    return admin_id
+
+
+def _revoke(store: PasskeyStore, actor: str, column: str, value: str, now: int) -> None:
+    """Revoke the passkeys whose *column* is *value*.
+
+    The record stays with its public key, so earlier evidence can be verified.
+    The row for the present passkeys goes, so an earlier release refuses them too.
+    """
+    execute = store.connection.execute
+    execute(
+        f"DELETE FROM broker_passkeys WHERE credential_id IN "
+        f"(SELECT credential_id FROM broker_passkey_records WHERE {column} = ?)",
+        (value,),
+    )
+    execute(
+        f"UPDATE broker_passkey_records SET revoked_at = ?, revoked_by = ? WHERE {column} = ? AND revoked_at IS NULL",
+        (now, actor, value),
+    )
+    # A session of an earlier release does not name its passkey, so it ends too.
+    _end_sessions(store, f"{column} = ? OR admin_id IS NULL", value)
+
+
+def _end_session(store: PasskeyStore, actor: str, params: dict[str, Any], now: int) -> str:
+    if not _end_sessions(store, "session_id = ?", params["session"]):
+        raise CeremonyError("session does not exist", Code.REQUEST_STATE_CONFLICT)
+    return params["session"]
+
+
+def _sign_out_admin(store: PasskeyStore, actor: str, params: dict[str, Any], now: int) -> str:
+    admin_id = _active_admin(store, params["admin"])
+    _end_sessions(store, "admin_id = ?", admin_id)
+    return admin_id
+
+
+def _sign_out_all(store: PasskeyStore, actor: str, params: dict[str, Any], now: int) -> str:
+    _end_sessions(store, "TRUE")
+    return "all"
+
+
+def _end_sessions(store: PasskeyStore, condition: str, *values: str) -> int:
+    """Delete the sessions with their proposed changes, and return their number."""
+    execute = store.connection.execute
+    execute(
+        "DELETE FROM broker_identity_pending WHERE session_id IN "
+        f"(SELECT session_id FROM broker_operator_sessions WHERE {condition})",
+        values,
+    )
+    return execute(f"DELETE FROM broker_operator_sessions WHERE {condition}", values).rowcount
+
+
+def _active_passkey(store: PasskeyStore, reference: str) -> BrokerPasskey:
+    for passkey in store.list_passkeys():
+        if passkey.reference == reference:
+            return passkey
+    raise CeremonyError("passkey is not active", Code.REQUEST_STATE_CONFLICT)
+
+
+def _is_active_admin(store: PasskeyStore, admin_id: str) -> bool:
+    query = "SELECT 1 FROM broker_admins WHERE admin_id = ? AND removed_at IS NULL"
+    return store.connection.execute(query, (admin_id,)).fetchone() is not None
+
+
+def _active_admin(store: PasskeyStore, admin_id: str) -> str:
+    if not _is_active_admin(store, admin_id):
+        raise CeremonyError("admin is not active", Code.REQUEST_STATE_CONFLICT)
+    return admin_id
 
 
 @dataclass(frozen=True)
@@ -245,7 +350,7 @@ class _Change:
     """
 
     params: frozenset[str]
-    apply: Callable[[PasskeyStore, str, dict[str, Any]], str]
+    apply: Callable[[PasskeyStore, str, dict[str, Any], int], str]
     audit: Callable[[PasskeyStore, str, str, int], None]
 
 
@@ -259,5 +364,30 @@ _CHANGES = {
         frozenset({"name", "passkey"}),
         _rename_passkey,
         lambda store, change, summary, now: append_event(store, change, "passkey_renamed", summary, now),
+    ),
+    "passkey.revoke": _Change(
+        frozenset({"passkey"}),
+        _revoke_passkey,
+        lambda store, change, summary, now: append_event(store, change, "passkey_revoked", summary, now),
+    ),
+    "admin.remove": _Change(
+        frozenset({"admin"}),
+        _remove_admin,
+        lambda store, change, summary, now: append_event(store, change, "admin_removed", summary, now),
+    ),
+    "session.end": _Change(
+        frozenset({"session"}),
+        _end_session,
+        lambda store, change, summary, now: append_event(store, change, "session_ended", summary, now),
+    ),
+    "admin.sign-out": _Change(
+        frozenset({"admin"}),
+        _sign_out_admin,
+        lambda store, change, summary, now: append_event(store, change, "admin_signed_out", summary, now),
+    ),
+    "session.end-all": _Change(
+        frozenset(),
+        _sign_out_all,
+        lambda store, change, summary, now: append_event(store, change, "all_sessions_ended", summary, now),
     ),
 }

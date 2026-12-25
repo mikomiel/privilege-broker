@@ -22,8 +22,8 @@ The maintainer decided the admin model: several equal admins, named passkeys, th
 | `broker_admins` | `admin_id` (random UUID), `user_handle` (unique), `display_name`, `created_at`, `created_by`, `removed_at` |
 | `broker_passkey_records` | One row per credential ever accepted: `credential_id`, `admin_id`, `name`, `public_key`, `backup_eligible`, `backed_up`, `created_at`, `last_used_at`, `revoked_at`, `revoked_by` |
 | `broker_registrations` | Open registrations: purpose (`bootstrap`, `add`, `invitation`, `recovery`), session, admin or proposed name, user handle, token hash, challenge, candidate credential, state, deadline |
-| `broker_identity_pending` | One proposed change per session: canonical document, digest, deadline |
-| `broker_identity_events` | Applied changes, append-only: sequence number, time, kind, actor, target, canonical document, reference to the authorizing passkey, assertion evidence, notice state |
+| `broker_identity_pending` | One proposed change per session: canonical document, deadline. The broker computes the digest from the document |
+| `broker_identity_events` | Applied changes, append-only: sequence number, time, kind, actor, target, canonical document, its digest, reference to the authorizing passkey, assertion evidence, notice state |
 
 Each table comes with the task that first uses it, in its own schema step, because a released step never changes: the admins and the passkey records in task 2.1, the pending changes and the events in task 2.3, and the registrations in task 3.2.
 
@@ -34,8 +34,9 @@ Both request tables gain nullable `approved_admin_id` and `approved_passkey` col
 - `broker_passkeys.operator` is a copy of the admin's display name for older releases and existing history columns. `admin_id` is the identity. Decisions never use the name, as [WebAuthn §5.4.3](https://www.w3.org/TR/webauthn-3/#dictionary-user-credential-params) requires.
 - The identity revision is the highest sequence number in `broker_identity_events`.
 - Display names are 1 to 100 characters after normalization, contain no control, bidirectional or zero-width characters, and are unique among active admins. The broker checks this again when it applies a change. These rules apply only to a name that is added or changed. A migrated name stays valid.
-- The algorithm of a passkey is not stored. The broker derives it from the public key when it shows the passkey. If it cannot, it shows "unknown", and the passkey stays in the list and can be revoked.
+- The passkey record does not contain the algorithm. The change document and the registration contain it. For a stored passkey, the broker derives it from the public key when it shows the passkey. If it cannot, it shows "unknown", and the passkey stays in the list and can be revoked.
 - Limits: 20 active admins, 10 passkeys per admin, 5 open invitations.
+- Two names are the same when they differ only in case, width (NFKC) or the number of spaces. A passkey name is unique among the active passkeys of its admin.
 - New user handles are 64 random bytes ([WebAuthn §14.6.1](https://www.w3.org/TR/webauthn-3/#sctn-user-handle-privacy)). A credential ID that has a record, active or revoked, cannot be registered again.
 - The interface, logs and audit show a passkey by its name and a short SHA-256 reference. They never contain a credential ID, public key, token, challenge or assertion. The raw evidence in `broker_identity_events` is internal: no page, log, audit row or notice shows it. Sign-in and approval options still carry the active credential IDs, because existing passkeys may not be discoverable.
 
@@ -87,7 +88,7 @@ This follows the OWASP rules that a change of authorization method uses the curr
 | Rename a passkey or an admin | The owner | No admin edits another admin's names |
 | Add a passkey | The owner | No admin adds a passkey to another admin |
 | Revoke a passkey | Any admin | Asserted with a different passkey; refused for an admin's last passkey |
-| Remove an admin | Any admin | Refused for the last active admin with a passkey; revokes all passkeys of that admin |
+| Remove an admin | Any admin | Refused for the last active admin with a passkey; revokes all passkeys of that admin. An admin can remove themselves, also with the passkey that goes |
 | Create, cancel or confirm an invitation | Any admin | See decision 5 |
 | Revoke one session, an admin's sessions or all sessions | Any admin | Takes effect at once, including for the caller |
 
@@ -163,7 +164,7 @@ If someone intercepts the link and registers first, the invited person sees a us
 - Recovery works while bootstrap enrolment is disabled or consumed, and while the management feature is off. It does not reopen bootstrap. Its registration page is not part of the feature switch.
 - If the only passkey is stolen, `revoke` and `sign-out` stop the thief at once, and `recover start` creates the way back in.
 - The command can run while the service runs. Every authority decision reads its rows inside the write transaction, so a second process cannot leave a stale decision. This applies to PVE and UniFi approval and to sign-in as well.
-- On a migrated database, commands write the same events with the actor `host`. The command only stores the event. The maintenance task of the service sends the notice. On a database without the event table, a command writes only the audit row.
+- On a migrated database, commands write the same events with the actor `host`. The command only stores the event. The maintenance task of the service sends the notice. On a database without the event table, a command writes only the audit row, and no notice follows. This is the only exception from the rule of one event and one notice for each applied change.
 
 A person with this access can already replace the database and read the signing keys. The command adds no authority; it replaces manual SQL edits.
 
