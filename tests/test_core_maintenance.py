@@ -124,7 +124,8 @@ def test_failed_run_is_counted_and_the_next_one_tries_again(store, monkeypatch, 
         # Without its audit event, the deletion does not stay.
         assert _left(store) == 1
         assert client.get("/health").json() == {"status": "ok"}
-        store.connection.execute("DROP TRIGGER refuse")
+        with store.lock:
+            store.connection.execute("DROP TRIGGER refuse")
         _until(lambda: _metrics(client)["last_success_timestamp_seconds"] > 0)
         assert _left(store) == 0
     assert "maintenance failed: IntegrityError" in caplog.text
