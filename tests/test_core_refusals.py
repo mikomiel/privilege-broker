@@ -85,6 +85,7 @@ def test_an_unknown_request_is_not_an_unknown_path(tmp_path):
 # The functions that can raise a plain error. It is not a refusal of a request:
 # the configuration is wrong, or the caller turns the error into a refusal.
 PLAIN_ERRORS = {
+    "core/authenticator_data.py": {"_check_authenticator_data", "_response_bytes", "_scan", "check_registration"},
     "core/identity.py": {"__init__", "extract"},
     "core/monitoring.py": {"_require_token", "load_token"},
     "pve/service.py": {"create_broker_app", "create_broker_app_from_env", "verify"},
