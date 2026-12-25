@@ -9,7 +9,7 @@ import shutil
 import subprocess
 
 import pytest
-from test_pve_webauthn import SoftwareAuthenticator, begin_enrollment, service  # noqa: F401
+from test_pve_webauthn import BOOTSTRAP, SoftwareAuthenticator, begin_enrollment, service  # noqa: F401
 
 # CI always runs these tests: a runner without Node.js must fail there.
 pytestmark = pytest.mark.skipif(
@@ -108,6 +108,18 @@ def test_refused_passkey_shows_the_reason_of_the_server(opened) -> None:
     assert refused.json()["code"] == "passkey_refused"
     text, _ = _click(client, options=options, complete=_reply(refused))
     assert text == "Passkey not enrolled: passkey registration verification failed."
+
+
+def test_closed_bootstrap_does_not_advise_a_new_enrollment(opened) -> None:
+    client, store, enrollment_id, options = opened
+    assert store.consume_bootstrap(BOOTSTRAP)
+    credential = SoftwareAuthenticator().credential(
+        json.loads(options["body"])["challenge"], registration=True, count=0
+    )
+    refused = client.post(f"/v1/broker/enrollments/{enrollment_id}/complete", json={"credential": credential})
+    assert refused.json()["code"] == "request_state_conflict"
+    text, _ = _click(client, options=options, complete=_reply(refused))
+    assert text == "Passkey not enrolled: enrollment bootstrap is unavailable."
 
 
 @pytest.mark.parametrize("reply", UNUSABLE_REPLIES.values(), ids=UNUSABLE_REPLIES)

@@ -19,8 +19,8 @@ const state = document.getElementById('state');
 const showRefusal = async reply => {
   const refusal = await reply.json();
   if (typeof refusal.detail !== 'string') throw new TypeError('no reason in the reply');
-  // The enrollment expired, was used or was closed: no retry and no other authenticator helps.
-  state.textContent = refusal.code === 'request_state_conflict'
+  // The enrollment expired or was used. Not the code: it also covers a bootstrap that is closed for each new enrollment.
+  state.textContent = refusal.detail === 'enrollment is not pending'
     ? `This enrollment link cannot be used: ${refusal.detail}. If no passkey is enrolled yet, start a new enrollment.`
     : `Passkey not enrolled: ${refusal.detail}.`;
 };
