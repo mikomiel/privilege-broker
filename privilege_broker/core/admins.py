@@ -12,6 +12,7 @@ proposal runs the same rules and rolls them back.
 from __future__ import annotations
 
 import json
+import sqlite3
 import time
 import unicodedata
 import uuid
@@ -20,7 +21,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .audit import append_event
-from .canonical import b64decode, canonical_json, sha256
+from .canonical import b64decode, b64encode, canonical_json, sha256
 from .ceremony import AssertionVerifier, Ceremony, CeremonyError, Purpose, begin, decision
 from .codes import Code, RefusedError
 from .passkeys import ACTIVE_SESSIONS, CHALLENGE_TTL_SECONDS, BrokerPasskey, PasskeyStore
@@ -29,8 +30,10 @@ from .text import visible_text
 DOCUMENT_SCHEMA = "privilege-broker/identity-change/v1"
 MAX_NAME_LENGTH = 100
 MAX_ADMINS = 20
+MAX_PASSKEYS = 10
 #: The actor of a change that the host command makes. No admin has this ID.
 HOST = "host"
+_NO_CANDIDATE = "registration has no open candidate"
 
 
 @dataclass(frozen=True)
@@ -56,7 +59,7 @@ def propose_change(
     try:
         with store.transaction():
             actor = session_admin(store, session_id, checked_at)
-            params = _run_rules(store, kind, actor, params, checked_at)
+            params = _run_rules(store, kind, session_id, actor, params, checked_at)
             passkeys = [key for key in store.list_passkeys() if key.admin_id == actor and _can_sign(key, kind, params)]
             document = canonical_json(
                 {
@@ -195,13 +198,17 @@ def _change(store: PasskeyStore, change: _Change, actor: str, params: dict[str, 
     return target
 
 
-def _run_rules(store: PasskeyStore, kind: str, actor: str, params: dict[str, Any], now: int) -> dict[str, Any]:
+def _run_rules(
+    store: PasskeyStore, kind: str, session_id: str, actor: str, params: dict[str, Any], now: int
+) -> dict[str, Any]:
     """Apply the change, roll it back and return its canonical parameters."""
     change = _CHANGES.get(kind)
     if change is None or set(params) != change.params or not all(isinstance(value, str) for value in params.values()):
         raise CeremonyError("identity change is not valid", Code.INVALID_REQUEST)
     if "name" in params:
         params = params | {"name": normalized_name(params["name"])}
+    if change.complete is not None:
+        params = change.complete(store, session_id, params, now)
     store.connection.execute("SAVEPOINT identity_rules")
     try:
         _change(store, change, actor, params, now)
@@ -268,12 +275,66 @@ def _rename_passkey(store: PasskeyStore, actor: str, params: dict[str, Any], now
     passkey = _active_passkey(store, params["passkey"])
     if passkey.admin_id != actor:
         raise CeremonyError("passkey belongs to another admin", Code.ACCESS_DENIED)
-    others = execute(
+    _require_free_passkey_name(store, name, actor, passkey.credential_id)
+    execute("UPDATE broker_passkey_records SET name = ? WHERE credential_id = ?", (name, passkey.credential_id))
+    return passkey.reference
+
+
+def _require_free_passkey_name(store: PasskeyStore, name: str, admin_id: str, credential_id: str = "") -> None:
+    others = store.connection.execute(
         "SELECT name FROM broker_passkey_records WHERE admin_id = ? AND revoked_at IS NULL AND credential_id != ?",
-        (actor, passkey.credential_id),
+        (admin_id, credential_id),
     )
     _require_free_name(name, others.fetchall())
+
+
+def require_passkey_slot(store: PasskeyStore, admin_id: str) -> None:
+    """Refuse one more passkey for an admin who has the permitted number."""
+    if sum(key.admin_id == admin_id for key in store.list_passkeys()) >= MAX_PASSKEYS:
+        raise CeremonyError(f"an admin can have at most {MAX_PASSKEYS} passkeys", Code.REQUEST_STATE_CONFLICT)
+
+
+def open_candidate(store: PasskeyStore, registration_id: str, now: int) -> sqlite3.Row:
+    """Return the row of a registration with a new passkey that has no authority yet, or refuse."""
+    row = store.connection.execute(
+        "SELECT * FROM broker_registrations "
+        "WHERE registration_id = ? AND expires_at >= ? AND credential_id IS NOT NULL",
+        (registration_id, now),
+    ).fetchone()
+    if row is None:
+        raise CeremonyError(_NO_CANDIDATE, Code.REQUEST_STATE_CONFLICT)
+    return row
+
+
+def _describe_candidate(store: PasskeyStore, session_id: str, params: dict[str, Any], now: int) -> dict[str, Any]:
+    """Add the hash and the algorithm of the new passkey, which this session registered, to the document."""
+    # Only a registration needs the packages of the ``server`` extra.
+    from .algorithms import algorithm_name
+
+    row = open_candidate(store, params["registration"], now)
+    if row["purpose"] != "add" or row["session_id"] != session_id:
+        raise CeremonyError(_NO_CANDIDATE, Code.REQUEST_STATE_CONFLICT)
+    return params | {"algorithm": algorithm_name(row["public_key"]), "candidate": _candidate_hash(row)}
+
+
+def _candidate_hash(row: sqlite3.Row) -> str:
+    document = {"credential_id": row["credential_id"], "public_key": b64encode(row["public_key"])}
+    return sha256(canonical_json(document).encode())
+
+
+def _add_passkey(store: PasskeyStore, actor: str, params: dict[str, Any], now: int) -> str:
+    """Give authority to exactly the candidate whose hash the actor confirmed, and close its registration."""
+    row = open_candidate(store, params["registration"], now)
+    if row["admin_id"] != actor or _candidate_hash(row) != params["candidate"]:
+        raise CeremonyError(_NO_CANDIDATE, Code.REQUEST_STATE_CONFLICT)
+    name, execute = normalized_name(params["name"]), store.connection.execute
+    _require_free_passkey_name(store, name, actor)
+    require_passkey_slot(store, actor)
+    operator = execute("SELECT display_name FROM broker_admins WHERE admin_id = ?", (actor,)).fetchone()[0]
+    passkey = BrokerPasskey(row["credential_id"], operator, row["public_key"], row["sign_count"])
+    store.add_passkey(passkey, created_at=now)
     execute("UPDATE broker_passkey_records SET name = ? WHERE credential_id = ?", (name, passkey.credential_id))
+    execute("DELETE FROM broker_registrations WHERE registration_id = ?", (params["registration"],))
     return passkey.reference
 
 
@@ -377,11 +438,13 @@ class _Change:
     """One kind of change. ``apply`` checks its own rules and returns the target.
 
     ``audit`` gives the event name as text, because a test reads all names from the source.
+    ``complete`` adds what the broker knows to the parameters of a session, before the admin sees them.
     """
 
     params: frozenset[str]
     apply: Callable[[PasskeyStore, str, dict[str, Any], int], str]
     audit: Callable[[PasskeyStore, str, str, int], None]
+    complete: Callable[[PasskeyStore, str, dict[str, Any], int], dict[str, Any]] | None = None
 
 
 _CHANGES = {
@@ -394,6 +457,12 @@ _CHANGES = {
         frozenset({"name", "passkey"}),
         _rename_passkey,
         lambda store, change, summary, now: append_event(store, change, "passkey_renamed", summary, now),
+    ),
+    "passkey.add": _Change(
+        frozenset({"name", "registration"}),
+        _add_passkey,
+        lambda store, change, summary, now: append_event(store, change, "passkey_added", summary, now),
+        _describe_candidate,
     ),
     "passkey.revoke": _Change(
         frozenset({"passkey"}),
