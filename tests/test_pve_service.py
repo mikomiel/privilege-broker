@@ -2921,6 +2921,17 @@ class TestFactoryFromEnv:
             monkeypatch.setenv("PVE_BROKER_ADMIN_MANAGEMENT_ENABLED", value)
         assert client_factory(svc.create_broker_app_from_env()).get("/security").status_code == status
 
+    @pytest.mark.parametrize(("value", "legacy"), [(None, False), ("false", False), ("1", False), ("true", True)])
+    def test_legacy_algorithms_setting(self, complete_env, monkeypatch, value, legacy):
+        monkeypatch.delenv("PVE_BROKER_PASSKEY_LEGACY_ALGORITHMS", raising=False)
+        if value is not None:
+            monkeypatch.setenv("PVE_BROKER_PASSKEY_LEGACY_ALGORITHMS", value)
+        given = {}
+        monkeypatch.setattr(svc, "create_broker_app", lambda **options: given.update(options))
+        svc.create_broker_app_from_env()
+        assert given["passkey_legacy_algorithms"] is legacy
+        given["store"].close()
+
     @pytest.mark.parametrize("value", ["7775999", "0", "90d", "7_776_000"])
     def test_wrong_audit_retention_refuses_to_start(self, complete_env, monkeypatch, value):
         monkeypatch.setenv("PVE_BROKER_AUDIT_RETENTION_SECONDS", value)
