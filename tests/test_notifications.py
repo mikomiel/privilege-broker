@@ -133,6 +133,38 @@ def test_a_redirect_is_a_failed_delivery_and_is_not_followed(monkeypatch, status
     assert "synthetic-secret" not in "".join(traceback.format_exception(raised.value))
 
 
+def test_an_http_destination_does_not_go_through_an_environment_proxy(monkeypatch):
+    received: dict[str, list[str]] = {"webhook": [], "proxy": []}
+
+    def listener(name):
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                received[name].append(self.rfile.read(int(self.headers["Content-Length"])).decode())
+                self.send_response(204)
+                self.end_headers()
+
+            def log_message(self, *_args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return server
+
+    with listener("webhook") as webhook, listener("proxy") as proxy:
+        monkeypatch.setenv("http_proxy", f"http://127.0.0.1:{proxy.server_port}")
+        monkeypatch.delenv("no_proxy", raising=False)
+        monkeypatch.delenv("NO_PROXY", raising=False)
+        try:
+            url = f"http://127.0.0.1:{webhook.server_port}/synthetic-secret"
+            notify.DiscordNotifier(url).send("synthetic message")
+        finally:
+            webhook.shutdown()
+            proxy.shutdown()
+    assert received["proxy"] == []
+    assert len(received["webhook"]) == 1
+    assert "synthetic message" in received["webhook"][0]
+
+
 @pytest.mark.parametrize(
     "url",
     [

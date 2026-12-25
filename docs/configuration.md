@@ -1572,6 +1572,9 @@ delivery separately.
 The service follows no redirect. A redirect is a failed delivery, so configure the
 final URL.
 
+An `https://` URL uses the proxy settings of the environment. An `http://` URL never
+goes through such a proxy.
+
 Older versions started without notifications when the file was missing,
 unreadable or empty. Before an upgrade, make sure that the account of the service
 can read the file and that the file is not empty, or remove the setting.

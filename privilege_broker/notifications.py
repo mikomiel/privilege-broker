@@ -45,8 +45,12 @@ def _post(url: str, payload: dict[str, Any]) -> None:
             headers={"Content-Type": "application/json", "User-Agent": USER_AGENT},
             data=json.dumps(payload).encode("utf-8"),
         )
-        # Internet egress uses the deployer's normal proxy configuration.
-        with urllib.request.build_opener(RejectRedirects()).open(request, timeout=TIMEOUT_SECONDS):
+        handlers: list[urllib.request.BaseHandler] = [RejectRedirects()]
+        # https uses the deployer's normal proxy configuration. http is only for a loopback
+        # address, and its credential URL must not go to a proxy.
+        if request.type == "http":
+            handlers.append(urllib.request.ProxyHandler({}))
+        with urllib.request.build_opener(*handlers).open(request, timeout=TIMEOUT_SECONDS):
             pass
     except urllib.error.HTTPError as exc:
         raise NotificationError(exc.code) from None
