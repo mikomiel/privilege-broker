@@ -4,11 +4,12 @@
 host. It installs only the release that a person approved, and only if the
 release workflow of this project attested it.
 
-> **Do not use it for a real deployment yet.** The trial on a disposable host with
-> real systemd and Podman and the guide for manual recovery are still missing
-> ([issue #142](https://github.com/mikomiel/privilege-broker/issues/142)). The
-> tests replace Podman, systemd and cosign. If an update cannot complete or
-> return, the service stays closed, and this guide does not say how to repair it.
+> **It needs release 0.10.0 or later on both sides of an update.** The
+> [trial](#trial-on-a-disposable-host) passed with Podman 4.9 and systemd 255 on
+> Ubuntu 24.04 (amd64), with a restart of the host during an update. It used local
+> images. An update between two public releases, SELinux, arm64 and a loss of power
+> were not tried. Keep your own [backup](database.md#upgrade), and read the
+> [manual recovery](#manual-recovery) before the first update.
 
 ## Consent
 
@@ -56,7 +57,54 @@ The sample units expect these values. Change them in the unit if yours differ.
 `apply` needs a running release and a new release that have
 `privilege-broker-state`. Releases 0.9.0 and earlier do not have it.
 
-The host needs Podman, systemd and Python 3.11 or newer with `venv`.
+The host needs Podman, systemd and Python 3.11 or newer with `venv`. SELinux is
+not tested. There, the containers of the updater must also have access to the
+directory of the database.
+
+## First setup
+
+Do these steps in this order. For a service that already runs in another way,
+[make a backup](database.md#upgrade) and stop it first.
+
+1. Create the directories. The image runs as the account 10001, which must also
+   own a database that you bring:
+
+   ```sh
+   install -d -o root -g root -m 0755 /etc/privilege-broker
+   install -d -o 10001 -g 10001 -m 0700 /var/lib/privilege-broker /etc/privilege-broker/service
+   ```
+
+2. Write the [settings](configuration.md) into `/etc/privilege-broker/broker.env`,
+   with the mode `0600`. Put the keys, the policy and the token files into
+   `/etc/privilege-broker/service`, readable only for the account 10001. The
+   container sees this directory as `/config`.
+3. [Install cosign](#install-cosign). The updater does not check the first image,
+   so check it by hand. Continue only after status 0:
+
+   ```sh
+   cosign verify-attestation --type slsaprovenance1 \
+       --certificate-identity https://github.com/mikomiel/privilege-broker/.github/workflows/release.yml@refs/tags/vX.Y.Z \
+       --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+       ghcr.io/mikomiel/privilege-broker@sha256:DIGEST
+   podman pull ghcr.io/mikomiel/privilege-broker@sha256:DIGEST
+   podman tag ghcr.io/mikomiel/privilege-broker@sha256:DIGEST localhost/privilege-broker:current
+   ```
+
+4. Read [the Quadlet file](../examples/updater/privilege-broker.container), install
+   it and start the service. If the policy grants a PVE operation, the service is
+   ready only with `PVE_BROKER_CA_KEY_PATH` and `PVE_BROKER_CERT_SOURCE`. The last command must end with
+   status 0. If it does not, find the failed check in [Readiness](configuration.md#readiness):
+
+   ```sh
+   install -D -o root -g root -m 0644 examples/updater/privilege-broker.container -t /etc/containers/systemd/
+   systemctl daemon-reload
+   systemctl start privilege-broker.service
+   podman exec privilege-broker privilege-broker-state ready
+   ```
+
+5. Write this running version into the [consent file](#consent).
+6. [Install the updater](#install-the-updater). [`check`](#check-first) must give
+   status 0. Then [install the units](#install-the-units).
 
 ## Install the updater
 
@@ -152,3 +200,140 @@ print `activating`. Do not stop the service of the updater during a run: the
 broker can then stay closed until a next run completes the update. For the same
 reason, if a run failed and the broker is closed, keep the timer or start the
 service of the updater again.
+
+## Manual recovery
+
+Use it if the service stays closed or stopped although the updater ran again. It
+needs root on the broker host, but no approval of the broker and no updater. First
+read the message of the last run. If a full disk, the network or Podman was the
+cause, correct it and start `privilege-broker-updater.service` again: this is
+safer than a manual recovery.
+
+The state file `/var/lib/privilege-broker-updater/state.json` is JSON:
+
+| Field | Meaning |
+| --- | --- |
+| `phase` | `idle`: no update is open. `open`: the image in `image` must run. `trial`: the new version was not accepted |
+| `image` | In the phase `open`: the ID of the image that must run |
+| `previous` | In the phase `trial`: the ID of the earlier image. The tag `localhost/privilege-broker:previous` names it too |
+| `backup_sha256`, `backup_inode` | In the phase `trial`: the SHA-256 and the inode number of `update-backup` |
+| `failed` | The digest of the last attempt without success |
+| `database` | The path of the database |
+
+1. Stop the timer, and [wait for its run](#stop-the-updates). Then close and stop
+   the service, and keep the state. The file `closed` keeps the service closed until
+   you open it. Continue only if the command prints that the service is stopped:
+
+   ```sh
+   systemctl disable --now privilege-broker-updater.timer
+   touch /var/lib/privilege-broker/closed
+   systemctl stop privilege-broker.service
+   podman container exists privilege-broker || echo "the service is stopped"
+   evidence="$(mktemp -d /root/broker-recovery.XXXXXX)"
+   cp /var/lib/privilege-broker-updater/state.json "$evidence/"
+   ```
+
+2. Choose the image and the database that belong together:
+
+   | What you find | `image` | Database |
+   | --- | --- | --- |
+   | `open` | The ID in `image` | Keep it, except in the case below |
+   | `trial`, and `update-backup` has the SHA-256 of the state | The ID in `previous` | `update-backup` |
+   | `trial`, no `update-backup`, and `stat -c %i` of the database gives `backup_inode` | The ID in `previous` | Keep it, because it is already the backup |
+   | `trial`, and the backup is lost or changed | The ID in `previous` | Another backup, with the steps of [Restore a backup](database.md#restore-a-backup) |
+   | `trial`, but you want to accept the new version | The ID of the new image | Keep it |
+
+   `podman image inspect --format '{{.Id}}' ghcr.io/mikomiel/privilege-broker@FAILED`
+   gives the ID of the new image. Replace `FAILED` with the value of `failed`.
+
+   **If `closed-by-updater` is missing in the phase `trial`,** the new version was
+   possibly open, and only the present database has its decisions. Prefer to keep
+   the database and the new image. If you use the backup, you lose these decisions.
+
+   **If `closed-by-updater` disappeared during a return, after the tag moved,** the
+   next run starts the earlier version on the database of the new version. If the
+   schema is newer, this version does not start. The service then stays down, and
+   each run fails, until a person acts. The phase is `open` or `idle`, and both
+   `current` and `previous` name the earlier image. The present database is then
+   the one of the new version: use the image of `failed` with it, or the earlier
+   image with `update-backup`. The state no longer has the SHA-256 of the backup.
+
+3. Only if you replace the database: set `backup` to the path of the backup. The
+   present files go to the evidence, because an old `-wal` file can damage the
+   restored database:
+
+   ```sh
+   database=/var/lib/privilege-broker/broker.sqlite3
+   owner="$(stat -c %u "$database")" group="$(stat -c %g "$database")"
+   for file in "$database" "$database-wal" "$database-shm" "$database-journal"; do
+       if [ -e "$file" ]; then mv "$file" "$evidence/"; fi
+   done
+   install -o "$owner" -g "$group" -m 0600 "$backup" "$database"
+   ```
+
+4. Set `image`, and start this version closed:
+
+   ```sh
+   podman tag "$image" localhost/privilege-broker:current
+   sync
+   systemctl reset-failed privilege-broker.service || true
+   systemctl start privilege-broker.service
+   ```
+
+   Repeat this command until it ends with status 0. If it does not within a minute,
+   read `journalctl -u privilege-broker.service`, and do not continue:
+
+   ```sh
+   podman exec privilege-broker privilege-broker-state ready --closed
+   ```
+
+5. Open the service. Remove the state file last:
+
+   ```sh
+   rm -f /var/lib/privilege-broker/closed-by-updater
+   rm /var/lib/privilege-broker/closed
+   podman exec privilege-broker privilege-broker-state ready
+   rm /var/lib/privilege-broker-updater/state.json
+   ```
+
+Without the state file, the updater no longer knows which digest failed. Before you
+start the timer again, write the running version or a newer good one into the
+consent file, run [`check`](#check-first), and then
+`systemctl enable --now privilege-broker-updater.timer`. If you accepted the failed
+digest, the consent file already names the running version.
+
+### Return to the earlier version after an update
+
+A newer release is the better answer to a version that fails later. If you must
+return, do the steps above with `image=localhost/privilege-broker:previous`. First
+check that this tag names the version that you want, because a failed later attempt
+also moves it:
+
+```sh
+podman image inspect --format '{{index .Labels "org.opencontainers.image.version"}}' localhost/privilege-broker:previous
+```
+
+Keep the database if [the earlier release can use it](database.md#return-to-an-earlier-release).
+Otherwise set `backup=/var/lib/privilege-broker/update-backup`, and first read
+[what you lose](database.md#the-backup-of-the-updater). If the consent file still
+names the newer version, the timer installs it again.
+
+## Trial on a disposable host
+
+[`scripts/updater_trial.sh`](../scripts/updater_trial.sh) tries the updater, the
+sample files and the manual recovery with real systemd and Podman. **Run it only on
+a new host that you delete after it.** It refuses a host that has a broker. From a
+clone, as root:
+
+```sh
+scripts/updater_trial.sh --this-host-is-disposable before-reboot
+scripts/updater_trial.sh --this-host-is-disposable after-reboot
+```
+
+The first command restarts the host at its end. The trial passed only if the second
+one prints `TRIAL PASSED`. On a host that cannot restart, use `without-reboot`. It
+kills the updater and restarts the service in place of the host, and says so.
+
+The trial uses local images, a local registry, a wheel from the clone and a
+substitute for cosign, which checks no signature. A CI job checks the real cosign
+with a public release.

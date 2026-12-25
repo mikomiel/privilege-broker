@@ -40,6 +40,24 @@ Make a backup before each upgrade:
 
 Protect the backup in the same way as the database.
 
+### The backup of the updater
+
+The [updater](updater.md) makes its own backup before each exchange: the file
+`update-backup` next to the database. It belongs to root and stays until the next
+update, or until a return puts it in the place of the database. Do not remove it while
+an update is not complete, because it is then the only way back.
+
+After an accepted update, the updater never restores this file. A person can, but
+**its use after the opening is dangerous:** it does not have the decisions, sign-ins
+and changes of passkeys since the update, and the points of
+[Restore a backup](#restore-a-backup) apply. A passkey that you revoked after the
+update is active again. The time of the file shows how old it is.
+
+To use it, follow the [manual recovery](updater.md#manual-recovery). Do not only
+copy it over the database: an old `-wal` file can damage it. If the service was open
+after the backup, also do steps 3 to 6 of [Restore a backup](#restore-a-backup)
+while the service is closed.
+
 The first start of release 0.9.0 or later on the database of an earlier release also does
 the following:
 
