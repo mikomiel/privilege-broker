@@ -336,7 +336,7 @@ def test_a_missing_state_file_means_idle_and_the_backup_is_not_used(host) -> Non
     assert host.database.read_bytes() == ORIGINAL
 
 
-VALID = json.dumps(dataclasses.asdict(State()))
+VALID = json.dumps(dataclasses.asdict(State()) | {"database": "/data/broker.sqlite3"})
 
 
 @pytest.mark.parametrize(
@@ -354,6 +354,14 @@ def test_a_state_file_with_other_content_is_refused(host, content) -> None:
     (host.state / "state.json").chmod(0o600)
     with host.open() as storage, pytest.raises(UpdaterError, match="state: the state file cannot be read"):
         storage.load_state()
+
+
+def test_a_path_that_makes_the_state_file_unreadable_is_refused(host) -> None:
+    with host.open() as storage:
+        storage._database = "/" + "d" * 4096
+        with pytest.raises(UpdaterError, match="state: the path of the database is too long"):
+            storage.save_state(OPEN)
+        assert not (host.state / "state.json").exists()
 
 
 @pytest.mark.parametrize(
