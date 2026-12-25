@@ -13,7 +13,7 @@ from test_operator_ui import PROXY_TOKEN, PVE_REQ, UNIFI_OP, _create_unifi_creat
 from test_pve_webauthn import BOOTSTRAP, ORIGIN, RP_ID, SoftwareAuthenticator
 from test_unifi import DESTINATION, SITE, SOURCE
 
-from privilege_broker.core.canonical import b64encode
+from privilege_broker.core.canonical import b64decode, b64encode
 from privilege_broker.core.passkeys import BrokerPasskey
 from privilege_broker.pve.authorization import LeaseSigner
 from privilege_broker.pve.common import Policy
@@ -70,7 +70,7 @@ def _enroll(client, authenticator, **changes):
     assert started.status_code == 201, started.text
     url = f"/v1/broker/enrollments/{started.json()['enrollment_id']}"
     options = client.get(f"{url}/options").json()
-    assert options["user"]["id"] == b64encode(HANDLE)
+    assert len(b64decode(options["user"]["id"])) == 64
     credential = authenticator.credential(options["challenge"], registration=True, count=0, **changes)
     return client.post(f"{url}/complete", json={"credential": credential})
 
@@ -113,6 +113,11 @@ def _reference(authenticator) -> str:
     return hashlib.sha256(b64encode(authenticator.credential_id).encode()).hexdigest()
 
 
+def _handle(store) -> str:
+    """Return the user handle of the first admin."""
+    return b64encode(store.connection.execute("SELECT user_handle FROM broker_admins ORDER BY rowid").fetchone()[0])
+
+
 def _events(store, event: str) -> list[str]:
     rows = store.connection.execute("SELECT summary FROM broker_audit_events WHERE event = ?", (event,))
     return [row["summary"] for row in rows]
@@ -123,7 +128,8 @@ def test_fresh_installation_names_the_admin_and_the_passkey_of_an_approval(enrol
     store, client, authenticator = enrolled
     admin = store.connection.execute("SELECT * FROM broker_admins").fetchone()
     record = store.connection.execute("SELECT * FROM broker_passkey_records").fetchone()
-    assert (admin["display_name"], admin["user_handle"], admin["created_by"]) == ("operator-demo", HANDLE, "bootstrap")
+    assert (admin["display_name"], admin["created_by"]) == ("operator-demo", "bootstrap")
+    assert len(admin["user_handle"]) == 64
     assert (record["name"], record["admin_id"], record["last_used_at"]) == ("Passkey 1", admin["admin_id"], None)
     assert admin["created_at"] == record["created_at"] > 0
 
@@ -199,7 +205,7 @@ def test_two_admins_on_one_request(enrolled, provider) -> None:
     earlier, later = (client.get(f"{url}/options", headers=headers).json()["challenge"] for _ in range(2))
     # A passkey with the handle of the other admin is refused.
     wrong = second.credential(later)
-    wrong["response"]["userHandle"] = b64encode(HANDLE)
+    wrong["response"]["userHandle"] = _handle(store)
     assert client.post(url, json={"credential": wrong}, headers=headers).status_code == 409
     approved = client.post(url, json={"credential": first.credential(earlier)}, headers=headers)
     assert approved.status_code == 200, approved.text
@@ -210,9 +216,10 @@ def test_two_admins_on_one_request(enrolled, provider) -> None:
     ]
 
 
-@pytest.mark.parametrize("handle", [None, "", b64encode(HANDLE)], ids=["none", "empty", "own"])
+@pytest.mark.parametrize("handle", [None, "", "own"], ids=["none", "empty", "own"])
 def test_user_handle_that_is_missing_or_right_is_accepted(enrolled, handle) -> None:
-    _, client, authenticator = enrolled
+    store, client, authenticator = enrolled
+    handle = _handle(store) if handle == "own" else handle
     assert _sign_in(client, authenticator, userHandle=handle).status_code == 200
 
 

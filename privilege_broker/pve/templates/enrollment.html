@@ -19,10 +19,14 @@ const state = document.getElementById('state');
 const showRefusal = async reply => {
   const refusal = await reply.json();
   if (typeof refusal.detail !== 'string') throw new TypeError('no reason in the reply');
-  // The enrollment expired or was used. Not the code: it also covers a bootstrap that is closed for each new enrollment.
-  state.textContent = refusal.detail === 'enrollment is not pending'
-    ? `This enrollment link cannot be used: ${refusal.detail}. If no passkey is enrolled yet, start a new enrollment.`
-    : `Passkey not enrolled: ${refusal.detail}.`;
+  // Both reasons have the same code, but a new enrollment helps only for the first one.
+  if (refusal.detail === 'enrollment is not pending') {
+    state.textContent = `This enrollment link cannot be used: ${refusal.detail}. Start a new enrollment.`;
+  } else if (refusal.detail === 'enrollment bootstrap is unavailable') {
+    state.textContent = 'The first enrollment of this broker is closed. A new one is not possible. If a passkey is enrolled, sign in with it.';
+  } else {
+    state.textContent = `Passkey not enrolled: ${refusal.detail}.`;
+  }
 };
 document.getElementById('enroll').onclick = async () => {
   state.textContent = 'Waiting for passkey confirmation...';

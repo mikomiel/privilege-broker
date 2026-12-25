@@ -16,9 +16,10 @@ pytestmark = pytest.mark.skipif(
     shutil.which("node") is None and not os.environ.get("CI"), reason="Node.js is not installed"
 )
 
-DEAD_LINK = (
-    "This enrollment link cannot be used: enrollment is not pending. "
-    "If no passkey is enrolled yet, start a new enrollment."
+DEAD_LINK = "This enrollment link cannot be used: enrollment is not pending. Start a new enrollment."
+CLOSED = (
+    "The first enrollment of this broker is closed. A new one is not possible. "
+    "If a passkey is enrolled, sign in with it."
 )
 OTHER_AUTHENTICATOR = "Passkey enrollment was not completed. Try again. If it fails again, use another authenticator."
 NEUTRAL = "Passkey enrollment could not be confirmed. Try again."
@@ -92,11 +93,17 @@ def test_stored_passkey_is_reported(opened) -> None:
     assert _click(client, options=options, complete=STORED) == ("Passkey enrolled.", ["options", "create", "complete"])
 
 
-@pytest.mark.parametrize("state", ["expired", "used"])
-def test_dead_link_shows_the_reason_and_asks_for_a_new_enrollment(opened, state) -> None:
+@pytest.mark.parametrize(
+    ("state", "text"), [("expired", DEAD_LINK), ("replaced", DEAD_LINK), ("used", CLOSED), ("closed", CLOSED)]
+)
+def test_dead_link_asks_for_a_new_enrollment_only_if_it_can_help(opened, state, text) -> None:
     client, store, enrollment_id, options = opened
     if state == "expired":
-        store.connection.execute("UPDATE broker_enrollments SET expires_at = 1")
+        store.connection.execute("UPDATE broker_registrations SET expires_at = 1")
+    elif state == "replaced":
+        begin_enrollment(client)
+    elif state == "closed":
+        assert store.consume_bootstrap(BOOTSTRAP)
     else:
         challenge = json.loads(options["body"])["challenge"]
         credential = SoftwareAuthenticator().credential(challenge, registration=True, count=0)
@@ -104,9 +111,9 @@ def test_dead_link_shows_the_reason_and_asks_for_a_new_enrollment(opened, state)
         assert client.post(url, json={"credential": credential}).status_code == 200
     refused = _reply(client.get(f"/v1/broker/enrollments/{enrollment_id}/options"))
     assert refused["status"] == 409
-    assert _click(client, options=refused) == (DEAD_LINK, ["options"])
+    assert _click(client, options=refused) == (text, ["options"])
     # The link can also expire while the authenticator waits for the person.
-    assert _click(client, options=options, complete=refused) == (DEAD_LINK, ["options", "create", "complete"])
+    assert _click(client, options=options, complete=refused) == (text, ["options", "create", "complete"])
 
 
 def test_failed_authenticator_gets_the_advice_to_use_another_one(opened) -> None:
@@ -119,7 +126,7 @@ def test_refused_passkey_shows_the_reason_of_the_server(opened) -> None:
     refused = client.post(f"/v1/broker/enrollments/{enrollment_id}/complete", json={"credential": {}})
     assert refused.json()["code"] == "passkey_refused"
     text, _ = _click(client, options=options, complete=_reply(refused))
-    assert text == "Passkey not enrolled: passkey registration verification failed."
+    assert text == "Passkey not enrolled: credential client data is invalid."
 
 
 def test_closed_bootstrap_does_not_advise_a_new_enrollment(opened) -> None:
@@ -131,7 +138,7 @@ def test_closed_bootstrap_does_not_advise_a_new_enrollment(opened) -> None:
     refused = client.post(f"/v1/broker/enrollments/{enrollment_id}/complete", json={"credential": credential})
     assert refused.json()["code"] == "request_state_conflict"
     text, _ = _click(client, options=options, complete=_reply(refused))
-    assert text == "Passkey not enrolled: enrollment bootstrap is unavailable."
+    assert text == CLOSED
 
 
 @pytest.mark.parametrize("reply", UNUSABLE_REPLIES.values(), ids=UNUSABLE_REPLIES)

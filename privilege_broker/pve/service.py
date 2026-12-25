@@ -90,11 +90,17 @@ from ..core.passkeys import (
     PasskeyStore,
     RegistrationResult,
     RegistrationVerifier,
-    enrollment_user_handle,
 )
 from ..core.pickup import pickup_view, poll_after_seconds, pve_expired, pve_pickup_deadline
 from ..core.refusals import Refusal, install_refusal_format
-from ..core.registrations import expiry_job
+from ..core.registrations import (
+    BOOTSTRAP_CLOSED,
+    RegistrationKey,
+    begin_registration,
+    complete_bootstrap,
+    expiry_job,
+    open_bootstrap,
+)
 from ..core.replies import HttpReplies, ReplyCounterLayer
 from ..core.request_body import InputError, JsonObject, install_request_body_rules
 from ..notifications import DiscordNotifier, approval_message, describe_error
@@ -1385,6 +1391,13 @@ def create_broker_app(
 
     # -- Enrollment -------------------------------------------------------
 
+    def enrollment_error(exc: ValueError) -> Refusal:
+        """Say if a new enrollment can help. It cannot after the one-time bootstrap is closed."""
+        if isinstance(exc, RefusedError) and exc.code is Code.REQUEST_STATE_CONFLICT:
+            closed = str(exc) == BOOTSTRAP_CLOSED or store.bootstrap_closed()
+            exc = RefusedError(BOOTSTRAP_CLOSED if closed else "enrollment is not pending", exc.code)
+        return _http_error(exc)
+
     @app.post("/v1/broker/enrollments", status_code=201)
     @limiter.limit("3/15minutes")
     def begin_enrollment(
@@ -1405,30 +1418,32 @@ def create_broker_app(
             store.audit_bootstrap_rejection("enrollment key did not match")
             raise Refusal(401, Code.AUTHENTICATION_REQUIRED, "enrollment authentication failed")
         try:
-            enrollment_id, _, _ = store.begin_enrollment(body.operator)
+            with store.transaction():
+                key = open_bootstrap(store, body.operator, int(time.time()))
         except ValueError as exc:
             raise _http_error(exc) from exc
-        return {"enrollment_id": enrollment_id, "status": "pending"}
+        return {"enrollment_id": key.registration_id, "status": "pending"}
 
     @app.get("/v1/broker/enrollments/{enrollment_id}/options")
     def enrollment_options(enrollment_id: str) -> dict[str, Any]:
         try:
-            row = store.get_pending_enrollment(enrollment_id)
+            if store.bootstrap_closed():
+                raise RefusedError(BOOTSTRAP_CLOSED, Code.REQUEST_STATE_CONFLICT)
+            start = begin_registration(store, RegistrationKey(enrollment_id))
         except ValueError as exc:
-            raise _http_error(exc) from exc
-        passkeys = store.list_passkeys()
+            raise enrollment_error(exc) from exc
         options = generate_registration_options(
             rp_id=rp_id,
             rp_name="PVE SSH Broker",
-            user_name=row["operator"],
-            user_display_name=row["operator"],
-            user_id=enrollment_user_handle(row["operator"]),
-            challenge=row["challenge"],
-            exclude_credentials=[PublicKeyCredentialDescriptor(id=b64decode(k.credential_id)) for k in passkeys],
+            user_name=start.name,
+            user_display_name=start.name,
+            user_id=start.user_handle,
+            challenge=start.challenge,
+            exclude_credentials=[PublicKeyCredentialDescriptor(id=b64decode(k.credential_id)) for k in start.exclude],
             authenticator_selection=AuthenticatorSelectionCriteria(
                 user_verification=UserVerificationRequirement.REQUIRED,
             ),
-            supported_pub_key_algs=list(PASSKEY_ALGORITHMS),
+            supported_pub_key_algs=start.algorithms,
         )
         return json.loads(options_to_json(options))
 
@@ -1436,14 +1451,11 @@ def create_broker_app(
     def complete_enrollment(enrollment_id: str, body: CompleteRegistration, request: Request) -> dict[str, str]:
         require_origin(request)
         try:
-            passkey = store.complete_enrollment(
-                enrollment_id,
-                body.credential,
-                registration_verifier,
-                enrollment_key,
+            passkey = complete_bootstrap(
+                store, RegistrationKey(enrollment_id), body.credential, registration_verifier, enrollment_key
             )
         except ValueError as exc:
-            raise _http_error(exc) from exc
+            raise enrollment_error(exc) from exc
         return {"status": "enrolled", "operator": passkey.operator}
 
     @app.get("/v1/broker/enroll/{enrollment_id}", response_class=HTMLResponse)
