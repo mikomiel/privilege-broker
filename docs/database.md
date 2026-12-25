@@ -142,8 +142,13 @@ sudo -u SERVICE_ACCOUNT env PVE_BROKER_DATABASE="$PVE_BROKER_DATABASE" privilege
 
 The reference of a passkey is a hash of its credential ID. The records of an
 approval use the same reference. The algorithm is `unknown` if this release does
-not know it. A passkey with the status "no active admin has this passkey" gives
-no authority in this release, but an earlier release accepts it.
+not know it.
+
+A passkey with the status "no active admin has this passkey" gives no authority
+now, but an earlier release accepts it. If the database never had an admin, the
+next start of the service also adopts the passkey: it creates its admin, and the
+passkey can sign in and approve. If the passkey must not become active, revoke
+it before that start.
 
 ## Restore a backup
 

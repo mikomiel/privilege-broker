@@ -128,11 +128,14 @@ def describe(store: PasskeyStore) -> Iterator[str]:
         yield "An earlier release wrote this database. It stores no separate admins, passkey names or session IDs."
 
     passkeys = _passkeys(store)
+    # The service adopts such a passkey only while the database never had an admin.
+    adopts = present and execute("SELECT 1 FROM broker_admins LIMIT 1").fetchone() is None
+    accepted = "the next service start gives it one" if adopts else "an earlier release accepts it"
     for row in passkeys:
         yield f"Passkey: {_reference(row['credential_id'])}"
         yield f"  Admin: {visible_text(row['operator'])}"
         if present and row["admin_id"] is None:
-            yield "  Status: no active admin has this passkey, but an earlier release accepts it"
+            yield f"  Status: no active admin has this passkey, but {accepted}"
         elif present:
             yield f"  Name: {visible_text(row['name'])}"
             yield f"  Created: {_time(row['created_at'])}"
