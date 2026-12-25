@@ -412,6 +412,19 @@ def test_verify_reports_changed_and_missing_rows(service: Store, database: Path,
     ]
 
 
+@pytest.mark.parametrize("event", ["enrollment_bootstrap_completed", "passkey_adopted", "passkey_enrolled"])
+def test_verify_reports_each_old_identity_event_that_is_missing(
+    service: Store, database: Path, copy: Path, event: str, capsys
+) -> None:
+    append_event(service, "synthetic-operator", event, "synthetic", 1_000)
+    _append(service, 1)
+    assert _run(database, copy) == 0
+    _delete(service, "event_id = 4")
+    capsys.readouterr()
+    assert _verify(database, copy) == 3
+    assert ": identity events that are missing in the database: 4\n" in capsys.readouterr().out
+
+
 def test_verify_reports_a_damaged_and_a_missing_file(service: Store, database: Path, copy: Path, capsys) -> None:
     for _ in range(3):
         assert _run(database, copy) == 0
