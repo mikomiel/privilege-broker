@@ -1,7 +1,8 @@
-"""Registered passkeys, their counters and the one-time bootstrap enrollment."""
+"""Active passkeys of the admins, their counters and the one-time bootstrap enrollment."""
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import secrets
 import sqlite3
@@ -19,6 +20,15 @@ _LOG = logging.getLogger(__name__)
 
 CHALLENGE_TTL_SECONDS = 300
 
+#: The only passkeys with authority: the row is present, and its admin is active.
+#: Every sign-in, session and approval reads this and not ``broker_passkeys``.
+ACTIVE_PASSKEYS = """
+    SELECT p.credential_id, a.display_name AS operator, p.public_key, p.sign_count, a.admin_id, a.user_handle
+    FROM broker_passkeys p
+    JOIN broker_passkey_records r ON r.credential_id = p.credential_id AND r.revoked_at IS NULL
+    JOIN broker_admins a ON a.admin_id = r.admin_id AND a.removed_at IS NULL
+"""
+
 
 @dataclass(frozen=True)
 class BrokerPasskey:
@@ -26,6 +36,14 @@ class BrokerPasskey:
     operator: str
     public_key: bytes
     sign_count: int
+    #: The identity of the admin. ``operator`` is only the name to show.
+    admin_id: str = ""
+    user_handle: bytes = b""
+
+    @property
+    def reference(self) -> str:
+        """Name this passkey in a record without its credential ID."""
+        return hashlib.sha256(self.credential_id.encode()).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -42,7 +60,16 @@ class RegistrationVerifier(Protocol):
 
 
 def _passkey(row: sqlite3.Row) -> BrokerPasskey:
-    return BrokerPasskey(row["credential_id"], row["operator"], row["public_key"], row["sign_count"])
+    return BrokerPasskey(**dict(row))
+
+
+def enrollment_user_handle(operator: str) -> bytes:
+    """Return the user handle that the bootstrap enrollment gives to the authenticator.
+
+    Each release uses this value. The admin keeps it, because a discoverable
+    passkey returns it.
+    """
+    return hashlib.sha256(f"pve-broker:{operator}".encode()).digest()
 
 
 class PasskeyStore(Store):
@@ -54,7 +81,10 @@ class PasskeyStore(Store):
         super().__init__(database)
 
     def has_passkey(self) -> bool:
-        """Return whether any broker passkey has been registered."""
+        """Return whether any passkey is stored, also one without authority.
+
+        This only closes the bootstrap enrollment. It gives no authority.
+        """
         with self._lock:
             row = self._connection.execute("SELECT 1 FROM broker_passkeys LIMIT 1").fetchone()
         return row is not None
@@ -104,24 +134,29 @@ class PasskeyStore(Store):
             )
 
     def list_passkeys(self) -> list[BrokerPasskey]:
+        """Return the active passkeys of all active admins."""
         with self._lock:
-            rows = self._connection.execute("SELECT * FROM broker_passkeys").fetchall()
+            rows = self._connection.execute(ACTIVE_PASSKEYS).fetchall()
         return [_passkey(row) for row in rows]
 
     def get_passkey(self, credential_id: str) -> BrokerPasskey | None:
-        """Return one registered passkey, or ``None``."""
+        """Return one active passkey of an active admin, or ``None``."""
         with self._lock:
             row = self._connection.execute(
-                "SELECT * FROM broker_passkeys WHERE credential_id = ?", (credential_id,)
+                f"{ACTIVE_PASSKEYS} WHERE p.credential_id = ?", (credential_id,)
             ).fetchone()
         return None if row is None else _passkey(row)
 
     def set_sign_count(self, credential_id: str, sign_count: int) -> None:
-        """Store the counter of an accepted assertion with the decision of the caller."""
+        """Store the counter and the time of an accepted assertion with the decision of the caller."""
         with self._lock:
             self._connection.execute(
                 "UPDATE broker_passkeys SET sign_count = ? WHERE credential_id = ?",
                 (sign_count, credential_id),
+            )
+            self._connection.execute(
+                "UPDATE broker_passkey_records SET last_used_at = ? WHERE credential_id = ?",
+                (int(time.time()), credential_id),
             )
 
     def get_pending_enrollment(self, enrollment_id: str, now: int | None = None) -> dict[str, Any]:
@@ -136,18 +171,61 @@ class PasskeyStore(Store):
                 raise RefusedError("enrollment is not pending", Code.REQUEST_STATE_CONFLICT)
             return dict(row)
 
-    def add_passkey(self, passkey: BrokerPasskey) -> None:
-        """Insert or replace a passkey."""
+    def add_passkey(
+        self, passkey: BrokerPasskey, *, created_at: int | None = None, created_by: str | None = None
+    ) -> None:
+        """Give *passkey* authority, for the active admin with the name of its operator.
+
+        The first passkey of a name creates its admin. The caller has verified
+        the registration and holds the transaction.
+        """
         with self._lock:
+            admin = self._connection.execute(
+                "SELECT admin_id FROM broker_admins WHERE display_name = ? AND removed_at IS NULL", (passkey.operator,)
+            ).fetchone()
+            admin_id = str(uuid.uuid4()) if admin is None else admin["admin_id"]
+            if admin is None:
+                self._connection.execute(
+                    "INSERT INTO broker_admins (admin_id, user_handle, display_name, created_at, created_by) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (admin_id, enrollment_user_handle(passkey.operator), passkey.operator, created_at, created_by),
+                )
             self._connection.execute(
-                "INSERT OR REPLACE INTO broker_passkeys VALUES (?, ?, ?, ?)",
-                (
-                    passkey.credential_id,
-                    passkey.operator,
-                    passkey.public_key,
-                    passkey.sign_count,
-                ),
+                """
+                INSERT INTO broker_passkey_records (credential_id, admin_id, name, public_key, created_at)
+                SELECT ?, ?, 'Passkey ' || (COUNT(*) + 1), ?, ? FROM broker_passkey_records WHERE admin_id = ?
+                """,
+                (passkey.credential_id, admin_id, passkey.public_key, created_at, admin_id),
             )
+            # The row is already present if an earlier release enrolled the passkey.
+            self._connection.execute(
+                "INSERT OR IGNORE INTO broker_passkeys VALUES (?, ?, ?, ?)",
+                (passkey.credential_id, passkey.operator, passkey.public_key, passkey.sign_count),
+            )
+
+    def adopt_passkeys(self) -> None:
+        """Give an admin to the passkeys that an earlier release enrolled on this schema.
+
+        That is possible only while no admin was ever created. Later, a passkey
+        without a record has no authority, and each start audits it.
+        """
+        query = """
+            SELECT credential_id, operator, public_key, sign_count FROM broker_passkeys
+            WHERE credential_id NOT IN (SELECT credential_id FROM broker_passkey_records) ORDER BY rowid
+        """
+        with self._lock:
+            if self._connection.execute(query).fetchone() is None:
+                return
+            with self.transaction():
+                adopt = self._connection.execute("SELECT 1 FROM broker_admins LIMIT 1").fetchone() is None
+                for row in self._connection.execute(query).fetchall():
+                    passkey, now = _passkey(row), int(time.time())
+                    summary = f"passkey {passkey.reference[:16]} of {passkey.operator}"
+                    if adopt:
+                        self.add_passkey(passkey)
+                        append_event(self, "bootstrap", "passkey_adopted", summary, now)
+                    else:
+                        append_event(self, "bootstrap", "passkey_without_admin", summary, now)
 
     def begin_enrollment(self, operator: str, now: int | None = None) -> tuple[str, bytes, list[BrokerPasskey]]:
         """Start a passkey enrollment, returning (enrollment_id, challenge, existing_passkeys)."""
@@ -212,8 +290,9 @@ class PasskeyStore(Store):
                 if enrollment["expires_at"] < now:
                     raise RefusedError("enrollment is not pending", Code.REQUEST_STATE_CONFLICT)
                 if self._connection.execute(
-                    "SELECT 1 FROM broker_passkeys WHERE credential_id = ?",
-                    (verified.credential_id,),
+                    "SELECT 1 FROM broker_passkeys WHERE credential_id = ? "
+                    "UNION ALL SELECT 1 FROM broker_passkey_records WHERE credential_id = ?",
+                    (verified.credential_id, verified.credential_id),
                 ).fetchone():
                     raise RefusedError("passkey is already registered", Code.PASSKEY_REFUSED)
                 if not self.consume_bootstrap(enrollment_key):
@@ -230,15 +309,7 @@ class PasskeyStore(Store):
                     )
                     self._connection.execute("COMMIT")
                     raise RefusedError("enrollment bootstrap is unavailable", Code.REQUEST_STATE_CONFLICT)
-                self._connection.execute(
-                    "INSERT INTO broker_passkeys VALUES (?, ?, ?, ?)",
-                    (
-                        passkey.credential_id,
-                        passkey.operator,
-                        passkey.public_key,
-                        passkey.sign_count,
-                    ),
-                )
+                self.add_passkey(passkey, created_at=now, created_by="bootstrap")
                 self._connection.execute(
                     "UPDATE broker_enrollments SET status = 'invalidated' WHERE status = 'pending'",
                 )

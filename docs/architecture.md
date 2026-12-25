@@ -9,7 +9,7 @@ Notification delivery is separate and never an authorization decision.
 This list is the module map. The PVE service, the UniFi provider and the operator
 console import their shared parts from `privilege_broker.core`.
 
-- `privilege_broker.core`: the parts that do not depend on a provider. `ceremony` controls every approval and sign-in with a passkey: it binds a challenge to one purpose, one subject and one document, and uses it once. The other modules are the SQLite store (`store`), its numbered schema steps (`migrations`), registered passkeys (`passkeys`), the audit log (`audit`), the verified identity of an agent (`identity`), request limits (`limits`) and body rules (`request_body`), refusal codes (`codes`) and their HTTP format (`refusals`), the pickup deadline (`pickup`), canonical encoding (`canonical`), the signing key (`signing`), the readiness report (`monitoring`), the metrics (`metrics`) and their counter of HTTP replies (`replies`).
+- `privilege_broker.core`: the parts that do not depend on a provider. `ceremony` controls every approval and sign-in with a passkey: it binds a challenge to one purpose, one subject and one document, and uses it once. The other modules are the SQLite store (`store`), its numbered schema steps (`migrations`), registered passkeys (`passkeys`), the audit log (`audit`), the verified identity of an agent (`identity`), request limits (`limits`) and body rules (`request_body`), refusal codes (`codes`) and their HTTP format (`refusals`), the pickup deadline (`pickup`), canonical encoding (`canonical`), the signing key (`signing`), the readiness report (`monitoring`), the metrics (`metrics`) and their counter of HTTP replies (`replies`), the regular work on the database (`maintenance`), and the `privilege-broker-audit` command (`audit_command`).
 - `privilege_broker.text`: makes hidden characters in requester text visible, for pages and notifications.
 - `privilege_broker.pve.common`: versioned target policy and the digest of the execution arguments.
 - `privilege_broker.pve.authorization`: immutable requests, signed leases and restricted certificate argv.
@@ -179,6 +179,7 @@ only the base package. These are the supported surfaces at this stage:
 | MCP server | `privilege-broker-mcp` (Go, `mcp-server/`) | Offer request and status to an MCP client through the bridge command |
 | Execution worker | `privilege_broker.pve.worker.WorkerConfig`, `process_pending_once`, `run` | Poll approvals, fetch the lease and certificate, dispatch, publish the result |
 | Worker command | `privilege-broker-worker` | Run the worker from environment variables with one lock per state directory |
+| Audit command | `privilege-broker-audit export` | Copy new audit rows to files; it only reads the database |
 | Target dispatcher | `privilege-broker-dispatcher` or `python -m privilege_broker.pve.dispatcher` | Verify the lease, claim it durably, run one fixed argv or the policy-bounded prune |
 | Policy and lease helpers | `privilege_broker.pve.common`, `privilege_broker.pve.authorization` | Version 2 policy, canonical payloads, lease signing and verification, certificate argv |
 | Notifications | `privilege_broker.notifications` | Server-owned Discord delivery with credential-safe errors |

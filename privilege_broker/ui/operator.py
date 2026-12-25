@@ -6,6 +6,7 @@ import hashlib
 import json
 import secrets
 import time
+import uuid
 from importlib.resources import files
 from typing import TYPE_CHECKING, Annotated, Any
 
@@ -20,6 +21,7 @@ from ..core.audit import append_event
 from ..core.canonical import b64decode
 from ..core.ceremony import CeremonyError, Purpose, begin, decision
 from ..core.codes import Code
+from ..core.passkeys import ACTIVE_PASSKEYS
 from ..core.pickup import pickup_view
 from ..core.refusals import Refusal
 from ..core.request_body import JsonObject
@@ -137,9 +139,10 @@ def install_operator_ui(
         token_hash = _hash_token(raw_token)
         with store.lock:
             row = table.execute(
-                """
-                SELECT operator, created_at, expires_at FROM broker_operator_sessions
-                WHERE token_hash = ? AND expires_at > ?
+                f"""
+                SELECT p.operator, s.created_at, s.expires_at FROM broker_operator_sessions s
+                JOIN ({ACTIVE_PASSKEYS}) p ON p.credential_id = s.credential_id AND p.admin_id = s.admin_id
+                WHERE s.token_hash = ? AND s.expires_at > ?
                 """,
                 (token_hash, now),
             ).fetchone()
@@ -437,29 +440,38 @@ def install_operator_ui(
             with decision(
                 store, Purpose.SIGN_IN, _SIGN_IN_SUBJECT, body.credential, ceremony_id=body.challenge_id
             ) as ceremony:
-                operator = ceremony.verify(store, body.credential, "", verifier).operator
+                passkey = ceremony.verify(store, body.credential, "", verifier)
                 now = int(time.time())
                 expires_at = now + session_ttl
                 table.execute("DELETE FROM broker_operator_sessions WHERE expires_at <= ?", (now,))
                 table.execute(
                     """
-                    INSERT INTO broker_operator_sessions (token_hash, operator, created_at, expires_at)
-                    VALUES (?, ?, ?, ?)
+                    INSERT INTO broker_operator_sessions
+                        (token_hash, operator, created_at, expires_at, session_id, admin_id, credential_id)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (_hash_token(raw_token), operator, now, expires_at),
+                    (
+                        _hash_token(raw_token),
+                        passkey.operator,
+                        now,
+                        expires_at,
+                        str(uuid.uuid4()),
+                        passkey.admin_id,
+                        passkey.credential_id,
+                    ),
                 )
                 append_event(
                     store,
                     _SIGN_IN_SUBJECT,
                     "operator_session_created",
-                    f"operator {operator} signed in (read-only console)",
+                    f"operator {passkey.operator} signed in (read-only console)",
                     now,
                 )
         except CeremonyError as exc:
             raise Refusal(409, exc.code, str(exc)) from None
 
         response = JSONResponse(
-            {"authenticated": True, "operator": operator, "expires_at": expires_at},
+            {"authenticated": True, "operator": passkey.operator, "expires_at": expires_at},
             headers=_NO_STORE_HEADERS,
         )
         response.set_cookie(

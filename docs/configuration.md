@@ -52,7 +52,9 @@ Use one worker and one store per process. Importing the module does not start
 an app, open a database or load private keys. The legacy autostart environment
 flag is not an entrypoint. The ASGI lifespan runs the
 [maintenance task](#maintenance) and closes the factory-owned SQLite connection
-at shutdown. Do not turn it off, for example with `--lifespan off`.
+at shutdown. Do not turn it off, for example with `--lifespan off`. An application
+that mounts the broker application must run the lifespan of the broker
+application, because a mount does not do this.
 
 The factory writes the log lines of the service to standard error, from level
 `INFO`, with time, level and logger name. To use your own format, give uvicorn a
@@ -209,6 +211,54 @@ reads this as a new start of the counter, so the two alerts for events can fire
 once without a new event.
 
 An alert never changes a request. It does not approve, deny or repeat one.
+
+### Audit export
+
+`privilege-broker-audit export` copies new audit rows to files. It only reads the
+database, so the service can run at the same time. Run it regularly, for example
+from a timer, as the account of the service. Create the directory once, as root,
+and replace `SERVICE_ACCOUNT` with that account:
+
+```sh
+install -d -m 0700 -o SERVICE_ACCOUNT /var/lib/privilege-broker-audit
+```
+
+Then run this command as the account of the service:
+
+```sh
+privilege-broker-audit export --database "$PVE_BROKER_DATABASE" --directory /var/lib/privilege-broker-audit
+```
+
+The directory must exist, belong to the account that runs the command and have
+mode `0700`. The command writes its files only there. In the container image, run it in the
+container of the service and mount a writable directory for the files.
+
+**The files contain the reasons of requests, names of operators, identities of
+agents, digests and key fingerprints. Protect them in the same way as the
+database.** A person who can change the database and the files can change both.
+Only a copy on a host that the broker host cannot change is evidence. Copy the
+files there and do not move them: the next run needs the newest file in the
+directory to continue. Use one directory for one database.
+
+Each file has mode `0600` and at most 10,000 rows, so a large first run writes
+more than one file. The name contains the first and the last row ID. The first
+line has the format, the ID range and the IDs that are missing. The first run
+starts at ID 1, so it also records the rows that were deleted before it. Then
+there is one JSON line for each row, and a last line with the number of rows and a
+SHA-256 of the lines before it. A run without new rows writes no file. `export.tmp` is an
+incomplete file, which the next run removes.
+
+| Status | Meaning | What to do |
+| --- | --- | --- |
+| 0 | All new rows are in the files | Nothing |
+| 1 | The command could not do its work, and the reason is on stderr | Correct the cause and run it again. If the database has another history, for example after a restore, or no row of the last file, keep the directory as evidence and start a new one. If the last file is damaged, get it from your other copy |
+| 2 | The arguments are wrong | Correct the command |
+| 3 | The new rows are in the files, but other rows were deleted before this export | Find out who deleted them. The first line of the file contains their IDs, and the next run does not report them again. If the newest rows were deleted, their IDs are only on stderr, and each run returns 3 until a file with a newer row records them |
+
+While the service is stopped, SQLite creates an empty `-wal` and a `-shm` file next
+to the database, and the next start of the service uses them. The command
+therefore needs write access to the directory of the database at that time, and
+returns status 1 without it.
 
 ### Request bodies
 
@@ -405,6 +455,13 @@ first attempt with a challenge uses it up, also if the broker refuses the
 attempt. The operator then clicks again. The audit log keeps an event
 `passkey_ceremony_refused` with a fixed reason, and no data of the passkey.
 
+Each passkey belongs to an admin. Only an active passkey of an active admin can
+sign in or approve. The broker checks this again in the transaction that stores
+the approval. The approval stores the admin and a SHA-256 reference of the
+passkey, not only the name. The broker refuses a user handle that does not
+belong to the admin, and a passkey that was used in a page embedded in another
+origin. Some authenticators return no user handle, and that is permitted.
+
 Agent requests use `POST /v1/broker/requests`; identity is not taken from its
 body. Browser approval returns only `{"status":"approved"}`, never a lease
 or certificate. The same authenticated agent can fetch its lease and make one
@@ -446,7 +503,7 @@ single-use WebAuthn challenge, verifies an enrolled passkey with user
 verification required, and issues a server-stored session token in an
 `HttpOnly`, `SameSite=Strict` cookie (`__Host-broker_session` with `Secure`
 over HTTPS). `POST /v1/operator/logout` revokes the session server-side and
-clears the cookie.
+clears the cookie. The session ends when its passkey or its admin is not active.
 
 The session grants **read-only history access only**. Approving any request
 still requires a fresh per-request, digest-bound passkey assertion, and direct
@@ -1041,10 +1098,11 @@ The [release workflow](releases.md) publishes
 Publication happens only from a `v*` release tag, the one release-please creates
 from a human-merged release PR; a feature merge never publishes. The image tag
 is the version without `v`, and `latest` moves only to the highest release of
-`main`. Pull requests build one platform and load it. They import the service
-module as a non-root user, sign a certificate on a read-only root filesystem,
-and start the image with its own entrypoint and synthetic configuration until
-`/health` answers.
+`main`. Pull requests build each platform on its own runner. They import the
+service module as a non-root user, sign a certificate on a read-only root
+filesystem, and start the image with its own entrypoint and synthetic
+configuration until `/health` answers. A scheduled scan of the image of `main`
+reports high-severity vulnerabilities that have a fix.
 
 Pin the digest, never a tag: `latest` moves, and a digest identifies the exact
 bytes an estate runs. A published version tag is never rebuilt. `sha-*` tags
