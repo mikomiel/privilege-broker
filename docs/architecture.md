@@ -228,8 +228,9 @@ configured UniFi executor atomically claims an approved request and receives a
 signed grant for that proposal. A result is accepted from that executor and
 shown to the original requester. The maintenance task prunes expired, denied,
 and completed rows past `request_retention_seconds` from
-`unifi_broker_requests` while preserving `broker_audit_events` and never
-deleting unreconciled claims without a stored result. See the deployment
+`unifi_broker_requests` without deleting `broker_audit_events` rows, and never
+deletes unreconciled claims without a stored result. Only the optional
+[audit retention](configuration.md#audit-retention) deletes audit rows. See the deployment
 requirements in [configuration](configuration.md#unifi-firewall-approvals).
 
 ## Compatibility and extraction adaptations

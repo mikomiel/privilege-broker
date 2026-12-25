@@ -79,6 +79,7 @@ find it there, and the lines of that logger appear twice.
 | `PVE_BROKER_NOTIFY_WEBHOOK_FILE` | Optional private file containing the server-owned Discord webhook URL. The service does not start when it cannot use the file (see [operator notifications](#operator-notifications)) |
 | `PVE_BROKER_LABELS_FILE` | Optional version-1 JSON file mapping positive container ID strings to deployer-owned display labels (never grants authority; PVE `policy.json` remains unchanged) |
 | `PVE_BROKER_OPERATOR_SESSION_TTL_SECONDS` | Optional integer lifetime for read-only operator console sessions on `/` (default `28800` / 8 hours, bounds `300` to `86400`) |
+| `PVE_BROKER_AUDIT_RETENTION_SECONDS` | Optional age in seconds, at least `7776000` (90 days), after which the service deletes [audit rows](#audit-retention) that no request needs. Without it, no row is deleted |
 | `PVE_BROKER_TRUST_CLIENT_ADDRESS_HEADER` | Defaults to disabled; only the value `true` makes the broker read `X-Broker-Client-Address` (see [request limits](#request-limits)) |
 | `PVE_BROKER_MONITORING_TOKEN_FILE` | Optional private file with the bearer token for [`GET /ready`](#readiness) and [`GET /metrics`](#metrics): at least 32 printable ASCII characters without spaces. The service does not start when it cannot use the file |
 
@@ -192,7 +193,8 @@ that match no route count together as `unmatched`, which includes `/ready` and
 `/metrics` without the correct token. A method that HTTP seldom uses counts as
 `other`. The status 500 is always present for each route.
 
-The event totals are in the database and stay after a restart. Each name is
+The event totals are in the database and stay after a restart. The
+[audit retention](#audit-retention) does not lower them. Each name is
 always present, also with the value 0. The name `other` counts events that this
 release does not know. A restored backup also restores its earlier totals. No
 label contains a request ID, reason, target, identity or address.
@@ -200,8 +202,9 @@ label contains a request ID, reason, target, identity or address.
 ### Maintenance
 
 The service does its regular work on the database at the start and then 60 seconds
-after the end of each run. Today this is only the
-[retention of UniFi requests](#unifi-firewall-approvals). The work runs in
+after the end of each run. This is the
+[retention of UniFi requests](#unifi-firewall-approvals) and the
+[audit retention](#audit-retention). The work runs in
 transactions of at most 100 rows with a pause between them, so that a decision does
 not wait for the whole run. At shutdown, the service completes the present
 transaction and does the remaining work after the next start.
@@ -209,6 +212,45 @@ transaction and does the remaining work after the next start.
 A failed run writes a warning with the class of the error to the log and does not stop
 the service. The next run tries again. No decision depends on this work, because each
 one checks its own deadline.
+
+### Audit retention
+
+Without `PVE_BROKER_AUDIT_RETENTION_SECONDS`, the service deletes no audit row.
+With it, the [maintenance](#maintenance) deletes a row only when all of this is
+true:
+
+- The row is older than this number of seconds.
+- No PVE request and no UniFi request has the ID of the row. PVE requests stay,
+  so their rows stay too. A row that belongs to no request, such as a refused
+  sign-in, follows the same age limit.
+- The event does not change who can approve: it is not `passkey_enrolled`,
+  `passkey_adopted`, `passkey_revoked`, `admin_removed` or
+  `enrollment_bootstrap_completed`.
+- It is not the newest row.
+
+The smallest value is `7776000` (90 days). With a smaller value, or with text
+that is not a number, the service does not start.
+
+Each transaction that deletes rows writes one `audit_rows_pruned` event under
+`audit-retention`, with the number of rows and the first and last ID. Rows between
+these two IDs can stay. This event belongs to no request, so a later run can
+delete it after the same time.
+
+A run reads 100 rows, and continues with the next 100 while it deletes rows. The
+next run reads on from there, and after the newest row it starts again at the
+first one. A row can thus stay longer than the limit: one pass over 100,000 rows
+that all stay takes about 17 hours.
+
+Deleted rows come back only from a backup or from the files of the
+[audit export](#audit-export). The database file does not become smaller, but
+SQLite uses the free space again.
+
+If you use the audit export, run it more often than the limit, so that each row
+is in a file before the service deletes it. Then `verify` reports nothing for the
+rows that retention deleted. One case remains: when no row was written for longer
+than the limit, the service can delete each row of the newest file before the next
+export. `export` then stops with status 1. Keep the directory as evidence and
+start a new one.
 
 ### Alerts
 
@@ -684,9 +726,10 @@ is left. Eligible rows are strictly at least
 claimed rows with a recorded `result` and
 `max(expires_at, claimed_at + 90) <= now - retention`. Active rows, recently
 terminal rows, unknown statuses, and unreconciled claims (`claimed_at IS NOT
-NULL AND result IS NULL`) are never deleted. Matching `broker_audit_events`
-rows are preserved, and each transaction that deletes rows appends one
-`unifi_requests_pruned` audit record under `unifi-retention`.
+NULL AND result IS NULL`) are never deleted. This retention does not delete
+`broker_audit_events` rows; only the [audit retention](#audit-retention) does.
+Each transaction that deletes requests appends one `unifi_requests_pruned` audit
+record under `unifi-retention`.
 
 ## Agent bridge and worker
 

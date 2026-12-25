@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from privilege_broker.core import audit_command
-from privilege_broker.core.audit import append_event
+from privilege_broker.core.audit import MINIMUM_RETENTION_SECONDS, append_event, retention_job
 from privilege_broker.core.audit_command import main
 from privilege_broker.core.migrations import STEPS, migrate
 from privilege_broker.core.store import Store
@@ -390,6 +390,20 @@ def test_verify_accepts_an_equal_copy_and_prints_a_recorded_gap(
     output = capsys.readouterr().out
     assert "rows 5-5 were deleted before the export" in output
     assert output.endswith("compared 5 rows of 2 files, IDs 1-6\n")
+
+
+def test_verify_and_export_accept_what_the_retention_deleted(
+    service: Store, database: Path, copy: Path, capsys
+) -> None:
+    append_event(service, "synthetic-operator", "passkey_enrolled", "synthetic", 1_000)
+    _append(service, 2)
+    assert _run(database, copy) == 0
+    retention_job(service, MINIMUM_RETENTION_SECONDS)(int(time.time()))
+    capsys.readouterr()
+    assert _verify(database, copy) == 0
+    assert "FOUND" not in capsys.readouterr().out
+    assert _run(database, copy) == 0
+    assert _ids(copy) == [1, 2, 3, 4, 5, 6, 7]
 
 
 def test_verify_reports_changed_and_missing_rows(service: Store, database: Path, copy: Path, capsys) -> None:

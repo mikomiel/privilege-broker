@@ -84,6 +84,14 @@ Release 0.7.0 and earlier do not count audit events. If you use such a release
 and then upgrade again, the event totals in the [metrics](configuration.md#metrics)
 do not contain the events from that time.
 
+## Audit retention
+
+The service keeps each audit row, unless `PVE_BROKER_AUDIT_RETENTION_SECONDS`
+permits it to [delete old rows](configuration.md#audit-retention). Then run the
+[audit export](configuration.md#audit-export) more often than this limit. A row
+that is deleted before it is in a file is only in an earlier backup. The export
+reports such rows.
+
 ## Restore a backup
 
 A restored database does not contain the decisions that were made after the
