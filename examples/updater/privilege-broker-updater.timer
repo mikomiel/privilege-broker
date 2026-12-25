@@ -1,0 +1,12 @@
+# Starts the service of the same name. To pause the updates, disable this timer.
+[Unit]
+Description=privilege-broker update check
+
+[Timer]
+# On a host that is already up longer, the first run starts with the timer.
+OnBootSec=2min
+# Counted from the end of the last run, also of a failed one.
+OnUnitInactiveSec=15min
+
+[Install]
+WantedBy=timers.target

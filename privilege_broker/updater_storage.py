@@ -169,7 +169,8 @@ class Storage:
     def __init__(self, state_directory: int, data_directory: int, database: str) -> None:
         self._state = state_directory
         self._data = data_directory
-        self._name = database
+        self._database = database
+        self._name = os.path.basename(database)
 
     def database_status(self) -> os.stat_result:
         """Refuse an unusable database. The updater never opens this file."""
@@ -204,7 +205,10 @@ class Storage:
         return data.f_bavail * data.f_frsize, state.f_bavail * state.f_frsize
 
     def load_state(self) -> State:
-        """Return the state. Without a file it is idle; each other problem is a failure."""
+        """Return the state. Without a file it is idle; each other problem is a failure.
+
+        An unfinished update of another database is refused: its files are not in this directory.
+        """
         with _step("state"):
             try:
                 descriptor = os.open(_STATE, _READ, dir_fd=self._state)
@@ -222,15 +226,21 @@ class Storage:
             os.fsync(self._state)
         try:
             values = json.loads(content)
-            names = {field.name for field in fields(State)}
+            names = {field.name for field in fields(State)} | {"database"}
             if len(content) > _STATE_LIMIT or not isinstance(values, dict) or set(values) != names:
                 raise ValueError
-            return State(**values)
+            database = values.pop("database")
+            state = State(**values)
         except (ValueError, RecursionError):
             raise UpdaterError("state: the state file cannot be read") from None
+        if state.phase != "idle" and database != self._database:
+            raise UpdaterError(f"state: --database is not {database!r}, which has an unfinished update")
+        return state
 
     def save_state(self, state: State) -> None:
-        content = json.dumps(asdict(state), sort_keys=True).encode()
+        content = json.dumps(asdict(state) | {"database": self._database}, sort_keys=True).encode()
+        if len(content) > _STATE_LIMIT:
+            raise UpdaterError("state: the path of the database is too long")
         with _step("state"):
             _write_file(self._state, _STATE, lambda descriptor: write_all(descriptor, content))
 
@@ -348,7 +358,7 @@ def open_storage(database: str) -> Iterator[Storage]:
                 raise UpdaterError("lock: another run of the updater is active") from None
         with _step("database"):
             descriptors.append(_open_directory(directory))
-        storage = Storage(*descriptors, name)
+        storage = Storage(*descriptors, database)
         storage.database_status()
         yield storage
     finally:

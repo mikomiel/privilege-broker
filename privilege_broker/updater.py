@@ -1,11 +1,12 @@
-"""Command that reports an approved and attested newer release of the service.
+"""Command that installs an approved and attested newer release of the service.
 
 ``check`` reads the approved image from a file, reads the running release from
 Podman and verifies the attestation of a newer release. It changes nothing.
 
-``prepare``, ``back_up`` and ``open_service`` are the first steps of an update
-and the way back. No command calls them yet. The command ``apply`` will call
-them as root, with the storage of ``open_storage``, which holds the lock.
+``apply`` replaces the image: ``prepare`` completes an earlier run, ``back_up``
+closes the service and copies its database, and ``exchange`` tries the new version
+while the service is closed. ``give_back`` returns to the earlier version and
+database, and ``open_service`` ends each update.
 
 It imports only the standard library, so it runs without the dependencies.
 """
@@ -26,8 +27,10 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
+from pathlib import PurePosixPath
 
-from .updater_storage import State, Storage, UpdaterError, write_all
+from . import updater_storage
+from .updater_storage import State, Storage, UpdaterError, open_storage, write_all
 
 # These are not options, because an option could turn the attestation check off.
 _IMAGE = "ghcr.io/mikomiel/privilege-broker"
@@ -38,17 +41,21 @@ _PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 # No other variable reaches a tool: cosign has variables that change its trust root.
 _PASSED_VARIABLES = ("HOME", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY")
 _CURRENT = "localhost/privilege-broker:current"
+_PREVIOUS = "localhost/privilege-broker:previous"  # For a manual return.
 _HELPER = "privilege-broker-updater-helper"
 _STATE_COMMAND = "privilege-broker-state"
+_DATABASE_SETTING = "PVE_BROKER_DATABASE"
 _PODMAN_SECONDS = 60
 _COSIGN_SECONDS = 300
 _PULL_SECONDS = 900
 _COMMAND_SECONDS = 300  # A command of an image, systemctl and sync.
 _BACKUP_SECONDS = 600
 _OPEN_SECONDS = 60  # How long an opening waits for the container and for readiness.
+_TRIAL_SECONDS = 300  # How long the new version has to become ready and stay ready.
+_STABLE_SECONDS = 30
 _RETRY_SECONDS = 2
 _MARGIN = 16 * 1024 * 1024
-_PIN_OWNER = 0
+_PIN_OWNER = 0  # Root. Also the only account that can run ``apply``.
 # Longer than every valid line, so a file that is cut here never matches.
 _PIN_LIMIT = 256
 
@@ -307,11 +314,18 @@ def _container_exists(container: str) -> bool:
     return _tool("container exists", "podman", arguments, _PODMAN_SECONDS, statuses=(0, 1)).returncode == 0
 
 
-def _require_running(container: str, image: str) -> None:
+def _require_stopped(service: Service, step: str) -> None:
+    if _container_exists(service.container):
+        raise UpdaterError(f"{step}: a container of the service still exists")
+
+
+def _require_running(container: str, image: str) -> tuple:
+    """Return what identifies this start of the container."""
     entry = _inspect("container", container, "open")
     state = entry.get("State")
     if not isinstance(state, dict) or state.get("Running") is not True or entry.get("Image") != image:
         raise UpdaterError("open: no container with the image of the state runs")
+    return entry.get("Id"), state.get("StartedAt")
 
 
 def _wait(attempt: Callable[[], None]) -> None:
@@ -326,6 +340,22 @@ def _wait(attempt: Callable[[], None]) -> None:
         time.sleep(_RETRY_SECONDS)
 
 
+def _set_tag(image: str, name: str) -> None:
+    """Move a local tag, and sync the image storage. Podman does not promise this for a tag."""
+    _tool("tag", "podman", ["tag", image, name], _PODMAN_SECONDS)
+    info = ["info", "--format", "{{.Store.GraphRoot}}"]
+    images = _tool("sync", "podman", info, _PODMAN_SECONDS).stdout.decode(errors="replace").strip()
+    if not os.path.isabs(images):
+        raise UpdaterError("sync: podman named no image storage")
+    _tool("sync", "sync", ["-f", "--", images], _COMMAND_SECONDS)
+
+
+def _start(service: Service) -> None:
+    with suppress(UpdaterError):  # It clears the start limit. The start decides.
+        _systemctl("reset-failed", service)
+    _systemctl("start", service)
+
+
 def open_service(storage: Storage, service: Service) -> State:
     """Open: give access to the version that the state names, and write "idle".
 
@@ -335,18 +365,11 @@ def open_service(storage: Storage, service: Service) -> State:
     state = storage.load_state()
     if state.phase != "open":
         raise UpdaterError("open: it only starts in the phase open")
-    _tool("tag", "podman", ["tag", state.image, _CURRENT], _PODMAN_SECONDS)
-    info = ["info", "--format", "{{.Store.GraphRoot}}"]
-    images = _tool("sync", "podman", info, _PODMAN_SECONDS).stdout.decode(errors="replace").strip()
-    if not os.path.isabs(images):
-        raise UpdaterError("sync: podman named no image storage")
-    _tool("sync", "sync", ["-f", "--", images], _COMMAND_SECONDS)
+    _set_tag(state.image, _CURRENT)
     container = service.container
     if _container_exists(container) and _inspect("container", container, "open").get("Image") != state.image:
         _systemctl("stop", service)
-    with suppress(UpdaterError):  # It clears the start limit. The start decides.
-        _systemctl("reset-failed", service)
-    _systemctl("start", service)
+    _start(service)
     _wait(lambda: _require_running(container, state.image))
     storage.remove_closed_file()
     idle = State(failed=state.failed)
@@ -447,25 +470,147 @@ def back_up(storage: Storage, service: Service, pin: str, *, retry: bool = False
         storage.create_closed_file()  # Step 6.
         _ready(service.container, closed=True)
         _systemctl("stop", service)
-        if _container_exists(service.container):  # Step 7.
-            raise UpdaterError("backup: a container of the service still exists")
+        _require_stopped(service, "backup")  # Step 7.
         sha256, inode = storage.write_backup(copy)
     return Exchange(release, running, image, sha256, inode)
+
+
+def _try(service: Service, image: str) -> None:
+    """Step 10: one container with the new image is ready and closed for ``_STABLE_SECONDS`` without a break."""
+    deadline = time.monotonic() + _TRIAL_SECONDS
+    seen, since = None, 0.0
+    while True:
+        failure = UpdaterError(f"trial: the new version was not ready for {_STABLE_SECONDS} seconds without a break")
+        try:
+            # In this order, a restart between two checks always changes *found*.
+            _ready(service.container, closed=True)
+            found = _require_running(service.container, image)
+        except UpdaterError as exc:
+            found, failure = None, exc
+        now = time.monotonic()
+        if found != seen:
+            seen, since = found, now
+        if found is not None and now - since >= _STABLE_SECONDS:
+            return
+        if now >= deadline:
+            raise failure
+        time.sleep(_RETRY_SECONDS)
+
+
+def give_back(storage: Storage, service: Service) -> str:
+    """Return: go back from the phase "trial" to the earlier version and database. Say what runs now.
+
+    A failure before the phase "open" leaves the service closed in the phase
+    "trial", so the next run repeats the steps.
+    """
+    state = storage.load_state()
+    if state.phase != "trial":
+        raise UpdaterError("return: it only starts in the phase trial")
+    _systemctl("stop", service)
+    _require_stopped(service, "return")
+    if storage.has_closed_file():
+        # The tag first: the failed version must not start on the restored database.
+        _set_tag(state.previous, _CURRENT)
+        storage.restore_backup(lambda: _require_stopped(service, "return"))
+        image, result = state.previous, "the earlier version runs again with its database"
+    else:
+        # Somebody opened the service, so its database can have new decisions.
+        image = _image_id(_inspect("image", _CURRENT, "return").get("Id"), "return")
+        result = "closed-by-updater was missing, so the database and the version stay; a person must decide about them"
+    storage.save_state(State("open", image=image, failed=state.failed))
+    open_service(storage, service)
+    return result
+
+
+def exchange(storage: Storage, service: Service, update: Exchange) -> None:
+    """Steps 8 to 12: from the backup to the open new version, or the return."""
+    failed = update.release.digest
+    try:
+        before = _inspect("image", _PREVIOUS).get("Id")
+    except UpdaterError:  # The first update has no such tag.
+        before = None
+    with opens_on_failure(storage, service, State("open", image=update.previous, failed=failed)):
+        _set_tag(update.previous, _PREVIOUS)  # Step 8.
+        # A new file would hide that the service was open after the backup.
+        if not storage.has_closed_file():
+            raise UpdaterError("trial: somebody removed closed-by-updater")
+        backup = {"backup_sha256": update.backup_sha256, "backup_inode": update.backup_inode}
+        storage.save_state(State("trial", previous=update.previous, failed=failed, **backup))
+    try:
+        _set_tag(update.image, _CURRENT)  # Step 9.
+        _start(service)
+        _try(service, update.image)
+    except Exception as failure:
+        try:
+            result = give_back(storage, service)
+        except UpdaterError as second:
+            raise UpdaterError(f"{failure}; then {second}") from failure
+        raise UpdaterError(f"{failure}; {result}") from failure
+    # Step 11. After a failure, only the next run knows which phase is on the disk.
+    storage.save_state(State("open", image=update.image))
+    open_service(storage, service)
+    if before not in (None, update.previous, update.image):
+        with suppress(UpdaterError):  # Without force: an image with another use stays.
+            _tool("old image", "podman", ["image", "rm", before], _PODMAN_SECONDS)
+
+
+def _check_database(service: Service) -> None:
+    """Refuse a database that the running service does not use. Its ``closed`` file would be missed."""
+    entry = _inspect("container", service.container, "database")
+    try:
+        settings = dict(item.split("=", 1) for item in entry["Config"]["Env"])
+        inside = PurePosixPath(settings[_DATABASE_SETTING])
+        mounts = {mount["Destination"]: mount["Source"] for mount in entry["Mounts"]}
+        point = next(parent for parent in inside.parents if str(parent) in mounts)
+        same = os.path.samefile(os.path.join(mounts[str(point)], inside.relative_to(point)), service.database)
+    except (KeyError, TypeError, ValueError, StopIteration, OSError):
+        same = False
+    if not same:
+        raise UpdaterError(f"database: --database is not the file that {_DATABASE_SETTING} names in the container")
+
+
+def apply(pin: str, service: Service, *, retry: bool = False) -> int:
+    """Complete an earlier update, then install the approved release. Return 0 when it runs."""
+    if os.geteuid() != _PIN_OWNER:
+        raise UpdaterError("apply: it must run as root")
+    with open_storage(service.database) as storage:
+        # For the cache of cosign. A systemd unit of the system has no HOME.
+        os.environ["HOME"] = updater_storage._STATE_DIRECTORY
+        if prepare(storage, service).phase == "trial":
+            raise UpdaterError(f"trial: an earlier run did not complete it; {give_back(storage, service)}")
+        _check_database(service)
+        update = back_up(storage, service, pin, retry=retry)
+        if update is None:
+            print("The approved version runs.")
+        else:
+            exchange(storage, service, update)
+            print(f"Updated to {update.release.version} {update.release.digest}")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
     """Return the status of the command; 1 for a failed step."""
     parser = argparse.ArgumentParser(prog="privilege-broker-updater", description="Update the broker service.")
     commands = parser.add_subparsers(dest="command", required=True)
-    command = commands.add_parser("check", help="report an approved newer release and change nothing")
-    command.add_argument("--pin", required=True, metavar="FILE", help="file with the approved image")
-    command.add_argument("--container", required=True, metavar="NAME", help="container of the service")
+    for name, text in (
+        ("check", "report an approved newer release and change nothing"),
+        ("apply", "install an approved newer release, or complete an earlier run"),
+    ):
+        command = commands.add_parser(name, help=text)
+        command.add_argument("--pin", required=True, metavar="FILE", help="file with the approved image")
+        command.add_argument("--container", required=True, metavar="NAME", help="container of the service")
+    command.add_argument("--service", required=True, metavar="UNIT", help="systemd unit of the service")
+    command.add_argument("--database", required=True, metavar="FILE", help="database of the service on this host")
+    command.add_argument("--retry", action="store_true", help="try a digest again that had its attempt")
     arguments = parser.parse_args(argv)
     try:
-        return check(arguments.pin, arguments.container)
+        if arguments.command == "check":
+            return check(arguments.pin, arguments.container)
+        service = Service(arguments.service, arguments.container, arguments.database)
+        return apply(arguments.pin, service, retry=arguments.retry)
     except UpdaterError as exc:
         print(f"privilege-broker-updater: {exc}", file=sys.stderr)
-        return 1
+        return 3 if isinstance(exc, WorkInProgress) else 1
 
 
 if __name__ == "__main__":  # pragma: no cover - exercised through main()
