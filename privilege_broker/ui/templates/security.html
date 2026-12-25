@@ -52,7 +52,10 @@ button:disabled { opacity: .4; cursor: not-allowed; }
 <div><button id="reload" type="button" hidden>Load the list again</button></div>
 <div id="lists" hidden>
   <section aria-labelledby="admins-title"><h2 id="admins-title">Admins</h2><ul id="admins"></ul></section>
-  <section aria-labelledby="passkeys-title"><h2 id="passkeys-title">Passkeys</h2><ul id="passkeys"></ul></section>
+  <section aria-labelledby="passkeys-title"><h2 id="passkeys-title">Passkeys</h2><ul id="passkeys"></ul>
+    <button id="add" type="button">Add a passkey</button>
+    <p class="detail">To replace a passkey, add another one, sign in with it, and then revoke the old one. An authenticator that already has a passkey for you cannot add a second one.</p>
+  </section>
   <section aria-labelledby="sessions-title">
     <h2 id="sessions-title">Sessions</h2>
     <ul id="sessions"></ul>
@@ -146,7 +149,7 @@ const render = data => {
   byId('admins').replaceChildren(...data.admins.map(admin => row(
     admin.current ? `${admin.name} (you)` : admin.name,
     [[`Created: ${time(admin.created_at)}`]],
-    ...(admin.current ? [button('Rename', admin.name, async () => rename('admin.rename', admin.name, {}))] : []),
+    ...(admin.current ? [button('Rename', admin.name, async () => askName('admin.rename', `Rename: ${admin.name}`, {}))] : []),
     button('End all sessions', admin.name, () => propose('admin.sign-out', {admin: admin.admin_id}))
   )));
   byId('passkeys').replaceChildren(...data.passkeys.map(key => row(
@@ -160,7 +163,8 @@ const render = data => {
       [`Last used: ${time(key.last_used_at)}`],
       [`Reference: ${key.reference.slice(0, 16)}`]
     ],
-    ...(key.own ? [button('Rename', key.name, async () => rename('passkey.rename', key.name, {passkey: key.reference}))] : [])
+    ...(key.own ? [button('Rename', key.name, async () => askName('passkey.rename', `Rename: ${key.name}`, {passkey: key.reference}))] : []),
+    ...(key.active ? [button('Revoke', `${key.name}, ${key.admin}`, () => propose('passkey.revoke', {passkey: key.reference}))] : [])
   )));
   byId('sessions').replaceChildren(...data.sessions.map(session => row(
     session.current ? `${session.admin} (this session)` : session.admin,
@@ -199,17 +203,55 @@ const refresh = async text => {
   say(text);
 };
 
-let renaming, proposal;
-const rename = (kind, name, params) => {
+let renaming, proposal, adding = false;
+const askName = (kind, title, params, text = '') => {
   renaming = {kind, params};
-  byId('rename-title').textContent = `Rename: ${name}`;
+  adding = kind === 'passkey.add';
+  byId('rename-title').textContent = title;
   byId('new-name').value = '';
-  say('');
+  say(text);
   view('rename');
   byId('new-name').focus();
 };
 
+const LEFT_OVER = 'If the authenticator stored a new passkey, delete it there.';
+const UNSUPPORTED = 'The authenticator may not support the permitted algorithms. Use another one, or ask the person who runs the broker about the setting PVE_BROKER_PASSKEY_LEGACY_ALGORITHMS.';
+// Create a passkey, which has no authority until the change that names it is confirmed.
+const addPasskey = async () => {
+  say('Waiting for the new passkey...');
+  let step = 'options';
+  try {
+    const {registration_id: registration, options} = await call('passkeys/options', {});
+    options.challenge = bytes(options.challenge);
+    options.user.id = bytes(options.user.id);
+    options.excludeCredentials.forEach(c => c.id = bytes(c.id));
+    step = 'create';
+    const credential = await navigator.credentials.create({publicKey: options});
+    step = 'complete';
+    await call('passkeys/complete', {registration_id: registration, credential: {
+      id: credential.id, rawId: b64(credential.rawId), type: credential.type, response: {
+        attestationObject: b64(credential.response.attestationObject), clientDataJSON: b64(credential.response.clientDataJSON)
+      }
+    }});
+    // Only the ID for this own call of create(). Another session or script could have opened another one.
+    askName('passkey.add', 'Name of the new passkey', {registration}, 'The new passkey has no authority yet. Give it a name, and then confirm it with a present passkey.');
+  } catch (error) {
+    if (step === 'create') {
+      say(error.name === 'InvalidStateError'
+        ? 'This authenticator already has a passkey for this broker. Nothing changed. Use another authenticator.'
+        : `The new passkey was cancelled, or it failed. Nothing changed. If you did not cancel it: ${UNSUPPORTED}`);
+    } else if (error.code === 'authentication_required') signedOut('Your session ended. Nothing changed.');
+    else if (error.code === 'rate_limited') say('Too many attempts. Nothing changed. Wait one minute.');
+    else {
+      const reason = error instanceof Refused ? `The broker refused the new passkey: ${error.message}.` : 'The broker did not answer.';
+      const hint = reason.includes('this authenticator cannot be used') ? ` ${UNSUPPORTED}` : '';
+      say(`${reason} Nothing changed.${hint}${step === 'complete' ? ` ${LEFT_OVER}` : ''}`);
+    }
+  }
+};
+
 const propose = async (kind, params) => {
+  adding = kind === 'passkey.add';
   say('Preparing the change...');
   try {
     proposal = await call('changes', {kind, params});
@@ -257,17 +299,21 @@ const confirmChange = async () => {
       request_state_conflict: `The change is not applied, because something else changed meanwhile: ${error.message}. Look at the new list and start again.`
     };
     if (!(error instanceof Refused)) await refresh('The broker did not answer. The change can be applied. Check the list before you try again.');
-    else await refresh(reasons[error.code] || `The broker refused the change: ${error.message}. Nothing changed.`);
+    else await refresh(`${reasons[error.code] || `The broker refused the change: ${error.message}. Nothing changed.`}${adding ? ` ${LEFT_OVER}` : ''}`);
     return;
   }
   if (result.signed_out) signedOut('The change is applied.');
   else await refresh('The change is applied.');
 };
 
-const cancel = run(async () => { view('lists'); say('Cancelled. Nothing changed.'); });
+const cancel = run(async () => {
+  view('lists');
+  say(`Cancelled. Nothing changed.${adding ? ` ${LEFT_OVER}` : ''}`);
+});
 byId('reload').onclick = run(() => refresh(''));
 byId('end-all').onclick = run(() => propose('session.end-all', {}));
 byId('rename').onsubmit = run(() => propose(renaming.kind, {...renaming.params, name: byId('new-name').value}));
+byId('add').onclick = run(addPasskey);
 byId('rename-cancel').onclick = cancel;
 byId('confirm-cancel').onclick = cancel;
 byId('confirm-button').onclick = run(confirmChange);

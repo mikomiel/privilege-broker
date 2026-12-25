@@ -24,7 +24,7 @@ Each task is one pull request of at most about 400 net lines, with its tests and
 ## 4. Security page
 
 - [x] 4.1 Add the page, the setting that enables it, and the propose, show, assert and apply routes, with rename and session revocation as the first changes. Needs 1.2, 2.2, 2.3 and 3.4. [Issue #95](https://github.com/mikomiel/privilege-broker/issues/95)
-- [ ] 4.2 Add and revoke passkeys, with the algorithm and rollback notes. Test the last passkey and concurrent revocations. Needs 3.2 and 4.1. [Issue #95](https://github.com/mikomiel/privilege-broker/issues/95)
+- [x] 4.2 Add and revoke passkeys, with the algorithm and rollback notes. Test the last passkey and concurrent revocations. Needs 3.2 and 4.1. [Issue #95](https://github.com/mikomiel/privilege-broker/issues/95)
 - [ ] 4.3 Invite, confirm and remove admins. Test an intercepted link, a wrong code, cancellation and removal of the inviting admin. Needs 4.2. [Issue #95](https://github.com/mikomiel/privilege-broker/issues/95)
 
 ## 5. Source acceptance

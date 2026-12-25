@@ -32,9 +32,16 @@ from privilege_broker.pve.service import BrokerStore, create_broker_app
 
 PAGE, STATE, CHANGES = "/security", "/v1/operator/security", "/v1/operator/changes"
 APPLY = f"{CHANGES}/unknown/apply"
-ROUTES = [("GET", PAGE), ("GET", STATE), ("POST", CHANGES), ("POST", APPLY)]
-#: Valid for both POST routes only in its form.
-BODIES = {CHANGES: {"kind": "session.end-all", "params": {}}, APPLY: {"credential": {}}}
+OPTIONS, COMPLETE = "/v1/operator/passkeys/options", "/v1/operator/passkeys/complete"
+ROUTES = [
+    ("GET", PAGE), ("GET", STATE), ("POST", CHANGES), ("POST", APPLY), ("POST", OPTIONS), ("POST", COMPLETE)
+]
+#: Valid for each POST route with a body only in its form.
+BODIES = {
+    CHANGES: {"kind": "session.end-all", "params": {}},
+    APPLY: {"credential": {}},
+    COMPLETE: {"registration_id": "unknown", "credential": {}},
+}
 NOT_SIGNED_IN = (401, {"detail": "operator authentication required", "code": "authentication_required"})
 HOSTILE = "<img src=x onerror=alert(1)>\u202e\n\u200bAdmin: host"
 SHOWN = "<img src=x onerror=alert(1)>⟦U+202E⟧⟦U+000A⟧⟦U+200B⟧Admin: host"
@@ -158,8 +165,8 @@ def test_without_a_session_there_is_no_data_and_no_change(admins) -> None:
             before = "\n".join(store.connection.iterdump())
         client = second.client if ended == "cookie" else first.client
         assert _result(client.get(STATE)) == NOT_SIGNED_IN
-        for path, body in BODIES.items():
-            assert _result(client.post(path, json=body)) == NOT_SIGNED_IN
+        for path in (*BODIES, OPTIONS):
+            assert _result(client.post(path, json=BODIES.get(path))) == NOT_SIGNED_IN
         page = client.get(PAGE)
         assert page.status_code == 200 and "demo" not in page.text
         if ended != "expired":
@@ -196,7 +203,9 @@ def test_another_origin_cannot_propose_or_apply(admins, origin) -> None:
     assert first.send(proposal, credential).status_code == 200
 
 
-@pytest.mark.parametrize(("method", "path", "limit"), [(*r, n) for r, n in zip(ROUTES, (60, 58, 20, 5), strict=True)])
+@pytest.mark.parametrize(
+    ("method", "path", "limit"), [(*r, n) for r, n in zip(ROUTES, (60, 58, 20, 5, 20, 10), strict=True)]
+)
 def test_each_route_has_its_own_limit(admins, method, path, limit) -> None:
     # Two sign-ins in the fixture already read the state.
     client = admins[1].client
@@ -299,13 +308,11 @@ def test_change_goes_from_the_proposal_to_the_event_and_the_notice(
     assert lines[:3] == [f"🔑 Identity change: {kind}", "Actor: admin first-demo", f"Target: {text}"]
 
 
-@pytest.mark.parametrize("kind", ["passkey.revoke", "admin.remove", "admin.recover", "unknown", ""])
+@pytest.mark.parametrize("kind", ["admin.remove", "admin.recover", "unknown", ""])
 def test_kind_that_the_page_cannot_show_is_refused(admins, kind) -> None:
     store, first, second, _ = admins
     # Valid for the core, so only the routes refuse it.
-    store.add_passkey(BrokerPasskey("spare", "second-demo", b"key", 0))
-    spare = store.get_passkey("spare").reference
-    params = {"passkey.revoke": {"passkey": spare}, "admin.remove": {"admin": second.id}}.get(kind, {})
+    params = {"admin": second.id} if kind == "admin.remove" else {}
     changes = store.connection.total_changes
     refused = first.propose(kind, **params)
     assert _result(refused) == (409, {"detail": "identity change is not valid", "code": "invalid_request"})
@@ -587,7 +594,11 @@ const fetch = async (url, request = {}) => {
 };
 const buffer = new Uint8Array([1]).buffer;
 let cancel = false;
-const navigator = {credentials: {get: async ({publicKey}) => {
+const navigator = {credentials: {create: async ({publicKey}) => {
+  calls.push(['create', publicKey.user.id.length, publicKey.excludeCredentials.map(key => key.id.length)]);
+  if (cancel) throw new DOMException('', cancel);
+  return {id: 'AQ', rawId: buffer, type: 'public-key', response: {attestationObject: buffer, clientDataJSON: buffer}};
+}, get: async ({publicKey}) => {
   calls.push(['passkey', publicKey.challenge.length, publicKey.allowCredentials.map(key => key.id.length)]);
   if (cancel) throw new DOMException('', 'NotAllowedError');
   return {id: 'AQ', rawId: buffer, type: 'public-key',
