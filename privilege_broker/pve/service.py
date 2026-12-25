@@ -131,6 +131,7 @@ from ..unifi import (
     load_unifi_policy,
     request_expiry_job,
     retention_job,
+    unknown_outcome_job,
 )
 from .authorization import (
     EXCLUDED_ACTIONS,
@@ -1214,8 +1215,8 @@ def create_broker_app(
     verifier = verifier or WebAuthnAssertionVerifier(rp_id, origin)
     registration_verifier = registration_verifier or WebAuthnRegistrationVerifier(rp_id, origin)
 
-    # Before the retention, so that a request is not deleted without its expiry event.
-    jobs = [expiry_job(store), store.expire_requests, request_expiry_job(store)]
+    # Before the retention, so that a request is not deleted without its event.
+    jobs = [expiry_job(store), store.expire_requests, request_expiry_job(store), unknown_outcome_job(store)]
     if unifi_policy is not None:
         jobs.append(retention_job(store, unifi_policy))
     if audit_retention_seconds is not None:

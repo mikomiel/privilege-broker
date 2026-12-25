@@ -26,7 +26,7 @@ from privilege_broker.core.store import Store
 from privilege_broker.pve.authorization import LeaseSigner
 from privilege_broker.pve.common import Policy
 from privilege_broker.pve.service import BrokerStore, create_broker_app
-from privilege_broker.unifi import request_expiry_job
+from privilege_broker.unifi import request_expiry_job, unknown_outcome_job
 
 SCHEMAS = Path(__file__).parent / "schemas"
 UNNUMBERED = [*sorted(path.stem for path in SCHEMAS.glob("unnumbered-*.sql")), "step-1"]
@@ -426,3 +426,60 @@ def test_upgrade_without_an_old_request_writes_no_event(tmp_path, monkeypatch) -
         before = store.connection.execute("SELECT COUNT(*) FROM broker_audit_events").fetchone()[0]
         migrate(store)
         assert store.connection.execute("SELECT COUNT(*) FROM broker_audit_events").fetchone()[0] == before
+
+
+#: The claims before step 13, and whether each one is a case at the upgrade.
+UNCERTAIN = '{"code":"TIMEOUT","observed_policy_id":null,"state":"uncertain"}'
+CLAIMS = {
+    "ended": ({"claimed_at": NOW - 90, "expires_at": NOW}, True),
+    "ended-before-its-deadline": ({"claimed_at": NOW - 90, "expires_at": NOW + 200}, True),
+    "active": ({"claimed_at": NOW - 89, "expires_at": NOW + 1}, False),
+    "uncertain": ({"claimed_at": NOW - 5, "expires_at": NOW + 85, "result": UNCERTAIN}, True),
+    "succeeded": ({"claimed_at": 1, "expires_at": 91, "result": UNCERTAIN.replace("uncertain", "succeeded")}, False),
+    "not-claimed": ({"status": "denied", "expires_at": 1}, False),
+}
+
+
+@pytest.mark.parametrize("number", range(1, 13))
+def test_upgrade_opens_the_unknown_outcomes_without_an_event(tmp_path, monkeypatch, number) -> None:
+    monkeypatch.setattr(migrations.time, "time", lambda: float(NOW))
+    path = _create(tmp_path / "broker.sqlite3", f"step-{number}", number)
+    rows = {name: ({"status": "approved"} | given, case) for name, (given, case) in CLAIMS.items()}
+    _add_requests(path, {"unifi_broker_requests": rows})
+    with closing(BrokerStore(path)) as store:
+        migrate(store)
+        opened = store.connection.execute("SELECT request_id, outcome_unknown_at FROM unifi_broker_requests")
+        assert dict(opened.fetchall()) == {name: NOW if case else None for name, (_, case) in CLAIMS.items()}
+        # Nor does the first maintenance run write an event for them.
+        assert unknown_outcome_job(store)(NOW) is False
+        assert store.connection.execute("SELECT COUNT(*) FROM broker_audit_events").fetchone()[0] == 0
+
+
+def test_release_0_7_0_claims_reports_and_deletes_on_the_new_schema(tmp_path) -> None:
+    """These are the statements of that release. Its case is open only after the next upgrade."""
+    path = _create(tmp_path / "broker.sqlite3", "step-1")
+    waiting = {name: ({"status": "approved", "expires_at": 2**40}, None) for name in ("claimed", "uncertain", "old")}
+    _add_requests(path, {"unifi_broker_requests": waiting})
+    with closing(Store(path)) as store:
+        migrate(store)
+    with closing(sqlite3.connect(path)) as release, release:
+        old_index = re.search(r"idx_unifi_prune_terminal ON .+;", (SCHEMAS / "step-1.sql").read_text(encoding="utf-8"))
+        release.execute(f"CREATE INDEX IF NOT EXISTS {old_index[0]}")
+        claim = "UPDATE unifi_broker_requests SET claimed_at = ?, claimed_by = ?, expires_at = ? WHERE request_id = ?"
+        for name, claimed_at in (("claimed", 10), ("uncertain", NOW), ("old", 10)):
+            release.execute(claim, (claimed_at, "executor-example", claimed_at + 90, name))
+        for name in ("uncertain", "old"):
+            release.execute("UPDATE unifi_broker_requests SET result = ? WHERE request_id = ?", (UNCERTAIN, name))
+        # As if the newer release had opened this case before the return.
+        release.execute("UPDATE unifi_broker_requests SET outcome_unknown_at = 100 WHERE request_id = 'old'")
+        deleted = release.execute(
+            "SELECT request_id FROM unifi_broker_requests WHERE claimed_at IS NOT NULL AND result IS NOT NULL "
+            "AND claimed_at <= ? AND expires_at <= ? ORDER BY claimed_at, expires_at, request_id LIMIT ?",
+            (NOW - 90, NOW, 100),
+        ).fetchall()
+        assert deleted == [("old",)]
+        release.execute("DELETE FROM unifi_broker_requests WHERE request_id = 'old'")
+    with closing(BrokerStore(path)) as store:
+        migrate(store)
+        unknown_outcome_job(store)(NOW)
+        assert event_totals(store)["unifi_execution_uncertain"] == 2

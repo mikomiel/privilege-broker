@@ -42,6 +42,12 @@ groups:
         annotations:
           summary: An approval ended and nobody picked it up.
 
+      - alert: PrivilegeBrokerUnknownOutcome
+        # The rule reads new events, not open cases, so an old case does not hide a new one.
+        expr: increase(privilege_broker_audit_events_total{job="privilege-broker", event="unifi_execution_uncertain"}[15m]) > 0
+        annotations:
+          summary: The outcome of an approved operation is unknown.
+
       - alert: PrivilegeBrokerMaintenanceDoesNotRun
         # The value is 0 until the first success after a start. "for" gives that run its time.
         expr: time() - privilege_broker_maintenance_last_success_timestamp_seconds{job="privilege-broker"} > 600
