@@ -261,7 +261,8 @@ not have these commands.
 
 Run the commands as [described above](#show-the-admins-revoke-a-passkey-and-end-sessions).
 `recover start` also needs `PVE_BROKER_ORIGIN` with the value of the service, and it
-is already set in the container. The service of this release must have opened the
+is already set in the container of the service. A temporary container needs it as
+another `-e`. The service of this release must have opened the
 database one time.
 
 1. If a passkey was stolen, first take its authority away. The service can be closed
