@@ -211,6 +211,10 @@ Follow these steps:
    privilege-broker-admin revoke REFERENCE
    ```
 
+   The command refuses the last passkey of an admin. Read
+   [the effect](#show-the-admins-revoke-a-passkey-and-end-sessions) before you
+   add `--last`.
+
 5. Keep `PVE_BROKER_ENROLLMENT_ENABLED` unset, unless a new first passkey is
    necessary.
 6. If you use the audit export, create a new empty directory for it, with the
