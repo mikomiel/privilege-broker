@@ -99,6 +99,9 @@ proxy must verify client certificates, strip caller-supplied metadata and set
 transport facts. The extractor accepts these headers only from a loopback
 peer and only when identity and observed address match the configured map.
 
+The [nginx example](../examples/frontend/nginx.conf) does this, and
+[First installation](first-installation.md) uses it.
+
 Keep the backend inaccessible to agents and untrusted local processes. Loopback
 alone does not authenticate a local caller. Disable Uvicorn proxy-header
 rewriting as shown above so the peer remains the actual local frontend, not an
@@ -683,10 +686,14 @@ per `/64` network. The header affects only request limits, never authorization.
 
 ### Enrollment and approval
 
-The initial enrollment endpoint requires the configured bootstrap header and
-an explicitly enabled enrollment mode. Registration and authentication verify
-the stored challenge, RP, origin, user presence and user verification with the
-WebAuthn library. Bootstrap consumption and passkey counters persist in SQLite;
+[First installation](first-installation.md#6-enroll-your-passkey) has the commands for
+the first enrollment. `POST /v1/broker/enrollments` with the body
+`{"operator": "NAME"}` starts it. The call needs the value of
+`PVE_BROKER_ENROLLMENT_KEY` in the header `X-Broker-Enrollment-Key`, and
+`PVE_BROKER_ENROLLMENT_ENABLED=true`. The operator then opens the page
+`/v1/broker/enroll/{enrollment_id}` with the ID from the reply. Registration and
+authentication verify the stored challenge, RP, origin, user presence and user
+verification with the WebAuthn library. Bootstrap consumption and passkey counters persist in SQLite;
 restarts or key rotation do not create another initial-enrollment entitlement.
 A new enrollment replaces an open one. If the broker refuses an authenticator, the
 enrollment stays open for another one until its deadline, 5 minutes after the start.
