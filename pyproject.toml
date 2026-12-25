@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "privilege-broker"
-version = "0.8.0"
+version = "0.9.0"
 description = "Human-approved typed operations for AI agents, with Proxmox VE as the first integration."
 requires-python = ">=3.11"
 license = "AGPL-3.0-only"
@@ -30,6 +30,7 @@ privilege-broker-audit = "privilege_broker.core.audit_command:main"
 privilege-broker-bridge = "privilege_broker.pve.bridge_command:main"
 privilege-broker-dispatcher = "privilege_broker.pve.dispatcher:main"
 privilege-broker-worker = "privilege_broker.pve.worker_command:main"
+privilege-broker-updater = "privilege_broker.updater:main"
 
 [project.urls]
 Homepage = "https://github.com/mikomiel/privilege-broker"

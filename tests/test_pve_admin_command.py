@@ -104,6 +104,7 @@ def test_list_hides_what_was_revoked_and_marks_a_passkey_without_an_admin(path, 
     store.connection.execute("INSERT INTO broker_passkeys VALUES ('later', 'earlier-release', ?, 0)", (ES256,))
     output = _list(capsys)
     block = f"Passkey: {_reference('later')}\n  Admin: earlier-release\n  Status: no active admin has this passkey"
+    block += ", but an earlier release accepts it\n"
     assert block in output
     assert output.count("Status: ") == 1
 
@@ -137,6 +138,8 @@ def test_list_reads_each_schema_without_a_migration(path, capsys, schema) -> Non
     else:
         assert output.endswith("No session\n")
     assert "hash-demo" not in output
+    # No admin was ever created, so the next start adopts the passkey.
+    assert ("has this passkey, but the next service start gives it one\n" in output) is (number >= 8)
 
 
 def test_empty_broker_database(path, broker, capsys) -> None:  # noqa: F811
@@ -292,6 +295,30 @@ def test_passkey_of_an_admin_with_two_needs_no_option(path, enrolled, capsys) ->
     second = _add_admin(store, "operator-demo")
     _run(capsys, "revoke", _reference(b64encode(first.credential_id)))
     assert _sign_in(client, second).status_code == 200
+
+
+def test_last_passkey_of_one_operator_in_an_earlier_schema_needs_the_option(path, capsys) -> None:
+    _create(path, "step-7", 7)
+    with closing(sqlite3.connect(path)) as connection, connection:
+        for name in ("first-demo", "second-demo"):
+            connection.execute("INSERT INTO broker_passkeys VALUES (?, ?, ?, 0)", (name, name, ES256))
+    before = _dump(path)
+    # The passkey of the other operator does not make it less final for this one.
+    error = _refused(capsys, command=("revoke", _reference("first-demo")))
+    assert "the last passkey of first-demo" in error
+    assert _dump(path) == before
+
+
+def test_revoke_shows_hidden_characters_of_a_name(path, enrolled, capsys) -> None:  # noqa: F811
+    store, _, authenticator = enrolled
+    store.connection.execute("UPDATE broker_admins SET display_name = ?", ("new\nname\x1b[2J\u202e",))
+    reference = _reference(b64encode(authenticator.credential_id))
+    shown = "new⟦U+000A⟧name⟦U+001B⟧[2J⟦U+202E⟧"
+    outputs = [_refused(capsys, command=("revoke", reference)), _run(capsys, "revoke", reference, "--last")]
+    for output in outputs:
+        assert f" of {shown}" in output
+        assert output.count("\n") == 1
+        assert "\x1b" not in output and "\u202e" not in output
 
 
 def test_passkey_without_an_admin_is_revoked_for_an_earlier_release(path, enrolled, capsys) -> None:  # noqa: F811

@@ -29,6 +29,7 @@ DOCUMENTED_MODULES = (
     "privilege_broker.ui.labels",
     "privilege_broker.ui.operator",
     "privilege_broker.ui.view_models",
+    "privilege_broker.updater",
 )
 
 
