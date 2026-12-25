@@ -80,7 +80,7 @@ find it there, and the lines of that logger appear twice.
 | `PVE_BROKER_LABELS_FILE` | Optional version-1 JSON file mapping positive container ID strings to deployer-owned display labels (never grants authority; PVE `policy.json` remains unchanged) |
 | `PVE_BROKER_OPERATOR_SESSION_TTL_SECONDS` | Optional integer lifetime for read-only operator console sessions on `/` (default `28800` / 8 hours, bounds `300` to `86400`) |
 | `PVE_BROKER_AUDIT_RETENTION_SECONDS` | Optional age in seconds, at least `7776000` (90 days), after which the service deletes [audit rows](#audit-retention) that no request needs. Without it, no row is deleted |
-| `PVE_BROKER_ADMIN_MANAGEMENT_ENABLED` | Defaults to disabled; only the value `true` enables the [Security page](#security-page-security). The page is not complete: keep it disabled in a real deployment |
+| `PVE_BROKER_ADMIN_MANAGEMENT_ENABLED` | Defaults to disabled; only the value `true` enables the [Security page](#security-page-security). Read [before you enable it](#before-you-enable-it) |
 | `PVE_BROKER_PASSKEY_LEGACY_ALGORITHMS` | Defaults to disabled; only the value `true` also offers ES256 and EdDSA for a passkey that an admin adds, or an invited person registers, with the [Security page](#add-replace-or-revoke-a-passkey) |
 | `PVE_BROKER_TRUST_CLIENT_ADDRESS_HEADER` | Defaults to disabled; only the value `true` makes the broker read `X-Broker-Client-Address` (see [request limits](#request-limits)) |
 | `PVE_BROKER_MONITORING_TOKEN_FILE` | Optional private file with the bearer token for [`GET /ready`](#readiness) and [`GET /metrics`](#metrics): at least 32 printable ASCII characters without spaces. The service does not start when it cannot use the file |
@@ -718,14 +718,59 @@ and empty or overlong labels fail closed at startup.
 
 ### Security page (`/security`)
 
-**This feature is not complete. Keep it disabled in a real deployment.** Its
-test in a browser and the rest of its operator guide are missing (tasks 5.1 and 5.2 of
-the OpenSpec change `admin-passkey-management`).
-
 `PVE_BROKER_ADMIN_MANAGEMENT_ENABLED=true` enables the page, and the console then has a
-link to it. Without the setting, its paths reply like paths that do not exist, and
-everything else works. To turn it off again, remove the setting and restart the service.
-This changes no data.
+link to it. Without the setting, which is the default, its paths reply like paths that do
+not exist, and everything else works.
+
+#### Before you enable it
+
+1. [Make a backup](database.md#check-for-work-and-make-a-backup). Also keep the backup
+   from [before the upgrade](database.md#upgrade): releases 0.8.0 and 0.9.0 need it for a
+   [rollback](#backup-recovery-and-rollback). Keep each passkey from before the upgrade in
+   its authenticator until you are sure that you need no rollback.
+2. Make sure that you have access to the broker host, and that you can run
+   [`privilege-broker-admin`](database.md#show-the-admins-revoke-a-passkey-and-end-sessions)
+   there. It is the only way back if no passkey works. Try a
+   [recovery](database.md#recover-an-admin) before you need one. It revokes the earlier
+   passkeys of that admin, so use another authenticator and keep the earlier one.
+3. Read [authenticator support](#authenticator-support).
+4. Set `PVE_BROKER_ADMIN_MANAGEMENT_ENABLED=true` and restart the service.
+5. Soon after, [add a second passkey](#add-replace-or-revoke-a-passkey) on another
+   authenticator. Do not use one that keeps an earlier passkey of yours: the new passkey
+   can overwrite it. A second admin helps too, because each admin can revoke a passkey of
+   another one.
+
+To switch the page off, remove the setting and restart the service. This changes no data.
+Admins and passkeys that you added continue to sign in and approve, and the host command
+and the recovery still work.
+
+#### Authenticator support
+
+**Many authenticators create only ES256 passkeys, and by default the broker refuses ES256
+for a passkey that an admin adds or an invited person registers.** For these passkeys it
+offers ML-DSA-87, ML-DSA-65, ML-DSA-44, ES384 and RS256, in this order.
+`PVE_BROKER_PASSKEY_LEGACY_ALGORITHMS=true` adds ES256 and EdDSA at the end of the list.
+Restart the service after you set it. An invitation that is already open keeps its list, so
+cancel it and make another one. The setting does not change the
+[enrollment or a recovery](#enrollment-and-approval), which always offer ES256 and EdDSA,
+or a present passkey.
+
+The browser trial of the page, [`scripts/browser_admin_flow.py`](../scripts/browser_admin_flow.py),
+uses only Chromium with virtual authenticators. It does not show that a physical
+authenticator, a password manager or another browser works. Test yours.
+
+This table shows the reported support for ML-DSA, checked on 2026-12-23. "Reported" means
+only one [secondary source](https://www.corbado.com/blog/are-passkeys-quantum-safe).
+
+| Authenticator | Creates passkeys with ML-DSA |
+| --- | --- |
+| 1Password 8.12.44 and later | Yes, except on iOS and through the native macOS autofill extension ([vendor](https://1password.com/blog/post-quantum-passkeys)) |
+| YubiKey | New model: beta only, not for production ([vendor](https://www.yubico.com/pqc-beta-program/)). Version 5 and earlier: reported no |
+| Dashlane | Reported yes |
+| Google Password Manager, Apple Passwords, Windows Hello | Reported no |
+| Others | Unknown |
+
+#### What the page does
 
 The page uses the session of the console. It shows the active admins and who invited
 them, the open invitations, the passkeys with their algorithm, the sessions that are valid, and the latest 20 changes with the state of
@@ -734,8 +779,9 @@ replacement, but such a passkey continues to work. The page never shows a public
 key, and it shows a token only one time, in the link of a new invitation. The passkey
 options contain credential IDs, because WebAuthn needs them, but the page does not show
 them: those of the signed-in admin to confirm a change, and those of all active passkeys
-to add a new one. A removed admin and a revoked passkey are only in the
-latest changes.
+to add a new one. The registration page also gets those of all active passkeys, so a person
+with an open invitation link can read them. They give no access. A removed admin and a
+revoked passkey are only in the latest changes.
 
 | Change | Permitted for |
 | --- | --- |
@@ -807,33 +853,70 @@ before step 3, delete the new passkey in the authenticator.
 To replace a passkey, add another one, sign in with it, and then revoke the old one. An
 authenticator that already has a passkey of the broker cannot add a second one. To change
 the algorithm on your only authenticator, first add a passkey on a second authenticator.
-If a passkey is stolen, revoke it with another one, or ask another admin. If it is the
-last one of its admin, use the
-[host command](database.md#show-the-admins-revoke-a-passkey-and-end-sessions).
+If a passkey is stolen, see [a stolen passkey](#a-stolen-passkey).
 
-For an added or invited passkey, the broker offers ML-DSA-87, ML-DSA-65, ML-DSA-44, ES384 and RS256,
-in this order. `PVE_BROKER_PASSKEY_LEGACY_ALGORITHMS=true` adds ES256 and EdDSA at the end
-of the list. The setting does not change the enrollment, a recovery or a present passkey.
-Many authenticators support only the two older algorithms, so many deployments need the
-setting today. This table shows the support for ML-DSA, checked on 2026-12-23.
-"Reported" means only one
-[secondary source](https://www.corbado.com/blog/are-passkeys-quantum-safe).
+#### Backup, recovery and rollback
 
-| Authenticator | Creates passkeys with ML-DSA |
+- **Backup:** [make one](database.md#check-for-work-and-make-a-backup) after a change of
+  admins or passkeys. A restored backup does not contain what you added after it.
+- **Recovery:** if an admin has no usable passkey, [recover the admin](database.md#recover-an-admin)
+  on the broker host.
+- **Rollback:** first [switch the page off](#before-you-enable-it). If you must run an
+  earlier release, read [return to an earlier release](database.md#return-to-an-earlier-release).
+
+| Rollback | Effect |
 | --- | --- |
-| 1Password 8.12.44 and later | Yes, except on iOS and through the native macOS autofill extension ([vendor](https://1password.com/blog/post-quantum-passkeys)) |
-| YubiKey | New model: beta only, not for production ([vendor](https://www.yubico.com/pqc-beta-program/)). Version 5 and earlier: reported no |
-| Dashlane | Reported yes |
-| Google Password Manager, Apple Passwords, Windows Hello | Reported no |
-| Others | Unknown |
+| Release 0.7.0 or earlier, on the same database | It starts. Each active passkey signs in and approves. Revoked passkeys and those of removed admins stay refused. There is no Security page |
+| Release 0.8.0 or 0.9.0, on the same database | It does not start. [Restore the backup](database.md#restore-a-backup) from before the upgrade |
+| A restored backup | Passkeys that were revoked, admins who were removed and sessions that were ended after the backup are valid again. Passkeys and admins that were added after it are gone |
 
-**Before a rollback:** release 0.6.2 and earlier cannot verify ES384, so such a passkey
-does not work there. Keep a passkey with another algorithm for each admin until you are
-sure that you need no rollback. The page tells you when you add a passkey with ES384, and
-when you revoke the last one with another algorithm. `privilege-broker-admin list` shows
-the algorithms. If only ES384 is left, [recover the admin](database.md#recover-an-admin)
-on the host before the rollback. A restored backup does not contain a passkey that was
-added after it, whatever its algorithm is.
+After you restore a backup, and before the service is reachable:
+
+1. Follow [restore a backup](database.md#restore-a-backup). It ends all sessions.
+2. Run `list` with the host command of the newer release. Revoke each passkey that must
+   not be active, also each passkey of an admin who was removed. The last passkey of an
+   admin needs `--last`.
+3. If no passkey that you can use remains, an earlier release has no way in. Stay on the
+   newer release with the page switched off, and [recover an admin](database.md#recover-an-admin).
+
+**ES384:** release 0.6.2 and earlier cannot verify it, so such a passkey does not work
+there. Keep a passkey with another algorithm for each admin until you are sure that you
+need no rollback. The page tells you when you add a passkey with ES384, and when you revoke
+the last one with another algorithm. `privilege-broker-admin list` shows the algorithms. If
+only ES384 is left, [recover the admin](database.md#recover-an-admin) on the host before the
+rollback.
+
+#### A stolen passkey
+
+If you suspect that a passkey is stolen, act at once. To stop each pickup first,
+[close the service](#closed-state). The page and the console then do not answer, so use the
+host command for steps 1 and 2.
+
+1. **Revoke the passkey.** On the page, confirm with another passkey, or ask another admin.
+   If it is the last passkey of its admin, another admin can remove that admin. On the host,
+   use [`revoke`](database.md#show-the-admins-revoke-a-passkey-and-end-sessions), with
+   `--last` for a last passkey.
+2. **End the sessions.** The revocation ends the sessions that this passkey opened. Also
+   select **End all sessions of all admins**, or run `privilege-broker-admin sign-out --all`.
+3. **Check what the thief changed:** passkeys, invitations and admins. Use `list` on the
+   host, or the latest changes on the page. The [notices](#notices-of-identity-changes) and
+   the [audit log](#audit-export) show the changes too. Revoke, cancel or remove each one that you do
+   not trust. If you cannot, for example because the thief removed you,
+   [recover an admin](database.md#recover-an-admin) with `--remove-others`.
+4. **Check the approvals that are not picked up.** The console at `/` shows them as
+   `Waiting for worker` or `Waiting for executor`, with the name of the admin who approved.
+   **The broker cannot deny or cancel them.** A revocation does not end them. Each one ends
+   as follows:
+
+| Approval | Ends |
+| --- | --- |
+| PVE | The pickup ends 5 minutes after the request was created, or 60 seconds after the approval, whichever is later. That is at most 5 minutes after the approval |
+| UniFi | The pickup ends 90 seconds after the approval. A grant that was picked up ends 90 seconds after the pickup |
+
+Only a [closed](#closed-state) or stopped service prevents the pickup earlier. To let the
+approvals expire, keep the service closed or stopped until 5 minutes after you revoked the
+passkey. A recovery needs an open service. The broker cannot recall an operation that was
+already picked up: check its result on the target.
 
 ## UniFi firewall approvals
 

@@ -30,6 +30,6 @@ Each task is one pull request of at most about 400 net lines, with its tests and
 ## 5. Source acceptance
 
 - [x] 5.1 Run the complete flow in a browser with virtual authenticators and synthetic data: upgrade, second passkey, invitation, removal, recovery, rollback on the same database and rollback to a backup. [Issue #95](https://github.com/mikomiel/privilege-broker/issues/95)
-- [ ] 5.2 Complete the operator guide: settings, authenticator support, backup, recovery and rollback. Include the response to a suspected theft of a passkey: revoke it, end the sessions, then check the approvals that are not picked up. State that the broker cannot deny or cancel these, when each one ends, and that only a closed or stopped service prevents the pickup earlier. Then permit the feature to be enabled. Needs 3.3b, 4.3 and 5.1. [Issue #95](https://github.com/mikomiel/privilege-broker/issues/95)
+- [x] 5.2 Complete the operator guide: settings, authenticator support, backup, recovery and rollback. Include the response to a suspected theft of a passkey: revoke it, end the sessions, then check the approvals that are not picked up. State that the broker cannot deny or cancel these, when each one ends, and that only a closed or stopped service prevents the pickup earlier. Then permit the feature to be enabled. Needs 3.3b, 4.3 and 5.1. [Issue #95](https://github.com/mikomiel/privilege-broker/issues/95)
 
 A release, a deployment and runtime acceptance are separate. A deployer tests recovery on their own host before they enable the feature.
