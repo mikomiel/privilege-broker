@@ -866,7 +866,7 @@ If a passkey is stolen, see [a stolen passkey](#a-stolen-passkey).
 
 | Rollback | Effect |
 | --- | --- |
-| Release 0.7.0 or earlier, on the same database | It starts. Each active passkey signs in and approves. Revoked passkeys and those of removed admins stay refused. There is no Security page |
+| Release 0.7.0 or earlier, on the same database | It starts. Each active passkey signs in and approves, except an [ES384](#authenticator-support) passkey in release 0.6.2 and earlier. Revoked passkeys and those of removed admins stay refused. There is no Security page |
 | Release 0.8.0 or 0.9.0, on the same database | It does not start. [Restore the backup](database.md#restore-a-backup) from before the upgrade |
 | A restored backup | Passkeys that were revoked, admins who were removed and sessions that were ended after the backup are valid again. Passkeys and admins that were added after it are gone |
 
@@ -884,13 +884,17 @@ there. Keep a passkey with another algorithm for each admin until you are sure t
 need no rollback. The page tells you when you add a passkey with ES384, and when you revoke
 the last one with another algorithm. `privilege-broker-admin list` shows the algorithms. If
 only ES384 is left, [recover the admin](database.md#recover-an-admin) on the host before the
-rollback.
+rollback. An authenticator cannot register again while its passkey is active. To use the
+same authenticator, first [revoke](database.md#show-the-admins-revoke-a-passkey-and-end-sessions)
+its ES384 passkey, with `--last` if it is the last one of the admin. Nobody can sign in
+with it until the recovery is finished.
 
 #### A stolen passkey
 
 If you suspect that a passkey is stolen, act at once. To stop each pickup first,
-[close the service](#closed-state). The page and the console then do not answer, so use the
-host command for steps 1 and 2.
+[close the service](#closed-state). The page and the console then do not answer, so use only
+the host command. Each action on the page or in the console below applies only while the
+service is open.
 
 1. **Revoke the passkey.** On the page, confirm with another passkey, or ask another admin.
    If it is the last passkey of its admin, another admin can remove that admin. On the host,

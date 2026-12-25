@@ -1,16 +1,84 @@
 # Upgrade
 
-This page is for a person who runs release 0.7.0 or 0.8.0. These releases make
-the backup with [`sqlite3`](database.md#upgrade). If the release that you run has
-`privilege-broker-state`, which releases 0.9.0 and earlier do not have, you can
-make the backup before an upgrade with its
-[`backup` command](database.md#check-for-work-and-make-a-backup).
+This page is for a person who runs release 0.7.0, 0.8.0 or 0.9.0. These releases
+do not have `privilege-broker-state`, so make the backup with
+[`sqlite3`](database.md#upgrade). Release 0.10.0 has the command, and its
+[`backup` command](database.md#check-for-work-and-make-a-backup) can make the
+backup before a later upgrade.
+
+You do not need to install the releases between your release and the new one,
+because the first start runs all missing database steps.
 
 | Upgrade | Read |
 | --- | --- |
+| 0.9.0 to 0.10.0 | [From 0.9.0 to 0.10.0](#from-090-to-0100) |
+| 0.8.0 to 0.10.0 | [From 0.8.0 to 0.9.0](#from-080-to-090), with the 0.10.0 files. The first start changes the schema from step 7 to step 12. Then the [changes in 0.10.0](#changes-in-0100). |
+| 0.7.0 to 0.10.0 | [From 0.7.0 to 0.8.0](#from-070-to-080), with the 0.10.0 files. Then the changes in [0.9.0](#changes-in-090) and [0.10.0](#changes-in-0100). |
 | 0.8.0 to 0.9.0 | [From 0.8.0 to 0.9.0](#from-080-to-090) |
-| 0.7.0 to 0.9.0 | First [From 0.7.0 to 0.8.0](#from-070-to-080), with the 0.9.0 files. Then the [changes in 0.9.0](#changes-in-090). You do not need to install 0.8.0, because the first start runs all missing database steps. |
+| 0.7.0 to 0.9.0 | First [From 0.7.0 to 0.8.0](#from-070-to-080), with the 0.9.0 files. Then the [changes in 0.9.0](#changes-in-090). |
 | 0.7.0 to 0.8.0 | [From 0.7.0 to 0.8.0](#from-070-to-080) |
+
+## From 0.9.0 to 0.10.0
+
+1. Wait until no request is pending or approved, and the worker has a result for
+   each request. This is a precaution.
+2. Read the [changes in 0.10.0](#changes-in-0100).
+3. Make sure that the directory of the database has no file with the name `closed`
+   or `closed-by-updater`. With such a file, the new service
+   [refuses the calls](configuration.md#closed-state).
+4. Stop the bridge and the worker. Then stop the service and make a
+   [backup of the database](database.md#upgrade). **Without this backup, you cannot
+   return to 0.9.0.**
+5. Start the new service with the same settings. The first start changes the
+   database schema from step 8 to step 12.
+6. Start the bridge and the worker. The behavior of the bridge, the worker and the
+   dispatcher did not change. In the MCP server, only a comment changed. So you
+   can upgrade them later. A mix of 0.9.0 and 0.10.0 was not run as a test.
+7. Do the [checks after the upgrade](#after-the-upgrade).
+
+### Changes in 0.10.0
+
+| Change | Action |
+| --- | --- |
+| Release 0.9.0 does not start with the upgraded database. | Keep the backup until you are sure that you do not [return](#return-to-090). |
+| The passkeys and the operator sessions of 0.9.0 stay valid. A first enrollment that was open during the upgrade cannot be completed. | If no passkey is enrolled yet, start the enrollment again. |
+| The [maintenance task](configuration.md#maintenance) [stores the expiry](configuration.md#stored-expiry) of PVE and UniFi requests. An approval that nobody picked up gets the event `approval_not_picked_up` or `unifi_approval_not_picked_up`, and no longer `request_expired` for PVE. The first start also stores the expiry of requests that ended before it, with at most one `request_expired` event for all of them. | If you count `request_expired`, count the new events too. |
+| The [sample alerts](configuration.md#alerts) have two new rules: `PrivilegeBrokerApprovalNotPickedUp` and `PrivilegeBrokerMaintenanceDoesNotRun`. | If you use the sample rules, load the new file. |
+| If the [webhook](configuration.md#operator-notifications) is set, its destination also gets a [notice of each identity change](configuration.md#notices-of-identity-changes). There is no setting for the notices alone. | Tell the persons who read this destination. |
+| The page for a registration link is new. A [recovery on the host](database.md#recover-an-admin) needs it, also with the Security page off. | If your TLS frontend permits only listed paths, permit `/v1/broker/register` and the paths below `/v1/broker/registrations/` for operators. Let the `Origin` header through. |
+| A new passkey has [other algorithms and checks](configuration.md#enrollment-and-approval): ML-DSA comes first, and the broker refuses a key that does not match its algorithm, or an RSA key below 2048 bits. The first enrollment stays one step, without a confirmation. A present passkey continues to work. | None. |
+| For your own code: the `verify` method of a `registration_verifier` gets the permitted algorithms as a third argument. `PasskeyStore` no longer has `begin_enrollment`, `get_pending_enrollment` and `complete_enrollment`. | Change code that passes its own verifier to `create_broker_app`, or that calls these methods. |
+
+New and optional. Each new setting is off without a value:
+
+- The [Security page](configuration.md#security-page-security), with
+  `PVE_BROKER_ADMIN_MANAGEMENT_ENABLED` and `PVE_BROKER_PASSKEY_LEGACY_ALGORITHMS`.
+  Read [before you enable it](configuration.md#before-you-enable-it).
+- [`privilege-broker-admin`](database.md#show-the-admins-revoke-a-passkey-and-end-sessions)
+  lists and revokes passkeys, ends sessions and [recovers an admin](database.md#recover-an-admin).
+- [`privilege-broker-state`](database.md#check-for-work-and-make-a-backup) finds work
+  in progress, makes a backup and checks that the service is ready.
+- [`privilege-broker-audit verify`](configuration.md#compare-the-files-with-the-database)
+  compares the exported audit files with the database.
+- [`privilege-broker-updater check`](architecture.md#implemented-source-boundary)
+  reports an approved newer release and changes nothing.
+- `PVE_BROKER_AUDIT_RETENTION_SECONDS` permits the deletion of
+  [old audit rows](configuration.md#audit-retention).
+- A file can [close the service](configuration.md#closed-state).
+
+### Return to 0.9.0
+
+Release 0.9.0 reports that it knows only 8 schema steps, does not start and does not
+change the database. Stop the bridge, the worker and the service. Then
+[restore the backup](database.md#restore-a-backup) from before the upgrade. Read there
+first what a restored database does not contain: for example, a passkey that you
+revoked after the backup is active again. Release 0.9.0 has no
+`privilege-broker-admin`, so run the commands of those steps with the 0.10.0 image or
+installation. Then start 0.9.0.
+
+Release 0.9.0 ignores the files `closed` and `closed-by-updater`. If the service must
+stay closed, do not start it. The Security page, the other new commands and the new
+settings do not exist in 0.9.0.
 
 ## From 0.8.0 to 0.9.0
 
@@ -102,7 +170,7 @@ If the versions are different for some time:
 2. If you set the [monitoring token](configuration.md#readiness), `GET /ready` on the
    loopback port replies with status 200. Without the token, it replies 404.
 3. Open the console at `/`. The passkeys stay valid. The operator sessions stay valid
-   in 0.8.0, but not in 0.9.0.
+   in 0.8.0, but not in 0.9.0 or later.
 4. Make one request for a harmless operation on a test container, and approve it.
    The status for the agent must have `execution_state` `succeeded`. Then check the
    container, because this state is a claim of the worker.
@@ -138,13 +206,15 @@ If the versions are different for some time:
 
 Stop the bridge and the worker first. Then follow
 [Return to an earlier release](database.md#return-to-an-earlier-release). Release
-0.7.0 starts with the database of 0.8.0 or 0.9.0, so you do not need the backup. After
+0.7.0 starts with the database of 0.8.0, 0.9.0 or 0.10.0, so you do not need the backup. After
 the return:
 
 - `execution_state` is always `not_executed` again, and the reports are not visible.
 - A repeated create call makes a second request.
 - `/ready`, `/metrics` and the commands for the worker, the bridge and the audit export
   do not exist.
-- The passkeys and the operator sessions stay valid. The next start of 0.9.0 does not
-  accept a session that 0.7.0 started.
+- The [closed state](configuration.md#closed-state) does not exist. If the service
+  must stay closed, do not start 0.7.0.
+- The passkeys and the operator sessions stay valid. The next start of 0.9.0 or later
+  does not accept a session that 0.7.0 started.
 - The service starts without notifications when the webhook file is not usable.
