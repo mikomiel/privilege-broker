@@ -6,7 +6,7 @@ passkey continues to work, whatever its key is.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Iterable
 from typing import Any
 
 from cryptography.hazmat.primitives.asymmetric.ec import SECP256R1, SECP384R1, EllipticCurvePublicKey
@@ -28,7 +28,7 @@ PASSKEY_ALGORITHMS = (
     Algorithm.EDDSA,
 )
 
-#: Offered for an added passkey. Release 0.7.0 is the first one that can verify ES384.
+#: Offered for an added or invited passkey. Release 0.7.0 is the first one that can verify ES384.
 ADDED_PASSKEY_ALGORITHMS = (
     Algorithm.ML_DSA_87,
     Algorithm.ML_DSA_65,
@@ -84,6 +84,10 @@ def algorithm_name(public_key: bytes) -> str:
         return _NAMES.get(decode_credential_public_key(public_key).alg, "unknown")
     except Exception:
         return "unknown"
+
+
+def describe_algorithms(numbers: Iterable[int]) -> str:
+    return ", ".join(_NAMES.get(number, "unknown") for number in numbers)
 
 
 def check_new_key(public_key: bytes, offered: Collection[int]) -> None:

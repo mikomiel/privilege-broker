@@ -308,13 +308,11 @@ def test_change_goes_from_the_proposal_to_the_event_and_the_notice(
     assert lines[:3] == [f"🔑 Identity change: {kind}", "Actor: admin first-demo", f"Target: {text}"]
 
 
-@pytest.mark.parametrize("kind", ["admin.remove", "admin.recover", "unknown", ""])
+@pytest.mark.parametrize("kind", ["admin.bootstrap", "admin.recover", "unknown", ""])
 def test_kind_that_the_page_cannot_show_is_refused(admins, kind) -> None:
-    store, first, second, _ = admins
-    # Valid for the core, so only the routes refuse it.
-    params = {"admin": second.id} if kind == "admin.remove" else {}
+    store, first, *_ = admins
     changes = store.connection.total_changes
-    refused = first.propose(kind, **params)
+    refused = first.propose(kind)
     assert _result(refused) == (409, {"detail": "identity change is not valid", "code": "invalid_request"})
     assert store.connection.total_changes == changes
 
@@ -605,7 +603,7 @@ const navigator = {credentials: {create: async ({publicKey}) => {
     response: {authenticatorData: buffer, clientDataJSON: buffer, signature: buffer, userHandle: null}};
 }}};
 const shown = [];
-const parts = ['lists', 'rename', 'confirm', 'reload'].filter(id => elements[id]);
+const parts = ['lists', 'rename', 'confirm', 'link', 'reload'].filter(id => elements[id]);
 const nodes = () => Object.values(elements).flatMap(node => node.all());
 const show = () => shown.push({
   state: (elements.state || elements['signin-msg']).own,
@@ -804,12 +802,18 @@ def test_page_explains_each_failure(admins) -> None:
 @needs_node
 def test_console_without_a_passkey_names_the_way_in(store) -> None:
     client = TestClient(_app(store), base_url=ORIGIN)
+    recover = (
+        "No passkey is active, so nobody can sign in. The bootstrap enrollment is closed. A person must recover an "
+        'admin with "privilege-broker-admin recover start --admin NAME" on the broker host.'
+    )
     new = _run(client.get("/").text)[0][0]["state"]
     assert new == "No passkey is enrolled yet. Complete bootstrap enrollment first."
     # The host revoked the last passkey, and the bootstrap stays closed.
     store.connection.execute("INSERT INTO broker_bootstrap_state VALUES ('consumed', 1)")
-    closed = _run(client.get("/").text)[0][0]["state"]
-    assert closed == (
-        "No passkey is active, so nobody can sign in. The bootstrap enrollment is closed. A person must recover an "
-        'admin with "privilege-broker-admin recover" on the broker host.'
-    )
+    assert _run(client.get("/").text)[0][0]["state"] == recover
+    # A stored passkey without an active admin cannot sign in either.
+    _add_admin(store, "demo")
+    assert _run(client.get("/").text)[0][0]["state"] != recover
+    store.connection.execute("UPDATE broker_admins SET removed_at = 1")
+    assert store.has_passkey()
+    assert _run(client.get("/").text)[0][0]["state"] == recover

@@ -25,7 +25,7 @@ section, form { background: var(--surface); border: 1px solid var(--border); bor
 #lists { display: flex; flex-direction: column; gap: 1.1rem; }
 ul { list-style: none; }
 li { padding: .65rem 0; border-top: 1px solid var(--border); }
-li p, dd, #state { overflow-wrap: anywhere; white-space: pre-wrap; }
+li p, dd, #state, #link-text { overflow-wrap: anywhere; white-space: pre-wrap; }
 .detail, dt { color: var(--muted); font-size: .84rem; }
 .warn { color: var(--warn); font-size: .84rem; }
 dd { margin-bottom: .6rem; }
@@ -51,7 +51,10 @@ button:disabled { opacity: .4; cursor: not-allowed; }
 <p id="state" role="status" tabindex="-1">Loading...</p>
 <div><button id="reload" type="button" hidden>Load the list again</button></div>
 <div id="lists" hidden>
-  <section aria-labelledby="admins-title"><h2 id="admins-title">Admins</h2><ul id="admins"></ul></section>
+  <section aria-labelledby="admins-title"><h2 id="admins-title">Admins</h2><ul id="admins"></ul>
+    <button id="invite" type="button">Invite an admin</button>
+  </section>
+  <section aria-labelledby="invitations-title"><h2 id="invitations-title">Open invitations</h2><ul id="invitations"></ul></section>
   <section aria-labelledby="passkeys-title"><h2 id="passkeys-title">Passkeys</h2><ul id="passkeys"></ul>
     <button id="add" type="button">Add a passkey</button>
     <p class="detail">To replace a passkey, add another one, sign in with it, and then revoke the old one. An authenticator that already has a passkey for you cannot add a second one.</p>
@@ -65,7 +68,7 @@ button:disabled { opacity: .4; cursor: not-allowed; }
 </div>
 <form id="rename" hidden>
   <h2 id="rename-title"></h2>
-  <label for="new-name">New name</label>
+  <label id="new-label" for="new-name"></label>
   <input id="new-name" autocomplete="off" required>
   <button type="submit">Continue</button>
   <button id="rename-cancel" type="button">Cancel</button>
@@ -76,6 +79,11 @@ button:disabled { opacity: .4; cursor: not-allowed; }
   <p id="confirm-effect"></p>
   <button id="confirm-button" type="button">Confirm with passkey</button>
   <button id="confirm-cancel" type="button">Cancel</button>
+</section>
+<section id="link" aria-labelledby="link-title" hidden>
+  <h2 id="link-title">Invitation link</h2>
+  <p id="link-text"></p>
+  <button id="link-done" type="button">I have the link</button>
 </section>
 </main>
 <script nonce="__CSP_NONCE__">
@@ -92,7 +100,7 @@ const time = seconds => typeof seconds === 'number' ? new Date(seconds * 1000).t
 
 // Show one part of the page. The keyboard focus goes to the text that tells what happened.
 const view = name => {
-  for (const part of ['lists', 'rename', 'confirm']) byId(part).hidden = part !== name;
+  for (const part of ['lists', 'rename', 'confirm', 'link']) byId(part).hidden = part !== name;
   byId('reload').hidden = name !== 'lists' && name !== 'failed';
 };
 const say = text => {
@@ -125,7 +133,7 @@ const run = action => async event => {
 };
 
 const signedOut = text => {
-  for (const list of ['admins', 'passkeys', 'sessions', 'changes', 'confirm-details']) byId(list).replaceChildren();
+  for (const list of ['admins', 'invitations', 'passkeys', 'sessions', 'changes', 'confirm-details']) byId(list).replaceChildren();
   view('signed-out');
   say(`${text} You are not signed in. Sign in at the request console.`.trim());
 };
@@ -148,9 +156,24 @@ const NOTICES = {pending: 'not sent yet', sent: 'sent', failed: 'failed', disabl
 const render = data => {
   byId('admins').replaceChildren(...data.admins.map(admin => row(
     admin.current ? `${admin.name} (you)` : admin.name,
-    [[`Created: ${time(admin.created_at)}`]],
+    [
+      [`Created: ${time(admin.created_at)}`],
+      [`${(admin.created_by || '').startsWith('admin ') ? 'Invited' : 'Created'} by: ${admin.created_by || 'unknown'}`]
+    ],
     ...(admin.current ? [button('Rename', admin.name, async () => askName('admin.rename', `Rename: ${admin.name}`, {}))] : []),
-    button('End all sessions', admin.name, () => propose('admin.sign-out', {admin: admin.admin_id}))
+    button('End all sessions', admin.name, () => propose('admin.sign-out', {admin: admin.admin_id})),
+    button('Remove', admin.name, () => propose('admin.remove', {admin: admin.admin_id}))
+  )));
+  byId('invitations').replaceChildren(...(data.invitations.length ? [] : [el('li', 'None', 'detail')]), ...data.invitations.map(({invitation, name, ...open}) => row(
+    name,
+    [
+      [`Invited by: ${open.invited_by || 'unknown'}`],
+      [open.registered ? 'A passkey is registered. Confirm it with the comparison code.' : 'The link is not used yet.'],
+      [`Ends: ${time(open.expires_at)}`],
+      [`Invitation: ${invitation.slice(0, 8)}`]
+    ],
+    ...(open.registered ? [button('Confirm', name, async () => askName('admin.add', `Confirm: ${name}`, {invitation}, CODE_ADVICE, 'code', 'Comparison code'))] : []),
+    button('Cancel invitation', name, () => propose('invitation.cancel', {invitation}))
   )));
   byId('passkeys').replaceChildren(...data.passkeys.map(key => row(
     key.name || 'Passkey without a name',
@@ -204,16 +227,20 @@ const refresh = async text => {
 };
 
 let renaming, proposal, adding = false;
-const askName = (kind, title, params, text = '') => {
-  renaming = {kind, params};
+// Ask for the one value that a change needs from the person: a name, or the code of an invitation.
+const askName = (kind, title, params, text = '', field = 'name', label = 'New name') => {
+  renaming = {kind, params, field};
   adding = kind === 'passkey.add';
   byId('rename-title').textContent = title;
+  byId('new-label').textContent = label;
   byId('new-name').value = '';
   say(text);
   view('rename');
   byId('new-name').focus();
 };
 
+const CODE_ADVICE = 'Ask the invited person for the code, for example in a call. Do not accept it from the channel that you used for the link.';
+const WRONG_CODE = 'Check the code for a typing error. If the person reads the same code again, cancel the invitation, because another person possibly used the link.';
 const LEFT_OVER = 'If the authenticator stored a new passkey, delete it there.';
 const UNSUPPORTED = 'The authenticator may not support the permitted algorithms. Use another one, or ask the person who runs the broker about the setting PVE_BROKER_PASSKEY_LEGACY_ALGORITHMS.';
 // Create a passkey, which has no authority until the change that names it is confirmed.
@@ -265,7 +292,8 @@ const propose = async (kind, params) => {
   } catch (error) {
     if (error.code === 'authentication_required') signedOut('Your session ended. Nothing changed.');
     else if (error.code === 'rate_limited') say('Too many attempts. Nothing changed. Wait one minute.');
-    else if (error instanceof Refused) say(`This change is not possible: ${error.message}. Nothing changed.`);
+    // The form stays, so the person can correct the value.
+    else if (error instanceof Refused) say(`This change is not possible: ${error.message}. Nothing changed.${error.message === 'comparison code does not match' ? ` ${WRONG_CODE}` : ''}`);
     else say('The broker did not answer. Nothing changed. Try again.');
     return;
   }
@@ -302,7 +330,11 @@ const confirmChange = async () => {
     else await refresh(`${reasons[error.code] || `The broker refused the change: ${error.message}. Nothing changed.`}${adding ? ` ${LEFT_OVER}` : ''}`);
     return;
   }
-  if (result.signed_out) signedOut('The change is applied.');
+  if (result.link) {
+    byId('link-text').textContent = result.link;
+    view('link');
+    say('The invitation is open for 24 hours. Copy the link now and send it only to the invited person. The page shows it only once. The person then gives you a comparison code. Get it through another channel than the one for the link.');
+  } else if (result.signed_out) signedOut('The change is applied.');
   else await refresh('The change is applied.');
 };
 
@@ -312,7 +344,12 @@ const cancel = run(async () => {
 });
 byId('reload').onclick = run(() => refresh(''));
 byId('end-all').onclick = run(() => propose('session.end-all', {}));
-byId('rename').onsubmit = run(() => propose(renaming.kind, {...renaming.params, name: byId('new-name').value}));
+byId('rename').onsubmit = run(() => propose(renaming.kind, {...renaming.params, [renaming.field]: byId('new-name').value}));
+byId('invite').onclick = run(async () => askName('invitation.create', 'Name of the new admin', {}));
+byId('link-done').onclick = run(() => {
+  byId('link-text').textContent = '';
+  return refresh('');
+});
 byId('add').onclick = run(addPasskey);
 byId('rename-cancel').onclick = cancel;
 byId('confirm-cancel').onclick = cancel;

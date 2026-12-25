@@ -11,6 +11,7 @@ from .store import Store
 #: Every name that the broker writes. The metrics show one total for each.
 EVENTS = frozenset(
     {
+        "admin_added",
         "admin_recovered",
         "admin_removed",
         "admin_renamed",
@@ -26,6 +27,8 @@ EVENTS = frozenset(
         "execution_report_conflict",
         "execution_reported",
         "identity_proposal_refused",
+        "invitation_cancelled",
+        "invitation_created",
         "lease_fetched",
         "notification_failed",
         "notification_sent",
@@ -62,6 +65,7 @@ EVENTS = frozenset(
 #: The events that change who can approve. They are never deleted.
 IDENTITY_EVENTS = frozenset(
     {
+        "admin_added",
         "admin_recovered",
         "admin_removed",
         "enrollment_bootstrap_completed",

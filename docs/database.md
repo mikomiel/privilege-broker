@@ -193,7 +193,7 @@ needs no passkey.
 
 | Command | Effect |
 | --- | --- |
-| `list` | Shows the admins, their passkeys with the algorithm, and their sessions. Changes no data |
+| `list` | Shows the admins, their passkeys with the algorithm, their sessions and the open invitations. Changes no data |
 | `revoke REFERENCE` | Revokes one passkey and ends its sessions |
 | `revoke REFERENCE --last` | The same, also for the last passkey of an admin |
 | `sign-out SESSION` | Ends one session |
