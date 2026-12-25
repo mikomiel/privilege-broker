@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Register broker passkey</title>
+</head>
+<body>
+<main>
+<h1>Register broker passkey</h1>
+<p id="state"></p>
+<p><strong id="code"></strong></p>
+<button id="register">Register passkey</button>
+</main>
+<script nonce="__CSP_NONCE__">
+const bytes = value => Uint8Array.from(atob(value.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+const b64 = value => btoa(String.fromCharCode(...new Uint8Array(value))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const state = document.getElementById('state');
+const button = document.getElementById('register');
+// The token stays only in this variable, so another attempt works until the page is closed or loaded again.
+const token = location.hash.slice(1);
+history.replaceState(null, '', location.pathname);
+// A link that is opened in this tab changes only the fragment, and the browser does not load the page.
+window.onhashchange = () => location.reload();
+const send = (step, body) => fetch(`/v1/broker/registrations/${step}`, {
+  method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({token, ...body})
+});
+const showRefusal = async reply => {
+  const refusal = await reply.json();
+  if (typeof refusal.detail !== 'string') throw new TypeError('no reason in the reply');
+  if (refusal.code === 'request_state_conflict') {
+    state.textContent = 'This link cannot be used. It is used, expired, replaced or incomplete. A new link is necessary. If you did not use this link, another person possibly did. Tell the person who gave it to you.';
+  } else {
+    state.textContent = `Passkey not registered: ${refusal.detail}.`;
+  }
+};
+// Return true when the passkey is registered.
+const register = async () => {
+  const opened = await send('options');
+  if (!opened.ok) { await showRefusal(opened); return false; }
+  const options = await opened.json();
+  options.challenge = bytes(options.challenge); options.user.id = bytes(options.user.id); options.excludeCredentials.forEach(c => c.id = bytes(c.id));
+  let credential;
+  try {
+    credential = await navigator.credentials.create({publicKey: options});
+  } catch (error) {
+    // Some browsers report an authenticator without a permitted algorithm only as a general error.
+    state.textContent = 'Passkey registration was not completed. Try again. If it fails again, use another authenticator.';
+    return false;
+  }
+  const result = await send('complete', {credential: {id: credential.id, rawId: b64(credential.rawId), type: credential.type, response: {
+    attestationObject: b64(credential.response.attestationObject), clientDataJSON: b64(credential.response.clientDataJSON)
+  }}});
+  if (!result.ok) { await showRefusal(result); return false; }
+  const code = (await result.json()).comparison_code;
+  if (typeof code !== 'string') throw new TypeError('no code in the reply');
+  document.getElementById('code').textContent = code;
+  state.textContent = 'Passkey registered. It cannot sign in or approve yet. Give this comparison code to the person who runs the command on the broker host. Do not send it in the same way as the link. The page shows the code only once.';
+  return true;
+};
+button.onclick = async () => {
+  button.disabled = true;
+  state.textContent = 'Waiting for passkey confirmation...';
+  try {
+    button.disabled = await register();
+  } catch (error) {
+    // No usable reply, for example a proxy error or a lost connection. The passkey can be stored already.
+    state.textContent = 'Passkey registration could not be confirmed. Try again. If the link cannot be used then, a new link is necessary.';
+    button.disabled = false;
+  }
+};
+state.textContent = token ? 'Ready to register a passkey.' : 'The link is not complete, or the page was loaded again. Open the complete link.';
+// Always set it: some browsers keep the earlier value after a reload.
+button.disabled = !token;
+</script>
+</body>
+</html>

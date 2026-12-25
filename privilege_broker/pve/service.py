@@ -15,6 +15,7 @@ import os
 import secrets
 import time
 import uuid
+from collections.abc import Sequence
 from contextlib import asynccontextmanager, contextmanager, nullcontext, suppress
 from importlib.resources import files
 from pathlib import Path
@@ -40,12 +41,12 @@ try:
         verify_authentication_response,
         verify_registration_response,
     )
-    from webauthn.helpers import options_to_json
-    from webauthn.helpers.cose import COSEAlgorithmIdentifier
+    from webauthn.helpers import options_to_json, parse_attestation_object
     from webauthn.helpers.exceptions import WebAuthnException
     from webauthn.helpers.structs import (
         AuthenticatorSelectionCriteria,
         PublicKeyCredentialDescriptor,
+        ResidentKeyRequirement,
         UserVerificationRequirement,
     )
 except ModuleNotFoundError as exc:
@@ -56,7 +57,9 @@ except ModuleNotFoundError as exc:
     ) from exc
 
 from ..core import monitoring
-from ..core.audit import append_event, list_events
+from ..core.algorithms import PASSKEY_ALGORITHMS, check_new_key
+from ..core.audit import MINIMUM_RETENTION_SECONDS, append_event, list_events
+from ..core.audit import retention_job as audit_retention_job
 from ..core.authenticator_data import check_assertion, check_registration
 from ..core.canonical import b64decode, b64encode
 from ..core.ceremony import AssertionVerifier, CeremonyError, Purpose, begin, decision
@@ -88,10 +91,18 @@ from ..core.passkeys import (
     PasskeyStore,
     RegistrationResult,
     RegistrationVerifier,
-    enrollment_user_handle,
 )
-from ..core.pickup import pickup_view, poll_after_seconds, pve_pickup_deadline
+from ..core.pickup import pickup_view, poll_after_seconds, pve_expired, pve_pickup_deadline
 from ..core.refusals import Refusal, install_refusal_format
+from ..core.registrations import (
+    BOOTSTRAP_CLOSED,
+    RegistrationKey,
+    accept_registration,
+    begin_registration,
+    complete_bootstrap,
+    expiry_job,
+    open_bootstrap,
+)
 from ..core.replies import HttpReplies, ReplyCounterLayer
 from ..core.request_body import InputError, JsonObject, install_request_body_rules
 from ..notifications import DiscordNotifier, approval_message, describe_error
@@ -137,15 +148,6 @@ from .authorization import create_request as broker_create_request
 
 BROKER_GRANT_TTL_SECONDS = 300  # 5 minutes
 
-#: Algorithms offered and accepted at enrollment, most preferred first. The list is explicit
-#: because the default of the webauthn package can change between versions, and
-#: an older release could then not verify a new passkey.
-PASSKEY_ALGORITHMS = (
-    COSEAlgorithmIdentifier.EDDSA,
-    COSEAlgorithmIdentifier.ECDSA_SHA_256,
-    COSEAlgorithmIdentifier.RSASSA_PKCS1_v1_5_SHA_256,
-)
-
 #: Approval lifecycle states stored in ``broker_requests.status``. The
 #: agent-facing status view passes these through unchanged so existing
 #: pollers keep their wire values; any other stored value fails closed.
@@ -165,6 +167,7 @@ CONFLICTING_REPORTS = "CONFLICTING_REPORTS"
 
 #: A worker sends ``expected`` with its certificate request when it will report the result.
 EXECUTION_REPORT_HEADER = "Execution-Report"
+_AUDIT_RETENTION_TOO_SHORT = f"the audit retention must be at least {MINIMUM_RETENTION_SECONDS} seconds (90 days)"
 
 # ---------------------------------------------------------------------------
 # Pydantic models
@@ -215,6 +218,16 @@ class CompleteRegistration(BaseModel):
     credential: JsonObject
 
 
+class LinkToken(BaseModel):
+    """The token of a registration link. Every text is accepted here, so that each wrong one gets the same refusal."""
+
+    token: str = Field(repr=False)
+
+
+class CompleteLinkRegistration(LinkToken):
+    credential: JsonObject
+
+
 # ---------------------------------------------------------------------------
 # WebAuthn verifier protocols
 # ---------------------------------------------------------------------------
@@ -255,6 +268,22 @@ class WebAuthnAssertionVerifier:
         return passkey.operator, verified.new_sign_count
 
 
+#: The person cannot change the algorithm, so the text names only what helps. The log has the reason.
+UNSUPPORTED_AUTHENTICATOR = "this authenticator cannot be used; use another authenticator"
+
+
+def _new_public_key(credential: dict[str, Any]) -> bytes:
+    """Return the public key that the browser sent, before anything is verified."""
+    try:
+        # First, because the package decodes the data without a limit.
+        check_registration(credential)
+        attestation = parse_attestation_object(b64decode(credential["response"]["attestationObject"]))
+        return attestation.auth_data.attested_credential_data.credential_public_key
+    except Exception:
+        # The package raises many types for data that is not valid.
+        raise ValueError("passkey registration verification failed") from None
+
+
 class WebAuthnRegistrationVerifier:
     """Real WebAuthn registration verifier using the webauthn package."""
 
@@ -262,16 +291,23 @@ class WebAuthnRegistrationVerifier:
         self._rp_id = rp_id
         self._origin = origin
 
-    def verify(self, credential: dict[str, Any], challenge: bytes) -> RegistrationResult:
+    def verify(
+        self, credential: dict[str, Any], challenge: bytes, algorithms: Sequence[int] = PASSKEY_ALGORITHMS
+    ) -> RegistrationResult:
+        public_key = _new_public_key(credential)
         try:
-            check_registration(credential)
+            check_new_key(public_key, algorithms)
+        except ValueError as exc:
+            _LOG.warning("passkey registration refused: %s", exc)
+            raise RefusedError(UNSUPPORTED_AUTHENTICATOR, Code.PASSKEY_REFUSED) from None
+        try:
             verified = verify_registration_response(
                 credential=credential,
                 expected_challenge=challenge,
                 expected_rp_id=self._rp_id,
                 expected_origin=self._origin,
                 require_user_verification=True,
-                supported_pub_key_algs=list(PASSKEY_ALGORITHMS),
+                supported_pub_key_algs=list(algorithms),
             )
         except (ValueError, WebAuthnException):
             raise ValueError("passkey registration verification failed") from None
@@ -606,10 +642,8 @@ class BrokerStore(PasskeyStore):
             if row is None:
                 raise RefusedError("request not found", Code.REQUEST_NOT_FOUND)
             request = dict(row)
-            if request["expires_at"] < now and (
-                request["status"] == "pending"
-                or (request["status"] == "approved" and not request["certificate_fetched"])
-            ):
+            picked_up = bool(request["certificate_fetched"])
+            if pve_expired(request["status"], request["expires_at"], now, picked_up=picked_up):
                 with nullcontext() if self._connection.in_transaction else self.transaction():
                     expired = self._connection.execute(
                         "UPDATE broker_requests SET status = 'expired' "
@@ -1074,6 +1108,7 @@ def create_broker_app(
     operator_session_ttl_seconds: int = DEFAULT_OPERATOR_SESSION_TTL_SECONDS,
     trust_client_address: bool = False,
     monitoring_token: str = "",
+    audit_retention_seconds: int | None = None,
 ) -> FastAPI:
     """Create the broker FastAPI application.
 
@@ -1122,9 +1157,14 @@ def create_broker_app(
     monitoring_token:
         Bearer token for ``GET /ready`` and ``GET /metrics``. Without it, the
         paths do not exist.
+    audit_retention_seconds:
+        Age at which the maintenance task deletes an audit row that no request
+        needs, at least 90 days. ``None`` deletes no row.
     """
     if store is None or signer is None:
         raise ValueError("an explicit store and lease signer are required")
+    if audit_retention_seconds is not None and audit_retention_seconds < MINIMUM_RETENTION_SECONDS:
+        raise ValueError(_AUDIT_RETENTION_TOO_SHORT)
     migrate(store)
     store.adopt_passkeys()
     effective_pve_labels = pve_labels if pve_labels is not None else PveDisplayLabels()
@@ -1134,7 +1174,12 @@ def create_broker_app(
     verifier = verifier or WebAuthnAssertionVerifier(rp_id, origin)
     registration_verifier = registration_verifier or WebAuthnRegistrationVerifier(rp_id, origin)
 
-    maintenance = Maintenance([retention_job(store, unifi_policy)] if unifi_policy is not None else [])
+    jobs = [expiry_job(store)]
+    if unifi_policy is not None:
+        jobs.append(retention_job(store, unifi_policy))
+    if audit_retention_seconds is not None:
+        jobs.append(audit_retention_job(store, audit_retention_seconds))
+    maintenance = Maintenance(jobs)
 
     @asynccontextmanager
     async def with_maintenance(app: FastAPI):
@@ -1358,6 +1403,32 @@ def create_broker_app(
 
     # -- Enrollment -------------------------------------------------------
 
+    def registration_options(key: RegistrationKey) -> dict[str, Any]:
+        """Start one attempt and return its WebAuthn options, which are the same for each purpose."""
+        start = begin_registration(store, key)
+        options = generate_registration_options(
+            rp_id=rp_id,
+            rp_name="PVE SSH Broker",
+            user_name=start.name,
+            user_display_name=start.name,
+            user_id=start.user_handle,
+            challenge=start.challenge,
+            exclude_credentials=[PublicKeyCredentialDescriptor(id=b64decode(k.credential_id)) for k in start.exclude],
+            authenticator_selection=AuthenticatorSelectionCriteria(
+                resident_key=ResidentKeyRequirement.PREFERRED,
+                user_verification=UserVerificationRequirement.REQUIRED,
+            ),
+            supported_pub_key_algs=start.algorithms,
+        )
+        return json.loads(options_to_json(options))
+
+    def enrollment_error(exc: ValueError) -> Refusal:
+        """Say if a new enrollment can help. It cannot after the one-time bootstrap is closed."""
+        if isinstance(exc, RefusedError) and exc.code is Code.REQUEST_STATE_CONFLICT:
+            closed = str(exc) == BOOTSTRAP_CLOSED or store.bootstrap_closed()
+            exc = RefusedError(BOOTSTRAP_CLOSED if closed else "enrollment is not pending", exc.code)
+        return _http_error(exc)
+
     @app.post("/v1/broker/enrollments", status_code=201)
     @limiter.limit("3/15minutes")
     def begin_enrollment(
@@ -1378,50 +1449,72 @@ def create_broker_app(
             store.audit_bootstrap_rejection("enrollment key did not match")
             raise Refusal(401, Code.AUTHENTICATION_REQUIRED, "enrollment authentication failed")
         try:
-            enrollment_id, _, _ = store.begin_enrollment(body.operator)
+            with store.transaction():
+                key = open_bootstrap(store, body.operator, int(time.time()))
         except ValueError as exc:
             raise _http_error(exc) from exc
-        return {"enrollment_id": enrollment_id, "status": "pending"}
+        return {"enrollment_id": key.registration_id, "status": "pending"}
 
     @app.get("/v1/broker/enrollments/{enrollment_id}/options")
     def enrollment_options(enrollment_id: str) -> dict[str, Any]:
         try:
-            row = store.get_pending_enrollment(enrollment_id)
+            if store.bootstrap_closed():
+                raise RefusedError(BOOTSTRAP_CLOSED, Code.REQUEST_STATE_CONFLICT)
+            return registration_options(RegistrationKey(enrollment_id))
         except ValueError as exc:
-            raise _http_error(exc) from exc
-        passkeys = store.list_passkeys()
-        options = generate_registration_options(
-            rp_id=rp_id,
-            rp_name="PVE SSH Broker",
-            user_name=row["operator"],
-            user_display_name=row["operator"],
-            user_id=enrollment_user_handle(row["operator"]),
-            challenge=row["challenge"],
-            exclude_credentials=[PublicKeyCredentialDescriptor(id=b64decode(k.credential_id)) for k in passkeys],
-            authenticator_selection=AuthenticatorSelectionCriteria(
-                user_verification=UserVerificationRequirement.REQUIRED,
-            ),
-            supported_pub_key_algs=list(PASSKEY_ALGORITHMS),
-        )
-        return json.loads(options_to_json(options))
+            raise enrollment_error(exc) from exc
 
     @app.post("/v1/broker/enrollments/{enrollment_id}/complete")
     def complete_enrollment(enrollment_id: str, body: CompleteRegistration, request: Request) -> dict[str, str]:
         require_origin(request)
         try:
-            passkey = store.complete_enrollment(
-                enrollment_id,
-                body.credential,
-                registration_verifier,
-                enrollment_key,
+            passkey = complete_bootstrap(
+                store, RegistrationKey(enrollment_id), body.credential, registration_verifier, enrollment_key
             )
         except ValueError as exc:
-            raise _http_error(exc) from exc
+            raise enrollment_error(exc) from exc
         return {"status": "enrolled", "operator": passkey.operator}
 
     @app.get("/v1/broker/enroll/{enrollment_id}", response_class=HTMLResponse)
     def enrollment_page(enrollment_id: str) -> HTMLResponse:
         return html_page(_ENROLLMENT_HTML_TEMPLATE, {"__ENROLLMENT_ID__": html_json_attribute(enrollment_id)})
+
+    # -- Registration with a link -----------------------------------------
+    # Only the host opens such a registration. These routes give no authority and no session.
+
+    def link_error(exc: ValueError) -> Refusal:
+        """Give one refusal for a used, expired, replaced or unknown token. The audit log has the reason."""
+        if isinstance(exc, RefusedError) and exc.code is Code.REQUEST_STATE_CONFLICT:
+            exc = RefusedError("registration link cannot be used", exc.code)
+        return _http_error(exc)
+
+    @app.get("/v1/broker/register", response_class=HTMLResponse, dependencies=operator_only)
+    @limiter.limit("60/minute", key_func=identity_key)
+    def registration_page(request: Request, response: Response) -> HTMLResponse:
+        return html_page(_REGISTRATION_HTML_TEMPLATE, {})
+
+    @app.post("/v1/broker/registrations/options", dependencies=operator_only)
+    @limiter.limit("20/minute", key_func=identity_key)
+    def link_registration_options(body: LinkToken, request: Request, response: Response) -> dict[str, Any]:
+        require_origin(request)
+        try:
+            return registration_options(RegistrationKey(token=body.token))
+        except ValueError as exc:
+            raise link_error(exc) from exc
+
+    @app.post("/v1/broker/registrations/complete", dependencies=operator_only)
+    @limiter.limit("10/minute", key_func=identity_key)
+    def complete_link_registration(
+        body: CompleteLinkRegistration, request: Request, response: Response
+    ) -> dict[str, str]:
+        require_origin(request)
+        try:
+            code = accept_registration(
+                store, RegistrationKey(token=body.token), body.credential, registration_verifier
+            )
+        except ValueError as exc:
+            raise link_error(exc) from exc
+        return {"comparison_code": code}
 
     # -- Approval ---------------------------------------------------------
 
@@ -1681,6 +1774,18 @@ def create_broker_app_from_env() -> FastAPI:
         except ValueError as exc:
             raise RuntimeError(f"PVE_BROKER_OPERATOR_SESSION_TTL_SECONDS is invalid: {exc}") from exc
 
+    audit_retention = None
+    audit_retention_raw = os.environ.get("PVE_BROKER_AUDIT_RETENTION_SECONDS", "")
+    if audit_retention_raw:
+        try:
+            audit_retention = int(audit_retention_raw)
+            if str(audit_retention) != audit_retention_raw.strip():
+                raise ValueError("must be a plain integer")
+            if audit_retention < MINIMUM_RETENTION_SECONDS:
+                raise ValueError(_AUDIT_RETENTION_TOO_SHORT)
+        except ValueError as exc:
+            raise RuntimeError(f"PVE_BROKER_AUDIT_RETENTION_SECONDS is invalid: {exc}") from exc
+
     monitoring_token = ""
     monitoring_token_path = os.environ.get("PVE_BROKER_MONITORING_TOKEN_FILE", "")
     if monitoring_token_path:
@@ -1719,6 +1824,7 @@ def create_broker_app_from_env() -> FastAPI:
             operator_session_ttl_seconds=operator_session_ttl,
             trust_client_address=trust_client_address,
             monitoring_token=monitoring_token,
+            audit_retention_seconds=audit_retention,
         )
     except Exception:
         store.close()
@@ -1730,3 +1836,4 @@ def create_broker_app_from_env() -> FastAPI:
 # ---------------------------------------------------------------------------
 
 _ENROLLMENT_HTML_TEMPLATE = files(__package__).joinpath("templates/enrollment.html").read_text(encoding="utf-8")
+_REGISTRATION_HTML_TEMPLATE = files(__package__).joinpath("templates/registration.html").read_text(encoding="utf-8")
