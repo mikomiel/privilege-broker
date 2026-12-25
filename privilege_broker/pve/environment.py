@@ -63,8 +63,20 @@ def https_url(value: str) -> str:
 
 
 def https_origin(value: str) -> str:
-    """Accept an origin as a browser sends it: no path, no slash at the end and no uppercase letter."""
-    if not re.fullmatch(r"https://[a-z0-9.-]+(:[0-9]{1,5})?", value):
+    """Accept a WebAuthn origin as a browser sends it; http:// only for localhost.
+
+    No path, slash at the end, uppercase letter, default port or IP address.
+    """
+    match = re.fullmatch(r"(https?)://([a-z0-9._-]+)(?::([1-9][0-9]{0,4}))?", value)
+    if not match:
+        raise ValueError
+    scheme, host, port = match.groups()
+    if scheme == "http" and host != "localhost" and not host.endswith(".localhost"):
+        raise ValueError
+    if port and (int(port) > 65535 or int(port) == (443 if scheme == "https" else 80)):
+        raise ValueError
+    # A browser reads a host that ends in a number as an IPv4 address.
+    if re.fullmatch(r"[0-9]+|0x[0-9a-f]*", host.removesuffix(".").rsplit(".", 1)[-1]):
         raise ValueError
     return value
 
