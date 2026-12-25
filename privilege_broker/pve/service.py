@@ -1483,7 +1483,7 @@ def create_broker_app(
     # Only the host opens such a registration. These routes give no authority and no session.
 
     def link_error(exc: ValueError) -> Refusal:
-        """Give one refusal for a used, expired, replaced or unknown token. The audit log has the reason."""
+        """Give one refusal for each token that cannot be used. The audit log has the reason if the row exists."""
         if isinstance(exc, RefusedError) and exc.code is Code.REQUEST_STATE_CONFLICT:
             exc = RefusedError("registration link cannot be used", exc.code)
         return _http_error(exc)
