@@ -34,6 +34,13 @@ uv run python scripts/check_estate_identifiers.py
 git diff --check
 ```
 
+For a faster local loop, run the tests on four workers. CI runs the serial
+command above.
+
+```sh
+uv run python -m pytest -q -n 4
+```
+
 For a change in `mcp-server/`, also run the Go checks there. `go.mod` names the
 toolchain. `go test -race` needs a C compiler:
 
