@@ -38,7 +38,8 @@ Make a backup before each upgrade:
 
 Protect the backup in the same way as the database.
 
-The first start of the release with admins also does the following:
+The first start of release 0.9.0 or later on the database of an earlier release also does
+the following:
 
 - It creates one admin for each operator name in `broker_passkeys`, and one
   record for each passkey. The passkeys, their counters and the names do not
@@ -51,7 +52,7 @@ The first start of the release with admins also does the following:
 | Earlier release | Result on the upgraded database |
 | --- | --- |
 | 0.7.0 or earlier | It ignores the number and the tables that it does not know, and starts. An approval or a sign-in that is open during the return needs a new click on its page. |
-| A release that knows fewer steps than the number in the database | It reports both numbers, changes nothing and does not start. Restore the backup from before the upgrade, or start the newer release again. |
+| A release that knows fewer steps than the number in the database, for example 0.8.0 on the database of 0.9.0 | It reports both numbers, changes nothing and does not start. Restore the backup from before the upgrade, or start the newer release again. |
 
 Release 0.7.0 and earlier accept every row in `broker_passkeys`. A passkey that
 was removed stays removed there, because its row is deleted.

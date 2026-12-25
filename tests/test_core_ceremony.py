@@ -6,8 +6,10 @@ import sqlite3
 from contextlib import closing
 from dataclasses import replace
 
+import cbor2
 import pytest
 from fastapi.testclient import TestClient
+from test_core_admins import _create, _enroll, _sign_in, broker, enrolled  # noqa: F401 - fixtures
 from test_pve_webauthn import (  # noqa: F401 - service is a fixture
     ORIGIN,
     SoftwareAuthenticator,
@@ -236,6 +238,79 @@ def test_page_tells_the_operator_to_click_again(approval) -> None:
     assert "too many attempts, wait one minute" in page
     assert '<button id="approve">Approve with passkey</button>' in page
     assert '<button id="deny">Deny</button>' in page
+
+
+# -- The form of authenticator data ----------------------------------------
+
+#: The signature covers each of these values, so only the form is wrong.
+TAGGED = {
+    "tag": cbor2.CBORTag(65000, 1),
+    "tag-in-list": [cbor2.CBORTag(65000, "x" * 10)],
+    "tag-in-map": {"demo": cbor2.CBORTag(65000, 1)},
+}
+PLAIN_EXTENSIONS = cbor2.dumps({"demo": ["x" * 10, True, 24]})
+
+
+def _record_calls(monkeypatch, name: str) -> list:
+    """Return the list of the calls of one function of the `webauthn` package."""
+    calls, function = [], getattr(pve, name)
+
+    def record(**arguments):
+        calls.append(arguments)
+        return function(**arguments)
+
+    monkeypatch.setattr(pve, name, record)
+    return calls
+
+
+def _decide_with_extensions(client, authenticator, route: str, extensions: bytes):
+    if route == "sign-in":
+        return _sign_in(client, authenticator, extensions=extensions)
+    _, url, headers = _create(client, route)
+    challenge = client.get(f"{url}/options", headers=headers).json()["challenge"]
+    credential = authenticator.credential(challenge, extensions=extensions)
+    return client.post(url, json={"credential": credential}, headers=headers)
+
+
+@pytest.mark.parametrize("value", TAGGED.values(), ids=TAGGED)
+@pytest.mark.parametrize("route", ["sign-in", "pve", "unifi"])
+def test_assertion_with_a_tag_is_refused(enrolled, monkeypatch, route, value) -> None:  # noqa: F811
+    store, client, authenticator = enrolled
+    calls = _record_calls(monkeypatch, "verify_authentication_response")
+    refused = _decide_with_extensions(client, authenticator, route, cbor2.dumps({"demo": value}))
+    assert (refused.status_code, refused.json()["detail"]) == (409, FAILED)
+    assert calls == []
+    assert store.list_passkeys()[0].sign_count == 0
+
+
+@pytest.mark.parametrize("route", ["sign-in", "pve", "unifi"])
+def test_assertion_with_a_plain_extension_map_is_accepted(enrolled, monkeypatch, route) -> None:  # noqa: F811
+    store, client, authenticator = enrolled
+    calls = _record_calls(monkeypatch, "verify_authentication_response")
+    assert _decide_with_extensions(client, authenticator, route, PLAIN_EXTENSIONS).status_code == 200
+    assert len(calls) == 1
+    assert store.list_passkeys()[0].sign_count == 1
+
+
+@pytest.mark.parametrize("value", TAGGED.values(), ids=TAGGED)
+@pytest.mark.parametrize("place", ["extensions", "key"])
+def test_registration_with_a_tag_is_refused(broker, monkeypatch, place, value) -> None:  # noqa: F811
+    store, client = broker
+    calls = _record_calls(monkeypatch, "verify_registration_response")
+    changes = {"key_entries": {"demo": value}}
+    if place == "extensions":
+        changes = {"extensions": cbor2.dumps({"demo": value})}
+    refused = _enroll(client, SoftwareAuthenticator(), **changes)
+    assert (refused.status_code, refused.json()["detail"]) == (409, "passkey registration verification failed")
+    assert calls == []
+    assert not store.has_passkey()
+
+
+def test_registration_with_a_plain_extension_map_is_accepted(broker) -> None:  # noqa: F811
+    store, client = broker
+    enrolled_now = _enroll(client, SoftwareAuthenticator(), extensions=PLAIN_EXTENSIONS, key_entries={"demo": 1})
+    assert enrolled_now.status_code == 200
+    assert store.has_passkey()
 
 
 # -- The core module -------------------------------------------------------
