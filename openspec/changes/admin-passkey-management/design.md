@@ -216,7 +216,7 @@ Assets: approval authority, the set of admins, the history shown by the console,
 Accepted residual risks:
 
 - Two hostile or careless admins, or one, can remove the rest. This follows from the decision to have no roles and no four-eyes rule.
-- Revocation does not recall an approval that was given earlier. The broker can deny or cancel only a pending request, so an approval that is not picked up yet stays usable. For PVE, the pickup deadline and the lease both end at most 300 seconds after the approval. For UniFi, the pickup window of 90 seconds and then the grant of 90 seconds bound it. Only a stop of the service prevents a pickup earlier.
+- Revocation does not recall an approval that was given earlier. The broker can deny or cancel only a pending request, so an approval that is not picked up yet stays usable. For PVE, the pickup deadline and the lease both end at most 300 seconds after the approval. For UniFi, the pickup window of 90 seconds and then the grant of 90 seconds bound it. Only a closed or stopped service prevents a pickup earlier.
 - An attacker who controls the channel between the invited person and the admin can impersonate the invited person. The comparison code needs a channel that the link did not use.
 - Unauthenticated callers can read active credential IDs from the sign-in options, as today. Removal needs discoverable passkeys for all admins ([WebAuthn §14.6.3](https://www.w3.org/TR/webauthn-3/#sctn-credential-id-privacy-leak)).
 - The local event table is evidence only while the host is trusted. An export off the host is separate work.

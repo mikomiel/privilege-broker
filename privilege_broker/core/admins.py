@@ -1,6 +1,6 @@
 """Changes of the admins and their passkeys: propose, confirm with a passkey, apply.
 
-The host command makes its two changes without a session and a passkey, see
+The host command makes its changes without a session and a passkey, see
 :func:`revoke_on_host`.
 
 A session proposes one change. The broker stores it as a canonical document and
@@ -28,6 +28,7 @@ from .text import visible_text
 
 DOCUMENT_SCHEMA = "privilege-broker/identity-change/v1"
 MAX_NAME_LENGTH = 100
+MAX_ADMINS = 20
 #: The actor of a change that the host command makes. No admin has this ID.
 HOST = "host"
 
@@ -228,8 +229,8 @@ def _store_event(
         """
         INSERT INTO broker_identity_events (
             created_at, kind, actor, target, document, digest, purpose, nonce, passkey,
-            authenticator_data, client_data, signature
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            authenticator_data, client_data, signature, actor_name
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             now,
@@ -242,6 +243,8 @@ def _store_event(
             ceremony.nonce,
             passkey.reference,
             *(b64decode(response[name]) for name in ("authenticatorData", "clientDataJSON", "signature")),
+            # The name before the change, which can be a new name of the actor.
+            passkey.operator,
         ),
     )
 
@@ -288,12 +291,17 @@ def _remove_admin(store: PasskeyStore, actor: str, params: dict[str, Any], now: 
     """
     admin_id = _active_admin(store, params["admin"])
     store.connection.execute("UPDATE broker_admins SET removed_at = ? WHERE admin_id = ?", (now, admin_id))
+    _end_access(store, actor, admin_id, now)
+    return admin_id
+
+
+def _end_access(store: PasskeyStore, actor: str, admin_id: str, now: int) -> None:
+    """Revoke the passkeys of an admin and end the sessions, open registrations and created invitations."""
     store.connection.execute(
         "DELETE FROM broker_registrations WHERE (admin_id = ? OR created_by = ?) AND purpose != 'recovery'",
         (admin_id, admin_id),
     )
     _revoke(store, actor, "admin_id", admin_id, now)
-    return admin_id
 
 
 def _revoke(store: PasskeyStore, actor: str, column: str, value: str, now: int) -> int:
@@ -418,8 +426,8 @@ _CHANGES = {
 # -- Changes of the host command ---------------------------------------------
 #
 # A person with access to the database file already has this authority. The
-# command works on the database of each release, and uses only its tables. The
-# caller holds the transaction.
+# command works on the database of each release, and uses only its tables. Only
+# a recovery needs the present schema. The caller holds the transaction.
 
 
 def revoke_on_host(store: PasskeyStore, credential_id: str, now: int) -> int:
@@ -429,8 +437,7 @@ def revoke_on_host(store: PasskeyStore, credential_id: str, now: int) -> int:
     """
     execute = store.connection.execute
     execute("DELETE FROM broker_passkeys WHERE credential_id = ?", (credential_id,))
-    # Without a passkey, the bootstrap enrollment would be open again.
-    execute("INSERT OR IGNORE INTO broker_bootstrap_state VALUES ('consumed', ?)", (now,))
+    _close_bootstrap(store, now)
     if store.has_table("broker_passkey_records"):
         ended = _revoke(store, HOST, "credential_id", credential_id, now)
     else:
@@ -440,6 +447,56 @@ def revoke_on_host(store: PasskeyStore, credential_id: str, now: int) -> int:
     summary, total = _store_host_event(store, "passkey.revoke", target, now)
     append_event(store, HOST, "passkey_revoked", summary, now, total=total)
     return ended
+
+
+def recover_on_host(store: PasskeyStore, passkey: BrokerPasskey, now: int, *, remove_others: bool) -> int:
+    """Make *passkey* the only one of its admin, and return the number of the other admins that were removed.
+
+    Without an ID in *passkey*, the admin is new. A removed admin is active again
+    with the same identity. The name and the limit are checked after the removal
+    of the others, so that a hostile admin cannot block the recovery with them.
+    """
+    execute, admin_id = store.connection.execute, passkey.admin_id
+    removed = _remove_others(store, admin_id, now) if remove_others else 0
+    if not _is_active_admin(store, admin_id):
+        others = execute("SELECT display_name FROM broker_admins WHERE removed_at IS NULL").fetchall()
+        _require_free_name(passkey.operator, others)
+        if len(others) >= MAX_ADMINS:
+            raise CeremonyError("too many admins are active", Code.REQUEST_STATE_CONFLICT)
+        execute("UPDATE broker_admins SET removed_at = NULL WHERE admin_id = ?", (admin_id,))
+    if admin_id:
+        _end_access(store, HOST, admin_id, now)
+    _close_bootstrap(store, now)
+    admin_id = store.add_passkey(passkey, created_at=now, created_by=HOST)
+    summary, total = _store_host_event(store, "admin.recover", admin_id, now)
+    append_event(
+        store, HOST, "admin_recovered", f"{summary}, passkey {passkey.reference[:16]}", now, total=total
+    )
+    return removed
+
+
+def _remove_others(store: PasskeyStore, admin_id: str, now: int) -> int:
+    """Remove each admin except *admin_id*, each passkey without an admin, all sessions and all registrations."""
+    execute = store.connection.execute
+    others = execute("SELECT admin_id FROM broker_admins WHERE removed_at IS NULL AND admin_id != ?", (admin_id,))
+    removed = [_remove_admin(store, HOST, {"admin": row["admin_id"]}, now) for row in others.fetchall()]
+    for target in removed:
+        _CHANGES["admin.remove"].audit(store, HOST, _store_host_event(store, "admin.remove", target, now)[0], now)
+    query = (
+        "SELECT credential_id FROM broker_passkeys "
+        "WHERE credential_id NOT IN (SELECT credential_id FROM broker_passkey_records WHERE admin_id = ?)"
+    )
+    # An earlier release accepts them.
+    for row in execute(query, (admin_id,)).fetchall():
+        revoke_on_host(store, row["credential_id"], now)
+    execute("DELETE FROM broker_registrations WHERE purpose != 'recovery'")
+    _end_sessions(store, "TRUE")
+    return len(removed)
+
+
+def _close_bootstrap(store: PasskeyStore, now: int) -> None:
+    """Close the bootstrap enrollment, which would else be open while there is no passkey."""
+    store.connection.execute("INSERT OR IGNORE INTO broker_bootstrap_state VALUES ('consumed', ?)", (now,))
 
 
 def sign_out_on_host(store: PasskeyStore, session_id: str | None, now: int) -> int:
@@ -462,8 +519,13 @@ def sign_out_on_host(store: PasskeyStore, session_id: str | None, now: int) -> i
 def _store_host_event(store: PasskeyStore, kind: str, target: str, now: int) -> tuple[str, bool]:
     """Store the event, which has no evidence. Return the audit summary and whether the database has totals."""
     if store.has_table("broker_identity_events"):
-        store.connection.execute(
-            "INSERT INTO broker_identity_events (created_at, kind, actor, target) VALUES (?, ?, ?, ?)",
-            (now, kind, HOST, target),
-        )
+        store_plain_event(store, kind, HOST, target, now)
     return f"{HOST}, target {target[:36]}", store.has_table("broker_event_totals")
+
+
+def store_plain_event(store: PasskeyStore, kind: str, actor: str, target: str, now: int) -> None:
+    """Store the event of a change without a session and an assertion. The caller holds the transaction."""
+    store.connection.execute(
+        "INSERT INTO broker_identity_events (created_at, kind, actor, target) VALUES (?, ?, ?, ?)",
+        (now, kind, actor, target),
+    )

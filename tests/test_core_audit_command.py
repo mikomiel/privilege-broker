@@ -442,7 +442,14 @@ def test_verify_reports_changed_and_missing_rows(service: Store, database: Path,
 
 @pytest.mark.parametrize(
     "event",
-    ["admin_removed", "enrollment_bootstrap_completed", "passkey_adopted", "passkey_enrolled", "passkey_revoked"],
+    [
+        "admin_recovered",
+        "admin_removed",
+        "enrollment_bootstrap_completed",
+        "passkey_adopted",
+        "passkey_enrolled",
+        "passkey_revoked",
+    ],
 )
 def test_verify_reports_each_old_identity_event_that_is_missing(
     service: Store, database: Path, copy: Path, event: str, capsys

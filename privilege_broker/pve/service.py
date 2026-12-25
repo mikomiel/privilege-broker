@@ -57,6 +57,7 @@ except ModuleNotFoundError as exc:
     ) from exc
 
 from ..core import monitoring
+from ..core.admins import revision
 from ..core.algorithms import PASSKEY_ALGORITHMS, check_new_key
 from ..core.audit import MINIMUM_RETENTION_SECONDS, append_event, list_events
 from ..core.audit import retention_job as audit_retention_job
@@ -105,6 +106,7 @@ from ..core.registrations import (
 )
 from ..core.replies import HttpReplies, ReplyCounterLayer
 from ..core.request_body import InputError, JsonObject, install_request_body_rules
+from ..identity_notices import IdentityNotices
 from ..notifications import DiscordNotifier, approval_message, describe_error
 from ..ui.labels import PveDisplayLabels, load_pve_labels
 from ..ui.operator import (
@@ -1143,9 +1145,10 @@ def create_broker_app(
         Which typed actions and containers may be requested.  Required: there
         is no permissive default.
     notifier:
-        Sends each new request's approval link to the operator.  ``None``
-        disables notification. FastAPI owns the after-response delivery task;
-        a delivery failure does not approve or invalidate the request.
+        Sends each new request's approval link and a notice of each identity
+        change to the operator.  ``None`` disables both. FastAPI owns the
+        after-response delivery task; a delivery failure does not approve or
+        invalidate the request, or undo the change.
     lifespan:
         Optional FastAPI lifespan for caller-owned resource cleanup. The
         environment factory uses it to close its store at shutdown. The
@@ -1179,6 +1182,9 @@ def create_broker_app(
         jobs.append(retention_job(store, unifi_policy))
     if audit_retention_seconds is not None:
         jobs.append(audit_retention_job(store, audit_retention_seconds))
+    # The last job, because it can wait for the transport.
+    notices = IdentityNotices(store, origin, notifier)
+    jobs.append(notices.attempt)
     maintenance = Maintenance(jobs)
 
     @asynccontextmanager
@@ -1439,8 +1445,8 @@ def create_broker_app(
     ) -> dict[str, str]:
         if not enrollment_enabled:
             raise Refusal(404, Code.ROUTE_NOT_FOUND, "not found")
-        if store.has_passkey():
-            store.audit_bootstrap_rejection("bootstrap attempted after a passkey existed")
+        if store.bootstrap_closed():
+            store.audit_bootstrap_rejection("bootstrap attempted after it was closed")
             raise Refusal(404, Code.ROUTE_NOT_FOUND, "not found")
         if not enrollment_key or not x_broker_enrollment_key:
             store.audit_bootstrap_rejection("enrollment key was missing")
@@ -1465,7 +1471,9 @@ def create_broker_app(
             raise enrollment_error(exc) from exc
 
     @app.post("/v1/broker/enrollments/{enrollment_id}/complete")
-    def complete_enrollment(enrollment_id: str, body: CompleteRegistration, request: Request) -> dict[str, str]:
+    def complete_enrollment(
+        enrollment_id: str, body: CompleteRegistration, request: Request, background_tasks: BackgroundTasks
+    ) -> dict[str, str]:
         require_origin(request)
         try:
             passkey = complete_bootstrap(
@@ -1473,6 +1481,7 @@ def create_broker_app(
             )
         except ValueError as exc:
             raise enrollment_error(exc) from exc
+        background_tasks.add_task(notices.send_first, revision(store))
         return {"status": "enrolled", "operator": passkey.operator}
 
     @app.get("/v1/broker/enroll/{enrollment_id}", response_class=HTMLResponse)
@@ -1483,7 +1492,7 @@ def create_broker_app(
     # Only the host opens such a registration. These routes give no authority and no session.
 
     def link_error(exc: ValueError) -> Refusal:
-        """Give one refusal for a used, expired, replaced or unknown token. The audit log has the reason."""
+        """Give one refusal for each token that cannot be used. The audit log has the reason if the row exists."""
         if isinstance(exc, RefusedError) and exc.code is Code.REQUEST_STATE_CONFLICT:
             exc = RefusedError("registration link cannot be used", exc.code)
         return _http_error(exc)

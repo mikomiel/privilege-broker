@@ -208,11 +208,12 @@ label contains a request ID, reason, target, identity or address.
 The service does its regular work on the database at the start and then 60 seconds
 after the end of each run. This is the
 [retention of UniFi requests](#unifi-firewall-approvals), the
-[audit retention](#audit-retention) and the deletion of expired passkey
-registrations, of which only a few exist. The work runs in
+[audit retention](#audit-retention), the deletion of expired passkey
+registrations, of which only a few exist, and the
+[notices of identity changes](#notices-of-identity-changes) that are not sent yet. The work runs in
 transactions of at most 100 rows with a pause between them, so that a decision does
 not wait for the whole run. At shutdown, the service completes the present
-transaction and does the remaining work after the next start.
+transaction or attempt to send a notice, and does the remaining work after the next start.
 
 A failed run writes a warning with the class of the error to the log and does not stop
 the service. The next run tries again. No decision depends on this work, because each
@@ -229,7 +230,7 @@ true:
   so their rows stay too. A row that belongs to no request, such as a refused
   sign-in, follows the same age limit.
 - The event does not change who can approve: it is not `passkey_enrolled`,
-  `passkey_adopted`, `passkey_revoked`, `admin_removed` or
+  `passkey_adopted`, `passkey_revoked`, `admin_removed`, `admin_recovered` or
   `enrollment_bootstrap_completed`.
 - The next row of the log is also older than this number of seconds. So the
   newest row always stays.
@@ -368,8 +369,8 @@ Each line that starts with `FOUND` gives the IDs or the file of one finding:
 
 - A row in the database is different.
 - An event that changes who can approve (`passkey_enrolled`, `passkey_adopted`,
-  `passkey_revoked`, `admin_removed` or `enrollment_bootstrap_completed`) is
-  missing in the database.
+  `passkey_revoked`, `admin_removed`, `admin_recovered` or
+  `enrollment_bootstrap_completed`) is missing in the database.
 - Another row that is less than 90 days old is missing in the database. An older
   row can be missing, and the command does not report it.
 - The newest rows are missing in the database.
@@ -505,12 +506,16 @@ seconds, and only while a report that the worker announced is missing. A route
 without its own limit has the default limit: 60 per minute for each address and
 URL path.
 
+The page for the link of a [recovery](database.md#recover-an-admin) has the default
+limit. Its options have a limit of 20 per minute and its completion one of 10 per minute.
+
 The PVE approval page, its options and status, the approval and the denial are
 for the browser of an operator. The broker refuses a caller with a configured
 mTLS identity, of either provider, on these five routes with HTTP 403. It does
 this before it reads the request. An agent reads
 `GET /v1/broker/requests/{request_id}` and withdraws its own pending request with
-`POST /v1/broker/requests/{request_id}/cancel`. An operator must thus not use a
+`POST /v1/broker/requests/{request_id}/cancel`. The three routes of the recovery page
+refuse such a caller in the same way. An operator must thus not use a
 browser with a client certificate of an agent. This rule separates roles; it is
 not a barrier. A caller without a certificate that can reach these routes counts
 as a browser, and an approval always needs a passkey.
@@ -583,11 +588,11 @@ WebAuthn library. Bootstrap consumption and passkey counters persist in SQLite;
 restarts or key rotation do not create another initial-enrollment entitlement.
 A new enrollment replaces an open one. If the broker refuses an authenticator, the
 enrollment stays open for another one until its deadline, 5 minutes after the start.
-After the first passkey, or after a revocation on the host, each enrollment link
-answers `enrollment bootstrap is unavailable`. Disable enrollment after provisioning. The
-[host command](database.md#show-the-admins-revoke-a-passkey-and-end-sessions)
-revokes a passkey. Passkey administration in the browser and recovery are not
-implemented.
+After the first passkey, or after a revocation or a recovery on the host, each
+enrollment link answers `enrollment bootstrap is unavailable`. Disable enrollment
+after provisioning. The [host command](database.md#show-the-admins-revoke-a-passkey-and-end-sessions)
+revokes a passkey, and [recovers an admin](database.md#recover-an-admin) who has no
+usable passkey. Passkey administration in the browser is not implemented.
 
 The enrollment offers these algorithms, in this order: ML-DSA-87, ML-DSA-65,
 ML-DSA-44, RS256, ES256 and EdDSA. The authenticator selects the first one that
@@ -624,10 +629,10 @@ The browser status endpoint reports the state of the authorization. For PVE it
 also returns `report_state`, the result that the worker claims. This is not proof
 of an execution.
 Recipients of an opaque approval URL can deny a pending request without a
-passkey; denial grants no authority. Approval, denial and the completion of an
-enrollment require an `Origin` header that matches the configured origin. A
-browser sends it, and a proxy must not remove it. Protect these
-URLs against unwanted cancellation and metadata disclosure. There is no
+passkey; denial grants no authority. Approval, denial, the completion of an
+enrollment and both calls of the recovery page require an `Origin` header that
+matches the configured origin. A browser sends it, and a proxy must not remove
+it. Protect these URLs against unwanted cancellation and metadata disclosure. There is no
 authenticated generic execution-outcome API yet.
 
 ### Browser security headers
@@ -1238,10 +1243,48 @@ uses English labels and explicit UTC expiry, and applies a transport timeout.
 Audit records distinguish successful delivery from failure without storing
 the webhook URL or raw provider error. Neither outcome approves the request.
 
-FastAPI owns after-response delivery tasks. This is not a durable notification
-queue: a crash can lose delivery, and an HTTP response is not evidence that a
-message reached an operator. Approval, notification and execution remain
+FastAPI owns after-response delivery tasks. For a request, this is not a durable
+notification queue: a crash can lose delivery, and an HTTP response is not evidence
+that a message reached an operator. Approval, notification and execution remain
 separate states. No Discord or PVE request is made by the test suite.
+
+### Notices of identity changes
+
+The service sends one notice to the same destination for each change of the admins,
+their passkeys or their sessions: the bootstrap enrollment and each change of
+[`privilege-broker-admin`](database.md#show-the-admins-revoke-a-passkey-and-end-sessions).
+If you do not expect a notice, treat it as an attack: check the admins and passkeys with
+`privilege-broker-admin list`, and see [Recover an admin](database.md#recover-an-admin).
+
+A notice contains the kind of the change, the actor, the target, the time and the
+origin of the broker. The actor `host` is the command on the broker host. For a passkey,
+the notice also names its admin. It shows an ended session only by the first characters
+of its ID. It contains no link to a page, code or secret.
+
+The notice never delays or undoes the change. The database stores its state:
+
+| State | Meaning |
+| --- | --- |
+| `pending` | The notice is not sent yet |
+| `sent` | The destination accepted the notice. This does not show that a person read it |
+| `failed` | The last of 7 attempts started, and none was successful. The service does not try again |
+| `disabled` | Delivery was off. The notice is never sent, also if you turn delivery on later |
+
+The service makes the first attempt directly after its own change. The
+[maintenance](#maintenance) makes the first attempt for a change of the host command, usually
+within about one minute, or after the next start if the service is stopped. The first
+pause after a failed attempt is 2 minutes, and each pause is twice as long as the one before.
+The last attempt is thus about 2 hours after the first one. If the service stops during
+an attempt, the operators can get the same notice twice.
+
+Each failed attempt writes a warning to the log, with the number of the change and the
+class of the error. The audit log and the metrics contain only the notifications for
+requests. To see the changes without a notice, run this command as the service account:
+
+```sh
+sqlite3 "file:$PVE_BROKER_DATABASE?mode=ro" \
+  "SELECT sequence, datetime(created_at, 'unixepoch'), kind, notice FROM broker_identity_events WHERE notice != 'sent'"
+```
 
 ## Container image
 

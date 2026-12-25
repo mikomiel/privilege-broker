@@ -61,7 +61,7 @@ def test_revoked_passkey_keeps_its_record_and_loses_its_sessions(admins, spare) 
     _apply(store, first, _propose(store, first, "admin.rename", name="First"))
     reference = _reference(store, first.authenticator)
     open_change = _propose(store, first, "admin.rename", name="Later")
-    assert _apply(store, second, _propose(store, second, "passkey.revoke", passkey=reference)) == 2
+    assert _apply(store, second, _propose(store, second, "passkey.revoke", passkey=reference)) == 3
 
     credential_id = b64encode(first.authenticator.credential_id)
     assert store.get_passkey(credential_id) is None
@@ -72,8 +72,8 @@ def test_revoked_passkey_keeps_its_record_and_loses_its_sessions(admins, spare) 
     ).fetchone()
     assert (record["revoked_by"], record["revoked_at"] > 0) == (second.admin_id, True)
     # The evidence of the earlier change can still be verified.
-    _verify_evidence(store, 1)
     _verify_evidence(store, 2)
+    _verify_evidence(store, 3)
     assert _signed_in(store) == [second.id]
     assert store.connection.execute("SELECT COUNT(*) FROM broker_identity_pending").fetchone()[0] == 0
     _refused(store, first, open_change, NOT_ACTIVE, code=Code.AUTHENTICATION_REQUIRED)
@@ -94,7 +94,7 @@ def test_passkey_cannot_confirm_its_own_revocation(admins, spare) -> None:  # no
 
     proposal = _propose(store, first, "passkey.revoke", passkey=own)
     first.authenticator = spare
-    assert _apply(store, first, proposal) == 1
+    assert _apply(store, first, proposal) == 2
     assert _signed_in(store) != [] and first.id not in _signed_in(store)
 
 
@@ -118,11 +118,11 @@ def test_last_passkey_is_checked_again_when_the_change_is_applied(admins, spare)
 def test_admin_without_a_passkey_does_not_stop_another_change(admins) -> None:  # noqa: F811
     store, first, second = admins
     store.connection.execute("DELETE FROM broker_passkeys WHERE operator = 'operator-demo'")
-    assert _apply(store, second, _propose(store, second, "admin.rename", name="Second")) == 1
+    assert _apply(store, second, _propose(store, second, "admin.rename", name="Second")) == 2
     # The only admin with a passkey cannot go, although another active admin remains.
     with pytest.raises(CeremonyError, match=LAST_ADMIN):
         _propose(store, second, "admin.remove", admin=second.admin_id)
-    assert _apply(store, second, _propose(store, second, "admin.remove", admin=first.admin_id)) == 2
+    assert _apply(store, second, _propose(store, second, "admin.remove", admin=first.admin_id)) == 3
 
 
 # -- Removal of an admin ---------------------------------------------------
@@ -136,7 +136,7 @@ def test_removed_admin_loses_all_passkeys_and_sessions(admins, spare, own) -> No
         "INSERT INTO broker_operator_sessions (token_hash, operator, created_at, expires_at) VALUES ('x', 'y', 1, 2)"
     )
     actor = first if own else second
-    assert _apply(store, actor, _propose(store, actor, "admin.remove", admin=first.admin_id)) == 1
+    assert _apply(store, actor, _propose(store, actor, "admin.remove", admin=first.admin_id)) == 2
     assert _active(store) == {"second-demo"}
     assert _signed_in(store) == [second.id]
     records = store.connection.execute(
@@ -145,7 +145,7 @@ def test_removed_admin_loses_all_passkeys_and_sessions(admins, spare, own) -> No
     assert [row[0] for row in records] == [actor.admin_id] * 2
     rows = store.connection.execute("SELECT operator FROM broker_passkeys").fetchall()
     assert [row[0] for row in rows] == ["second-demo"]
-    _verify_evidence(store, 1)
+    _verify_evidence(store, 2)
     for kind in ("admin.remove", "admin.sign-out"):
         with pytest.raises(CeremonyError, match="admin is not active"):
             _propose(store, second, kind, admin=first.admin_id)
@@ -172,7 +172,7 @@ def test_two_admins_that_remove_each_other_from_two_processes(admins, tmp_path) 
     with ThreadPoolExecutor(2) as pool:
         results = sorted(pool.map(remove, range(2)))
     assert results == ["applied", "operator session is not active"]
-    assert (revision(store), len(_active(store)), len(_events(store, "admin_removed"))) == (1, 1, 1)
+    assert (revision(store), len(_active(store)), len(_events(store, "admin_removed"))) == (2, 1, 1)
 
 
 @pytest.mark.parametrize("provider", TABLES)
@@ -210,7 +210,8 @@ def test_ended_session_cannot_propose_or_apply(admins, enrolled, kind) -> None: 
         _propose(store, first, "admin.rename", name="Later")
     # The passkeys do not change.
     assert _active(store) == {"operator-demo", "second-demo", "third-demo"}
-    target = store.connection.execute("SELECT target, document FROM broker_identity_events").fetchone()
+    query = "SELECT target, document FROM broker_identity_events ORDER BY sequence DESC"
+    target = store.connection.execute(query).fetchone()
     assert target["target"] == next(iter(params.values()), "all")
     assert json.loads(target["document"])["params"] == params
 
