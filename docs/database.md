@@ -138,6 +138,12 @@ does not use them. A passkey that was revoked, or whose admin was removed, has n
 row in `broker_passkeys`, so such a release refuses it. Its record stays, because
 the public key verifies the earlier events.
 
+Schema step 10 adds the empty table `broker_registrations`. It is for a new passkey
+that waits for its confirmation. Such a passkey has no row in `broker_passkeys`, so
+it cannot sign in or approve in any release. No route or command of this release
+writes to the table yet. Release 0.7.0 and earlier keep the table but do not use it.
+A release that knows only 9 steps does not start on this database.
+
 If such a release enrolls the first passkey, the next start of a newer release
 creates its admin and writes the audit event `passkey_adopted`. That is possible
 only while the database never had an admin. Later, a passkey that has no record
@@ -150,6 +156,14 @@ time from the deadline and shows these requests last.
 Release 0.7.0 and earlier do not count audit events. If you use such a release
 and then upgrade again, the event totals in the [metrics](configuration.md#metrics)
 do not contain the events from that time.
+
+## Audit retention
+
+The service keeps each audit row, unless `PVE_BROKER_AUDIT_RETENTION_SECONDS`
+permits it to [delete old rows](configuration.md#audit-retention). The
+[audit export](configuration.md#audit-export) must then run more often than this
+limit. A row that is deleted before it is in a file is only in an earlier backup.
+The export reports such rows.
 
 ## Show the admins, revoke a passkey and end sessions
 

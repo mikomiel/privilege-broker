@@ -15,6 +15,7 @@ import os
 import secrets
 import time
 import uuid
+from collections.abc import Sequence
 from contextlib import asynccontextmanager, contextmanager, nullcontext, suppress
 from importlib.resources import files
 from pathlib import Path
@@ -56,7 +57,8 @@ except ModuleNotFoundError as exc:
 
 from ..core import monitoring
 from ..core.algorithms import PASSKEY_ALGORITHMS, check_new_key
-from ..core.audit import append_event, list_events
+from ..core.audit import MINIMUM_RETENTION_SECONDS, append_event, list_events
+from ..core.audit import retention_job as audit_retention_job
 from ..core.authenticator_data import check_assertion, check_registration
 from ..core.canonical import b64decode, b64encode
 from ..core.ceremony import AssertionVerifier, CeremonyError, Purpose, begin, decision
@@ -92,6 +94,7 @@ from ..core.passkeys import (
 )
 from ..core.pickup import pickup_view, poll_after_seconds, pve_expired, pve_pickup_deadline
 from ..core.refusals import Refusal, install_refusal_format
+from ..core.registrations import expiry_job
 from ..core.replies import HttpReplies, ReplyCounterLayer
 from ..core.request_body import InputError, JsonObject, install_request_body_rules
 from ..notifications import DiscordNotifier, approval_message, describe_error
@@ -156,6 +159,7 @@ CONFLICTING_REPORTS = "CONFLICTING_REPORTS"
 
 #: A worker sends ``expected`` with its certificate request when it will report the result.
 EXECUTION_REPORT_HEADER = "Execution-Report"
+_AUDIT_RETENTION_TOO_SHORT = f"the audit retention must be at least {MINIMUM_RETENTION_SECONDS} seconds (90 days)"
 
 # ---------------------------------------------------------------------------
 # Pydantic models
@@ -269,10 +273,12 @@ class WebAuthnRegistrationVerifier:
         self._rp_id = rp_id
         self._origin = origin
 
-    def verify(self, credential: dict[str, Any], challenge: bytes) -> RegistrationResult:
+    def verify(
+        self, credential: dict[str, Any], challenge: bytes, algorithms: Sequence[int] = PASSKEY_ALGORITHMS
+    ) -> RegistrationResult:
         public_key = _new_public_key(credential)
         try:
-            check_new_key(public_key, PASSKEY_ALGORITHMS)
+            check_new_key(public_key, algorithms)
         except ValueError as exc:
             _LOG.warning("passkey registration refused: %s", exc)
             raise RefusedError(UNSUPPORTED_AUTHENTICATOR, Code.PASSKEY_REFUSED) from None
@@ -283,7 +289,7 @@ class WebAuthnRegistrationVerifier:
                 expected_rp_id=self._rp_id,
                 expected_origin=self._origin,
                 require_user_verification=True,
-                supported_pub_key_algs=list(PASSKEY_ALGORITHMS),
+                supported_pub_key_algs=list(algorithms),
             )
         except (ValueError, WebAuthnException):
             raise ValueError("passkey registration verification failed") from None
@@ -1084,6 +1090,7 @@ def create_broker_app(
     operator_session_ttl_seconds: int = DEFAULT_OPERATOR_SESSION_TTL_SECONDS,
     trust_client_address: bool = False,
     monitoring_token: str = "",
+    audit_retention_seconds: int | None = None,
 ) -> FastAPI:
     """Create the broker FastAPI application.
 
@@ -1132,9 +1139,14 @@ def create_broker_app(
     monitoring_token:
         Bearer token for ``GET /ready`` and ``GET /metrics``. Without it, the
         paths do not exist.
+    audit_retention_seconds:
+        Age at which the maintenance task deletes an audit row that no request
+        needs, at least 90 days. ``None`` deletes no row.
     """
     if store is None or signer is None:
         raise ValueError("an explicit store and lease signer are required")
+    if audit_retention_seconds is not None and audit_retention_seconds < MINIMUM_RETENTION_SECONDS:
+        raise ValueError(_AUDIT_RETENTION_TOO_SHORT)
     migrate(store)
     store.adopt_passkeys()
     effective_pve_labels = pve_labels if pve_labels is not None else PveDisplayLabels()
@@ -1144,7 +1156,12 @@ def create_broker_app(
     verifier = verifier or WebAuthnAssertionVerifier(rp_id, origin)
     registration_verifier = registration_verifier or WebAuthnRegistrationVerifier(rp_id, origin)
 
-    maintenance = Maintenance([retention_job(store, unifi_policy)] if unifi_policy is not None else [])
+    jobs = [expiry_job(store)]
+    if unifi_policy is not None:
+        jobs.append(retention_job(store, unifi_policy))
+    if audit_retention_seconds is not None:
+        jobs.append(audit_retention_job(store, audit_retention_seconds))
+    maintenance = Maintenance(jobs)
 
     @asynccontextmanager
     async def with_maintenance(app: FastAPI):
@@ -1691,6 +1708,18 @@ def create_broker_app_from_env() -> FastAPI:
         except ValueError as exc:
             raise RuntimeError(f"PVE_BROKER_OPERATOR_SESSION_TTL_SECONDS is invalid: {exc}") from exc
 
+    audit_retention = None
+    audit_retention_raw = os.environ.get("PVE_BROKER_AUDIT_RETENTION_SECONDS", "")
+    if audit_retention_raw:
+        try:
+            audit_retention = int(audit_retention_raw)
+            if str(audit_retention) != audit_retention_raw.strip():
+                raise ValueError("must be a plain integer")
+            if audit_retention < MINIMUM_RETENTION_SECONDS:
+                raise ValueError(_AUDIT_RETENTION_TOO_SHORT)
+        except ValueError as exc:
+            raise RuntimeError(f"PVE_BROKER_AUDIT_RETENTION_SECONDS is invalid: {exc}") from exc
+
     monitoring_token = ""
     monitoring_token_path = os.environ.get("PVE_BROKER_MONITORING_TOKEN_FILE", "")
     if monitoring_token_path:
@@ -1729,6 +1758,7 @@ def create_broker_app_from_env() -> FastAPI:
             operator_session_ttl_seconds=operator_session_ttl,
             trust_client_address=trust_client_address,
             monitoring_token=monitoring_token,
+            audit_retention_seconds=audit_retention,
         )
     except Exception:
         store.close()

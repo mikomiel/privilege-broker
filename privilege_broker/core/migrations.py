@@ -393,6 +393,33 @@ def _step_9(execute: Execute) -> None:
     )
 
 
+def _step_10(execute: Execute) -> None:
+    """Add the open registrations of new passkeys.
+
+    A row with a credential ID is a candidate. It gives no authority: only
+    ``broker_passkeys`` does. The challenges are in ``broker_ceremonies``.
+    """
+    execute(
+        """
+        CREATE TABLE broker_registrations (
+            registration_id TEXT PRIMARY KEY,
+            purpose TEXT NOT NULL,
+            created_by TEXT NOT NULL,
+            session_id TEXT,
+            admin_id TEXT,
+            name TEXT,
+            user_handle BLOB NOT NULL,
+            token_hash TEXT UNIQUE,
+            algorithms TEXT NOT NULL,
+            expires_at INTEGER NOT NULL,
+            credential_id TEXT UNIQUE,
+            public_key BLOB,
+            sign_count INTEGER
+        )
+        """
+    )
+
+
 #: Step 1 is the first entry. Only append: a released step never changes.
 STEPS: tuple[Callable[[Execute], None], ...] = (
     _step_1,
@@ -404,6 +431,7 @@ STEPS: tuple[Callable[[Execute], None], ...] = (
     _step_7,
     _step_8,
     _step_9,
+    _step_10,
 )
 
 

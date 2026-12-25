@@ -8,6 +8,7 @@ import secrets
 import sqlite3
 import time
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -60,9 +61,14 @@ class RegistrationResult:
 
 
 class RegistrationVerifier(Protocol):
-    """Verifies a new WebAuthn credential registration."""
+    """Verifies a new WebAuthn credential registration.
 
-    def verify(self, credential: dict[str, Any], challenge: bytes) -> RegistrationResult: ...
+    *algorithms* are the offered ones. Without it, they are those of the bootstrap enrollment.
+    """
+
+    def verify(
+        self, credential: dict[str, Any], challenge: bytes, algorithms: Sequence[int] = ...
+    ) -> RegistrationResult: ...
 
 
 def _passkey(row: sqlite3.Row) -> BrokerPasskey:
@@ -152,6 +158,16 @@ class PasskeyStore(Store):
                 f"{ACTIVE_PASSKEYS} WHERE p.credential_id = ?", (credential_id,)
             ).fetchone()
         return None if row is None else _passkey(row)
+
+    def was_accepted(self, credential_id: str) -> bool:
+        """Return whether this passkey is active or was ever accepted, for any admin."""
+        with self._lock:
+            row = self._connection.execute(
+                "SELECT 1 FROM broker_passkeys WHERE credential_id = ? "
+                "UNION ALL SELECT 1 FROM broker_passkey_records WHERE credential_id = ?",
+                (credential_id, credential_id),
+            ).fetchone()
+        return row is not None
 
     def set_sign_count(self, credential_id: str, sign_count: int) -> None:
         """Store the counter and the time of an accepted assertion with the decision of the caller."""
@@ -295,11 +311,7 @@ class PasskeyStore(Store):
                 now = now if now is not None else int(time.time())
                 if enrollment["expires_at"] < now:
                     raise RefusedError("enrollment is not pending", Code.REQUEST_STATE_CONFLICT)
-                if self._connection.execute(
-                    "SELECT 1 FROM broker_passkeys WHERE credential_id = ? "
-                    "UNION ALL SELECT 1 FROM broker_passkey_records WHERE credential_id = ?",
-                    (verified.credential_id, verified.credential_id),
-                ).fetchone():
+                if self.was_accepted(verified.credential_id):
                     raise RefusedError("passkey is already registered", Code.PASSKEY_REFUSED)
                 if not self.consume_bootstrap(enrollment_key):
                     self._connection.execute(
