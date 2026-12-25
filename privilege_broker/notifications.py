@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .text import visible_text
+from .core.text import visible_text
 
 USER_AGENT = "privilege-broker-notify/1"
 TIMEOUT_SECONDS = 5
