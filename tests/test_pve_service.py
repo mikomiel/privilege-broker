@@ -2576,9 +2576,11 @@ class TestRequestExpiry:
             assert (row["status"], row["pickup_state"], row["pickup_deadline"]) == (status, None, None)
 
     def test_request_approved_before_the_migration_keeps_its_deadline(
-        self, store, signer, extractor, tmp_path, resources
+        self, store, signer, extractor, tmp_path, resources, monkeypatch
     ) -> None:
         now = 1_000_000
+        # The upgrade happens before the deadline.
+        monkeypatch.setattr("time.time", lambda: float(now))
         request_id = self._create(store, extractor, now)
         self._approve(store, signer, request_id, now)
         deadline = now + svc.BROKER_GRANT_TTL_SECONDS
@@ -2743,7 +2745,8 @@ class TestRequestExpiry:
         for at in (now + svc.BROKER_GRANT_TTL_SECONDS + 1, now + 1):
             with pytest.raises(ValueError, match="request has expired"):
                 fetch(at)
-        assert [event["event"] for event in store.audit_events(request_id)].count("request_expired") == 1
+        events = [event["event"] for event in store.audit_events(request_id)]
+        assert (events.count("approval_not_picked_up"), events.count("request_expired")) == (1, 0)
 
     def test_status_endpoints_report_pickup(self, client: TestClient, store, signer) -> None:
         request_id = client.post("/v1/broker/requests", json=_body()).json()["request_id"]
