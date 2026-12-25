@@ -22,7 +22,7 @@ KEYS = {
     "ES384": lambda: ec.generate_private_key(ec.SECP384R1()),
     "EdDSA": Ed25519PrivateKey.generate,
     "RS256": lambda: rsa.generate_private_key(65537, 2048),
-    "RS256-1024": lambda: rsa.generate_private_key(65537, 1024),
+    "RS256-2047": lambda: rsa.generate_private_key(65537, 2047),
     "ML-DSA-44": mldsa.MLDSA44PrivateKey.generate,
     "ML-DSA-65": mldsa.MLDSA65PrivateKey.generate,
     "ML-DSA-87": mldsa.MLDSA87PrivateKey.generate,
@@ -32,7 +32,7 @@ NUMBERS = {
     "ES384": -35,
     "EdDSA": -8,
     "RS256": -257,
-    "RS256-1024": -257,
+    "RS256-2047": -257,
     "ML-DSA-44": -48,
     "ML-DSA-65": -49,
     "ML-DSA-87": -50,
@@ -109,9 +109,13 @@ def test_passkey_of_each_offered_algorithm_enrolls_approves_and_signs_in(service
         ("ES384", None, "the algorithm ES384 was not offered"),
         ("ES256", -999, "the algorithm unknown was not offered"),
         ("ES384", -7, "the key does not match the algorithm ES256"),
-        ("RS256-1024", None, "the key does not match the algorithm RS256"),
+        ("RS256-2047", None, "the key does not match the algorithm RS256"),
         ("RS256", -7, "the key does not match the algorithm ES256"),
         ("ES256", -257, "the key does not match the algorithm RS256"),
+        ("ES256", -8, "the key does not match the algorithm EdDSA"),
+        ("ES256", -48, "the key does not match the algorithm ML-DSA-44"),
+        ("ES256", -49, "the key does not match the algorithm ML-DSA-65"),
+        ("ES256", -50, "the key does not match the algorithm ML-DSA-87"),
         ("ML-DSA-65", -50, "the ML-DSA-87 key cannot be read"),
     ],
 )
@@ -137,7 +141,7 @@ def test_registration_without_a_readable_key_gets_the_general_text(service) -> N
         assert (refused.status_code, refused.json()["detail"]) == (409, "passkey registration verification failed")
 
 
-@pytest.mark.parametrize("name", ["ES384", "RS256-1024"])
+@pytest.mark.parametrize("name", ["ES384", "RS256-2047"])
 def test_present_passkey_that_a_registration_would_refuse_continues_to_work(service, name) -> None:  # noqa: F811
     client, store = service
     authenticator = Authenticator(name)
