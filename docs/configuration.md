@@ -81,6 +81,7 @@ find it there, and the lines of that logger appear twice.
 | `PVE_BROKER_OPERATOR_SESSION_TTL_SECONDS` | Optional integer lifetime for read-only operator console sessions on `/` (default `28800` / 8 hours, bounds `300` to `86400`) |
 | `PVE_BROKER_AUDIT_RETENTION_SECONDS` | Optional age in seconds, at least `7776000` (90 days), after which the service deletes [audit rows](#audit-retention) that no request needs. Without it, no row is deleted |
 | `PVE_BROKER_ADMIN_MANAGEMENT_ENABLED` | Defaults to disabled; only the value `true` enables the [Security page](#security-page-security). The page is not complete: keep it disabled in a real deployment |
+| `PVE_BROKER_PASSKEY_LEGACY_ALGORITHMS` | Defaults to disabled; only the value `true` also offers ES256 and EdDSA for a passkey that an admin adds on the [Security page](#add-replace-or-revoke-a-passkey) |
 | `PVE_BROKER_TRUST_CLIENT_ADDRESS_HEADER` | Defaults to disabled; only the value `true` makes the broker read `X-Broker-Client-Address` (see [request limits](#request-limits)) |
 | `PVE_BROKER_MONITORING_TOKEN_FILE` | Optional private file with the bearer token for [`GET /ready`](#readiness) and [`GET /metrics`](#metrics): at least 32 printable ASCII characters without spaces. The service does not start when it cannot use the file |
 
@@ -231,7 +232,7 @@ true:
   so their rows stay too. A row that belongs to no request, such as a refused
   sign-in, follows the same age limit.
 - The event does not change who can approve: it is not `passkey_enrolled`,
-  `passkey_adopted`, `passkey_revoked`, `admin_removed`, `admin_recovered` or
+  `passkey_added`, `passkey_adopted`, `passkey_revoked`, `admin_removed`, `admin_recovered` or
   `enrollment_bootstrap_completed`.
 - The next row of the log is also older than this number of seconds. So the
   newest row always stays.
@@ -369,8 +370,8 @@ broker host.
 Each line that starts with `FOUND` gives the IDs or the file of one finding:
 
 - A row in the database is different.
-- An event that changes who can approve (`passkey_enrolled`, `passkey_adopted`,
-  `passkey_revoked`, `admin_removed`, `admin_recovered` or
+- An event that changes who can approve (`passkey_enrolled`, `passkey_added`,
+  `passkey_adopted`, `passkey_revoked`, `admin_removed`, `admin_recovered` or
   `enrollment_bootstrap_completed`) is missing in the database.
 - Another row that is less than 90 days old is missing in the database. An older
   row can be missing, and the command does not report it.
@@ -512,7 +513,8 @@ limit. Its options have a limit of 20 per minute and its completion one of 10 pe
 
 The [Security page](#security-page-security) has these limits per minute for each
 address and URL path: 60 for the page and 60 for its data, 20 for the proposal of a
-change and 5 for its confirmation.
+change and 5 for its confirmation, 20 for the options of a new passkey and 10 for its
+completion.
 
 The PVE approval page, its options and status, the approval and the denial are
 for the browser of an operator. The broker refuses a caller with a configured
@@ -520,10 +522,10 @@ mTLS identity, of either provider, on these five routes with HTTP 403. It does
 this before it reads the request. An agent reads
 `GET /v1/broker/requests/{request_id}` and withdraws its own pending request with
 `POST /v1/broker/requests/{request_id}/cancel`. The three routes of the recovery page
-and the four routes of the Security page refuse such a caller in the same way. An
+and the six routes of the Security page refuse such a caller in the same way. An
 operator must thus not use a browser with a client certificate of an agent. This
-rule separates roles; it is not a barrier. A caller without a certificate that can reach these routes counts
-as a browser, and an approval always needs a passkey.
+rule separates roles; it is not a barrier. A caller without a certificate that can
+reach these routes counts as a browser, and an approval always needs a passkey.
 
 Calls that the broker refuses because of the role have their own count: 60 per
 minute for each identity, or for each address without a configured identity, for
@@ -597,10 +599,10 @@ After the first passkey, or after a revocation or a recovery on the host, each
 enrollment link answers `enrollment bootstrap is unavailable`. Disable enrollment
 after provisioning. The [host command](database.md#show-the-admins-revoke-a-passkey-and-end-sessions)
 revokes a passkey, and [recovers an admin](database.md#recover-an-admin) who has no
-usable passkey. In the browser, the [Security page](#security-page-security) can rename
-a passkey, but not add or revoke one yet.
+usable passkey. In the browser, the [Security page](#security-page-security) can also
+add, rename and revoke a passkey.
 
-The enrollment offers these algorithms, in this order: ML-DSA-87, ML-DSA-65,
+The enrollment and a recovery offer these algorithms, in this order: ML-DSA-87, ML-DSA-65,
 ML-DSA-44, RS256, ES256 and EdDSA. The authenticator selects the first one that
 it supports. Many authenticators support only ES256 or EdDSA today. The broker
 refuses a new key that does not match its algorithm, and an RSA key with less
@@ -636,8 +638,8 @@ also returns `report_state`, the result that the worker claims. This is not proo
 of an execution.
 Recipients of an opaque approval URL can deny a pending request without a
 passkey; denial grants no authority. Approval, denial, the completion of an
-enrollment, both calls of the recovery page and both calls that change something on
-the Security page require an `Origin` header that
+enrollment, both calls of the recovery page and each `POST` of the Security page
+require an `Origin` header that
 matches the configured origin. A browser sends it, and a proxy must not remove
 it. Protect these URLs against unwanted cancellation and metadata disclosure. There is no
 authenticated generic execution-outcome API yet.
@@ -694,9 +696,9 @@ and empty or overlong labels fail closed at startup.
 
 ### Security page (`/security`)
 
-**This feature is not complete. Keep it disabled in a real deployment.** It cannot add
-or revoke a passkey, or invite or remove an admin yet. Its test in a browser and its
-operator guide are also missing (tasks 4.2, 4.3, 5.1 and 5.2 of the OpenSpec change
+**This feature is not complete. Keep it disabled in a real deployment.** It cannot
+invite or remove an admin yet. Its test in a browser and the rest of its operator guide
+are also missing (tasks 4.3, 5.1 and 5.2 of the OpenSpec change
 `admin-passkey-management`).
 
 `PVE_BROKER_ADMIN_MANAGEMENT_ENABLED=true` enables the page, and the console then has a
@@ -714,6 +716,8 @@ latest changes.
 | Change | Permitted for |
 | --- | --- |
 | Rename an admin or a passkey | The admin who owns the name |
+| Add a passkey | Each admin, only for the own identity, up to 10 passkeys |
+| Revoke a passkey | Each admin, also for another one. Another passkey must confirm it. Nobody can revoke the last passkey of an admin here |
 | End one session, all sessions of one admin, or all sessions | Each admin, also for the own session |
 
 A session alone changes nothing. The broker stores the proposed change and shows its own
@@ -728,11 +732,55 @@ an approval that is already given.
 | --- | --- |
 | `GET /security` | The page, without data |
 | `GET /v1/operator/security` | The data of the page |
+| `POST /v1/operator/passkeys/options` | Starts the registration of a new passkey. It replaces the earlier one of the same session |
+| `POST /v1/operator/passkeys/complete` | Stores the new passkey without authority |
 | `POST /v1/operator/changes` | Proposes a change. A new proposal replaces the earlier one of the same session |
 | `POST /v1/operator/changes/{change_id}/apply` | Applies the change with the assertion of a passkey |
 
 Only the page of the same release uses these routes. Their format can change. Without a
-valid session, the last three reply with HTTP 401 and `authentication_required`.
+valid session, all except the page reply with HTTP 401 and `authentication_required`.
+
+#### Add, replace or revoke a passkey
+
+1. Select **Add a passkey**. The authenticator creates it, and the broker stores it
+   without authority.
+2. Give it a name, and read the summary. It names the algorithm and the fingerprint of
+   exactly this key.
+3. Confirm with a present passkey. Only then can the new one sign in and approve.
+
+You have 5 minutes for the creation, and 10 minutes for all steps together. If you stop
+before step 3, delete the new passkey in the authenticator.
+
+To replace a passkey, add another one, sign in with it, and then revoke the old one. An
+authenticator that already has a passkey of the broker cannot add a second one. To change
+the algorithm on your only authenticator, first add a passkey on a second authenticator.
+If a passkey is stolen, revoke it with another one, or ask another admin. If it is the
+last one of its admin, use the
+[host command](database.md#show-the-admins-revoke-a-passkey-and-end-sessions).
+
+For an added passkey, the broker offers ML-DSA-87, ML-DSA-65, ML-DSA-44, ES384 and RS256,
+in this order. `PVE_BROKER_PASSKEY_LEGACY_ALGORITHMS=true` adds ES256 and EdDSA at the end
+of the list. The setting does not change the enrollment, a recovery or a present passkey.
+Many authenticators support only the two older algorithms, so many deployments need the
+setting today. This table shows the support for ML-DSA, checked on 2026-12-23.
+"Reported" means only one
+[secondary source](https://www.corbado.com/blog/are-passkeys-quantum-safe).
+
+| Authenticator | Creates passkeys with ML-DSA |
+| --- | --- |
+| 1Password 8.12.44 and later | Yes, except on iOS and through the native macOS autofill extension ([vendor](https://1password.com/blog/post-quantum-passkeys)) |
+| YubiKey | New model: beta only, not for production ([vendor](https://www.yubico.com/pqc-beta-program/)). Version 5 and earlier: reported no |
+| Dashlane | Reported yes |
+| Google Password Manager, Apple Passwords, Windows Hello | Reported no |
+| Others | Unknown |
+
+**Before a rollback:** release 0.6.2 and earlier cannot verify ES384, so such a passkey
+does not work there. Keep a passkey with another algorithm for each admin until you are
+sure that you need no rollback. The page tells you when you add a passkey with ES384, and
+when you revoke the last one with another algorithm. `privilege-broker-admin list` shows
+the algorithms. If only ES384 is left, [recover the admin](database.md#recover-an-admin)
+on the host before the rollback. A restored backup does not contain a passkey that was
+added after it, whatever its algorithm is.
 
 ## UniFi firewall approvals
 

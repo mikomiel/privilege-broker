@@ -28,6 +28,17 @@ PASSKEY_ALGORITHMS = (
     Algorithm.EDDSA,
 )
 
+#: Offered for an added passkey. Release 0.7.0 is the first one that can verify ES384.
+ADDED_PASSKEY_ALGORITHMS = (
+    Algorithm.ML_DSA_87,
+    Algorithm.ML_DSA_65,
+    Algorithm.ML_DSA_44,
+    Algorithm.ECDSA_SHA_384,
+    Algorithm.RSASSA_PKCS1_v1_5_SHA_256,
+)
+#: At the end of that list, if the deployment permits them.
+LEGACY_ALGORITHMS = (Algorithm.ECDSA_SHA_256, Algorithm.EDDSA)
+
 MIN_RSA_BITS = 2048
 
 #: Names from the COSE registry, for each algorithm that a release can have enrolled.
