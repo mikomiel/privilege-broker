@@ -102,7 +102,7 @@ set_up() {
     install -d -o 10001 -g 10001 -m 0700 /var/lib/privilege-broker /etc/privilege-broker/service
     podman run -i --rm --user 0 --volume /etc/privilege-broker/service:/config --entrypoint python \
         localhost/updater-trial:base - <<'PY'
-import json, os, secrets
+import json, os, secrets, subprocess
 from privilege_broker.pve.authorization import LeaseSigner
 
 policy = {"version": 2, "grants": {"ct.reboot": [9001]}, "snapshot_retention_days": 7}
@@ -112,9 +112,13 @@ for name, content in files.items():
     with open(f"/config/{name}", "wb", opener=lambda path, flags: os.open(path, flags, 0o600)) as file:
         file.write(content)
     os.chown(f"/config/{name}", 10001, 10001)
+# The policy grants a PVE operation, so the service is ready only with this key.
+subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", "/config/ca"], check=True)
+os.chown("/config/ca", 10001, 10001)
 PY
     (umask 077 && cat >/etc/privilege-broker/broker.env) <<'ENV'
 PVE_BROKER_LEASE_KEY_PATH=/config/lease.pem
+PVE_BROKER_CA_KEY_PATH=/config/ca
 PVE_BROKER_POLICY_FILE=/config/policy.json
 PVE_BROKER_MONITORING_TOKEN_FILE=/config/monitoring-token
 PVE_BROKER_RP_ID=broker.example.test
