@@ -127,8 +127,6 @@ The task starts and stops with the application. It runs each 60 seconds, in a wo
 
 It also always prints the missing IDs that a header records, but does not return status 3 for them alone. Status 3 stays for a difference between the files and the database. An export that stops after it wrote such a file does not return status 3, and the next run does not report the gap again.
 
-It also always prints the missing IDs that a header records, but does not return status 3 for them alone. Status 3 stays for a difference between the files and the database. An export that stops after it wrote such a file does not return status 3, and the next run does not report the gap again.
-
 Status 0 means complete, 1 means that the command could not do its work, and 3 means that it found something.
 
 **Limit.** A person who can write the database and the export directory can change both, and can calculate each checksum again. The evidence is the copy on a host that the broker host cannot change. A hash chain in the same database would not change this. The files contain names of operators, identities, digests and key fingerprints, so they need the same protection as the database.
