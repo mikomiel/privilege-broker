@@ -203,8 +203,9 @@ label contains a request ID, reason, target, identity or address.
 
 The service does its regular work on the database at the start and then 60 seconds
 after the end of each run. This is the
-[retention of UniFi requests](#unifi-firewall-approvals) and the
-[audit retention](#audit-retention). The work runs in
+[retention of UniFi requests](#unifi-firewall-approvals), the
+[audit retention](#audit-retention) and the deletion of expired passkey
+registrations, of which only a few exist. The work runs in
 transactions of at most 100 rows with a pause between them, so that a decision does
 not wait for the whole run. At shutdown, the service completes the present
 transaction and does the remaining work after the next start.
@@ -256,7 +257,7 @@ If you use the audit export:
 Then each row is in a file before the service deletes it, `verify` reports nothing
 for the rows that retention deleted, and `export` can continue, because the last
 row of its newest file stays. Without these steps, `export` can stop with status 1,
-because the last row of its newest file is not in the database. Then keep the
+because the rows of its newest file are not in the database. Then keep the
 directory as evidence and start a new one.
 
 ### Alerts
