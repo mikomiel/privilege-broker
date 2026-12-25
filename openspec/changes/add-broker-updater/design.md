@@ -115,7 +115,7 @@ The program holds a lock on its state directory, `/var/lib/privilege-broker-upda
 
 Each file is written with a fixed temporary name, synced and renamed. Each change in both directories is on the disk before the next step starts, so a loss of power cannot change the order of the steps. Podman does not promise this for a tag. The program therefore syncs the file system of the image storage after it moves a tag, with `sync -f`, and the state has the ID of the image that must run.
 
-The state has one phase: `idle`, `open` or `trial`. It also has the image that must run in the phase `open`, the earlier image, the SHA-256 and the inode number of the backup, and the last digest that was tried without success. Without a state file, the phase is `idle`. A state file that cannot be read is status 1 without a change.
+The state has one phase: `idle`, `open` or `trial`. It also has the image that must run in the phase `open`, the earlier image, the SHA-256 and the inode number of the backup, the last digest that was tried without success, and the path of the database. An unfinished update with another `--database` is refused without a change, because the closed file and the backup are not in that directory. Without a state file, the phase is `idle`. A state file that cannot be read is status 1 without a change.
 
 | # | Step | If it fails |
 | --- | --- | --- |

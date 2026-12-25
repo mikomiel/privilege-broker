@@ -210,6 +210,25 @@ def test_a_database_that_the_service_does_not_use_is_refused(host, capsys, chang
     assert host.state() == State()
 
 
+@pytest.mark.parametrize("phase", ["open", "trial"])
+def test_an_unfinished_update_is_only_completed_with_its_database(host, capsys, phase) -> None:
+    other = host.files.data.parent / "other"
+    other.mkdir()
+    database = other / "broker.sqlite3"
+    database.write_text("another database")
+    os.chown(database, host.files.database.stat().st_uid, -1)
+    with host.files.open() as storage:
+        storage.create_closed_file()
+        trial = State("trial", previous=OLD, backup_sha256="e" * 64, backup_inode=1, failed=DIGEST)
+        state = trial if phase == "trial" else State("open", image=OLD)
+        storage.save_state(state)
+    assert apply(host, database=database) == 1
+    assert f"state: --database is not '{host.files.database}'" in capsys.readouterr().err
+    assert host.state() == state
+    assert host.calls() == []
+    assert "closed-by-updater" in host.files.files()
+
+
 def test_a_linked_source_of_the_mount_is_the_same_database(host) -> None:
     link = host.files.data.parent / "link"
     link.symlink_to(host.files.data)
