@@ -98,6 +98,7 @@ from ..core.refusals import Refusal, install_refusal_format
 from ..core.registrations import (
     BOOTSTRAP_CLOSED,
     RegistrationKey,
+    RegistrationPurpose,
     accept_registration,
     begin_registration,
     complete_bootstrap,
@@ -1419,7 +1420,7 @@ def create_broker_app(
     # -- Enrollment -------------------------------------------------------
 
     def registration_options(key: RegistrationKey) -> dict[str, Any]:
-        """Start one attempt and return its WebAuthn options, which are the same for each purpose."""
+        """Start one attempt and return its WebAuthn options. Only those of an invitation have a mark for the page."""
         start = begin_registration(store, key)
         options = generate_registration_options(
             rp_id=rp_id,
@@ -1435,7 +1436,8 @@ def create_broker_app(
             ),
             supported_pub_key_algs=start.algorithms,
         )
-        return json.loads(options_to_json(options))
+        mark = {"invitation": True} if start.purpose is RegistrationPurpose.INVITATION else {}
+        return json.loads(options_to_json(options)) | mark
 
     def enrollment_error(exc: ValueError) -> Refusal:
         """Say if a new enrollment can help. It cannot after the one-time bootstrap is closed."""
@@ -1498,7 +1500,8 @@ def create_broker_app(
         return html_page(_ENROLLMENT_HTML_TEMPLATE, {"__ENROLLMENT_ID__": html_json_attribute(enrollment_id)})
 
     # -- Registration with a link -----------------------------------------
-    # Only the host opens such a registration. These routes give no authority and no session.
+    # The host opens a recovery, and a confirmed change opens an invitation.
+    # These routes give no authority and no session.
 
     def link_error(exc: ValueError) -> Refusal:
         """Give one refusal for each token that cannot be used. The audit log has the reason if the row exists."""

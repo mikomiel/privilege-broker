@@ -308,13 +308,11 @@ def test_change_goes_from_the_proposal_to_the_event_and_the_notice(
     assert lines[:3] == [f"🔑 Identity change: {kind}", "Actor: admin first-demo", f"Target: {text}"]
 
 
-@pytest.mark.parametrize("kind", ["admin.remove", "admin.recover", "unknown", ""])
+@pytest.mark.parametrize("kind", ["admin.bootstrap", "admin.recover", "unknown", ""])
 def test_kind_that_the_page_cannot_show_is_refused(admins, kind) -> None:
-    store, first, second, _ = admins
-    # Valid for the core, so only the routes refuse it.
-    params = {"admin": second.id} if kind == "admin.remove" else {}
+    store, first, *_ = admins
     changes = store.connection.total_changes
-    refused = first.propose(kind, **params)
+    refused = first.propose(kind)
     assert _result(refused) == (409, {"detail": "identity change is not valid", "code": "invalid_request"})
     assert store.connection.total_changes == changes
 
@@ -580,7 +578,12 @@ class Node {
   all() { return [this, ...this.children.flatMap(child => child.all())]; }
 }
 const elements = Object.fromEntries(Object.entries(input.ids).map(([id, hidden]) => [id, new Node(id, hidden)]));
+let later = 0;
+const clock = Date.now;
+Date.now = () => clock() + later;
 const document = {
+  visibilityState: 'visible',
+  addEventListener(name, listener) { this[`on${name}`] = listener; },
   getElementById: id => { if (!elements[id]) throw new Error(`no element ${id}`); return elements[id]; },
   createElement: tag => new Node(tag),
   body: {dataset: {session: input.session}}
@@ -604,10 +607,15 @@ const navigator = {credentials: {create: async ({publicKey}) => {
   return {id: 'AQ', rawId: buffer, type: 'public-key',
     response: {authenticatorData: buffer, clientDataJSON: buffer, signature: buffer, userHandle: null}};
 }}};
+const writeText = async text => { calls.push(['copy', text]); };
+navigator.clipboard = {writeText};
 const shown = [];
-const parts = ['lists', 'rename', 'confirm', 'reload'].filter(id => elements[id]);
+const parts = ['lists', 'rename', 'confirm', 'link', 'reload'].filter(id => elements[id]);
 const nodes = () => Object.values(elements).flatMap(node => node.all());
+const textsOf = id => elements[id] ? elements[id].all().map(node => node.own).filter(text => text) : [];
 const show = () => shown.push({
+  changes: textsOf('changes'),
+  note: textsOf('link-note').join(),
   state: (elements.state || elements['signin-msg']).own,
   visible: parts.filter(id => !elements[id].hidden),
   text: nodes().map(node => node.own).filter(text => text),
@@ -623,12 +631,30 @@ new Function(...names, input.script)(document, navigator, fetch);
   for (const [action, value] of input.steps) {
     if (action === 'type') { elements['new-name'].value = value; continue; }
     if (action === 'cancel passkey') { cancel = value; continue; }
+    if (action === 'wait') { later += value; continue; }
+    if (action === 'clipboard') {
+      // Without the permission the call fails, and some browsers have no clipboard object.
+      const denied = {writeText: async () => { throw new DOMException('', 'NotAllowedError'); }};
+      navigator.clipboard = {works: {writeText}, denied, missing: undefined}[value];
+      continue;
+    }
     const event = {preventDefault: () => {}};
+    const button = () => elements[value] || nodes().find(node => node.attributes['aria-label'] === value);
     if (action === 'submit') await elements[value].onsubmit(event);
-    else {
-      const target = elements[value] || nodes().find(node => node.attributes['aria-label'] === value);
+    else if (action === 'visibility') {
+      document.visibilityState = value;
+      await document.onvisibilitychange();
+    } else if (action === 'click and return') {
+      // The return comes while the action still runs.
+      const acting = button().onclick(event);
+      await Promise.all([document.onvisibilitychange(), acting]);
+    } else if (action === 'return and click') {
+      // The click comes before the reply to the load that the return started.
+      const loading = document.onvisibilitychange();
+      await Promise.all([button().onclick(event), loading]);
+    } else {
       // The second call is a double click.
-      await Promise.all([target.onclick(event), target.onclick(event)]);
+      await Promise.all([button().onclick(event), button().onclick(event)]);
     }
     show();
   }
@@ -698,7 +724,9 @@ def test_page_renames_an_admin_and_loads_the_new_list(admins) -> None:
         assert text in confirm["text"]
     assert (end["state"], end["visible"], end["focus"]) == ("The change is applied.", ["lists", "reload"], "state")
     assert "<b>New</b> (you)" in end["text"]
-    assert "admin.rename" in end["text"] and "Notice: sent" in end["text"]
+    # The log keeps the name that the actor had at the time of the change.
+    assert end["changes"][:3] == ["Change your admin name", "Actor: first-demo", "Target: <b>New</b>"]
+    assert "Notice: sent" in end["changes"]
     assert [call[:2] for call in calls] == [
         ["GET", STATE], ["POST", CHANGES], ["passkey", 32],
         ["POST", f"{CHANGES}/{proposed.json()['change_id']}/apply"], ["GET", STATE],
@@ -706,6 +734,30 @@ def test_page_renames_an_admin_and_loads_the_new_list(admins) -> None:
     assert calls[1][2] == {"kind": "admin.rename", "params": {"name": "<b>New</b>"}}
     assert calls[2][2] == [32]
     assert list(calls[3][2]) == ["credential"]
+
+
+@needs_node
+def test_page_shows_each_change_with_the_title_of_its_summary(admins) -> None:
+    store, first, second, _ = admins
+    # An admin can take the name of the host actor, and then make a change under it.
+    assert second.send(second.propose(name="host").json()).status_code == 200
+    renamed = second.propose("passkey.rename", passkey=second.reference, name="Spare").json()
+    assert second.send(renamed).status_code == 200
+    proposal = first.propose("passkey.rename", passkey=first.reference, name="Desk").json()
+    assert first.send(proposal).status_code == 200
+    # The host recovery has no confirmation on the page, so the page has no title for it.
+    store.connection.execute(
+        "INSERT INTO broker_identity_events (created_at, kind, actor, target) VALUES (1, 'admin.recover', 'host', ?)",
+        (first.id,),
+    )
+    (start,), _ = _run(first.client.get(PAGE).text, first.client.get(STATE))
+    changes = start["changes"]
+    assert [line for line in changes if not line.startswith(("Time: ", "Notice: ", "Owner "))] == [
+        "admin.recover", "Source: host", "Target: first-demo",
+        proposal["summary"]["title"], "Actor: first-demo", "Target: passkey Desk",
+        renamed["summary"]["title"], "Actor: host", "Target: passkey Spare",
+        "Change your admin name", "Actor: second-demo", "Target: host",
+    ]
 
 
 @needs_node
@@ -773,7 +825,7 @@ def test_page_explains_each_failure(admins) -> None:
     }.items():
         last = _run(page, before, stale, *replies, steps=CONFIRM)[0][-1]
         assert (last["state"], last["visible"]) == (text, ["lists", "reload"])
-        assert "admin Other" not in before.text and "Target: admin Other" in last["text"]
+        assert "admin Other" not in before.text and "Target: Other" in last["text"]
     # Without a new list, the page does not show the one from before.
     shown, _ = _run(page, before, stale, None, None, now, steps=[*CONFIRM, ("click", "reload")])
     assert shown[2]["visible"] == ["reload"]
@@ -804,12 +856,18 @@ def test_page_explains_each_failure(admins) -> None:
 @needs_node
 def test_console_without_a_passkey_names_the_way_in(store) -> None:
     client = TestClient(_app(store), base_url=ORIGIN)
+    recover = (
+        "No passkey is active, so nobody can sign in. The bootstrap enrollment is closed. A person must recover an "
+        'admin with "privilege-broker-admin recover start --admin NAME" on the broker host.'
+    )
     new = _run(client.get("/").text)[0][0]["state"]
     assert new == "No passkey is enrolled yet. Complete bootstrap enrollment first."
     # The host revoked the last passkey, and the bootstrap stays closed.
     store.connection.execute("INSERT INTO broker_bootstrap_state VALUES ('consumed', 1)")
-    closed = _run(client.get("/").text)[0][0]["state"]
-    assert closed == (
-        "No passkey is active, so nobody can sign in. The bootstrap enrollment is closed. A person must recover an "
-        'admin with "privilege-broker-admin recover" on the broker host.'
-    )
+    assert _run(client.get("/").text)[0][0]["state"] == recover
+    # A stored passkey without an active admin cannot sign in either.
+    _add_admin(store, "demo")
+    assert _run(client.get("/").text)[0][0]["state"] != recover
+    store.connection.execute("UPDATE broker_admins SET removed_at = 1")
+    assert store.has_passkey()
+    assert _run(client.get("/").text)[0][0]["state"] == recover

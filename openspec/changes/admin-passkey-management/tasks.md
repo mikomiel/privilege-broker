@@ -25,11 +25,11 @@ Each task is one pull request of at most about 400 net lines, with its tests and
 
 - [x] 4.1 Add the page, the setting that enables it, and the propose, show, assert and apply routes, with rename and session revocation as the first changes. Needs 1.2, 2.2, 2.3 and 3.4. [Issue #95](https://github.com/mikomiel/privilege-broker/issues/95)
 - [x] 4.2 Add and revoke passkeys, with the algorithm and rollback notes. Test the last passkey and concurrent revocations. Needs 3.2 and 4.1. [Issue #95](https://github.com/mikomiel/privilege-broker/issues/95)
-- [ ] 4.3 Invite, confirm and remove admins. Test an intercepted link, a wrong code, cancellation and removal of the inviting admin. Needs 4.2. [Issue #95](https://github.com/mikomiel/privilege-broker/issues/95)
+- [x] 4.3 Invite, confirm and remove admins. Test an intercepted link, a wrong code, cancellation and removal of the inviting admin. Needs 4.2. [Issue #95](https://github.com/mikomiel/privilege-broker/issues/95)
 
 ## 5. Source acceptance
 
-- [ ] 5.1 Run the complete flow in a browser with virtual authenticators and synthetic data: upgrade, second passkey, invitation, removal, recovery, rollback on the same database and rollback to a backup. [Issue #95](https://github.com/mikomiel/privilege-broker/issues/95)
+- [x] 5.1 Run the complete flow in a browser with virtual authenticators and synthetic data: upgrade, second passkey, invitation, removal, recovery, rollback on the same database and rollback to a backup. [Issue #95](https://github.com/mikomiel/privilege-broker/issues/95)
 - [ ] 5.2 Complete the operator guide: settings, authenticator support, backup, recovery and rollback. Include the response to a suspected theft of a passkey: revoke it, end the sessions, then check the approvals that are not picked up. State that the broker cannot deny or cancel these, when each one ends, and that only a closed or stopped service prevents the pickup earlier. Then permit the feature to be enabled. Needs 3.3b, 4.3 and 5.1. [Issue #95](https://github.com/mikomiel/privilege-broker/issues/95)
 
 A release, a deployment and runtime acceptance are separate. A deployer tests recovery on their own host before they enable the feature.
