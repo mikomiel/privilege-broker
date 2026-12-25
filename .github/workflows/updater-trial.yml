@@ -1,0 +1,41 @@
+name: Updater trial
+
+# The updater with real systemd and Podman. The runner is a new virtual machine that
+# GitHub deletes after the job, so the script may change it. A job ends when its host
+# restarts, so the restart of the host is not tested here.
+on:
+  pull_request:
+    paths:
+      - 'privilege_broker/updater*.py'
+      - 'privilege_broker/core/state_command.py'
+      - 'examples/updater/**'
+      - 'scripts/updater_trial.sh'
+      - '.github/workflows/updater-trial.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: updater-trial-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  updater-trial:
+    name: updater-trial
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Try the updater, a return and the manual recovery
+        run: sudo scripts/updater_trial.sh --this-host-is-disposable without-reboot
+      - name: Show the logs of the units after a failure
+        if: failure()
+        run: |
+          sudo journalctl --no-pager --lines 200 --unit privilege-broker.service \
+            --unit privilege-broker-updater.service --unit privilege-broker-trial-registry.service
+          sudo podman ps --all
+          sudo cat /var/lib/privilege-broker-updater/state.json || true
