@@ -108,6 +108,7 @@ from ..core.replies import HttpReplies, ReplyCounterLayer
 from ..core.request_body import InputError, JsonObject, install_request_body_rules
 from ..identity_notices import IdentityNotices
 from ..notifications import DiscordNotifier, approval_message, describe_error
+from ..ui.admin import install_admin_ui
 from ..ui.labels import PveDisplayLabels, load_pve_labels
 from ..ui.operator import (
     APPROVAL_HTML_TEMPLATE,
@@ -1111,6 +1112,7 @@ def create_broker_app(
     trust_client_address: bool = False,
     monitoring_token: str = "",
     audit_retention_seconds: int | None = None,
+    admin_management_enabled: bool = False,
 ) -> FastAPI:
     """Create the broker FastAPI application.
 
@@ -1163,6 +1165,9 @@ def create_broker_app(
     audit_retention_seconds:
         Age at which the maintenance task deletes an audit row that no request
         needs, at least 90 days. ``None`` deletes no row.
+    admin_management_enabled:
+        Serve the Security page and its routes. Without it, the paths do not
+        exist, and everything else works.
     """
     if store is None or signer is None:
         raise ValueError("an explicit store and lease signer are required")
@@ -1628,7 +1633,12 @@ def create_broker_app(
         pve_grant_ttl_seconds=BROKER_GRANT_TTL_SECONDS,
         unifi_request_ttl_seconds=UNIFI_REQUEST_TTL,
         unifi_grant_ttl_seconds=UNIFI_GRANT_TTL,
+        security_page=admin_management_enabled,
     )
+    if admin_management_enabled:
+        install_admin_ui(
+            app, store, verifier, limiter, notices, rp_id=rp_id, origin=origin, operator_only=operator_only
+        )
     # Added before the monitoring layer, so its pages also answer while the service is closed.
     app.add_middleware(ClosedLayer, directory=store.directory)
     if monitoring_token:
@@ -1804,6 +1814,7 @@ def create_broker_app_from_env() -> FastAPI:
             raise RuntimeError(f"PVE_BROKER_MONITORING_TOKEN_FILE is invalid: {exc}") from None
 
     trust_client_address = os.environ.get("PVE_BROKER_TRUST_CLIENT_ADDRESS_HEADER", "false").lower() == "true"
+    admin_management = os.environ.get("PVE_BROKER_ADMIN_MANAGEMENT_ENABLED", "false").lower() == "true"
     signer = LeaseSigner.from_pem_file(key_path)
     store = BrokerStore(Path(database_path), enrollment_key)
 
@@ -1834,6 +1845,7 @@ def create_broker_app_from_env() -> FastAPI:
             trust_client_address=trust_client_address,
             monitoring_token=monitoring_token,
             audit_retention_seconds=audit_retention,
+            admin_management_enabled=admin_management,
         )
     except Exception:
         store.close()

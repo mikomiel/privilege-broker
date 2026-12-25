@@ -47,6 +47,9 @@ _NAMES = {
     Algorithm.RSASSA_PKCS1_v1_5_SHA_512: "RS512",
 }
 
+#: Names of the algorithms that a new passkey should not use. A present passkey continues to work.
+REPLACEMENT_RECOMMENDED = frozenset({"ES256", "EdDSA"})
+
 
 def _curve(curve: type) -> Callable[[Any], bool]:
     return lambda key: isinstance(key, EllipticCurvePublicKey) and isinstance(key.curve, curve)

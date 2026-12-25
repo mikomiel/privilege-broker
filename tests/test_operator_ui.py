@@ -52,7 +52,7 @@ def _ssh_pubkey() -> str:
     return LeaseSigner.generate().public_key_openssh()
 
 
-def _make_app(tmp_path: Path, *, with_unifi: bool = True, with_passkey: bool = True):
+def _make_app(tmp_path: Path, *, with_unifi: bool = True, with_passkey: bool = True, **options):
     db = tmp_path / "broker.sqlite3"
     store = BrokerStore(db)
     migrate(store)
@@ -80,6 +80,7 @@ def _make_app(tmp_path: Path, *, with_unifi: bool = True, with_passkey: bool = T
         unifi_policy=unifi_policy,
         unifi_operator_token=PROXY_TOKEN,
         pve_labels=PveDisplayLabels(version=1, containers={9001: "app-example"}),
+        **options,
     )
     client = TestClient(app, base_url=ORIGIN, client=("127.0.0.1", 40000))
     return store, client
