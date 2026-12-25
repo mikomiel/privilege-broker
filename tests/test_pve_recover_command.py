@@ -14,7 +14,7 @@ from test_core_admins import _add_admin, _enroll, _events, _reference, _sign_in,
 from test_core_migrations import LAST, _create
 from test_pve_admin_command import ES256, _dump, _refused, _rows, _run, path  # noqa: F401
 from test_pve_webauthn import BOOTSTRAP, ORIGIN, SoftwareAuthenticator
-from test_registration_page import COMPLETE, _begin
+from test_registration_page import COMPLETE, _begin, _grouped
 
 from privilege_broker.core.admins import MAX_ADMINS, propose_change
 from privilege_broker.core.canonical import b64encode
@@ -76,6 +76,12 @@ def _remove(store, actor, name: str) -> None:
 
 
 # -- The complete way ------------------------------------------------------
+
+
+def test_finish_accepts_the_code_in_the_groups_that_the_page_shows(path, enrolled, capsys) -> None:  # noqa: F811
+    client = enrolled[1]
+    code = _register(client, _start(capsys))
+    assert f"Recovered admin: {NAME}\n" in _finish(capsys, _grouped(code))
 
 
 @pytest.mark.parametrize("revoked", [False, True])

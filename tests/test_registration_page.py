@@ -45,6 +45,11 @@ def _begin(client, token: str, authenticator=None) -> dict:
     return {"token": token, "credential": credential}
 
 
+def _grouped(code: str) -> str:
+    """Return a comparison code as the registration page shows it."""
+    return "-".join(code[start : start + 4] for start in (0, 4, 8))
+
+
 def _count(store, table: str) -> int:
     return store.connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
 
@@ -275,7 +280,7 @@ def test_page_shows_the_code_and_removes_the_token_from_the_address(broker) -> N
     assert ready == [READY, "", False]
     assert end[0].startswith("Passkey registered. It cannot sign in or approve yet. Give this comparison code to")
     # The button stays disabled, so another click cannot replace the text.
-    assert end[1:] == [done.json()["comparison_code"], True]
+    assert end[1:] == [_grouped(done.json()["comparison_code"]), True]
     # The token is only in the bodies.
     assert calls == [f"address {PAGE}", f"POST {OPTIONS} {token}", "create", f"POST {COMPLETE} {token}"]
 

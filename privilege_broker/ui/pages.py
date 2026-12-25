@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import secrets
 from collections.abc import Mapping
+from importlib.resources import files
 
 from fastapi.responses import HTMLResponse
 
 from .view_models import render_template
 
 _NONCE_TOKEN = "__CSP_NONCE__"
+_STYLE_TOKEN = "__CONSOLE_STYLE__"
+#: The style of each page that takes the token. The page puts it into its own style element with the nonce.
+_CONSOLE_STYLE = files(__package__).joinpath("templates/console.css").read_text(encoding="utf-8")
 
 
 def html_page(template: str, replacements: Mapping[str, str]) -> HTMLResponse:
@@ -25,7 +29,7 @@ def html_page(template: str, replacements: Mapping[str, str]) -> HTMLResponse:
         "frame-ancestors 'none'",
     )
     return HTMLResponse(
-        render_template(template, {**replacements, _NONCE_TOKEN: nonce}),
+        render_template(template, {**replacements, _STYLE_TOKEN: _CONSOLE_STYLE, _NONCE_TOKEN: nonce}),
         headers={
             "Cache-Control": "no-store",
             "Content-Security-Policy": "; ".join(policy),

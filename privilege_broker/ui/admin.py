@@ -336,6 +336,8 @@ def _overview(store: PasskeyStore, session: dict[str, Any]) -> dict[str, Any]:
     algorithms = {row["credential_id"]: algorithm_name(row["public_key"]) for row in passkeys}
     return {
         "revision": number,
+        # The page shows each change under the title that its confirmation had.
+        "titles": {kind: title for kind, (title, _) in _KINDS.items()},
         "admins": [
             {
                 "admin_id": row["admin_id"],
