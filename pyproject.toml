@@ -17,7 +17,7 @@ dependencies = [
 
 [project.optional-dependencies]
 server = [
-    "fastapi==0.168.3",
+    "fastapi==0.168.4",
     "pydantic==2.14.4",
     "slowapi==0.1.10",
     "uvicorn==0.58.0",
@@ -25,6 +25,7 @@ server = [
 ]
 
 [project.scripts]
+privilege-broker-audit = "privilege_broker.core.audit_command:main"
 privilege-broker-bridge = "privilege_broker.pve.bridge_command:main"
 privilege-broker-dispatcher = "privilege_broker.pve.dispatcher:main"
 privilege-broker-worker = "privilege_broker.pve.worker_command:main"

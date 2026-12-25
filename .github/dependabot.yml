@@ -30,3 +30,16 @@ updates:
       go-dependencies:
         patterns:
           - "*"
+
+  # Refreshes the digest of the base image. A new Python minor version is a
+  # decision for a person, so those updates are ignored.
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 2
+    ignore:
+      - dependency-name: python
+        update-types:
+          - version-update:semver-major
+          - version-update:semver-minor
