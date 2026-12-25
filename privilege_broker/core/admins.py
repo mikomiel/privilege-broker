@@ -1,5 +1,8 @@
 """Changes of the admins and their passkeys: propose, confirm with a passkey, apply.
 
+The host command makes its two changes without a session and a passkey, see
+:func:`revoke_on_host`.
+
 A session proposes one change. The broker stores it as a canonical document and
 applies exactly this document, after a passkey of the same admin confirms its
 digest. The rules of a change run in the transaction that applies it. The
@@ -25,6 +28,8 @@ from .text import visible_text
 
 DOCUMENT_SCHEMA = "privilege-broker/identity-change/v1"
 MAX_NAME_LENGTH = 100
+#: The actor of a change that the host command makes. No admin has this ID.
+HOST = "host"
 
 
 @dataclass(frozen=True)
@@ -276,8 +281,8 @@ def _remove_admin(store: PasskeyStore, actor: str, params: dict[str, Any], now: 
     return admin_id
 
 
-def _revoke(store: PasskeyStore, actor: str, column: str, value: str, now: int) -> None:
-    """Revoke the passkeys whose *column* is *value*.
+def _revoke(store: PasskeyStore, actor: str, column: str, value: str, now: int) -> int:
+    """Revoke the passkeys whose *column* is *value*, and return the number of ended sessions.
 
     The record stays with its public key, so earlier evidence can be verified.
     The row for the present passkeys goes, so an earlier release refuses them too.
@@ -293,7 +298,7 @@ def _revoke(store: PasskeyStore, actor: str, column: str, value: str, now: int) 
         (now, actor, value),
     )
     # A session of an earlier release does not name its passkey, so it ends too.
-    _end_sessions(store, f"{column} = ? OR admin_id IS NULL", value)
+    return _end_sessions(store, f"{column} = ? OR admin_id IS NULL", value)
 
 
 def _end_session(store: PasskeyStore, actor: str, params: dict[str, Any], now: int) -> str:
@@ -316,11 +321,13 @@ def _sign_out_all(store: PasskeyStore, actor: str, params: dict[str, Any], now: 
 def _end_sessions(store: PasskeyStore, condition: str, *values: str) -> int:
     """Delete the sessions with their proposed changes, and return their number."""
     execute = store.connection.execute
-    execute(
-        "DELETE FROM broker_identity_pending WHERE session_id IN "
-        f"(SELECT session_id FROM broker_operator_sessions WHERE {condition})",
-        values,
-    )
+    # Only the host command works on a database without this table.
+    if store.has_table("broker_identity_pending"):
+        execute(
+            "DELETE FROM broker_identity_pending WHERE session_id IN "
+            f"(SELECT session_id FROM broker_operator_sessions WHERE {condition})",
+            values,
+        )
     return execute(f"DELETE FROM broker_operator_sessions WHERE {condition}", values).rowcount
 
 
@@ -391,3 +398,57 @@ _CHANGES = {
         lambda store, change, summary, now: append_event(store, change, "all_sessions_ended", summary, now),
     ),
 }
+
+
+# -- Changes of the host command ---------------------------------------------
+#
+# A person with access to the database file already has this authority. The
+# command works on the database of each release, and uses only its tables. The
+# caller holds the transaction.
+
+
+def revoke_on_host(store: PasskeyStore, credential_id: str, now: int) -> int:
+    """Revoke one passkey, also the last one, and return the number of ended sessions.
+
+    A passkey without a record loses its row too, because an earlier release accepts it.
+    """
+    execute = store.connection.execute
+    execute("DELETE FROM broker_passkeys WHERE credential_id = ?", (credential_id,))
+    # Without a passkey, the bootstrap enrollment would be open again.
+    execute("INSERT OR IGNORE INTO broker_bootstrap_state VALUES ('consumed', ?)", (now,))
+    if store.has_table("broker_passkey_records"):
+        ended = _revoke(store, HOST, "credential_id", credential_id, now)
+    else:
+        # A session of an earlier release does not name its passkey.
+        ended = _end_sessions(store, "TRUE") if store.has_table("broker_operator_sessions") else 0
+    target = BrokerPasskey(credential_id, "", b"", 0).reference
+    summary, total = _store_host_event(store, "passkey.revoke", target, now)
+    append_event(store, HOST, "passkey_revoked", summary, now, total=total)
+    return ended
+
+
+def sign_out_on_host(store: PasskeyStore, session_id: str | None, now: int) -> int:
+    """End one session, or all with ``None``, and return their number."""
+    if not store.has_table("broker_operator_sessions"):
+        return 0
+    if session_id is None:
+        ended = _end_sessions(store, "TRUE")
+        if ended:
+            summary, total = _store_host_event(store, "session.end-all", "all", now)
+            append_event(store, HOST, "all_sessions_ended", summary, now, total=total)
+    else:
+        ended = _end_sessions(store, "session_id = ?", session_id)
+        if ended:
+            summary, total = _store_host_event(store, "session.end", session_id, now)
+            append_event(store, HOST, "session_ended", summary, now, total=total)
+    return ended
+
+
+def _store_host_event(store: PasskeyStore, kind: str, target: str, now: int) -> tuple[str, bool]:
+    """Store the event, which has no evidence. Return the audit summary and whether the database has totals."""
+    if store.has_table("broker_identity_events"):
+        store.connection.execute(
+            "INSERT INTO broker_identity_events (created_at, kind, actor, target) VALUES (?, ?, ?, ?)",
+            (now, kind, HOST, target),
+        )
+    return f"{HOST}, target {target[:36]}", store.has_table("broker_event_totals")

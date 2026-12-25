@@ -20,7 +20,7 @@ console import their shared parts from `privilege_broker.core`.
 - `privilege_broker.pve.bridge_command`: the `privilege-broker-bridge` command; checks one frame from an untrusted sender, runs one bridge operation and answers with one frame.
 - `privilege_broker.pve.worker`: poll-and-dispatch worker that fetches the lease and the one-time certificate, tries the configured nodes in order and writes terminal result files.
 - `privilege_broker.pve.worker_command`: the `privilege-broker-worker` command; checks the configured files, holds one lock per state directory and runs the worker.
-- `privilege_broker.pve.admin_command`: the `privilege-broker-admin` command; shows the admins, passkeys and sessions of the database on the broker host, without a network route or a migration.
+- `privilege_broker.pve.admin_command`: the `privilege-broker-admin` command; shows the admins, passkeys and sessions of the database on the broker host, revokes a passkey and ends sessions, without a network route or a migration.
 - `privilege_broker.pve.environment`: maps environment variables to explicit configuration for the installed commands and names every missing or invalid variable. The libraries do not use it.
 - `privilege_broker.pve.dispatcher`: target-side typed dispatcher that re-verifies the lease and target policy, atomically claims it in a durable SQLite store and runs one fixed argv or the policy-bounded snapshot prune.
 - `privilege_broker.pve._ssh_capture` and `privilege_broker.pve._state`: internal helpers for bounded SSH output capture and private atomic JSON publication.
@@ -178,7 +178,7 @@ only the base package. These are the supported surfaces at this stage:
 | Bridge command | `privilege-broker-bridge` | Answer one request or status frame for a program in another account or on another host |
 | MCP server | `privilege-broker-mcp` (Go, `mcp-server/`) | Offer request and status to an MCP client through the bridge command |
 | Execution worker | `privilege_broker.pve.worker.WorkerConfig`, `process_pending_once`, `run` | Poll approvals, fetch the lease and certificate, dispatch, publish the result |
-| Admin command | `privilege-broker-admin` | Show the admins, their passkeys and their sessions on the broker host |
+| Admin command | `privilege-broker-admin` | Show the admins, their passkeys and their sessions on the broker host, revoke a passkey and end sessions |
 | Worker command | `privilege-broker-worker` | Run the worker from environment variables with one lock per state directory |
 | Audit command | `privilege-broker-audit export` or `verify` | Copy new audit rows to files, or compare the files with the database; it only reads the database |
 | Target dispatcher | `privilege-broker-dispatcher` or `python -m privilege_broker.pve.dispatcher` | Verify the lease, claim it durably, run one fixed argv or the policy-bounded prune |
