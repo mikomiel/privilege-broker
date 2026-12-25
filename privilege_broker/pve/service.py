@@ -15,6 +15,7 @@ import os
 import secrets
 import time
 import uuid
+from collections.abc import Sequence
 from contextlib import asynccontextmanager, contextmanager, nullcontext, suppress
 from importlib.resources import files
 from pathlib import Path
@@ -92,6 +93,7 @@ from ..core.passkeys import (
 )
 from ..core.pickup import pickup_view, poll_after_seconds, pve_pickup_deadline
 from ..core.refusals import Refusal, install_refusal_format
+from ..core.registrations import expiry_job
 from ..core.replies import HttpReplies, ReplyCounterLayer
 from ..core.request_body import InputError, JsonObject, install_request_body_rules
 from ..notifications import DiscordNotifier, approval_message, describe_error
@@ -269,10 +271,12 @@ class WebAuthnRegistrationVerifier:
         self._rp_id = rp_id
         self._origin = origin
 
-    def verify(self, credential: dict[str, Any], challenge: bytes) -> RegistrationResult:
+    def verify(
+        self, credential: dict[str, Any], challenge: bytes, algorithms: Sequence[int] = PASSKEY_ALGORITHMS
+    ) -> RegistrationResult:
         public_key = _new_public_key(credential)
         try:
-            check_new_key(public_key, PASSKEY_ALGORITHMS)
+            check_new_key(public_key, algorithms)
         except ValueError as exc:
             _LOG.warning("passkey registration refused: %s", exc)
             raise RefusedError(UNSUPPORTED_AUTHENTICATOR, Code.PASSKEY_REFUSED) from None
@@ -283,7 +287,7 @@ class WebAuthnRegistrationVerifier:
                 expected_rp_id=self._rp_id,
                 expected_origin=self._origin,
                 require_user_verification=True,
-                supported_pub_key_algs=list(PASSKEY_ALGORITHMS),
+                supported_pub_key_algs=list(algorithms),
             )
         except (ValueError, WebAuthnException):
             raise ValueError("passkey registration verification failed") from None
@@ -1146,7 +1150,10 @@ def create_broker_app(
     verifier = verifier or WebAuthnAssertionVerifier(rp_id, origin)
     registration_verifier = registration_verifier or WebAuthnRegistrationVerifier(rp_id, origin)
 
-    maintenance = Maintenance([retention_job(store, unifi_policy)] if unifi_policy is not None else [])
+    jobs = [expiry_job(store)]
+    if unifi_policy is not None:
+        jobs.append(retention_job(store, unifi_policy))
+    maintenance = Maintenance(jobs)
 
     @asynccontextmanager
     async def with_maintenance(app: FastAPI):

@@ -54,7 +54,7 @@ def propose_change(
     execute = store.connection.execute
     try:
         with store.transaction():
-            actor = _session_admin(store, session_id, checked_at)
+            actor = session_admin(store, session_id, checked_at)
             params = _run_rules(store, kind, actor, params, checked_at)
             passkeys = [key for key in store.list_passkeys() if key.admin_id == actor and _can_sign(key, kind, params)]
             document = canonical_json(
@@ -101,7 +101,7 @@ def apply_change(
     """Apply a proposed change with its event and its audit row, or nothing. Return the new revision."""
     with decision(store, Purpose.IDENTITY_CHANGE, change_id, credential, now) as ceremony:
         checked_at = now if now is not None else int(time.time())
-        actor = _session_admin(store, session_id, checked_at)
+        actor = session_admin(store, session_id, checked_at)
         row = store.connection.execute(
             "SELECT document FROM broker_identity_pending WHERE session_id = ? AND change_id = ?",
             (session_id, change_id),
@@ -147,12 +147,22 @@ def _name_key(name: str) -> str:
     return " ".join(unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", name).casefold()).split())
 
 
+def free_admin_name(store: PasskeyStore, value: Any, admin_id: str = "") -> str:
+    """Return a new name for *admin_id*, or for a new admin, or refuse one that another active admin has."""
+    name = normalized_name(value)
+    others = store.connection.execute(
+        "SELECT display_name FROM broker_admins WHERE removed_at IS NULL AND admin_id != ?", (admin_id,)
+    )
+    _require_free_name(name, others.fetchall())
+    return name
+
+
 def _require_free_name(name: str, others: list[Any]) -> None:
     if _name_key(name) in {_name_key(row[0]) for row in others}:
         raise CeremonyError("name is already in use", Code.REQUEST_STATE_CONFLICT)
 
 
-def _session_admin(store: PasskeyStore, session_id: str, now: int) -> str:
+def session_admin(store: PasskeyStore, session_id: str, now: int) -> str:
     """Return the admin of a session whose admin and passkey are active."""
     with store.lock:
         row = store.connection.execute(
@@ -238,9 +248,7 @@ def _store_event(
 
 def _rename_admin(store: PasskeyStore, actor: str, params: dict[str, Any], now: int) -> str:
     """Give the actor a new name. The identity, the passkeys and earlier records do not change."""
-    name, execute = normalized_name(params["name"]), store.connection.execute
-    others = execute("SELECT display_name FROM broker_admins WHERE removed_at IS NULL AND admin_id != ?", (actor,))
-    _require_free_name(name, others.fetchall())
+    name, execute = free_admin_name(store, params["name"], actor), store.connection.execute
     execute("UPDATE broker_admins SET display_name = ? WHERE admin_id = ?", (name, actor))
     # An earlier release shows this copy.
     execute(
@@ -274,9 +282,16 @@ def _revoke_passkey(store: PasskeyStore, actor: str, params: dict[str, Any], now
 
 
 def _remove_admin(store: PasskeyStore, actor: str, params: dict[str, Any], now: int) -> str:
-    """Remove an admin, who can be the actor, with all passkeys and sessions."""
+    """Remove an admin, who can be the actor, with all passkeys, sessions and open registrations.
+
+    A recovery stays, because only the host can end it.
+    """
     admin_id = _active_admin(store, params["admin"])
     store.connection.execute("UPDATE broker_admins SET removed_at = ? WHERE admin_id = ?", (now, admin_id))
+    store.connection.execute(
+        "DELETE FROM broker_registrations WHERE (admin_id = ? OR created_by = ?) AND purpose != 'recovery'",
+        (admin_id, admin_id),
+    )
     _revoke(store, actor, "admin_id", admin_id, now)
     return admin_id
 

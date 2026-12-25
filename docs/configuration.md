@@ -200,8 +200,9 @@ label contains a request ID, reason, target, identity or address.
 ### Maintenance
 
 The service does its regular work on the database at the start and then 60 seconds
-after the end of each run. Today this is only the
-[retention of UniFi requests](#unifi-firewall-approvals). The work runs in
+after the end of each run. Today this is the
+[retention of UniFi requests](#unifi-firewall-approvals) and the deletion of expired
+passkey registrations. The work runs in
 transactions of at most 100 rows with a pause between them, so that a decision does
 not wait for the whole run. At shutdown, the service completes the present
 transaction and does the remaining work after the next start.

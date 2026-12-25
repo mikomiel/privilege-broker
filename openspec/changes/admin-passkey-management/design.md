@@ -21,7 +21,7 @@ The maintainer decided the admin model: several equal admins, named passkeys, th
 | --- | --- |
 | `broker_admins` | `admin_id` (random UUID), `user_handle` (unique), `display_name`, `created_at`, `created_by`, `removed_at` |
 | `broker_passkey_records` | One row per credential ever accepted: `credential_id`, `admin_id`, `name`, `public_key`, `backup_eligible`, `backed_up`, `created_at`, `last_used_at`, `revoked_at`, `revoked_by` |
-| `broker_registrations` | Open registrations: purpose (`bootstrap`, `add`, `invitation`, `recovery`), session, admin or proposed name, user handle, token hash, challenge, candidate credential, state, deadline |
+| `broker_registrations` | Open registrations: purpose (`bootstrap`, `add`, `invitation`, `recovery`), creator, session, admin or proposed name, user handle, token hash, offered algorithms, candidate credential, deadline. A row with a credential ID is a candidate. The challenge is in `broker_ceremonies`, so a page can start again after a failed attempt |
 | `broker_identity_pending` | One proposed change per session: canonical document, deadline. The broker computes the digest from the document |
 | `broker_identity_events` | Applied changes, append-only: sequence number, time, kind, actor, target, canonical document, its digest, reference to the authorizing passkey, assertion evidence, notice state |
 
@@ -98,7 +98,7 @@ Asserting with a different passkey proves that a working passkey remains. That i
 
 ### 4. Adding a passkey
 
-Registration comes before authorization. The browser creates the credential, the broker verifies it and stores it as a candidate without authority. The change document then contains the SHA-256 of the candidate's credential ID and public key, its name and its algorithm. The assertion therefore covers the exact key that becomes active. If the assertion came first, script in the page could register a different key afterwards. The page confirms only the registration ID that it received for its own `create()` call. It never loads open registrations of this kind from the server, because a stolen cookie could have started them.
+The registration and its confirmation have 5 minutes each. Registration comes before authorization. The browser creates the credential, the broker verifies it and stores it as a candidate without authority. The change document then contains the SHA-256 of the candidate's credential ID and public key, its name and its algorithm. The assertion therefore covers the exact key that becomes active. If the assertion came first, script in the page could register a different key afterwards. The page confirms only the registration ID that it received for its own `create()` call. It never loads open registrations of this kind from the server, because a stolen cookie could have started them.
 
 - `excludeCredentials` lists the active credentials of all admins. It discourages the use of one authenticator for two admins, but the broker cannot enforce this. The broker enforces that a credential ID is unique and belongs to one admin. That each approval names one person is thus an assumption about how admins use their authenticators.
 - Options request `userVerification: required`, `residentKey: preferred` and attestation `none`.

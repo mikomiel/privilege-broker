@@ -25,7 +25,7 @@ MISSING = "challenge is expired or missing"
 FAILED = "passkey assertion verification failed"
 SIGN_IN = "/v1/operator/session"
 #: An identity change has no route yet.
-WITH_ROUTE = [purpose for purpose in Purpose if purpose is not Purpose.IDENTITY_CHANGE]
+WITH_ROUTE = [purpose for purpose in Purpose if purpose not in (Purpose.IDENTITY_CHANGE, Purpose.REGISTRATION)]
 
 
 @pytest.fixture
