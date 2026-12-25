@@ -229,8 +229,8 @@ def _store_event(
         """
         INSERT INTO broker_identity_events (
             created_at, kind, actor, target, document, digest, purpose, nonce, passkey,
-            authenticator_data, client_data, signature
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            authenticator_data, client_data, signature, actor_name
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             now,
@@ -243,6 +243,8 @@ def _store_event(
             ceremony.nonce,
             passkey.reference,
             *(b64decode(response[name]) for name in ("authenticatorData", "clientDataJSON", "signature")),
+            # The name before the change, which can be a new name of the actor.
+            passkey.operator,
         ),
     )
 
@@ -517,8 +519,13 @@ def sign_out_on_host(store: PasskeyStore, session_id: str | None, now: int) -> i
 def _store_host_event(store: PasskeyStore, kind: str, target: str, now: int) -> tuple[str, bool]:
     """Store the event, which has no evidence. Return the audit summary and whether the database has totals."""
     if store.has_table("broker_identity_events"):
-        store.connection.execute(
-            "INSERT INTO broker_identity_events (created_at, kind, actor, target) VALUES (?, ?, ?, ?)",
-            (now, kind, HOST, target),
-        )
+        store_plain_event(store, kind, HOST, target, now)
     return f"{HOST}, target {target[:36]}", store.has_table("broker_event_totals")
+
+
+def store_plain_event(store: PasskeyStore, kind: str, actor: str, target: str, now: int) -> None:
+    """Store the event of a change without a session and an assertion. The caller holds the transaction."""
+    store.connection.execute(
+        "INSERT INTO broker_identity_events (created_at, kind, actor, target) VALUES (?, ?, ?, ?)",
+        (now, kind, actor, target),
+    )

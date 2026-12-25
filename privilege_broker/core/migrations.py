@@ -420,6 +420,22 @@ def _step_10(execute: Execute) -> None:
     )
 
 
+def _step_11(execute: Execute) -> None:
+    """Add the delivery state of the notice to each event.
+
+    Only a new event gets a notice. No release stored an event without this
+    state, so a present one comes from a development version.
+    """
+    for column in (
+        "actor_name TEXT",
+        "notice TEXT NOT NULL DEFAULT 'pending'",
+        "notice_attempts INTEGER NOT NULL DEFAULT 0",
+        "notice_due INTEGER NOT NULL DEFAULT 0",
+    ):
+        execute(f"ALTER TABLE broker_identity_events ADD COLUMN {column}")
+    execute("UPDATE broker_identity_events SET notice = 'disabled'")
+
+
 #: Step 1 is the first entry. Only append: a released step never changes.
 STEPS: tuple[Callable[[Execute], None], ...] = (
     _step_1,
@@ -432,6 +448,7 @@ STEPS: tuple[Callable[[Execute], None], ...] = (
     _step_8,
     _step_9,
     _step_10,
+    _step_11,
 )
 
 

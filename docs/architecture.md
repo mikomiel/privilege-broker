@@ -15,6 +15,7 @@ console import their shared parts from `privilege_broker.core`.
 - `privilege_broker.pve.service`: the application factory, PVE approval state in SQLite, one-time certificate fetch, and the WebAuthn verifiers, which the factory also gives to the UniFi provider and the operator console.
 - `privilege_broker.ui`: optional deployer-owned display labels (`labels`), pure semantic diff and history view models (`view_models`), passkey-gated read-only operator console at `/` (`operator`), page rendering with browser security headers (`pages`), and self-contained HTML templates (`templates/approval.html`, `templates/index.html`).
 - `privilege_broker.notifications`: server-owned Discord delivery with credential-safe errors and inert agent text.
+- `privilege_broker.identity_notices`: one notice for each identity change, with its delivery state and a limited number of attempts in the database.
 - `privilege_broker.pve.client`: mTLS broker HTTP client; the endpoint and trust material are explicit constructor input and transient failures classify separately from final refusals.
 - `privilege_broker.pve.bridge`: agent-side request creation with an ephemeral Ed25519 key, strict response validation and pending-input publication.
 - `privilege_broker.pve.bridge_command`: the `privilege-broker-bridge` command; checks one frame from an untrusted sender, runs one bridge operation and answers with one frame.
@@ -286,8 +287,8 @@ Software-authenticator tests exercise actual WebAuthn CBOR, P-256 signatures,
 RP/origin/challenge checks, user-presence and user-verification flags, counter
 rollback and wrong signing keys. They do not prove physical user presence,
 browser compatibility, production TLS, notification delivery or a PVE effect.
-Rate-limit storage and notification tasks are process-local; notification
-delivery is not durable. Product acceptance remains incomplete.
+Rate-limit storage and notification tasks are process-local; the notification
+of a request is not durable. Product acceptance remains incomplete.
 
 ## Remaining product stages
 
