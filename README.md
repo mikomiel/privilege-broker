@@ -36,7 +36,8 @@ Your policy file permits a restart of container 101.
    certificate from the broker, and connects to the node. If it does not fetch
    them in time, the approval expires.
 5. On the node, the dispatcher checks the signature and the node's copy of the
-   policy, refuses a used permission, and runs `pct reboot 101` through `sudo`.
+   policy, never runs a used permission again, and runs `pct reboot 101` through
+   `sudo`.
 6. The agent calls `pve_mutation_status` and gets for example `succeeded`,
    `failed` or `unknown`. It must not repeat an `unknown` request, because the
    restart may have happened.
@@ -156,9 +157,9 @@ review and CI. A merge needs green checks and an approval of the exact commit.
 That approval comes from an AI reviewer (a GitHub App). For a merge by a person,
 a maintainer can also approve.
 No rule requires a person to read each line: the maintainer can delegate merges
-to an agent session that did not write the change. Releases and security
-decisions stay with the maintainer
-([review and merge](docs/maintenance/repository-standards.md#review-and-merge)).
+of code to an agent session that did not write the change. Releases, workflows,
+the review rules and security decisions always stay with a person
+([complete list: review and merge](docs/maintenance/repository-standards.md#review-and-merge)).
 
 The project has one maintainer, and support is best effort. The licence lets
 others continue the project.

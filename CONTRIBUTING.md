@@ -45,9 +45,12 @@ messages. A check reads the whole history; see
 - `review` stays pending until the exact head commit is approved. A requested
   change blocks it. After each push, a new approval is necessary.
 - The automation merges a pull request only when every changed file is an
-  ordinary documentation path and the configured reviewer approved it. Code,
-  tests, workflows and unknown paths are merged by a person, or by a maintainer
-  session that did not write the change.
+  ordinary documentation path and the configured reviewer approved it. A
+  person merges every other change. For code and tests, the maintainer can
+  delegate the merge to an agent session that did not write the change. Workflows,
+  the review and release rules, licences, unknown paths and the other entries of
+  the [list of reserved changes](docs/maintenance/repository-standards.md#review-and-merge)
+  always stay with a person.
 - An automated merge can make the commit from the title and the description of
   the pull request. It then leaves out the messages of your commits and
   `Co-authored-by` lines.
