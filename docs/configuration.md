@@ -267,6 +267,9 @@ The directory must exist, belong to the account that runs the command and have
 mode `0700`. The command writes its files only there. In the container image, run it in the
 container of the service and mount a writable directory for the files.
 
+After a restore of the database, start a new directory, as the
+[restore guide](database.md#restore-a-backup) shows.
+
 **The files contain the reasons of requests, names of operators, identities of
 agents, digests and key fingerprints. Protect them in the same way as the
 database.** A person who can change the database and the files can change both.
@@ -292,7 +295,53 @@ incomplete file, which the next run removes.
 While the service is stopped, SQLite creates an empty `-wal` and a `-shm` file next
 to the database, and the next start of the service uses them. The command
 therefore needs write access to the directory of the database at that time, and
-returns status 1 without it.
+returns status 1 without it. This is also true for `verify`.
+
+#### Compare the files with the database
+
+`privilege-broker-audit verify` compares all files in a directory with the
+database, or with a backup of it. It writes no file in the directory, so the
+directory can be read-only and can belong to another account:
+
+```sh
+privilege-broker-audit verify --database "$PVE_BROKER_DATABASE" --directory /var/lib/privilege-broker-audit
+```
+
+For evidence, compare the copy from the other host and not the directory on the
+broker host.
+
+Each line that starts with `FOUND` gives the IDs or the file of one finding:
+
+- A row in the database is different.
+- An event that changes who can approve (`passkey_enrolled`, `passkey_adopted`,
+  `passkey_revoked`, `admin_removed` or `enrollment_bootstrap_completed`) is
+  missing in the database.
+- Another row that is less than 90 days old is missing in the database. An older
+  row can be missing, and the command does not report it.
+- The newest rows are missing in the database.
+- The database has rows with an ID below 1. The service never writes such rows, and
+  `export` does not copy them.
+- No row of the files is in the database, so its history cannot be compared.
+- A file is damaged or missing, or two files have the same IDs. The first file
+  starts at ID 1.
+- The database ends before the files. It is probably an older backup.
+
+When the database has no row of the last file, `export` stops with status 1,
+because it must not add rows to files that can have another history. `verify` adds
+nothing, so it still checks all files.
+
+The command also prints the IDs that were deleted before an export. This is not a
+finding, because `export` reports it with status 3, unless that run stops early.
+The last line gives the number of the compared rows and the ID range of the files.
+Check that the range reaches the last export: the command cannot know that the
+newest file is missing.
+
+| Status | Meaning | What to do |
+| --- | --- | --- |
+| 0 | No finding | Check the range in the last line |
+| 1 | The command could not do its work, for example because the directory has no files, and the reason is on stderr | Correct the cause and run it again |
+| 2 | The arguments are wrong | Correct the command |
+| 3 | There is at least one finding | Keep the database and the files, and find the cause. If a file is damaged or missing, get it from your other copy and run the command again |
 
 ### Request bodies
 
