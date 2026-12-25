@@ -216,8 +216,8 @@ library call whose configuration is explicit constructor input.
   migration-capable target needs broker-side executor binding first.
 - The default dispatcher capture adapter requires POSIX pipes, and `pct`,
   `sudo`, TLS, trust roots and the state directory are deployer-owned.
-- WebAuthn coverage uses software authenticators; no browser or hardware-passkey
-  acceptance is claimed.
+- WebAuthn coverage uses software authenticators. CI runs the pages only in Chromium
+  with virtual passkeys; no acceptance of another browser or a hardware passkey is claimed.
 - [The release process](releases.md) describes the GitHub Release and the
   container image built from its version tag. Production deployment requires
   separate acceptance.
@@ -287,8 +287,9 @@ uncertain timeout, and assert that no path dispatches twice.
 
 Software-authenticator tests exercise actual WebAuthn CBOR, P-256 signatures,
 RP/origin/challenge checks, user-presence and user-verification flags, counter
-rollback and wrong signing keys. They do not prove physical user presence,
-browser compatibility, production TLS, notification delivery or a PVE effect.
+rollback and wrong signing keys. The flows `scripts/browser_*_flow.py` run the pages in
+Chromium with virtual passkeys. These tests do not prove physical user presence,
+compatibility with other browsers, production TLS, notification delivery or a PVE effect.
 Rate-limit storage and notification tasks are process-local; the notification
 of a request is not durable. Product acceptance remains incomplete.
 

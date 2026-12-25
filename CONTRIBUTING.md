@@ -63,7 +63,9 @@ Tests use temporary state, synthetic identities and no private services.
 Install the OpenSSH client tools (`ssh-keygen`) for the real local certificate
 tests. WebAuthn tests use generated software-authenticator keys and the real
 verification library; they do not prove physical user presence or browser
-compatibility. No test contacts PVE or a notification provider.
+compatibility. For a change of a page, also run the flows `scripts/browser_*_flow.py`
+in Chromium; the start of each file has the command, and CI runs them too.
+No test contacts PVE or a notification provider.
 Assert refusals as well as success; prove a regression test rejects the
 contrary behaviour. Mock destructive external effects, not the boundary the
 test claims to prove.
