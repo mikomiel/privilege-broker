@@ -266,6 +266,16 @@ def test_the_certificates_of_the_guide_have_one_purpose_each(host: Path) -> None
     subject = x509.load_pem_x509_certificate((folder / "agent-cert.pem").read_bytes()).subject.rfc4514_string()
     assert f'PVE_BROKER_MTLS_CLIENTS_JSON={{"{subject}":' in GUIDE
 
+    # The renewal runs the second and the third block again and keeps the CA.
+    names = ("broker-ca-key.pem", "broker-ca.pem", "server-cert.pem", "agent-cert.pem")
+    before = [(folder / name).read_bytes() for name in names]
+    for block in _guide_blocks(4)[1:3]:
+        subprocess.run(["bash", "-euc", block], cwd=folder, check=True, capture_output=True, timeout=60)
+    after = [(folder / name).read_bytes() for name in names]
+    assert [old == new for old, new in zip(before, after, strict=True)] == [True, True, False, False]
+    assert valid("agent-cert.pem", "-purpose", "sslclient")
+    assert valid("server-cert.pem", "-purpose", "sslserver", "-verify_hostname", "broker.example.test")
+
 
 def test_each_route_has_exactly_one_port(host: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A new route needs a decision. Without one, the sample refuses it."""

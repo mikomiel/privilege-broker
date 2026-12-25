@@ -4,9 +4,9 @@ This guide goes from an empty host to the first request that you approve with a
 passkey. It shows one path, not all options. You need some knowledge of Linux and
 Proxmox VE. [Configuration](configuration.md) has the detail and the other options.
 
-At the end of step 8, an agent has made a request and you have approved it, but no
-container was started. Only after [step 9](#9-connect-the-pve-node) can an approved
-request change something on a node.
+At the end of step 8, an agent has made a request and you have approved it, but nothing
+has run, because there is no worker yet. Only after
+[step 9](#9-connect-the-pve-node) can an approved request change something on a node.
 
 ## The parts
 
@@ -32,7 +32,8 @@ that runs the broker.
 - A broker host with Linux, for example Debian 12 or later, with Podman, OpenSSL, `curl`,
   `git` and the OpenSSH client. For Docker, use `docker` instead of `podman`, and
   `docker rm --force NAME` before the command instead of `--replace`.
-- An agent host with Linux, Python 3.11 or later with `venv`, OpenSSL, `curl` and `git`.
+- An agent host with Linux, Python 3.11 or later with `venv`, OpenSSL, `curl`, `git` and
+  the OpenSSH client.
 - A name for the broker that your computer and the agent host can resolve. A passkey
   needs a name and does not work with an address.
 - The correct time on all hosts.
@@ -124,7 +125,7 @@ printf 'PVE_BROKER_ENROLLMENT_KEY=%s\n' "$(openssl rand -hex 32)" >> /etc/privil
 ## 4. Make the certificates
 
 A small private CA signs one certificate for the proxy and one for the agent. On the
-broker host:
+broker host, make the CA:
 
 ```sh
 install -d -m 0700 /root/privilege-broker-ca
@@ -160,20 +161,28 @@ END
 openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out broker-ca-key.pem
 openssl req -x509 -new -config ca.cnf -extensions ca -key broker-ca-key.pem \
     -subj "/CN=privilege-broker private CA" -days 1825 -out broker-ca.pem
+```
 
+Make the certificate of the proxy:
+
+```sh
 openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out server-key.pem
 openssl req -new -config ca.cnf -key server-key.pem -subj "/CN=broker.example.test" -out server.csr
 openssl x509 -req -in server.csr -CA broker-ca.pem -CAkey broker-ca-key.pem -CAcreateserial \
     -extfile ca.cnf -extensions proxy -days 365 -out server-cert.pem
+```
 
+Make the certificate of the agent:
+
+```sh
 openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out agent-key.pem
 openssl req -new -config ca.cnf -key agent-key.pem -subj "/CN=agent-demo" -out agent.csr
 openssl x509 -req -in agent.csr -CA broker-ca.pem -CAkey broker-ca-key.pem -CAcreateserial \
     -extfile ca.cnf -extensions agent -days 365 -out agent-cert.pem
 ```
 
-The certificates end after 365 days. Make new ones with the same commands before that.
-To see the identity of the agent as nginx reports it:
+These two certificates end after 365 days, and the CA certificate after 1825 days.
+[Renew the certificates](#renew-the-certificates) before that. To see the identity of the agent as nginx reports it:
 
 ```sh
 openssl x509 -in agent-cert.pem -noout -subject -nameopt RFC2253
@@ -343,8 +352,10 @@ curl --cacert /etc/privilege-broker/broker-ca.pem \
     https://broker.example.test:8443/v1/broker/requests/REQUEST_ID
 ```
 
-The `status` is `approved`. No worker runs yet, so nothing picks up the approval and it
-expires. The container does not start.
+The `status` is `approved`. No worker runs yet, so nothing uses the approval now. **But it
+stays usable until it expires, at most 6 minutes after you made the request. A worker that
+starts before that starts the container.** Before you go on, repeat the command until the
+`status` is `expired`. Do this for each request that you made in this step.
 
 ## 9. Connect the PVE node
 
@@ -363,7 +374,8 @@ curl --silent http://127.0.0.1:8940/v1/broker/lease-public-key |
 | `/etc/privilege-broker/service/policy.json` | `policy.json` |
 
 Follow [Install the dispatcher on a PVE node](node-installation.md#install) with these
-files. Then configure and start the worker on the agent host:
+files. Then configure and start the worker on the agent host. Start it only when each
+request from step 8 is `expired`:
 
 1. Copy [`worker.env`](../examples/worker/worker.env) to
    `/etc/privilege-broker/worker.env`. Set `PVE_BROKER_URL` to
@@ -379,6 +391,32 @@ Now make a new request as in step 8 and approve it. This time the container star
 the console shows the result that the worker reported. Check on the node with
 `pct status 7001`, because a report is not a proof.
 
+## Renew the certificates
+
+On the broker host, go to the directory of the CA with `cd /root/privilege-broker-ca`. Do
+not run the first block of step 4 again: it makes a new CA, which the browser, the proxy
+and the agent do not trust.
+
+- **Proxy:** run the block "Make the certificate of the proxy" of step 4. Then install the
+  two files and restart the proxy, because nginx reads them only at its start:
+
+  ```sh
+  install -m 0644 server-cert.pem /etc/privilege-broker/proxy/
+  install -m 0600 server-key.pem /etc/privilege-broker/proxy/
+  podman restart privilege-broker-proxy
+  ```
+
+- **Agent:** run the block "Make the certificate of the agent" of step 4. Copy and install
+  the files as in step 7. Then run `systemctl restart privilege-broker-worker.service` on
+  the agent host. The bridge reads the new files at its next call.
+- **CA:** before the 1825 days are over, do the complete step 4 again. Import the new
+  `broker-ca.pem` into the browser and remove the old one. Install the three files of the
+  proxy as in step 5 and restart it, and install the files of the agent as above. Between
+  these steps, requests and approvals can fail.
+
+A certificate cannot be valid for longer than its CA. A renewal does not make the old
+certificate of the agent invalid before its end.
+
 ## Which file is secret
 
 | File | Secret | Who reads it |
@@ -389,6 +427,7 @@ the console shows the result that the worker reported. Check on the node with
 | `proxy/server-key.pem` | Yes. It can imitate the broker | root, for nginx |
 | `/root/privilege-broker-ca/broker-ca-key.pem` | Yes. It can make a certificate for each agent | root |
 | `agent-key.pem` on the agent host | Yes. It can make requests as this agent | `privilege-broker-agent` |
+| `/var/lib/privilege-broker-agent` on the agent host | Yes. It has the private SSH key of each open request, for a short time also its certificate, and the requests and results | `privilege-broker-agent` |
 | `/var/lib/privilege-broker` | Private: requests, names and public passkey data | User ID 10001 in the container |
 | `lease.pub`, `user_ca.pub`, `policy.json`, all certificates | No | Each account |
 
