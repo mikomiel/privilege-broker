@@ -4,8 +4,8 @@ A candidate is only a row of ``broker_registrations``. Sign-in and approval read
 ``ACTIVE_PASSKEYS``, which does not know this table. A later, authorized change
 gives the authority. Only the bootstrap enrollment does both in one transaction,
 because nobody can authorize it yet. The host command opens and finishes a
-recovery. Nothing opens a registration of the other purposes yet. This module
-needs the ``server`` extra.
+recovery, and the Security page opens one for an added passkey. Nothing opens an
+invitation yet. This module needs the ``server`` extra.
 
 The functions that open or end a registration, and `require_candidate`, run in
 the transaction of the caller, together with the decision that permits them.
@@ -25,7 +25,16 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
-from .admins import HOST, free_admin_name, normalized_name, recover_on_host, session_admin, store_plain_event
+from .admins import (
+    HOST,
+    free_admin_name,
+    normalized_name,
+    open_candidate,
+    recover_on_host,
+    require_passkey_slot,
+    session_admin,
+    store_plain_event,
+)
 from .algorithms import PASSKEY_ALGORITHMS, algorithm_name
 from .audit import append_event
 from .canonical import b64encode, canonical_json, sha256
@@ -102,6 +111,8 @@ def open_bootstrap(store: PasskeyStore, name: str, now: int) -> RegistrationKey:
 def open_addition(store: PasskeyStore, session_id: str, algorithms: Sequence[int], now: int) -> RegistrationKey:
     """Open the registration of one more passkey for the admin of an active session."""
     admin_id = session_admin(store, session_id, now)
+    # Before the authenticator creates a passkey that cannot be used.
+    require_passkey_slot(store, admin_id)
     return _open(
         store, RegistrationPurpose.ADD, admin_id, now, algorithms, session_id=session_id, admin_id=admin_id
     )
@@ -314,13 +325,7 @@ def require_candidate(
     An invitation and a recovery need the comparison code, because another
     person could have used the link first.
     """
-    row = store.connection.execute(
-        "SELECT * FROM broker_registrations "
-        "WHERE registration_id = ? AND expires_at >= ? AND credential_id IS NOT NULL",
-        (registration_id, now),
-    ).fetchone()
-    if row is None:
-        raise CeremonyError("registration has no open candidate", Code.REQUEST_STATE_CONFLICT)
+    row = open_candidate(store, registration_id, now)
     expected = _comparison_code(registration_id, row["credential_id"], row["public_key"])
     if (code is not None or row["token_hash"] is not None) and not _same_code(code or "", expected):
         raise CeremonyError("comparison code does not match")
