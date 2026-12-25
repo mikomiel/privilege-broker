@@ -43,6 +43,9 @@ MOVED = {
         "pve.common": ("b64decode", "b64encode", "canonical_json", "sha256"),
         "pve.service": ("b64decode", "b64encode"),
     },
+    "core.text": {
+        "text": ("visible_text",),
+    },
     "core.passkeys": {
         "pve.service": ("BrokerPasskey", "RegistrationResult", "RegistrationVerifier"),
     },
