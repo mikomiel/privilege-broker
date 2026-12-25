@@ -92,6 +92,72 @@ permits it to [delete old rows](configuration.md#audit-retention). The
 limit. A row that is deleted before it is in a file is only in an earlier backup.
 The export reports such rows.
 
+## Show the admins, revoke a passkey and end sessions
+
+`privilege-broker-admin` works on the broker host. It has no network route and
+needs no passkey.
+
+| Command | Effect |
+| --- | --- |
+| `list` | Shows the admins, their passkeys with the algorithm, and their sessions. Changes no data |
+| `revoke REFERENCE` | Revokes one passkey and ends its sessions |
+| `revoke REFERENCE --last` | The same, also for the last passkey of an admin |
+| `sign-out SESSION` | Ends one session |
+| `sign-out --all` | Ends all sessions |
+
+`REFERENCE` and `SESSION` come from `list`. The first characters are sufficient
+if only one passkey or session starts with them. The command refuses an empty
+value, and `sign-out` without a value or `--all`.
+
+**The last passkey:** if you revoke the last passkey of the broker, nobody can
+sign in or approve, and the bootstrap enrollment stays closed. Recovery on the
+host is then the only way back, and **this release has no recovery command**.
+Until a later release adds it, only the restore of a backup helps.
+Revoke the last passkey only if it is stolen or unknown.
+
+The commands read the path from `PVE_BROKER_DATABASE` and never migrate the
+database, so they also work on the database of an earlier release. They can run
+while the service runs. A revocation has effect on the next decision of the
+service. An approval from before the revocation stays usable until its deadline.
+Each change writes an audit event with the actor `host`.
+
+The command must run as the account that owns the database. Each other account
+is refused, also `root`, because it could leave `-wal` and `-shm` files that the
+service cannot open.
+
+The image runs the command as the account of the service. Replace `BROKER` with
+the name of the container:
+
+```sh
+docker exec BROKER privilege-broker-admin list
+```
+
+If the service is stopped, use a temporary container with the same image, user
+and state directory. Replace `/STATE` with the state directory on the host, and
+`IMAGE` with the image and its digest:
+
+```sh
+docker run --rm --network none -v /STATE:/state \
+  -e PVE_BROKER_DATABASE=/state/broker.sqlite3 \
+  --entrypoint privilege-broker-admin IMAGE list
+```
+
+Without the image, replace `SERVICE_ACCOUNT`:
+
+```sh
+sudo -u SERVICE_ACCOUNT env PVE_BROKER_DATABASE="$PVE_BROKER_DATABASE" privilege-broker-admin list
+```
+
+The reference of a passkey is a hash of its credential ID. The records of an
+approval use the same reference. The algorithm is `unknown` if this release does
+not know it.
+
+A passkey with the status "no active admin has this passkey" gives no authority
+now, but an earlier release accepts it. If the database never had an admin, the
+next start of the service also adopts the passkey: it creates its admin, and the
+passkey can sign in and approve. If the passkey must not become active, revoke
+it before that start.
+
 ## Restore a backup
 
 A restored database does not contain the decisions that were made after the
@@ -131,22 +197,20 @@ Follow these steps:
 3. Wait until 5 minutes after the time of the backup. After that time, every
    deadline of a request, a pickup, a lease and a grant in the backup is over.
    The clock of the host must be correct.
-4. End all operator sessions, and compare the passkeys with those that must be
-   active:
+4. End all sessions, and compare the passkeys with those that must be active.
+   Run the commands as [described above](#show-the-admins-revoke-a-passkey-and-end-sessions),
+   with the image of this release or a later one. An earlier release can still
+   open the database after them:
 
    ```sh
-   sqlite3 "$PVE_BROKER_DATABASE" "DELETE FROM broker_operator_sessions;"
-   sqlite3 "$PVE_BROKER_DATABASE" "SELECT operator, credential_id FROM broker_passkeys;"
+   privilege-broker-admin sign-out --all
+   privilege-broker-admin list
    ```
 
-   A backup from release 0.4.0 or earlier has no operator sessions, and the
-   first command reports `no such table`. Continue with the second command.
-
-   Remove each passkey that must not be active. Replace `CREDENTIAL_ID` with
-   the value from the list:
+   Revoke each passkey that must not be active:
 
    ```sh
-   sqlite3 "$PVE_BROKER_DATABASE" "DELETE FROM broker_passkeys WHERE credential_id = 'CREDENTIAL_ID';"
+   privilege-broker-admin revoke REFERENCE
    ```
 
 5. Keep `PVE_BROKER_ENROLLMENT_ENABLED` unset, unless a new first passkey is

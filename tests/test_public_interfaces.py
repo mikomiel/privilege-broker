@@ -14,6 +14,7 @@ import pytest
 DOCUMENTED_MODULES = (
     "privilege_broker",
     "privilege_broker.notifications",
+    "privilege_broker.pve.admin_command",
     "privilege_broker.pve.authorization",
     "privilege_broker.pve.bridge",
     "privilege_broker.pve.bridge_command",
