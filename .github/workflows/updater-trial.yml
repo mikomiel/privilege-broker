@@ -90,6 +90,7 @@ jobs:
           # The restart is abrupt and ends the connection, so only the new boot and the next step show success.
           "$vm" trial/scripts/updater_trial.sh --this-host-is-disposable before-reboot || true
           export vm before
+          # shellcheck disable=SC2016  # The inner shell reads the two exported variables.
           timeout 300 bash -c 'until now=$("$vm" cat /proc/sys/kernel/random/boot_id 2>/dev/null) && [ "$now" != "$before" ]; do sleep 3; done'
       - name: Try the return after the restart and the manual recovery
         run: |
