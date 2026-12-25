@@ -45,6 +45,7 @@ dev = [
     "PyYAML==6.0.3",
     "httpx==0.29.0",
     "cbor2==6.3.0",
+    "pytest-xdist==3.9.0",
 ]
 
 [tool.hatch.build.targets.wheel]

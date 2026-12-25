@@ -207,6 +207,8 @@ def test_the_state_of_the_request(broker, path, approved, columns, detail, code)
         (f" {KEY}", 409, "invalid SSH public key: surrounding whitespace", Code.INVALID_REQUEST),
         (_ssh_pubkey(), 409, "public key fingerprint does not match the original request", Code.KEY_MISMATCH),
     ],
+    # The keys are new in each process; parallel workers need equal test IDs.
+    ids=["missing", "surrounding-whitespace", "another-key"],
 )
 def test_the_key_of_a_certificate_call(broker, key, status, detail, code):
     url = _request(*broker, approved=True)
