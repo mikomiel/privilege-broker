@@ -144,6 +144,43 @@ def test_the_trial_needs_readiness_without_a_break(host, monkeypatch) -> None:
     assert now[0] == 60  # Ready at 0 and 10, a break at 20, ready from 30 to 60.
 
 
+@pytest.mark.parametrize("removed", [False, True], ids=["ignores the file", "the file disappears"])
+def test_a_version_that_is_ready_but_open_ends_the_trial_at_once(host, monkeypatch, capsys, removed) -> None:
+    def wait(_: float) -> None:
+        raise AssertionError("the trial continued with an open service")
+
+    real = updater._start
+
+    def start(service: updater.Service) -> None:
+        real(service)
+        if host.now()["container"] == NEW:
+            if removed:
+                (host.files.data / "closed-by-updater").unlink(missing_ok=True)
+            else:
+                host.set(fail={"exec ready --closed": "fail"})
+
+    monkeypatch.setattr(updater, "_start", start)
+    monkeypatch.setattr(updater, "_TRIAL_SECONDS", 300)
+    monkeypatch.setattr(updater.time, "sleep", wait)
+    assert apply(host) == 1
+    error = capsys.readouterr().err
+    assert "trial: the new version is ready but not closed; " in error
+    if removed:
+        assert "closed-by-updater was missing" in error
+        assert host.now()["container"] == NEW
+    else:
+        assert_returned(host)
+
+
+def test_a_version_that_becomes_ready_between_two_checks_is_not_open(host, monkeypatch) -> None:
+    (host.files.data / "closed-by-updater").touch()
+    host.set(fail={"exec ready --closed": "once"})
+    monkeypatch.setattr(updater, "_TRIAL_SECONDS", 300)
+    updater._try(host.service, OLD)
+    first = ["exec ready --closed", "exec ready", "exec ready --closed"]
+    assert host.calls() == [*first, "exec ready --closed", "container inspect"]
+
+
 def test_the_times_of_the_trial() -> None:
     assert (updater._TRIAL_SECONDS, updater._STABLE_SECONDS) == (300, 30)
 

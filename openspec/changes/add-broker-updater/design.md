@@ -128,7 +128,7 @@ The state has one phase: `idle`, `open` or `trial`. It also has the image that m
 | 7 | When no container of the service exists: `backup` | Open |
 | 8 | Tag the earlier image as `previous`. Refuse to continue if `closed-by-updater` is missing, because the service can then have decisions that are not in the backup. Phase `trial` | Open |
 | 9 | Move the tag `current` to the new image, sync, start the service | Return |
-| 10 | Within 5 minutes, `ready --closed` succeeds for 30 seconds without a break, in one container with the new image | Return |
+| 10 | Within 5 minutes, `ready --closed` succeeds for 30 seconds without a break, in one container with the new image. A version that is ready but open ends the trial at once | Return |
 | 11 | Phase `open` with the new image, and no attempt without success | Stop here. The next run returns |
 | 12 | Open | The next run repeats it |
 
@@ -212,7 +212,7 @@ An attestation says which workflow built the image. It does not say that the cod
 - **The service is not available during the exchange,** usually for less than 2 minutes, and until the next run after a stop. Requests are refused, not lost.
 - **Somebody starts the service during a return.** The program checks that no container exists, but a start in the moment between this check and the rename can damage the restored database. The guide says to stop the timer and to wait for its run before a manual start.
 - **A return fails too.** The service stays closed or stopped, and the unit fails. The guide has the manual steps, which need neither the broker nor the updater. They start with a stop of the timer and end with the removal of the state file.
-- **A new version does not respect the closed state.** It is open for the seconds until `ready --closed` fails, and a return loses what it accepted in that time. A test of the image checks the closed state before each release.
+- **A new version does not respect the closed state.** If it is ready, it is open only for the seconds until `ready` succeeds and `ready --closed` fails. If it answers calls but never becomes ready, the updater cannot see that it is open, and it stays open until the end of the trial, about 5 minutes. A return loses what it accepted in that time. A test of the image checks the closed state before each release.
 - **A version works in the trial and fails later.** The person decides. A newer release is the best answer. Before a manual return, the person stops the timer or removes the consent, because the next run would install the same version again.
 - **`cosign` is large,** about 148 MB, and its options can change. The version is pinned, and a test runs it against a real release.
 - **A busy broker never updates.** The status stays 3. The guide says how a person finds the cause.

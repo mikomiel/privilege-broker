@@ -17,7 +17,7 @@ ExecStart=/usr/local/lib/privilege-broker-updater/bin/privilege-broker-updater a
     --database /var/lib/privilege-broker/broker.sqlite3
 # Status 3: work is in progress, and the next run tries again. Status 1 fails the unit.
 SuccessExitStatus=3
-# The longest run has 10510 seconds of time limits and waits: an unfinished
+# The longest run has 11110 seconds of time limits and waits: an unfinished
 # opening, then an update that fails its trial and returns. The rest is for file
 # work, which has no limit. The next run completes a run that systemd ended.
 TimeoutStartSec=4h
