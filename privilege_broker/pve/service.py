@@ -60,6 +60,7 @@ from ..core.audit import append_event, list_events
 from ..core.authenticator_data import check_assertion, check_registration
 from ..core.canonical import b64decode, b64encode
 from ..core.ceremony import AssertionVerifier, CeremonyError, Purpose, begin, decision
+from ..core.closed import ClosedLayer
 from ..core.codes import Code, RefusedError
 from ..core.idempotency import IDEMPOTENCY_CONFLICT, idempotency_key
 from ..core.identity import (
@@ -1538,6 +1539,8 @@ def create_broker_app(
         unifi_request_ttl_seconds=UNIFI_REQUEST_TTL,
         unifi_grant_ttl_seconds=UNIFI_GRANT_TTL,
     )
+    # Added before the monitoring layer, so its pages also answer while the service is closed.
+    app.add_middleware(ClosedLayer, directory=store.directory)
     if monitoring_token:
         readiness = _readiness(store, cert_signer, policy)
         replies = HttpReplies(app.routes)

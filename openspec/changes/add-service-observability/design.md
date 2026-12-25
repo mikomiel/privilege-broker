@@ -97,7 +97,7 @@ The task starts and stops with the application. It runs each 60 seconds, in a wo
 - An upgrade deletes nothing that the earlier release kept.
 - PVE retention deletes a request that was denied, cancelled or expired, or whose certificate was fetched. It counts from the last deadline. It never deletes a request with an open unknown outcome, or one whose announced report can still arrive. The minimum keeps a request for a late worker report and for an idempotency key. This slice therefore comes after the PVE result of issue #155.
 - Audit retention deletes a row when it is older than the limit, its request no longer exists in either provider, and it is not an identity event. Rows that belong to no request, such as a refused sign-in, follow the same limit.
-- Identity events are never deleted. They are the events that change who can approve: today `passkey_enrolled` and `enrollment_bootstrap_completed`, and later each applied change of `admin-passkey-management`. A refused attempt is not an identity event, because a caller without a session can cause it, and the log would then grow without a limit.
+- Identity events are never deleted. They are the events that change who can approve: today `passkey_enrolled`, `passkey_adopted`, `passkey_revoked`, `admin_removed` and `enrollment_bootstrap_completed`, and later each new event of `admin-passkey-management` that adds or removes an admin or a passkey. A new name and an ended session do not change who can approve. A refused attempt is not an identity event, because a caller without a session can cause it, and the log would then grow without a limit.
 - The task reads the audit log by ID in batches and remembers its position in memory. It needs no new index.
 - The newest audit row is never deleted. A complete copy then always has a row that the export can compare with the database.
 - Each batch that deletes rows writes one event with their number and the first and last ID.
@@ -117,10 +117,13 @@ The task starts and stops with the application. It runs each 60 seconds, in a wo
 
 `verify --database FILE --directory DIR` compares a copy with a database, or with a backup of it. It returns status 3 and lists the row IDs for each of these:
 
-- a file that is damaged, incomplete or missing from the sequence
+- a file that is damaged, incomplete or missing from the sequence. The first file starts at ID 1. The command cannot see that the newest file is missing, so it prints the ID range of the files
+- a database that ends before the files, for example an older backup
+- newest rows that are missing in the database, because retention never deletes the newest row
+- no row of the files in the database, because nothing then shows that both have the same history
 - a row that differs
 - an identity event that is missing in the database
-- another row that is missing in the database although it is younger than the minimum audit retention.
+- another row that is missing in the database although it is younger than the minimum audit retention. This is a constant of 90 days, and the audit retention uses the same constant.
 
 It also always prints the missing IDs that a header records, but does not return status 3 for them alone. Status 3 stays for a difference between the files and the database. An export that stops after it wrote such a file does not return status 3, and the next run does not report the gap again.
 

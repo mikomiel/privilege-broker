@@ -95,7 +95,7 @@ PLAIN_ERRORS = {
 }
 #: The modules that build the replies with a code, and the one whose 503 reply is
 #: a readiness report for the operator and not a refusal.
-FORMAT = {"core/refusals.py", "core/request_body.py", "core/monitoring.py"}
+FORMAT = {"core/closed.py", "core/refusals.py", "core/request_body.py", "core/monitoring.py"}
 
 
 def _refusals_without_a_code(source: str) -> tuple[list[int], set[str]]:
