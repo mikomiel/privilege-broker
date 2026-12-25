@@ -146,6 +146,14 @@ its passkey in one transaction, without a separate confirmation. Release 0.7.0 a
 earlier keep the table but do not use it.
 A release that knows only 9 steps does not start on this database.
 
+Schema step 11 adds the state of the
+[notice](configuration.md#notices-of-identity-changes) and the name of the actor to
+`broker_identity_events`. Release 0.7.0 and earlier send no such notice. If you use
+such a release and then upgrade again, the newer release sends the notices that are
+still `pending`. A release that knows only 10 steps does not start on this database.
+A restored backup can contain a notice as `pending` that was sent after the backup, so
+the operators can get it again.
+
 The table `broker_enrollments` stays for earlier releases. This release does not
 use it, so an enrollment that was open during the upgrade must start again.
 
@@ -253,7 +261,8 @@ not have these commands.
 
 Run the commands as [described above](#show-the-admins-revoke-a-passkey-and-end-sessions).
 `recover start` also needs `PVE_BROKER_ORIGIN` with the value of the service, and it
-is already set in the container. The service of this release must have opened the
+is already set in the container of the service. A temporary container needs it as
+another `-e`. The service of this release must have opened the
 database one time.
 
 1. If a passkey was stolen, first take its authority away. The service can be closed

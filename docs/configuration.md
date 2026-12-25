@@ -208,11 +208,12 @@ label contains a request ID, reason, target, identity or address.
 The service does its regular work on the database at the start and then 60 seconds
 after the end of each run. This is the
 [retention of UniFi requests](#unifi-firewall-approvals), the
-[audit retention](#audit-retention) and the deletion of expired passkey
-registrations, of which only a few exist. The work runs in
+[audit retention](#audit-retention), the deletion of expired passkey
+registrations, of which only a few exist, and the
+[notices of identity changes](#notices-of-identity-changes) that are not sent yet. The work runs in
 transactions of at most 100 rows with a pause between them, so that a decision does
 not wait for the whole run. At shutdown, the service completes the present
-transaction and does the remaining work after the next start.
+transaction or attempt to send a notice, and does the remaining work after the next start.
 
 A failed run writes a warning with the class of the error to the log and does not stop
 the service. The next run tries again. No decision depends on this work, because each
@@ -1242,10 +1243,48 @@ uses English labels and explicit UTC expiry, and applies a transport timeout.
 Audit records distinguish successful delivery from failure without storing
 the webhook URL or raw provider error. Neither outcome approves the request.
 
-FastAPI owns after-response delivery tasks. This is not a durable notification
-queue: a crash can lose delivery, and an HTTP response is not evidence that a
-message reached an operator. Approval, notification and execution remain
+FastAPI owns after-response delivery tasks. For a request, this is not a durable
+notification queue: a crash can lose delivery, and an HTTP response is not evidence
+that a message reached an operator. Approval, notification and execution remain
 separate states. No Discord or PVE request is made by the test suite.
+
+### Notices of identity changes
+
+The service sends one notice to the same destination for each change of the admins,
+their passkeys or their sessions: the bootstrap enrollment and each change of
+[`privilege-broker-admin`](database.md#show-the-admins-revoke-a-passkey-and-end-sessions).
+If you do not expect a notice, treat it as an attack: check the admins and passkeys with
+`privilege-broker-admin list`, and see [Recover an admin](database.md#recover-an-admin).
+
+A notice contains the kind of the change, the actor, the target, the time and the
+origin of the broker. The actor `host` is the command on the broker host. For a passkey,
+the notice also names its admin. It shows an ended session only by the first characters
+of its ID. It contains no link to a page, code or secret.
+
+The notice never delays or undoes the change. The database stores its state:
+
+| State | Meaning |
+| --- | --- |
+| `pending` | The notice is not sent yet |
+| `sent` | The destination accepted the notice. This does not show that a person read it |
+| `failed` | The last of 7 attempts started, and none was successful. The service does not try again |
+| `disabled` | Delivery was off. The notice is never sent, also if you turn delivery on later |
+
+The service makes the first attempt directly after its own change. The
+[maintenance](#maintenance) makes the first attempt for a change of the host command, usually
+within about one minute, or after the next start if the service is stopped. The first
+pause after a failed attempt is 2 minutes, and each pause is twice as long as the one before.
+The last attempt is thus about 2 hours after the first one. If the service stops during
+an attempt, the operators can get the same notice twice.
+
+Each failed attempt writes a warning to the log, with the number of the change and the
+class of the error. The audit log and the metrics contain only the notifications for
+requests. To see the changes without a notice, run this command as the service account:
+
+```sh
+sqlite3 "file:$PVE_BROKER_DATABASE?mode=ro" \
+  "SELECT sequence, datetime(created_at, 'unixepoch'), kind, notice FROM broker_identity_events WHERE notice != 'sent'"
+```
 
 ## Container image
 
