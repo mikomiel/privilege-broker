@@ -2951,6 +2951,22 @@ class TestFactoryFromEnv:
         client_factory(svc.create_broker_app_from_env())
         assert given == expected
 
+    @pytest.mark.parametrize("value", ["172799", "0", "2d", "172_800"])
+    def test_wrong_request_retention_refuses_to_start(self, complete_env, monkeypatch, value):
+        monkeypatch.setenv("PVE_BROKER_REQUEST_RETENTION_SECONDS", value)
+        with pytest.raises(RuntimeError, match="PVE_BROKER_REQUEST_RETENTION_SECONDS is invalid"):
+            svc.create_broker_app_from_env()
+        assert not complete_env.with_name("broker.sqlite3").exists()
+
+    @pytest.mark.parametrize(("value", "expected"), [(None, []), ("", []), ("172800", [172800])])
+    def test_request_retention_setting(self, complete_env, monkeypatch, client_factory, value, expected):
+        if value is not None:
+            monkeypatch.setenv("PVE_BROKER_REQUEST_RETENTION_SECONDS", value)
+        given = []
+        monkeypatch.setattr(svc, "request_retention_job", lambda _store, seconds: given.append(seconds))
+        client_factory(svc.create_broker_app_from_env())
+        assert given == expected
+
     @pytest.mark.parametrize("content", [None, "", " \n"], ids=["missing", "empty", "blank"])
     def test_unusable_webhook_file_refuses_to_start(self, complete_env, monkeypatch, content):
         webhook_path = complete_env.with_name("webhook")

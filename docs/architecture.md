@@ -235,7 +235,8 @@ shown to the original requester. The maintenance task
 [stores the expiry](configuration.md#stored-expiry) of the requests of both providers. It also prunes expired, denied,
 and completed rows past `request_retention_seconds` from
 `unifi_broker_requests` without deleting `broker_audit_events` rows, and never
-deletes unreconciled claims without a stored result. Only the optional
+deletes unreconciled claims without a stored result. PVE requests have an optional
+[retention](configuration.md#retention-of-pve-requests). Only the optional
 [audit retention](configuration.md#audit-retention) deletes audit rows. See the deployment
 requirements in [configuration](configuration.md#unifi-firewall-approvals).
 
