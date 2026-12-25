@@ -26,7 +26,7 @@ console import their shared parts from `privilege_broker.core`.
 - `privilege_broker.pve.dispatcher`: target-side typed dispatcher that re-verifies the lease and target policy, atomically claims it in a durable SQLite store and runs one fixed argv or the policy-bounded snapshot prune.
 - `privilege_broker.pve._ssh_capture` and `privilege_broker.pve._state`: internal helpers for bounded SSH output capture and private atomic JSON publication.
 - `privilege_broker.unifi`: optional UniFi firewall provider with its models, policy, SQLite state, HTTP routes and execution grants. It has no executor.
-- `privilege_broker.updater`: the `privilege-broker-updater` command; `check` reads the approved image, compares it with the running release and verifies the attestation of a newer one. It also has the first steps of an update and the way back to the earlier version, which no command calls yet. It imports only the standard library.
+- `privilege_broker.updater`: the `privilege-broker-updater` command; `check` reads the approved image, compares it with the running release and verifies the attestation of a newer one. `apply` does the same, and then replaces the image: it closes the service, makes a backup of the database and tries the new version while the service is closed. It accepts the version, or returns to the earlier image and database. A later run completes an interrupted one. It imports only the standard library.
 - `privilege_broker.updater_storage`: the files of an update: the state, the lock, `closed-by-updater` and the backup. Only the steps in `updater` use it. It imports only the standard library.
 
 A module in `core` imports only other `core` modules, and a test checks this rule.
@@ -187,7 +187,7 @@ only the base package. These are the supported surfaces at this stage:
 | Target dispatcher | `privilege-broker-dispatcher` or `python -m privilege_broker.pve.dispatcher` | Verify the lease, claim it durably, run one fixed argv or the policy-bounded prune |
 | Policy and lease helpers | `privilege_broker.pve.common`, `privilege_broker.pve.authorization` | Version 2 policy, canonical payloads, lease signing and verification, certificate argv |
 | Notifications | `privilege_broker.notifications` | Server-owned Discord delivery with credential-safe errors |
-| Updater command | `privilege-broker-updater check` | Report an approved and attested newer release; it changes nothing |
+| Updater command | `privilege-broker-updater check` or `apply` | Report an approved and attested newer release and change nothing, or install it with a backup, a closed trial and a return; `apply` runs as root |
 
 Install and inspect the command from a clean environment:
 
