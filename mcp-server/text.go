@@ -7,7 +7,7 @@ import (
 )
 
 // Characters that render as nothing or as a blank although their category is a
-// letter, mark or symbol. The list equals the one in privilege_broker/text.py.
+// letter, mark or symbol. The list equals the one in privilege_broker/core/text.py.
 var blank = &unicode.RangeTable{
 	R16: []unicode.Range16{
 		{Lo: 0x034f, Hi: 0x034f, Stride: 1},
