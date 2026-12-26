@@ -1138,6 +1138,246 @@ def _compute_traffic_list_view(
     }
 
 
+def _compute_batch_order_preview(
+    before_order: Mapping[str, Any],
+    after_order: Mapping[str, Any] | None,
+    created_refs: set[str],
+    deleted_ids: set[str],
+) -> dict[str, Any]:
+    b_before = [str(x) for x in before_order.get("beforeSystemDefined", [])]
+    b_after = [str(x) for x in before_order.get("afterSystemDefined", [])]
+
+    def annotate_before(items: list[str], section_name: str, moved_ids: set[str]) -> list[dict[str, Any]]:
+        return [
+            {
+                "policy_id": pid,
+                "short_id": _short_id(pid),
+                "index": idx,
+                "section": section_name,
+                "deleted": pid in deleted_ids,
+                "created": False,
+                "moved": pid in moved_ids,
+            }
+            for idx, pid in enumerate(items, 1)
+        ]
+
+    if after_order is None:
+        return {
+            "has_after_order": False,
+            "before_count": len(b_before),
+            "after_count": len(b_after),
+            "moved": [],
+            "moved_count": 0,
+            "before_system_defined_before": annotate_before(b_before, "beforeSystemDefined", set()),
+            "after_system_defined_before": annotate_before(b_after, "afterSystemDefined", set()),
+            "before_system_defined_after": [],
+            "after_system_defined_after": [],
+        }
+
+    a_before = [str(x) for x in after_order.get("beforeSystemDefined", [])]
+    a_after = [str(x) for x in after_order.get("afterSystemDefined", [])]
+    surviving_b_before = [pid for pid in b_before if pid not in deleted_ids]
+    surviving_b_after = [pid for pid in b_after if pid not in deleted_ids]
+    surviving_a_before = [pid for pid in a_before if pid not in created_refs]
+    surviving_a_after = [pid for pid in a_after if pid not in created_refs]
+    surviving_diff = _compute_reorder_diff(
+        {"beforeSystemDefined": surviving_b_before, "afterSystemDefined": surviving_b_after},
+        {"beforeSystemDefined": surviving_a_before, "afterSystemDefined": surviving_a_after},
+    )
+    moved_ids = {item["policy_id"] for item in surviving_diff["moved"]}
+
+    def annotate_after(items: list[str], section_name: str) -> list[dict[str, Any]]:
+        return [
+            {
+                "policy_id": pid,
+                "short_id": pid if pid in created_refs else _short_id(pid),
+                "index": idx,
+                "section": section_name,
+                "deleted": False,
+                "created": pid in created_refs,
+                "moved": pid in moved_ids,
+            }
+            for idx, pid in enumerate(items, 1)
+        ]
+
+    return {
+        "has_after_order": True,
+        "before_count": len(b_before),
+        "after_count": len(b_after),
+        "moved": surviving_diff["moved"],
+        "moved_count": surviving_diff["moved_count"],
+        "before_system_defined_before": annotate_before(b_before, "beforeSystemDefined", moved_ids),
+        "after_system_defined_before": annotate_before(b_after, "afterSystemDefined", moved_ids),
+        "before_system_defined_after": annotate_after(a_before, "beforeSystemDefined"),
+        "after_system_defined_after": annotate_after(a_after, "afterSystemDefined"),
+    }
+
+
+def _batch_counts(steps: list[Any], after_order: Any) -> tuple[int, int, int, bool]:
+    creates = sum(1 for step in steps if isinstance(step, Mapping) and step.get("op") == "create")
+    updates = sum(1 for step in steps if isinstance(step, Mapping) and step.get("op") == "update")
+    deletes = sum(1 for step in steps if isinstance(step, Mapping) and step.get("op") == "delete")
+    return creates, updates, deletes, after_order is not None
+
+
+def _batch_parts_text(creates: int, updates: int, deletes: int, has_reorder: bool) -> str:
+    parts = [
+        f"{count} {label}"
+        for count, label in ((creates, "create"), (updates, "update"), (deletes, "delete"))
+        if count > 0
+    ]
+    if has_reorder:
+        parts.append("reorder")
+    return ", ".join(parts) or "empty"
+
+
+def _batch_has_activation(steps: list[Any]) -> bool:
+    for step in steps:
+        if not isinstance(step, Mapping) or step.get("op") != "update":
+            continue
+        before = step.get("before")
+        after = step.get("after")
+        if isinstance(before, Mapping) and isinstance(after, Mapping):
+            if before.get("enabled") is False and after.get("enabled") is True:
+                return True
+    return False
+
+
+def _compute_batch_steps_view(
+    steps: list[Any],
+    labels: UniFiDisplayLabels,
+) -> tuple[list[dict[str, Any]], list[dict[str, str]], str, set[str], set[str]]:
+    step_views: list[dict[str, Any]] = []
+    callouts: list[dict[str, str]] = []
+    severity = "info"
+    created_refs: set[str] = set()
+    deleted_ids: set[str] = set()
+    has_create = False
+
+    for idx, step in enumerate(steps):
+        if not isinstance(step, Mapping):
+            continue
+        op = str(step.get("op", ""))
+        prefix = f"Step {idx + 1}"
+        if op == "create":
+            has_create = True
+            client_ref = step.get("client_ref")
+            if isinstance(client_ref, str):
+                created_refs.add(client_ref)
+            after = step.get("after") if isinstance(step.get("after"), dict) else None
+            rule_summary = _decode_rule_summary(after, labels, proposed=True) if after is not None else None
+            if rule_summary is not None:
+                for danger in rule_summary["dangers"]:
+                    callouts.append({"level": "danger", "text": f"{prefix}: {danger}"})
+                    severity = "danger"
+                for warning in rule_summary["warnings"]:
+                    callouts.append({"level": "warning", "text": f"{prefix}: {warning}"})
+            step_views.append(
+                {
+                    "index": idx,
+                    "op": "create",
+                    "client_ref": client_ref,
+                    "policy_id": None,
+                    "title": (rule_summary.get("name") if rule_summary else None) or client_ref or prefix,
+                    "subtitle": f"{client_ref}" if client_ref else "no client_ref",
+                    "rule": rule_summary,
+                    "diff": None,
+                }
+            )
+            continue
+
+        policy_id = str(step.get("policy_id") or "")
+        before = step.get("before") if isinstance(step.get("before"), dict) else None
+        after = step.get("after") if isinstance(step.get("after"), dict) else None
+        rule_index = before.get("index") if before is not None else None
+        metadata = before.get("metadata") if before is not None else None
+        metadata = metadata if isinstance(metadata, dict) else {}
+        rule_origin = metadata.get("origin")
+        subtitle_parts: list[str] = []
+        if rule_index is not None:
+            subtitle_parts.append(f"#{rule_index}")
+        if rule_origin:
+            subtitle_parts.append(str(rule_origin))
+        subtitle_parts.append(_short_id(policy_id))
+
+        if op == "delete":
+            deleted_ids.add(policy_id)
+            rule_summary = _decode_rule_summary(before, labels, proposed=False) if before is not None else None
+            severity = "danger"
+            callouts.append(
+                {"level": "danger", "text": f"{prefix}: permanently deletes policy {_short_id(policy_id)}."}
+            )
+            if rule_summary is not None:
+                for danger in rule_summary["dangers"]:
+                    callouts.append({"level": "danger", "text": f"{prefix}: {danger}"})
+                for warning in rule_summary["warnings"]:
+                    callouts.append({"level": "warning", "text": f"{prefix}: {warning}"})
+            step_views.append(
+                {
+                    "index": idx,
+                    "op": "delete",
+                    "client_ref": None,
+                    "policy_id": policy_id,
+                    "title": (rule_summary.get("name") if rule_summary else None) or _short_id(policy_id),
+                    "subtitle": " · ".join(subtitle_parts),
+                    "rule": rule_summary,
+                    "diff": None,
+                }
+            )
+            continue
+
+        diff = _compute_policy_diff(before, after, labels)
+        rule_summary = (
+            _decode_rule_summary(after, labels, proposed=True, current=before) if after is not None else None
+        )
+        for item in _removed_filters(before, after):
+            callouts.append({"level": item["level"], "text": f"{prefix}: {item['text']}"})
+            if item["level"] == "danger":
+                severity = "danger"
+            elif severity == "info":
+                severity = "warning"
+        if before is not None and after is not None:
+            if before.get("enabled") is False and after.get("enabled") is True:
+                callouts.append(
+                    {"level": "warning", "text": f"{prefix}: activates rule {_short_id(policy_id)} immediately."}
+                )
+                if severity == "info":
+                    severity = "warning"
+            elif before.get("enabled") is True and after.get("enabled") is False:
+                callouts.append({"level": "info", "text": f"{prefix}: disables rule {_short_id(policy_id)}."})
+        if rule_summary is not None:
+            for danger in rule_summary["dangers"]:
+                callouts.append({"level": "danger", "text": f"{prefix}: {danger}"})
+                severity = "danger"
+            for warning in rule_summary["warnings"]:
+                callouts.append({"level": "warning", "text": f"{prefix}: {warning}"})
+        step_views.append(
+            {
+                "index": idx,
+                "op": "update",
+                "client_ref": None,
+                "policy_id": policy_id,
+                "title": (rule_summary.get("name") if rule_summary else None) or _short_id(policy_id),
+                "subtitle": " · ".join(subtitle_parts),
+                "rule": rule_summary,
+                "diff": diff,
+            }
+        )
+
+    if has_create:
+        callouts.insert(
+            0,
+            {
+                "level": "info",
+                "text": (
+                    "Staged disabled — newly created firewall policies in this batch are created disabled "
+                    "and will not enforce traffic until enabled."
+                ),
+            },
+        )
+    return step_views, callouts, severity, created_refs, deleted_ids
+
+
 def _unifi_execution_view(
     row: Mapping[str, Any], now: int, *, grant_ttl_seconds: int
 ) -> tuple[str, Any]:
@@ -1218,6 +1458,70 @@ def build_unifi_approval_view(
         "raw_sections": raw_sections,
         "now": now,
     }
+
+    if operation == "policy_batch":
+        page_title = "UniFi firewall policy batch"
+        page_heading = "UniFi firewall policy batch"
+        target = proposal["target"]
+        site_ref, src_ref, dst_ref = _zone_pair_refs(target, labels)
+        steps = proposal["steps"]
+        before_order = proposal["before_order"]
+        after_order = proposal.get("after_order")
+        step_views, step_callouts, severity, created_refs, deleted_ids = _compute_batch_steps_view(steps, labels)
+        callouts.extend(step_callouts)
+        if after_order is not None and severity == "info":
+            severity = "warning"
+        creates, updates, deletes, has_reorder = _batch_counts(steps, after_order)
+        ordering = _compute_batch_order_preview(before_order, after_order, created_refs, deleted_ids)
+        ordered_details.update(
+            {
+                "target": _compact_json(target),
+                "steps_total": len(steps),
+                "steps": _compact_json(steps),
+                "before_order": _compact_json(before_order),
+                "after_order": _compact_json(after_order),
+                "mtls_identity": row["requester"],
+                "digest": row["digest"],
+            }
+        )
+        if ineligible_reason:
+            ordered_details["effect"] = ineligible_reason
+        raw_sections.extend(
+            [
+                {"title": "Target", "content": _pretty_json(target)},
+                {"title": "Steps", "content": _pretty_json(steps)},
+                {"title": "Current ordering", "content": _pretty_json(before_order)},
+                {"title": "Proposed ordering", "content": _pretty_json(after_order)},
+            ]
+        )
+        parts_text = _batch_parts_text(creates, updates, deletes, has_reorder)
+        base_view.update(
+            {
+                "kind": "unifi_policy_batch",
+                "severity": severity,
+                "title": f"{len(steps)} {'step' if len(steps) == 1 else 'steps'} ({parts_text})",
+                "subtitle": f"{src_ref['display']} → {dst_ref['display']}",
+                "verification": {
+                    "mtls_identity": row["requester"],
+                    "request_id": request_id,
+                    "digest": row["digest"],
+                    "site": site_ref,
+                    "source_zone": src_ref,
+                    "destination_zone": dst_ref,
+                },
+                "batch": {
+                    "steps_total": len(steps),
+                    "creates": creates,
+                    "updates": updates,
+                    "deletes": deletes,
+                    "has_after_order": has_reorder,
+                    "proposal_digest": row["digest"],
+                    "steps": step_views,
+                    "ordering": ordering,
+                },
+            }
+        )
+        return *_visible_page(base_view, ordered_details, proposal), page_title, page_heading
 
     if operation == "reorder":
         page_title = "UniFi firewall policy reorder"
@@ -1636,6 +1940,46 @@ def build_pve_history_item(
 def _unifi_change_snippet(proposal: Mapping[str, Any], labels: UniFiDisplayLabels) -> tuple[str, str, str, str]:
     """Return (severity, title, subtitle, search_extra) for a UniFi proposal."""
     operation = str(proposal.get("operation", "unknown"))
+    if operation == "policy_batch":
+        target = proposal.get("target") if isinstance(proposal.get("target"), dict) else {}
+        site_ref, src_ref, dst_ref = _zone_pair_refs(target, labels)
+        steps = proposal.get("steps") if isinstance(proposal.get("steps"), list) else []
+        creates, updates, deletes, has_reorder = _batch_counts(steps, proposal.get("after_order"))
+        severity = (
+            "danger"
+            if deletes > 0
+            else "warning"
+            if (has_reorder or _batch_has_activation(steps))
+            else "info"
+        )
+        title = f"{src_ref['display']} → {dst_ref['display']}"
+        parts_text = _batch_parts_text(creates, updates, deletes, has_reorder)
+        subtitle = f"{len(steps)} {'step' if len(steps) == 1 else 'steps'} ({parts_text})"
+        step_ids: list[str] = []
+        for step in steps:
+            if not isinstance(step, Mapping):
+                continue
+            if step.get("policy_id"):
+                step_ids.append(str(step["policy_id"]))
+            if step.get("client_ref"):
+                step_ids.append(str(step["client_ref"]))
+            effective = step.get("after") if isinstance(step.get("after"), Mapping) else step.get("before")
+            if isinstance(effective, Mapping) and effective.get("name"):
+                step_ids.append(str(effective["name"]))
+        extra = " ".join(
+            part
+            for part in (
+                src_ref["label"] or "",
+                dst_ref["label"] or "",
+                site_ref["id"] or "",
+                src_ref["id"] or "",
+                dst_ref["id"] or "",
+                *step_ids,
+            )
+            if part
+        )
+        return severity, title, subtitle, extra
+
     if operation == "reorder":
         target = proposal.get("target") if isinstance(proposal.get("target"), dict) else {}
         site_ref, src_ref, dst_ref = _zone_pair_refs(target, labels)
@@ -1801,6 +2145,20 @@ def build_unifi_history_item(
 def summarize_unifi_notification(proposal: Mapping[str, Any], labels: UniFiDisplayLabels) -> tuple[str, str]:
     """Return (target_summary, change_summary) for a UniFi Discord notification."""
     operation = str(proposal.get("operation", "unknown"))
+    if operation == "policy_batch":
+        target = proposal.get("target") if isinstance(proposal.get("target"), dict) else {}
+        _, src_ref, dst_ref = _zone_pair_refs(target, labels)
+        steps = proposal.get("steps") if isinstance(proposal.get("steps"), list) else []
+        creates, updates, deletes, has_reorder = _batch_counts(steps, proposal.get("after_order"))
+        parts_text = _batch_parts_text(creates, updates, deletes, False)
+        details_parts = [f"{len(steps)} {'step' if len(steps) == 1 else 'steps'}: {parts_text}"]
+        if has_reorder:
+            details_parts.append("reorder")
+        if _batch_has_activation(steps):
+            details_parts.append("activates rule")
+        target_summary = f"{src_ref['label'] or src_ref['short_id']} -> {dst_ref['label'] or dst_ref['short_id']}"
+        return target_summary, f"Batch ({'; '.join(details_parts)})"
+
     if operation == "reorder":
         target = proposal.get("target") if isinstance(proposal.get("target"), dict) else {}
         _, src_ref, dst_ref = _zone_pair_refs(target, labels)

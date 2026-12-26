@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import re
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal, NoReturn
@@ -13,7 +14,16 @@ from uuid import UUID, uuid4
 
 from fastapi import BackgroundTasks, Depends, Query, Request, Response
 from fastapi.responses import HTMLResponse
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, model_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    TypeAdapter,
+    field_validator,
+    model_validator,
+)
 from webauthn import generate_authentication_options
 from webauthn.helpers import options_to_json
 from webauthn.helpers.structs import PublicKeyCredentialDescriptor, UserVerificationRequirement
@@ -48,6 +58,8 @@ from .notifications import unifi_approval_message
 from .ui.labels import UniFiDisplayLabels
 from .ui.pages import html_page
 from .ui.view_models import (
+    _READONLY_POLICY_KEYS,
+    _compute_policy_diff,
     build_unifi_approval_view,
     html_json_attribute,
     summarize_unifi_notification,
@@ -124,8 +136,8 @@ ListStatus = Literal["pending", "approved", "denied", "expired"]
 _DEFAULT_LIST_LIMIT = 20
 _MAX_LIST_LIMIT = 100
 EXECUTOR_CAPABILITIES_HEADER = "x-unifi-executor-capabilities"
-ExecutorCapability = Literal["policy", "reorder", "traffic_list"]
-_ALL_CAPABILITIES = frozenset({"policy", "reorder", "traffic_list"})
+ExecutorCapability = Literal["policy", "reorder", "traffic_list", "policy_batch"]
+_ALL_CAPABILITIES = frozenset({"policy", "reorder", "traffic_list", "policy_batch"})
 _DEFAULT_EXECUTOR_CAPABILITIES = frozenset({"policy"})
 Operation = Literal[
     "create",
@@ -135,9 +147,27 @@ Operation = Literal[
     "traffic_list_create",
     "traffic_list_update",
     "traffic_list_delete",
+    "policy_batch",
 ]
+_CLIENT_REF_RE = re.compile(r"\Aref:[a-z0-9][a-z0-9_-]{0,59}\Z")
+_LOWERCASE_UUID_RE = re.compile(r"\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
+_MAX_BATCH_STEPS = 20
 Rule = JsonObject
 Reason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+
+
+def _require_lowercase_uuid(value: Any) -> str:
+    if type(value) is not str or _LOWERCASE_UUID_RE.match(value) is None:
+        raise InputError("expected a strict lowercase hyphenated UUID")
+    return value
+
+
+def _require_client_ref(value: str) -> None:
+    if _CLIENT_REF_RE.match(value) is None:
+        raise InputError("invalid batch client_ref")
+
+
+_StrictUUID = Annotated[UUID, BeforeValidator(_require_lowercase_uuid)]
 _TRAFFIC_LIST_TYPES = frozenset({"PORTS", "IPV4_ADDRESSES", "IPV6_ADDRESSES"})
 _TRAFFIC_LIST_WRITE_KEYS = frozenset({"name", "type", "items"})
 _TRAFFIC_LIST_READ_KEYS = frozenset({"id", "name", "type", "items"})
@@ -462,8 +492,191 @@ class UniFiTrafficListProposal(BaseModel):
         return self
 
 
+class UniFiBatchBeforeOrder(BaseModel):
+    """Strict lowercase zone-pair policy ordering snapshot for a policy batch."""
+
+    model_config = ConfigDict(extra="forbid")
+    beforeSystemDefined: list[_StrictUUID] = Field(max_length=2000)
+    afterSystemDefined: list[_StrictUUID] = Field(max_length=2000)
+
+    @model_validator(mode="after")
+    def verify_unique(self) -> UniFiBatchBeforeOrder:
+        combined = self.beforeSystemDefined + self.afterSystemDefined
+        if len(combined) != len(set(combined)):
+            raise InputError("firewall ordering contains duplicate policy IDs")
+        return self
+
+
+class UniFiBatchAfterOrder(BaseModel):
+    """Target zone-pair ordering containing surviving UUIDs and created client_refs."""
+
+    model_config = ConfigDict(extra="forbid")
+    beforeSystemDefined: list[str] = Field(max_length=2000)
+    afterSystemDefined: list[str] = Field(max_length=2000)
+
+    @model_validator(mode="after")
+    def verify_entries(self) -> UniFiBatchAfterOrder:
+        combined = self.beforeSystemDefined + self.afterSystemDefined
+        for entry in combined:
+            if _LOWERCASE_UUID_RE.match(entry) is None and _CLIENT_REF_RE.match(entry) is None:
+                raise InputError("after_order entries must be lowercase UUIDs or valid client_refs")
+        if len(combined) != len(set(combined)):
+            raise InputError("after_order contains duplicate entries")
+        return self
+
+
+class UniFiBatchCreateStep(BaseModel):
+    """A disabled-rule creation step inside a policy_batch proposal."""
+
+    model_config = ConfigDict(extra="forbid")
+    op: Literal["create"]
+    client_ref: str | None
+    after: Rule
+
+    @model_validator(mode="after")
+    def check_step(self) -> UniFiBatchCreateStep:
+        if self.client_ref is not None:
+            _require_client_ref(self.client_ref)
+        if self.after.get("enabled") is not False:
+            raise InputError("create needs a disabled rule")
+        if _READONLY_POLICY_KEYS & self.after.keys():
+            raise InputError("proposed policy body must omit id, index, and metadata")
+        return self
+
+
+class UniFiBatchUpdateStep(BaseModel):
+    """A user-defined policy replacement step inside a policy_batch proposal."""
+
+    model_config = ConfigDict(extra="forbid")
+    op: Literal["update"]
+    policy_id: _StrictUUID
+    before: Rule
+    after: Rule
+
+    @model_validator(mode="after")
+    def check_step(self) -> UniFiBatchUpdateStep:
+        if _READONLY_POLICY_KEYS & self.after.keys():
+            raise InputError("proposed policy body must omit id, index, and metadata")
+        if self.before.get("id") != str(self.policy_id):
+            raise InputError("update and delete need the existing rule preview")
+        metadata = self.before.get("metadata")
+        if (
+            not isinstance(metadata, dict)
+            or metadata.get("origin") != "USER_DEFINED"
+            or self.before.get("index") == 2_147_483_647
+        ):
+            raise InputError("only user-defined policies may be changed")
+        if not _compute_policy_diff(self.before, self.after, UniFiDisplayLabels())["changed"]:
+            raise InputError("update step must change at least one field")
+        return self
+
+
+class UniFiBatchDeleteStep(BaseModel):
+    """A user-defined policy deletion step inside a policy_batch proposal."""
+
+    model_config = ConfigDict(extra="forbid")
+    op: Literal["delete"]
+    policy_id: _StrictUUID
+    before: Rule
+    after: None
+
+    @model_validator(mode="after")
+    def check_step(self) -> UniFiBatchDeleteStep:
+        if self.before.get("id") != str(self.policy_id):
+            raise InputError("update and delete need the existing rule preview")
+        metadata = self.before.get("metadata")
+        if (
+            not isinstance(metadata, dict)
+            or metadata.get("origin") != "USER_DEFINED"
+            or self.before.get("index") == 2_147_483_647
+        ):
+            raise InputError("only user-defined policies may be changed")
+        return self
+
+
+UniFiBatchStep = Annotated[
+    UniFiBatchCreateStep | UniFiBatchUpdateStep | UniFiBatchDeleteStep,
+    Field(discriminator="op"),
+]
+
+
+class UniFiPolicyBatchProposal(BaseModel):
+    """A single-zone-pair, multi-step firewall policy approval preview."""
+
+    model_config = ConfigDict(extra="forbid")
+    operation: Literal["policy_batch"]
+    target: UniFiTarget
+    before_order: UniFiBatchBeforeOrder
+    steps: list[UniFiBatchStep] = Field(min_length=1, max_length=_MAX_BATCH_STEPS)
+    after_order: UniFiBatchAfterOrder | None
+    reason: Reason
+
+    @field_validator("target", mode="before")
+    @classmethod
+    def check_target_uuids(cls, value: Any) -> Any:
+        if isinstance(value, dict):
+            for key in ("site_id", "source_zone", "destination_zone"):
+                if key in value:
+                    _require_lowercase_uuid(value[key])
+        return value
+
+    @model_validator(mode="after")
+    def check_batch(self) -> UniFiPolicyBatchProposal:
+        before_before = [str(pid) for pid in self.before_order.beforeSystemDefined]
+        before_after = [str(pid) for pid in self.before_order.afterSystemDefined]
+        before_id_set = set(before_before) | set(before_after)
+
+        seen_refs: set[str] = set()
+        seen_ids: set[UUID] = set()
+        deleted_ids: set[str] = set()
+        create_count = 0
+
+        for step in self.steps:
+            if isinstance(step, UniFiBatchCreateStep):
+                create_count += 1
+                _validate_policy_fields("create", self.target, None, None, step.after, reject_sentinel_index=True)
+                if step.client_ref is not None:
+                    if step.client_ref in seen_refs:
+                        raise InputError("policy_batch contains duplicate client_ref")
+                    seen_refs.add(step.client_ref)
+            else:
+                _validate_policy_fields(
+                    step.op,
+                    self.target,
+                    step.policy_id,
+                    step.before,
+                    step.after,
+                    reject_sentinel_index=True,
+                )
+                if step.policy_id in seen_ids:
+                    raise InputError("policy_batch contains duplicate target policy_id")
+                seen_ids.add(step.policy_id)
+                pid_str = str(step.policy_id)
+                if pid_str not in before_id_set:
+                    raise InputError("batch step policy_id must exist in before_order")
+                if step.op == "delete":
+                    deleted_ids.add(pid_str)
+
+        if self.after_order is not None:
+            if len(seen_refs) != create_count:
+                raise InputError("every create step requires a client_ref when after_order is set")
+            expected_ids = (before_id_set - deleted_ids) | seen_refs
+            after_ids = self.after_order.beforeSystemDefined + self.after_order.afterSystemDefined
+            if set(after_ids) != expected_ids:
+                raise InputError("after_order must contain exactly surviving policy IDs and created client_refs")
+            if create_count == 0:
+                surviving_before = [pid for pid in before_before if pid not in deleted_ids]
+                surviving_after = [pid for pid in before_after if pid not in deleted_ids]
+                if (
+                    self.after_order.beforeSystemDefined == surviving_before
+                    and self.after_order.afterSystemDefined == surviving_after
+                ):
+                    raise InputError("after_order must change surviving ordering when there are no create steps")
+        return self
+
+
 UniFiProposal = Annotated[
-    UniFiPolicyProposal | UniFiReorderProposal | UniFiTrafficListProposal,
+    UniFiPolicyProposal | UniFiReorderProposal | UniFiTrafficListProposal | UniFiPolicyBatchProposal,
     Field(discriminator="operation"),
 ]
 _PROPOSAL_ADAPTER: TypeAdapter[UniFiProposal] = TypeAdapter(UniFiProposal)
@@ -534,6 +747,8 @@ def _operation_capability(operation: str) -> ExecutorCapability:
         return "reorder"
     if operation in ("traffic_list_create", "traffic_list_update", "traffic_list_delete"):
         return "traffic_list"
+    if operation == "policy_batch":
+        return "policy_batch"
     raise ValueError("unsupported UniFi operation")
 
 
@@ -541,31 +756,56 @@ def _proposal_capability(proposal: UniFiProposal) -> ExecutorCapability:
     return _operation_capability(proposal.operation)
 
 
-def _scope_key(capability: ExecutorCapability, scope: UniFiTarget | UUID) -> str:
+def _proposal_requires_reorder(proposal: UniFiProposal) -> bool:
+    return isinstance(proposal, UniFiPolicyBatchProposal) and proposal.after_order is not None
+
+
+def _scope_key(capability: ExecutorCapability, scope: UniFiTarget | UUID, *, requires_reorder: bool = False) -> str:
     if capability == "policy" and isinstance(scope, UniFiTarget):
         return f"zone:{scope.site_id}:{scope.source_zone}:{scope.destination_zone}"
     if capability == "reorder" and isinstance(scope, UniFiTarget):
         return f"reorder:{scope.site_id}:{scope.source_zone}:{scope.destination_zone}"
+    if capability == "policy_batch" and isinstance(scope, UniFiTarget):
+        prefix = "batch_reorder" if requires_reorder else "batch"
+        return f"{prefix}:{scope.site_id}:{scope.source_zone}:{scope.destination_zone}"
     return f"traffic_list:{scope}"
 
 
 def _scope_ref(proposal: UniFiProposal) -> UniFiTarget | UUID:
-    if isinstance(proposal, (UniFiPolicyProposal, UniFiReorderProposal)):
+    if isinstance(proposal, (UniFiPolicyProposal, UniFiReorderProposal, UniFiPolicyBatchProposal)):
         return proposal.target
     return proposal.site_id
 
 
-def _scope_in_policy(capability: ExecutorCapability, scope: UniFiTarget | UUID, policy: UniFiPolicy) -> bool:
+def _scope_in_policy(
+    capability: ExecutorCapability,
+    scope: UniFiTarget | UUID,
+    policy: UniFiPolicy,
+    *,
+    requires_reorder: bool = False,
+) -> bool:
     if capability == "policy":
         return isinstance(scope, UniFiTarget) and scope in policy.targets
     if capability == "reorder":
         return policy.allow_reorder and isinstance(scope, UniFiTarget) and scope in policy.targets
+    if capability == "policy_batch":
+        return isinstance(scope, UniFiTarget) and scope in policy.targets and (
+            policy.allow_reorder or not requires_reorder
+        )
     return isinstance(scope, UUID) and scope in policy.traffic_list_sites
 
 
-def _authorize_scope(capability: ExecutorCapability, scope: UniFiTarget | UUID, policy: UniFiPolicy) -> None:
-    if not _scope_in_policy(capability, scope, policy):
-        if capability == "reorder" and not policy.allow_reorder:
+def _authorize_scope(
+    capability: ExecutorCapability,
+    scope: UniFiTarget | UUID,
+    policy: UniFiPolicy,
+    *,
+    requires_reorder: bool = False,
+) -> None:
+    if not _scope_in_policy(capability, scope, policy, requires_reorder=requires_reorder):
+        if (capability == "reorder" or (capability == "policy_batch" and requires_reorder)) and not (
+            policy.allow_reorder
+        ):
             raise Refusal(403, Code.POLICY_REFUSED, "firewall policy reordering is not enabled in the broker policy")
         if isinstance(scope, UniFiTarget):
             raise Refusal(403, Code.POLICY_REFUSED, "firewall zone pair is outside the broker policy")
@@ -573,16 +813,26 @@ def _authorize_scope(capability: ExecutorCapability, scope: UniFiTarget | UUID, 
 
 
 def _authorize_proposal(proposal: UniFiProposal, policy: UniFiPolicy) -> None:
-    _authorize_scope(_proposal_capability(proposal), _scope_ref(proposal), policy)
+    _authorize_scope(
+        _proposal_capability(proposal),
+        _scope_ref(proposal),
+        policy,
+        requires_reorder=_proposal_requires_reorder(proposal),
+    )
 
 
-def _parse_recovery_proposal(raw_proposal: str) -> tuple[dict[str, Any], ExecutorCapability, UniFiTarget | UUID]:
+def _parse_recovery_proposal(raw_proposal: str) -> tuple[dict[str, Any], ExecutorCapability, UniFiTarget | UUID, bool]:
     try:
         proposal = _PROPOSAL_ADAPTER.validate_json(raw_proposal)
-        return proposal.model_dump(mode="json"), _proposal_capability(proposal), _scope_ref(proposal)
+        return (
+            proposal.model_dump(mode="json"),
+            _proposal_capability(proposal),
+            _scope_ref(proposal),
+            _proposal_requires_reorder(proposal),
+        )
     except ValueError:
         legacy = _LegacyPolicyRecovery.model_validate_json(raw_proposal)
-        return legacy.model_dump(mode="json"), "policy", legacy.target
+        return legacy.model_dump(mode="json"), "policy", legacy.target, False
 
 
 def _scope_key_from_row(raw_proposal: str, digest: str, *, claimed: bool) -> str | None:
@@ -592,10 +842,14 @@ def _scope_key_from_row(raw_proposal: str, digest: str, *, claimed: bool) -> str
         return None
     try:
         if claimed:
-            _, capability, scope = _parse_recovery_proposal(raw_proposal)
-            return _scope_key(capability, scope)
+            _, capability, scope, requires_reorder = _parse_recovery_proposal(raw_proposal)
+            return _scope_key(capability, scope, requires_reorder=requires_reorder)
         proposal = _PROPOSAL_ADAPTER.validate_json(raw_proposal)
-        return _scope_key(_proposal_capability(proposal), _scope_ref(proposal))
+        return _scope_key(
+            _proposal_capability(proposal),
+            _scope_ref(proposal),
+            requires_reorder=_proposal_requires_reorder(proposal),
+        )
     except ValueError:
         return None
 
@@ -620,11 +874,160 @@ def _scopes_for_capabilities(policy: UniFiPolicy, capabilities: frozenset[str]) 
         scopes.extend(_scope_key("reorder", target) for target in policy.targets)
     if "traffic_list" in capabilities:
         scopes.extend(_scope_key("traffic_list", site_id) for site_id in policy.traffic_list_sites)
+    if "policy_batch" in capabilities:
+        scopes.extend(_scope_key("policy_batch", target, requires_reorder=False) for target in policy.targets)
+        if policy.allow_reorder:
+            scopes.extend(_scope_key("policy_batch", target, requires_reorder=True) for target in policy.targets)
     return tuple(dict.fromkeys(scopes))
 
 
 class Assertion(BaseModel):
     credential: JsonObject
+
+
+BatchReorderStatus = Literal["none", "verified", "skipped_already_matched", "uncertain", "not_attempted"]
+BatchStepStatus = Literal["verified", "uncertain", "not_attempted"]
+
+
+class UniFiBatchCreatedID(BaseModel):
+    """A verified policy creation mapping returned inside result.batch."""
+
+    model_config = ConfigDict(extra="forbid")
+    step_index: int = Field(ge=0, le=_MAX_BATCH_STEPS - 1, strict=True)
+    client_ref: str | None
+    policy_id: _StrictUUID
+
+    @model_validator(mode="after")
+    def check_client_ref(self) -> UniFiBatchCreatedID:
+        if self.client_ref is not None:
+            _require_client_ref(self.client_ref)
+        return self
+
+    def encoded_dict(self) -> dict[str, Any]:
+        return {
+            "step_index": self.step_index,
+            "client_ref": self.client_ref,
+            "policy_id": str(self.policy_id),
+        }
+
+
+class UniFiBatchStepResult(BaseModel):
+    """Per-step execution or reconciliation outcome inside result.batch."""
+
+    model_config = ConfigDict(extra="forbid")
+    index: int = Field(ge=0, le=_MAX_BATCH_STEPS - 1, strict=True)
+    op: Literal["create", "update", "delete"]
+    client_ref: str | None = None
+    policy_id: _StrictUUID | None
+    status: BatchStepStatus
+
+    @model_validator(mode="after")
+    def check_step_result(self) -> UniFiBatchStepResult:
+        if self.op != "create":
+            if "client_ref" in self.model_fields_set:
+                raise InputError("client_ref is allowed only on create step results")
+            if self.policy_id is None:
+                raise InputError("update and delete step results require policy_id")
+        else:
+            if self.client_ref is not None:
+                _require_client_ref(self.client_ref)
+            if self.status == "verified" and self.policy_id is None:
+                raise InputError("verified create step results require policy_id")
+        return self
+
+    def encoded_dict(self) -> dict[str, Any]:
+        data: dict[str, Any] = {"index": self.index, "op": self.op}
+        if self.op == "create":
+            data["client_ref"] = self.client_ref
+        data["policy_id"] = str(self.policy_id) if self.policy_id is not None else None
+        data["status"] = self.status
+        return data
+
+
+class UniFiBatchResult(BaseModel):
+    """Bounded per-batch outcome reported by the UniFi executor."""
+
+    model_config = ConfigDict(extra="forbid")
+    created_policy_ids: list[UniFiBatchCreatedID] = Field(max_length=_MAX_BATCH_STEPS)
+    updated_policy_ids: list[_StrictUUID] = Field(max_length=_MAX_BATCH_STEPS)
+    deleted_policy_ids: list[_StrictUUID] = Field(max_length=_MAX_BATCH_STEPS)
+    reorder_status: BatchReorderStatus
+    steps_total: int = Field(ge=1, le=_MAX_BATCH_STEPS, strict=True)
+    steps_attempted: int = Field(ge=0, le=_MAX_BATCH_STEPS, strict=True)
+    steps_verified: int = Field(ge=0, le=_MAX_BATCH_STEPS, strict=True)
+    failed_step_index: int | None = Field(ge=0, le=_MAX_BATCH_STEPS - 1, strict=True)
+    steps: list[UniFiBatchStepResult] = Field(min_length=1, max_length=_MAX_BATCH_STEPS)
+
+    @model_validator(mode="after")
+    def check_consistency(self) -> UniFiBatchResult:
+        if len(self.steps) != self.steps_total:
+            raise InputError("batch result steps length must equal steps_total")
+        if [step.index for step in self.steps] != list(range(self.steps_total)):
+            raise InputError("batch result step indices must be sequential starting at zero")
+        if not 0 <= self.steps_verified <= self.steps_attempted <= self.steps_total:
+            raise InputError("batch result step counts are inconsistent")
+        if self.failed_step_index is not None:
+            if not 0 <= self.failed_step_index < self.steps_total:
+                raise InputError("failed_step_index is out of range")
+            if self.steps[self.failed_step_index].status == "verified":
+                raise InputError("failed_step_index cannot refer to a verified step")
+
+        verified = [step for step in self.steps if step.status == "verified"]
+        uncertain = [step for step in self.steps if step.status == "uncertain"]
+        if len(verified) != self.steps_verified:
+            raise InputError("steps_verified must match verified step entries")
+        if len(verified) + len(uncertain) != self.steps_attempted:
+            raise InputError("steps_attempted must match verified and uncertain step entries")
+
+        expected_created = [(s.index, s.client_ref, s.policy_id) for s in verified if s.op == "create"]
+        actual_created = [(c.step_index, c.client_ref, c.policy_id) for c in self.created_policy_ids]
+        if actual_created != expected_created:
+            raise InputError("created_policy_ids must match verified create steps exactly")
+        if self.updated_policy_ids != [s.policy_id for s in verified if s.op == "update"]:
+            raise InputError("updated_policy_ids must match verified update steps exactly")
+        if self.deleted_policy_ids != [s.policy_id for s in verified if s.op == "delete"]:
+            raise InputError("deleted_policy_ids must match verified delete steps exactly")
+        return self
+
+    def encoded_dict(self) -> dict[str, Any]:
+        return {
+            "created_policy_ids": [item.encoded_dict() for item in self.created_policy_ids],
+            "updated_policy_ids": [str(pid) for pid in self.updated_policy_ids],
+            "deleted_policy_ids": [str(pid) for pid in self.deleted_policy_ids],
+            "reorder_status": self.reorder_status,
+            "steps_total": self.steps_total,
+            "steps_attempted": self.steps_attempted,
+            "steps_verified": self.steps_verified,
+            "failed_step_index": self.failed_step_index,
+            "steps": [step.encoded_dict() for step in self.steps],
+        }
+
+
+def _validate_batch_result_against_proposal(body: UniFiResult, proposal_dict: dict[str, Any]) -> None:
+    batch = body.batch
+    assert batch is not None
+    prop_steps = proposal_dict.get("steps")
+    if not isinstance(prop_steps, list) or batch.steps_total != len(prop_steps):
+        raise Refusal(422, Code.INVALID_REQUEST, "batch result step count does not match proposal")
+    for res_step, prop_step in zip(batch.steps, prop_steps):
+        if not isinstance(prop_step, dict) or res_step.op != prop_step.get("op"):
+            raise Refusal(422, Code.INVALID_REQUEST, "batch result step operation does not match proposal")
+        if res_step.op == "create":
+            if res_step.client_ref != prop_step.get("client_ref"):
+                raise Refusal(422, Code.INVALID_REQUEST, "batch result step client_ref does not match proposal")
+        elif str(res_step.policy_id) != prop_step.get("policy_id"):
+            raise Refusal(422, Code.INVALID_REQUEST, "batch result step policy_id does not match proposal")
+    has_after_order = proposal_dict.get("after_order") is not None
+    if has_after_order and batch.reorder_status == "none":
+        raise Refusal(422, Code.INVALID_REQUEST, "batch result reorder_status must reflect requested after_order")
+    if not has_after_order and batch.reorder_status != "none":
+        raise Refusal(422, Code.INVALID_REQUEST, "batch result reorder_status must be none when after_order is null")
+    if body.state == "succeeded" and (
+        batch.steps_verified != batch.steps_total
+        or batch.failed_step_index is not None
+        or batch.reorder_status not in ("none", "verified", "skipped_already_matched")
+    ):
+        raise Refusal(422, Code.INVALID_REQUEST, "succeeded batch result requires all steps and ordering verified")
 
 
 class UniFiResult(BaseModel):
@@ -633,14 +1036,23 @@ class UniFiResult(BaseModel):
     code: Annotated[str, StringConstraints(pattern=r"^[A-Z][A-Z0-9_]{0,63}$")]
     observed_policy_id: UUID | None = None
     observed_list_id: UUID | None = None
+    batch: UniFiBatchResult | None = None
 
     @model_validator(mode="after")
     def check_observed_ids(self) -> UniFiResult:
         if self.observed_policy_id is not None and self.observed_list_id is not None:
             raise InputError("result cannot report both observed_policy_id and observed_list_id")
+        if self.batch is not None and (self.observed_policy_id is not None or self.observed_list_id is not None):
+            raise InputError("result cannot report batch alongside observed_policy_id or observed_list_id")
         return self
 
     def encoded_dict(self) -> dict[str, Any]:
+        if self.batch is not None:
+            return {
+                "state": self.state,
+                "code": self.code,
+                "batch": self.batch.encoded_dict(),
+            }
         data: dict[str, Any] = {
             "state": self.state,
             "code": self.code,
@@ -957,6 +1369,9 @@ def install_unifi_routes(
 
     def _summary(row: dict[str, Any], now: int) -> dict[str, Any]:
         view = _view(row, now)
+        result = view["result"]
+        if isinstance(result, dict) and isinstance(result.get("batch"), dict):
+            result = {**result, "batch": {k: v for k, v in result["batch"].items() if k != "steps"}}
         created_at = row["created_at"] if row["created_at"] is not None else max(0, row["expires_at"] - REQUEST_TTL)
         return {
             "request_id": view["request_id"],
@@ -966,7 +1381,7 @@ def install_unifi_routes(
             "created_at": created_at,
             "expires_at": row["expires_at"],
             "pickup_deadline": view["pickup_deadline"],
-            "result": view["result"],
+            "result": result,
         }
 
     def _status_reply(row: dict[str, Any], now: int) -> dict[str, Any]:
@@ -1000,7 +1415,12 @@ def install_unifi_routes(
                 "stored proposal is no longer eligible for approval; request a fresh proposal",
                 Code.REQUEST_STATE_CONFLICT,
             )
-        if not _scope_in_policy(_proposal_capability(proposal), _scope_ref(proposal), policy):
+        if not _scope_in_policy(
+            _proposal_capability(proposal),
+            _scope_ref(proposal),
+            policy,
+            requires_reorder=_proposal_requires_reorder(proposal),
+        ):
             return RefusedError(
                 "stored proposal is outside the current broker policy; request a fresh proposal", Code.POLICY_REFUSED
             )
@@ -1024,7 +1444,11 @@ def install_unifi_routes(
         digest = hashlib.sha256(proposal.encode()).hexdigest()
         request_id = str(uuid4())
         now = int(time.time())
-        scope_key = _scope_key(_proposal_capability(body), _scope_ref(body))
+        scope_key = _scope_key(
+            _proposal_capability(body),
+            _scope_ref(body),
+            requires_reorder=_proposal_requires_reorder(body),
+        )
         with store.lock:
             with store.transaction():
                 if key is not None:
@@ -1302,10 +1726,10 @@ def install_unifi_routes(
             if hashlib.sha256(row["proposal"].encode()).hexdigest() != row["digest"]:
                 raise Refusal(409, Code.DIGEST_MISMATCH, "approval digest does not match")
             try:
-                proposal_dict, capability, scope = _parse_recovery_proposal(row["proposal"])
+                proposal_dict, capability, scope, requires_reorder = _parse_recovery_proposal(row["proposal"])
             except ValueError:
                 raise Refusal(409, Code.REQUEST_STATE_CONFLICT, "stored proposal cannot be reconciled") from None
-            _authorize_scope(capability, scope, policy)
+            _authorize_scope(capability, scope, policy, requires_reorder=requires_reorder)
             if capability not in caps:
                 raise Refusal(409, Code.CAPABILITY_MISSING, "executor does not advertise required capability")
             return {"proposal": proposal_dict}
@@ -1375,7 +1799,21 @@ def install_unifi_routes(
             row = _row(request_id)
             if row["claimed_by"] != client.identity:
                 raise Refusal(409, Code.RESULT_CONFLICT, "result has no claim or conflicts with a stored result")
-            operation = json.loads(row["proposal"]).get("operation")
+            proposal_dict = json.loads(row["proposal"])
+            operation = proposal_dict.get("operation")
+            if operation == "policy_batch":
+                if body.observed_policy_id is not None or body.observed_list_id is not None:
+                    raise Refusal(
+                        422,
+                        Code.INVALID_REQUEST,
+                        "policy_batch operation cannot report observed_policy_id or observed_list_id",
+                    )
+                if body.state in ("succeeded", "uncertain") and body.batch is None:
+                    raise Refusal(422, Code.INVALID_REQUEST, "policy_batch result requires batch details")
+                if body.batch is not None:
+                    _validate_batch_result_against_proposal(body, proposal_dict)
+            elif body.batch is not None:
+                raise Refusal(422, Code.INVALID_REQUEST, "non-batch operation cannot report batch details")
             if operation in ("create", "update", "delete") and body.observed_list_id is not None:
                 raise Refusal(422, Code.INVALID_REQUEST, "policy operation cannot report observed_list_id")
             if operation == "reorder" and (body.observed_policy_id is not None or body.observed_list_id is not None):
