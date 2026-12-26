@@ -7,7 +7,7 @@ agent or the notification transport an authorization authority.
 ## Requirements
 
 ### Requirement: Broker owns the approval notification
-For each accepted request, the configured broker notification transport MUST send the operator its approval URL, operation, target, escaped reason and expiry. Requesting agents MUST NOT choose the notification destination or suppress the configured notification. The first supported transport MUST be Discord.
+For each accepted request, the configured broker notification transport MUST send the operator its approval URL, operation, target, inert reason and expiry. Requesting agents MUST NOT choose the notification destination or suppress the configured notification. The supported transports MUST be Discord, which is the default, and ntfy.
 
 #### Scenario: Agent creates an allowed request
 - **WHEN** an authenticated agent creates a policy-allowed request and notifications are configured
@@ -45,6 +45,20 @@ When a notification destination file is configured, the broker MUST NOT start if
 #### Scenario: The operator repairs the file
 - **WHEN** the operator repairs the file or removes the setting and starts the broker again
 - **THEN** the broker starts
+
+### Requirement: The operator selects one backend
+`PVE_BROKER_NOTIFY_BACKEND` MUST select `discord` or `ntfy`; unset or empty means `discord`. A token file, `PVE_BROKER_NOTIFY_TOKEN_FILE`, is optional and only for `ntfy`. The broker MUST NOT start, and MUST NOT open the database, with another backend value, with a token file for `discord`, or with a token file that is missing, unreadable, empty or not printable ASCII without spaces. The error MUST name the setting and MUST NOT contain a value, path or token. The audit event of a sent notification MUST name the backend.
+
+#### Scenario: Token file with Discord
+- **WHEN** a token file is set and the backend is `discord`
+- **THEN** the broker does not start and reports the setting
+
+### Requirement: ntfy receives inert plain text
+For `ntfy`, the broker MUST send each message as UTF-8 plain text of at most 4096 bytes with the complete approval URL, shortening only text that it did not create. The message MUST NOT contain Markdown escapes. Such text MUST NOT form a link, an address or a domain that a client turns into a link. No header MUST contain request text. The token MUST be sent only as `Authorization: Bearer`.
+
+#### Scenario: Reason with a link
+- **WHEN** a reason contains a URL or a bare domain
+- **THEN** the message shows it visibly broken
 
 ### Requirement: Disabled notifications are visible
 Notifications are optional. When no destination file is configured, the broker MUST start and MUST write one visible log line that notifications are off.

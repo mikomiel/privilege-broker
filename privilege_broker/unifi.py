@@ -760,6 +760,7 @@ def install_unifi_routes(
     origin: str,
     template: str,
     notify: Callable[[str, str], None] | None,
+    plain_notices: bool = False,
 ) -> tuple[TrustedProxyMtlsExtractor, ...]:
     """Bind the provider to the shared passkey and audit database.
 
@@ -1046,6 +1047,7 @@ def install_unifi_routes(
                 reason=body.reason,
                 expires_at=reply["expires_at"],
                 approval_url=reply["approval_url"],
+                plain=plain_notices,
             )
             background_tasks.add_task(notify, request_id, content)
         return reply

@@ -9,7 +9,7 @@ For operators who want agents to request bounded actions without receiving a
 general shell or infrastructure-wide credentials.
 
 **Status: early PVE release.** The package includes a SQLite-backed
-WebAuthn service, passkey UI, server-owned Discord notifications, restricted
+WebAuthn service, passkey UI, server-owned Discord or ntfy notifications, restricted
 SSH certificate signing, the agent-side bridge, client and worker, and the
 target-side typed dispatcher with a durable SQLite claim store and
 policy-bounded snapshot pruning. The generic execution-outcome API is not
