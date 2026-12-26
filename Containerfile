@@ -43,15 +43,18 @@ COPY --from=build /app/.venv /app/.venv
 ENV PATH="/app/.venv/bin:$PATH"
 
 USER 10001:10001
+# One setting moves the port of the service, of the healthcheck and of
+# "privilege-broker-state ready". uvicorn reads it because ENTRYPOINT has no --port.
+ENV UVICORN_PORT=8940
 EXPOSE 8940
 
 # A TCP probe keeps the healthcheck independent of the HTTP route table.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD ["python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8940), 3).close()"]
+  CMD ["python", "-c", "import os, socket; socket.create_connection(('127.0.0.1', int(os.environ['UVICORN_PORT'])), 3).close()"]
 
 # The service factory reads its configuration from the environment. Binding
 # loopback is deliberate: the container runs with host networking behind the
 # host's TLS-terminating proxy, exactly as the unit it replaces did.
 # --no-proxy-headers keeps the real loopback peer address: the mTLS extractor
 # requires the connecting frontend to be loopback and rewrites would break it.
-ENTRYPOINT ["uvicorn", "privilege_broker.pve.service:create_broker_app_from_env", "--factory", "--host", "127.0.0.1", "--port", "8940", "--http", "h11", "--no-proxy-headers"]
+ENTRYPOINT ["uvicorn", "privilege_broker.pve.service:create_broker_app_from_env", "--factory", "--host", "127.0.0.1", "--http", "h11", "--no-proxy-headers"]

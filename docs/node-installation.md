@@ -116,10 +116,11 @@ Then configure the [worker command](configuration.md#worker-command). The
 service:
 
 - Set the target to `pve-ai-ops@<node address>`. sshd refuses each other account.
-- Set the SSH port to the `Port` value in `sshd_config`, 2222 in the sample.
+- Set the SSH port to the `Port` value in `sshd_config`, 2222 in the sample. A node with
+  another port can [name it in its target](configuration.md#ssh-port-of-a-target).
 - Add the node's host key to the worker's known-hosts file, with that port:
-  `[<node address>]:2222 ssh-ed25519 <key>`. Read the key on the node itself, not
-  through the network.
+  `[<node address>]:2222 ssh-ed25519 <key>`. For port 22, write the address alone. Read
+  the key on the node itself, not through the network.
 
 With more than one node, set all targets in one list. The worker skips a node that is
 offline and tries the next one. Use addresses, or names that also resolve while the
