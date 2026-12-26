@@ -16,7 +16,7 @@ from ..core.audit import append_event
 from ..core.ceremony import CeremonyError, Purpose, begin, decision
 from ..core.codes import Code
 from ..core.outcomes import close_case
-from ..core.pickup import pickup_view
+from ..core.pickup import UNIFI_EFFECTIVE_STATUS_SQL, pickup_view
 from ..core.refusals import Refusal
 from ..core.request_body import JsonObject
 from .labels import PveDisplayLabels, UniFiDisplayLabels
@@ -47,10 +47,6 @@ _OPEN_CASES_LIMIT = 100
 _PVE_EFF_STATUS = (
     "CASE WHEN expires_at < ? AND "
     "(status = 'pending' OR (status = 'approved' AND COALESCE(certificate_fetched, 0) = 0)) "
-    "THEN 'expired' ELSE status END"
-)
-_UNIFI_EFF_STATUS = (
-    "CASE WHEN claimed_at IS NULL AND status IN ('pending', 'approved') AND expires_at <= ? "
     "THEN 'expired' ELSE status END"
 )
 _PVE_HISTORY_COLS = (
@@ -176,7 +172,8 @@ def install_operator_ui(
             ).fetchone()
             if has_unifi:
                 unifi_all, unifi_pending_cnt = table.execute(
-                    f"SELECT COUNT(*), COALESCE(SUM(CASE WHEN {_UNIFI_EFF_STATUS} = 'pending' THEN 1 ELSE 0 END), 0) "
+                    "SELECT COUNT(*), "
+                    f"COALESCE(SUM(CASE WHEN {UNIFI_EFFECTIVE_STATUS_SQL} = 'pending' THEN 1 ELSE 0 END), 0) "
                     "FROM unifi_broker_requests",
                     (now,),
                 ).fetchone()
@@ -229,7 +226,7 @@ def install_operator_ui(
             unifi_clauses: list[str] = []
             unifi_params: list[Any] = []
             if status != "all":
-                unifi_clauses.append(f"({_UNIFI_EFF_STATUS}) = ?")
+                unifi_clauses.append(f"({UNIFI_EFFECTIVE_STATUS_SQL}) = ?")
                 unifi_params.extend([now, status])
 
             page_rows: list[tuple[Any, Any]] = []  # (item builder, row)

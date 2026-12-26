@@ -604,8 +604,9 @@ def test_return_to_an_earlier_release_gives_a_candidate_no_authority(admins, tmp
     # Release 0.7.0 ignores the number and accepts each row of this table.
     rows = store.connection.execute("SELECT credential_id FROM broker_passkeys").fetchall()
     assert len(rows) == 2 and b64encode(authenticator.credential_id) not in {row[0] for row in rows}
+    current = len(migrations.STEPS)
     monkeypatch.setattr(migrations, "STEPS", migrations.STEPS[:9])
     with closing(Store(tmp_path / "broker.sqlite3")) as release:
-        with pytest.raises(SchemaVersionError, match="schema number 14, but this release knows only 9"):
+        with pytest.raises(SchemaVersionError, match=f"schema number {current}, but this release knows only 9"):
             migrate(release)
         assert release.connection.total_changes == 0

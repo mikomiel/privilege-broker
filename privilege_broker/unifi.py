@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal, NoReturn
 from uuid import UUID, uuid4
 
-from fastapi import BackgroundTasks, Depends, Request, Response
+from fastapi import BackgroundTasks, Depends, Query, Request, Response
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, model_validator
 from webauthn import generate_authentication_options
@@ -33,6 +33,7 @@ from .core.limits import (
 )
 from .core.outcomes import open_case, open_cases_job
 from .core.pickup import (
+    UNIFI_EFFECTIVE_STATUS_SQL,
     UNIFI_GRANT_SECONDS,
     UNIFI_PICKUP_WINDOW_SECONDS,
     pickup_view,
@@ -108,6 +109,20 @@ _PRUNE_TERMINAL_SQL = """
       AND expires_at <= ?
     ORDER BY claimed_at, expires_at, request_id LIMIT ?
 """
+_LIST_COLUMNS = "request_id, proposal, status, expires_at, claimed_at, result, created_at, pickup_deadline"
+_LIST_REQUESTS_SQL = (
+    f"SELECT {_LIST_COLUMNS} FROM unifi_broker_requests "
+    "WHERE requester = ? AND source = ? "
+    "ORDER BY created_at DESC, request_id DESC LIMIT ?"
+)
+_LIST_REQUESTS_BY_STATUS_SQL = (
+    f"SELECT {_LIST_COLUMNS} FROM unifi_broker_requests "
+    f"WHERE requester = ? AND source = ? AND ({UNIFI_EFFECTIVE_STATUS_SQL}) = ? "
+    "ORDER BY created_at DESC, request_id DESC LIMIT ?"
+)
+ListStatus = Literal["pending", "approved", "denied", "expired"]
+_DEFAULT_LIST_LIMIT = 20
+_MAX_LIST_LIMIT = 100
 EXECUTOR_CAPABILITIES_HEADER = "x-unifi-executor-capabilities"
 ExecutorCapability = Literal["policy", "reorder", "traffic_list"]
 _ALL_CAPABILITIES = frozenset({"policy", "reorder", "traffic_list"})
@@ -127,6 +142,15 @@ _TRAFFIC_LIST_TYPES = frozenset({"PORTS", "IPV4_ADDRESSES", "IPV6_ADDRESSES"})
 _TRAFFIC_LIST_WRITE_KEYS = frozenset({"name", "type", "items"})
 _TRAFFIC_LIST_READ_KEYS = frozenset({"id", "name", "type", "items"})
 _MAX_TRAFFIC_LIST_ITEMS = 2000
+
+
+def _proposal_operation(raw_proposal: str) -> str | None:
+    try:
+        parsed = json.loads(raw_proposal)
+    except (TypeError, ValueError):
+        return None
+    operation = parsed.get("operation") if isinstance(parsed, dict) else None
+    return operation if isinstance(operation, str) else None
 
 
 def _canonical(data: object) -> str:
@@ -931,6 +955,20 @@ def install_unifi_routes(
             **_pickup(row, now),
         }
 
+    def _summary(row: dict[str, Any], now: int) -> dict[str, Any]:
+        view = _view(row, now)
+        created_at = row["created_at"] if row["created_at"] is not None else max(0, row["expires_at"] - REQUEST_TTL)
+        return {
+            "request_id": view["request_id"],
+            "operation": _proposal_operation(row["proposal"]),
+            "status": view["status"],
+            "execution_state": view["execution_state"],
+            "created_at": created_at,
+            "expires_at": row["expires_at"],
+            "pickup_deadline": view["pickup_deadline"],
+            "result": view["result"],
+        }
+
     def _status_reply(row: dict[str, Any], now: int) -> dict[str, Any]:
         view = _view(row, now)
         return view | {
@@ -1051,6 +1089,28 @@ def install_unifi_routes(
             )
             background_tasks.add_task(notify, request_id, content)
         return reply
+
+    @app.get(API_PREFIX)
+    @agent_limit(limiter, "60/minute")
+    def list_requests(
+        request: Request,
+        response: Response,
+        status: ListStatus | None = None,
+        limit: Annotated[int, Query(ge=1, le=_MAX_LIST_LIMIT)] = _DEFAULT_LIST_LIMIT,
+        client: VerifiedClient = requester,
+    ) -> dict[str, list[dict[str, Any]]]:
+        with store.lock:
+            now = int(time.time())
+            if status is None:
+                rows = table.execute(
+                    _LIST_REQUESTS_SQL, (client.identity, client.source_ip, limit)
+                ).fetchall()
+            else:
+                rows = table.execute(
+                    _LIST_REQUESTS_BY_STATUS_SQL,
+                    (client.identity, client.source_ip, now, status, limit),
+                ).fetchall()
+            return {"requests": [_summary(dict(row), now) for row in rows]}
 
     @app.get(API_PREFIX + "/{request_id}")
     @agent_limit(limiter, "300/minute")
