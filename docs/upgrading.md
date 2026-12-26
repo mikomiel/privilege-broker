@@ -72,8 +72,10 @@ are at least one day old. The first round is directly after the start. See
 [Leftover keys and temporary files](configuration.md#leftover-keys-and-temporary-files).
 
 The [container image](configuration.md#container-image) now listens on the port of
-`UVICORN_PORT`. 0.10.0 ignored this variable. If it is already in the environment of the
-container, remove it or change the frontend to the same port.
+`UVICORN_PORT`. 0.10.0 ignored this variable and listened on port 8940. If the variable is
+already in the environment of the container, the simple way is to remove it before the
+upgrade. With another port, change the frontend when the new release starts, and change it
+back after a return to 0.10.0.
 
 A target in `PVE_WORKER_SSH_TARGETS` can now
 [name its SSH port](configuration.md#ssh-port-of-a-target). A target with a bad port

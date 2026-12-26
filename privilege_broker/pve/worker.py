@@ -170,7 +170,7 @@ def split_target(target: str, default_port: int) -> tuple[str, int]:
     else:
         if ":" in host:
             ipaddress.IPv6Address(host)
-        return target, default_port
+        colon = ""
     if not host:
         raise ValueError("a target needs a host")
     if not colon:

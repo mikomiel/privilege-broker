@@ -1118,6 +1118,8 @@ def test_ssh_gets_the_port_and_destination_of_the_target(config, target, port, d
         "ops@[]:22",
         "ops@node-a:2222:3333",
         "ops@:::",
+        "ops@",
+        "@",
     ],
 )
 def test_config_refuses_a_bad_target(tmp_path: Path, target: str) -> None:
