@@ -69,7 +69,7 @@ from typing import Any, Protocol
 from ._report import NO_VALID_REPLY, TARGET_NOT_FOUND, WORKER_ERROR, WORKER_STOPPED, dispatch_report, stored_report
 from ._report_delivery import send_reports
 from ._ssh_capture import SshCaptureError, SshOutputLimitExceeded, run_ssh
-from ._state import LEFTOVER_AGE, remove_leftovers, request_files, write_state_json
+from ._state import LEFTOVER_AGE, is_key_id, remove_leftovers, request_files, write_state_json
 from .client import BrokerClient, BrokerHTTPError, BrokerUnavailable
 
 _LOG = logging.getLogger("privilege_broker.pve.worker")
@@ -233,6 +233,8 @@ def dispatch(
     keys_dir = config.state_dir / "keys"
     public_key = input_data["public_key"]
     key_id = input_data["key_id"]
+    if not is_key_id(key_id):
+        raise ValueError("the input names no key")
     key_path = keys_dir / f"{key_id}.key"
     cert_path = keys_dir / f"{key_id}-cert.pub"
 
@@ -390,7 +392,7 @@ def _finish_again(config: WorkerConfig, request_id: str, input_file: Path, key_i
 
 def _discard_request(config: WorkerConfig, input_file: Path, key_id: object) -> None:
     # The input goes last: it is the only record of which keys to delete.
-    if isinstance(key_id, str):
+    if is_key_id(key_id):
         keys_dir = config.state_dir / "keys"
         (keys_dir / f"{key_id}.key").unlink(missing_ok=True)
         (keys_dir / f"{key_id}-cert.pub").unlink(missing_ok=True)
@@ -471,7 +473,7 @@ def _process_input(
     if (results_dir / f"{request_id}.json").exists():
         _finish_again(config, request_id, input_file, key_id, deadline)
         return
-    if isinstance(key_id, str) and (config.state_dir / "keys" / f"{key_id}-cert.pub").exists():
+    if is_key_id(key_id) and (config.state_dir / "keys" / f"{key_id}-cert.pub").exists():
         # Written before the connection tests and SSH, deleted after the result: an
         # earlier run stopped in between, so the operation may have run.
         error = "worker stopped during dispatch; remote outcome unknown"

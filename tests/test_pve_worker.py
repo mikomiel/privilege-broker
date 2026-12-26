@@ -32,6 +32,8 @@ NOW = 1_800_000_000
 PUB_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakePublicKeyMaterialForTestsOnly"
 FAKE_CERT = "FAKE-CERT-MATERIAL"
 FAKE_KEY_CONTENT = "fake-key-content"
+KEY_ID = "1" * 32
+OTHER_KEY_ID = "2" * 32
 _NOT_HERE = json.dumps({"error": "not_on_this_node", "exit_code": 3})
 
 LEASE = {
@@ -162,7 +164,7 @@ def _write_input(config: WorkerConfig, request_id: str = "req-1", *, expires_at:
                 "ct_id": 9001,
                 "reason": "synthetic",
                 "public_key": PUB_KEY,
-                "key_id": "key-1",
+                "key_id": KEY_ID,
                 "expires_at": expires_at,
             }
         ),
@@ -170,7 +172,7 @@ def _write_input(config: WorkerConfig, request_id: str = "req-1", *, expires_at:
     )
     keys = config.state_dir / "keys"
     keys.mkdir(exist_ok=True)
-    key_path = keys / "key-1.key"
+    key_path = keys / f"{KEY_ID}.key"
     key_path.write_text(FAKE_KEY_CONTENT)
     key_path.chmod(0o600)
     return input_file
@@ -182,7 +184,7 @@ def _result(config: WorkerConfig, request_id: str = "req-1") -> dict:
 
 def _key_and_cert_exist(config: WorkerConfig) -> bool:
     keys = config.state_dir / "keys"
-    return (keys / "key-1.key").exists() or (keys / "key-1-cert.pub").exists()
+    return (keys / f"{KEY_ID}.key").exists() or (keys / f"{KEY_ID}-cert.pub").exists()
 
 
 # ---------------------------------------------------------------------------
@@ -222,7 +224,7 @@ def test_approved_request_dispatches_and_succeeds(config: WorkerConfig) -> None:
     # Fixed, non-interactive SSH options with the configured trust material.
     assert argv[0] == "ssh"
     assert "-F" in argv and "/dev/null" in argv
-    assert f"CertificateFile={config.state_dir / 'keys' / 'key-1-cert.pub'}" in argv
+    assert f"CertificateFile={config.state_dir / 'keys' / f'{KEY_ID}-cert.pub'}" in argv
     fixed_options = (
         "BatchMode=yes",
         "IdentitiesOnly=yes",
@@ -652,9 +654,9 @@ def test_unusable_status_does_not_stop_processing_other_requests(config, failure
     first = _write_input(config, "req-1")
     second = _write_input(config, "req-2")
     second_data = json.loads(second.read_text(encoding="utf-8"))
-    second_data["key_id"] = "key-2"
+    second_data["key_id"] = OTHER_KEY_ID
     second.write_text(json.dumps(second_data), encoding="utf-8")
-    key2 = config.state_dir / "keys" / "key-2.key"
+    key2 = config.state_dir / "keys" / f"{OTHER_KEY_ID}.key"
     key2.write_text(FAKE_KEY_CONTENT, encoding="utf-8")
     key2.chmod(0o600)
     payload = b'{"status":"pending"}'
@@ -781,8 +783,8 @@ def test_an_old_input_with_a_read_failure_is_kept_and_diagnosed_safely(config, m
 def _write_two_inputs(config) -> None:
     """``req-1`` comes first in each poll; both have their own key."""
     second = _write_input(config, "req-2")
-    second.write_text(second.read_text().replace("key-1", "key-2"))
-    (config.state_dir / "keys" / "key-2.key").write_text(FAKE_KEY_CONTENT)
+    second.write_text(second.read_text().replace(KEY_ID, OTHER_KEY_ID))
+    (config.state_dir / "keys" / f"{OTHER_KEY_ID}.key").write_text(FAKE_KEY_CONTENT)
     _write_input(config)
 
 
@@ -804,11 +806,11 @@ def test_a_bad_file_of_one_request_does_not_stop_the_others(config, monkeypatch,
         return real_read(path, *args, **kwargs)
 
     def exists(path, *args, **kwargs):
-        fail(step == "read the key directory" and path.name == "key-1-cert.pub")
+        fail(step == "read the key directory" and path.name == f"{KEY_ID}-cert.pub")
         return real_exists(path, *args, **kwargs)
 
     def unlink(path, *args, **kwargs):
-        fail(step == "delete the key" and path.name == "key-1.key")
+        fail(step == "delete the key" and path.name == f"{KEY_ID}.key")
         return real_unlink(path, *args, **kwargs)
 
     def write(path, data):
@@ -856,6 +858,39 @@ def test_an_input_with_an_unusable_key_name_does_not_stop_the_others(config) -> 
     first.write_text(json.dumps({**json.loads(first.read_text()), "key_id": "key\0"}))
     process_pending_once(FakeBroker("denied"), config, now=NOW, ssh_runner=ScriptedSsh([]))
     assert _result(config, "req-2")["status"] == "denied"
+
+
+@pytest.mark.parametrize(
+    "key_id",
+    ["../x", "{tmp}/outside", "A" * 32, "a" * 32 + "\n", "a" * 31, 5, None],
+    ids=["parent", "absolute", "uppercase", "newline", "short", "number", "missing"],
+)
+def test_the_worker_checks_the_key_id_before_it_makes_a_path(config: WorkerConfig, key_id: object) -> None:
+    if isinstance(key_id, str):
+        key_id = key_id.replace("{tmp}", str(config.state_dir))
+    _write_two_inputs(config)
+    first = config.state_dir / "input" / "req-1.json"
+    data = {**json.loads(first.read_text()), "key_id": key_id}
+    if key_id is None:
+        del data["key_id"]
+    first.write_text(json.dumps(data))
+    # The files that a path made from this value would name.
+    keys = config.state_dir / "keys"
+    foreign = [] if key_id is None else [keys / f"{key_id}.key", keys / f"{key_id}-cert.pub"]
+    for path in foreign:
+        path.write_text("foreign")
+    ssh = ScriptedSsh([(0, _reply())])
+    broker = FakeBroker("approved")
+
+    process_pending_once(broker, config, now=NOW, ssh_runner=ssh)
+
+    assert _result(config) == {"status": "error", "error": "dispatch failed"}
+    assert [path.read_text() for path in foreign] == ["foreign"] * len(foreign)
+    assert not first.exists()
+    # Only the other request reaches the certificate and SSH.
+    assert broker.fetched_cert == 1
+    assert len(ssh.calls) == 1
+    assert _result(config, "req-2")["status"] == "succeeded"
 
 
 def test_lifted_dispatcher_fields_are_bounded_scalars(config) -> None:
