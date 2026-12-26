@@ -2943,7 +2943,7 @@ class TestFactoryFromEnv:
         assert reply.json()["checks"]["certificate_authority"] == "missing"
 
     @pytest.mark.parametrize(
-        ("value", "status"), [(None, 404), ("", 404), ("false", 404), ("1", 404), ("true", 200), ("TRUE", 200)]
+        ("value", "status"), [(None, 404), ("", 404), ("false", 404), ("true", 200), ("TRUE", 200)]
     )
     def test_admin_management_setting(self, complete_env, monkeypatch, client_factory, value, status):
         monkeypatch.delenv("PVE_BROKER_ADMIN_MANAGEMENT_ENABLED", raising=False)
@@ -2951,7 +2951,7 @@ class TestFactoryFromEnv:
             monkeypatch.setenv("PVE_BROKER_ADMIN_MANAGEMENT_ENABLED", value)
         assert client_factory(svc.create_broker_app_from_env()).get("/security").status_code == status
 
-    @pytest.mark.parametrize(("value", "legacy"), [(None, False), ("false", False), ("1", False), ("true", True)])
+    @pytest.mark.parametrize(("value", "legacy"), [(None, False), ("false", False), ("true", True)])
     def test_legacy_algorithms_setting(self, complete_env, monkeypatch, value, legacy):
         monkeypatch.delenv("PVE_BROKER_PASSKEY_LEGACY_ALGORITHMS", raising=False)
         if value is not None:
@@ -2961,6 +2961,76 @@ class TestFactoryFromEnv:
         svc.create_broker_app_from_env()
         assert given["passkey_legacy_algorithms"] is legacy
         given["store"].close()
+
+    # Each on or off setting, with the argument of the application that it sets.
+    _SWITCHES = {
+        "PVE_BROKER_ENROLLMENT_ENABLED": "enrollment_enabled",
+        "PVE_BROKER_TRUST_CLIENT_ADDRESS_HEADER": "trust_client_address",
+        "PVE_BROKER_ADMIN_MANAGEMENT_ENABLED": "admin_management_enabled",
+        "PVE_BROKER_PASSKEY_LEGACY_ALGORITHMS": "passkey_legacy_algorithms",
+    }
+
+    @pytest.mark.parametrize(("name", "option"), _SWITCHES.items())
+    @pytest.mark.parametrize(
+        ("value", "on"),
+        [
+            (None, False),
+            ("", False),
+            (" \t", False),
+            ("false", False),
+            ("False", False),
+            ("0", False),
+            ("no", False),
+            ("NO", False),
+            ("off", False),
+            (" Off\n", False),
+            ("true", True),
+            ("TRUE", True),
+            (" true ", True),
+        ],
+    )
+    def test_on_or_off_setting(self, complete_env, monkeypatch, name, option, value, on):
+        monkeypatch.delenv(name, raising=False)
+        if value is not None:
+            monkeypatch.setenv(name, value)
+        given = {}
+        monkeypatch.setattr(svc, "create_broker_app", lambda **options: given.update(options))
+        svc.create_broker_app_from_env()
+        given["store"].close()
+        assert given[option] is on
+
+    @pytest.mark.parametrize("name", _SWITCHES)
+    @pytest.mark.parametrize("value", ["1", "yes", "on", "enabled", "tru", "true false", "synthetic-secret"])
+    def test_unclear_on_or_off_setting_refuses_to_start(self, complete_env, monkeypatch, name, value):
+        monkeypatch.setenv(name, value)
+        # The message is compared as a whole, so it cannot contain the value.
+        assert self._refused(complete_env, "synthetic-secret") == (
+            f"{name} is invalid: it must be true, false, 0, no, off or empty"
+        )
+
+    @pytest.mark.parametrize("key", [None, "", " ", " \t\n"], ids=["unset", "empty", "space", "blank"])
+    def test_enrollment_needs_a_key(self, complete_env, monkeypatch, key):
+        monkeypatch.setenv("PVE_BROKER_ENROLLMENT_ENABLED", "true")
+        monkeypatch.delenv("PVE_BROKER_ENROLLMENT_KEY")
+        if key is not None:
+            monkeypatch.setenv("PVE_BROKER_ENROLLMENT_KEY", key)
+        assert self._refused(complete_env, "") == (
+            "broker runtime configuration is incomplete: PVE_BROKER_ENROLLMENT_KEY is required"
+        )
+
+    @pytest.mark.parametrize("key", [None, ""], ids=["unset", "empty"])
+    def test_without_enrollment_the_service_starts_without_a_key(
+        self, complete_env, monkeypatch, client_factory, key
+    ):
+        monkeypatch.delenv("PVE_BROKER_ENROLLMENT_ENABLED", raising=False)
+        monkeypatch.delenv("PVE_BROKER_ENROLLMENT_KEY")
+        if key is not None:
+            monkeypatch.setenv("PVE_BROKER_ENROLLMENT_KEY", key)
+        client = client_factory(svc.create_broker_app_from_env())
+        assert client.get("/health").status_code == 200
+        for headers in ({}, {"X-Broker-Enrollment-Key": ""}, {"X-Broker-Enrollment-Key": _ENROLLMENT_KEY}):
+            reply = client.post("/v1/broker/enrollments", json={"operator": "test-operator"}, headers=headers)
+            assert (reply.status_code, reply.json()) == (404, {"detail": "not found", "code": "route_not_found"})
 
     @pytest.mark.parametrize("value", ["7775999", "0", "90d", "7_776_000"])
     def test_wrong_audit_retention_refuses_to_start(self, complete_env, monkeypatch, value):
@@ -3129,6 +3199,7 @@ class TestFactoryFromEnv:
         for name in required:
             monkeypatch.delenv(name)
         monkeypatch.delenv("UNIFI_BROKER_OPERATOR_PROXY_TOKEN", raising=False)
+        monkeypatch.setenv("PVE_BROKER_ENROLLMENT_ENABLED", "true")
         monkeypatch.setenv("PVE_BROKER_CA_KEY_PATH", "synthetic-ca")
         monkeypatch.setenv("UNIFI_BROKER_POLICY_FILE", "synthetic-unifi-policy")
         message = self._refused(complete_env, "synthetic")
@@ -3286,6 +3357,21 @@ class TestStoreDiscipline:
         migrate(unconfigured)
         assert unconfigured.consume_bootstrap("environment-key") is False
         assert unconfigured.consume_bootstrap("") is False
+        # The refusals left the bootstrap open: an empty key did not use it up.
+        assert unconfigured.bootstrap_closed() is False
+
+    @pytest.mark.parametrize("headers", [{}, {"X-Broker-Enrollment-Key": ""}], ids=["missing", "empty"])
+    def test_an_app_without_a_key_accepts_no_enrollment(
+        self, tmp_path: Path, signer: _LeaseSigner, resources, client_factory, headers
+    ) -> None:
+        """The factory refuses this combination. A caller of the application gets no access with it either."""
+        keyless = svc.BrokerStore(tmp_path / "keyless.sqlite3")
+        resources.callback(keyless.close)
+        client = client_factory(
+            svc.create_broker_app(store=keyless, signer=signer, policy=_POLICY, enrollment_enabled=True)
+        )
+        reply = client.post("/v1/broker/enrollments", json={"operator": "test-operator"}, headers=headers)
+        assert (reply.status_code, reply.json()["code"]) == (401, "authentication_required")
 
     def test_enrollment_options_runs_its_sql_under_the_store_lock(
         self,
