@@ -73,6 +73,12 @@ def test_an_empty_environment_names_every_required_variable() -> None:
         ("PVE_WORKER_SSH_TARGETS", "ops@node-a,,ops@node-b"),
         ("PVE_WORKER_SSH_TARGETS", "-oProxyCommand=synthetic"),
         ("PVE_WORKER_SSH_TARGETS", "ops@node-a ops@node-b"),
+        ("PVE_WORKER_SSH_TARGETS", "ops@node-a,ops@node-b:0"),
+        ("PVE_WORKER_SSH_TARGETS", "ops@node-a:65536"),
+        ("PVE_WORKER_SSH_TARGETS", "ops@node-a:"),
+        ("PVE_WORKER_SSH_TARGETS", "ops@node-a:+22"),
+        ("PVE_WORKER_SSH_TARGETS", "ops@node-a:\u0662\u0662"),
+        ("PVE_WORKER_SSH_TARGETS", "ops@[2001:db8::10]22"),
         ("PVE_WORKER_SSH_PORT", "65536"),
         ("PVE_WORKER_SSH_PORT", "ssh"),
         ("PVE_WORKER_POLL_INTERVAL", "0"),
@@ -84,6 +90,12 @@ def test_an_invalid_value_is_named(name: str, value: str) -> None:
     with pytest.raises(ConfigurationError) as failure:
         load_configuration({**_example_environment(), name: value})
     assert str(failure.value).startswith(f"{name} must be ")
+
+
+def test_targets_with_and_without_a_port_are_kept_as_configured() -> None:
+    targets = ("ops@node-a.example.test:2222", "ops@[2001:db8::10]:22", "ops@2001:db8::11", "ops@192.0.2.10")
+    _, worker = load_configuration({**_example_environment(), "PVE_WORKER_SSH_TARGETS": ", ".join(targets)})
+    assert worker.targets == targets
 
 
 def test_the_expiry_grace_covers_the_minimum_pickup_time() -> None:

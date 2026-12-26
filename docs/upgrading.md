@@ -71,6 +71,14 @@ The worker now deletes private keys that no request uses and temporary files, wh
 are at least one day old. The first round is directly after the start. See
 [Leftover keys and temporary files](configuration.md#leftover-keys-and-temporary-files).
 
+The [container image](configuration.md#container-image) now listens on the port of
+`UVICORN_PORT`. 0.10.0 ignored this variable. If it is already in the environment of the
+container, remove it or change the frontend to the same port.
+
+A target in `PVE_WORKER_SSH_TARGETS` can now
+[name its SSH port](configuration.md#ssh-port-of-a-target). A target with a bad port
+form, except an `ssh://` target, now stops the worker command at start.
+
 ## From 0.9.0 to 0.10.0
 
 1. Wait until no request is pending or approved, and the worker has a result for

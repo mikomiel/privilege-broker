@@ -28,7 +28,7 @@ from .environment import (
     port_number,
     positive_seconds,
 )
-from .worker import STATE_DIRECTORIES, WorkerConfig, run
+from .worker import STATE_DIRECTORIES, WorkerConfig, run, split_target
 
 _LOCK_NAME = "worker.lock"
 
@@ -62,6 +62,8 @@ def _targets(value: str) -> tuple[str, ...]:
     # ssh reads a leading dash as an option, never as a destination.
     if any(not target or target.startswith("-") or len(target.split()) != 1 for target in targets):
         raise ValueError
+    for target in targets:
+        split_target(target, 1)  # only the check; WorkerConfig has the default port
     return targets
 
 
@@ -79,7 +81,9 @@ def load_configuration(environ: Mapping[str, str]) -> tuple[BrokerClientConfig, 
     build_client = client_config(env)
     worker = {
         "state_dir": env.read("PVE_BROKER_STATE_DIR", absolute_path, "an absolute path"),
-        "targets": env.read("PVE_WORKER_SSH_TARGETS", _targets, "a comma-separated list of user@host targets"),
+        "targets": env.read(
+            "PVE_WORKER_SSH_TARGETS", _targets, "a comma-separated list of user@host or user@host:port targets"
+        ),
         "ssh_port": env.read("PVE_WORKER_SSH_PORT", port_number, "an integer in 1-65535"),
         "known_hosts_path": env.read("PVE_WORKER_KNOWN_HOSTS", absolute_path, "an absolute path"),
     }
