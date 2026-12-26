@@ -496,7 +496,8 @@ The names without a full path are in `/etc/privilege-broker` on the broker host.
   key is never on two hosts.
 - **Certificate of the proxy:** a public name with a certificate of a public CA needs no
   import in a browser. Give it only to port 443, so the agent needs no change. With nginx,
-  set `ssl_certificate` and `ssl_certificate_key` in that `server` block. For Caddy, see
+  add `ssl_certificate` and `ssl_certificate_key` to that `server` block, and keep the two
+  lines in the `http` block, which port 8443 uses. For Caddy, see
   [Use Caddy in place of nginx](#use-caddy-in-place-of-nginx).
 - **Agent account:** the sessions of the agent must not run as `privilege-broker-agent` or
   as root. The agent could then read the key and the state of the bridge.
