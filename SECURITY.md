@@ -3,8 +3,8 @@
 ## Status and reporting
 
 This repository publishes early releases of the PVE authorization and approval
-service. Use it as a production authorization boundary only after the PVE
-extraction and its acceptance checks are complete.
+service. This is an early release without an independent security audit. Do not
+make it your only protection for important systems.
 
 Private vulnerability reporting is enabled. Use the Security tab
 [reporting form](https://github.com/mikomiel/privilege-broker/security/advisories/new);

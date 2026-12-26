@@ -56,6 +56,10 @@ can still end with the outcome `unknown`. See
 With two or more nodes, the worker now opens and closes a TCP connection to a node
 before SSH. See [A node that is offline](configuration.md#a-node-that-is-offline).
 
+The worker now deletes private keys that no request uses and temporary files, when they
+are at least one day old. The first round is directly after the start. See
+[Leftover keys and temporary files](configuration.md#leftover-keys-and-temporary-files).
+
 ## From 0.9.0 to 0.10.0
 
 1. Wait until no request is pending or approved, and the worker has a result for

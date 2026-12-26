@@ -1191,8 +1191,9 @@ delete the first request after that.
 If creation or publication fails, cleanup removes the key and temporary input
 created by that attempt. An existing key is neither overwritten nor removed.
 Cleanup covers failures that return through Python; process termination or a
-filesystem that refuses deletion can leave files. No orphan-recovery sweeper
-is implemented. Deployers own state-directory protection and recovery.
+filesystem that refuses deletion can leave files. The worker deletes
+[old leftovers](#leftover-keys-and-temporary-files). Deployers own the protection
+and recovery of the state directory.
 
 `known_hosts_path` is the exclusive SSH host-key trust file; the fixed SSH
 options disable global known-host files as well as SSH configuration files.
@@ -1208,7 +1209,8 @@ request that was approved close to its decision deadline. The library accepts a
 smaller value; the worker command refuses it. An input
 file that is not a JSON object ends as `error` when it is older than
 `expiry_grace`, counted from its modification time. Such a file names no key, so
-an ephemeral key that belonged to it stays in `keys/`. When a
+an ephemeral key that belonged to it stays in `keys/` until it is an
+[old leftover](#leftover-keys-and-temporary-files). When a
 state file of one request cannot be read, written or deleted, the worker logs the
 request and tries it again at the next poll. The other requests continue. In
 `input/` and `reports/`, the worker skips a JSON file whose name has other characters
@@ -1332,6 +1334,27 @@ not a partially written result. A failed result write leaves input and keys
 intact and removes its temporary file; it does not publish partial JSON.
 The target dispatcher and its claim store are included. Policy-bounded snapshot
 pruning is included with the dispatcher; the generic outcome API remains OpenSpec task 5.1.
+
+#### Leftover keys and temporary files
+
+`run` and the worker command delete these files after the first poll and then once
+per day. There is no setting. `process_pending_once` does not do it.
+
+| File | Deleted when |
+| --- | --- |
+| `keys/{key_id}.key` | It is at least one day old and no file in `input/` names it |
+| `.{request_id}.json.*.tmp` in `input/`, `results/` and `reports/` | It is at least one day old |
+
+- The age is the time since the last change of the file. A file with a time in the
+  future stays.
+- The bridge normally writes the input within 30 seconds after the key. The limit of one
+  day thus protects the key of a request that the bridge creates at the same time.
+- When a file in `input/` cannot be read, is not a JSON object or names no valid key,
+  the worker deletes nothing in this round and logs a warning. It tries again after one day
+  or after a restart. This also applies to a foreign file in `input/`.
+- Files with other names, symbolic links, certificates and results stay. When one of the
+  four directories is a symbolic link, the worker deletes nothing.
+- When a file cannot be deleted, the worker logs a warning and continues.
 
 ### Bridge command
 
@@ -1569,7 +1592,9 @@ already has, and the deployer must verify it. It is created by the dispatcher
 identity; never open it with `sudo` or as root. A terminal claim is replayed from
 storage, a claim left `CLAIMED` by a dead process becomes `UNKNOWN`, and a stored
 claim whose action or target differs from the presented request is refused as
-`UNKNOWN`. Truncated output is stored at 4096 bytes per stream.
+`UNKNOWN`. Truncated output is stored at 4096 bytes per stream. Claims are never
+deleted: a row has at most 8 KiB of output, and a snapshot prune adds a report of at
+most 64 KiB.
 
 At-most-once dispatch is bound to one host: run exactly one eligible executor
 per target for the lease lifetime, and never place the SQLite database on a
@@ -1695,6 +1720,15 @@ service module as a non-root user, sign a certificate on a read-only root
 filesystem, and start the image with its own entrypoint and synthetic
 configuration until `/health` answers. A scheduled scan of the image of `main`
 reports high-severity vulnerabilities that have a fix.
+
+To get an image, replace `X.Y.Z` with a version from
+[GitHub Releases](https://github.com/mikomiel/privilege-broker/releases):
+
+```sh
+docker pull ghcr.io/mikomiel/privilege-broker:X.Y.Z
+```
+
+[Releases](releases.md) shows how to verify that this repository built it.
 
 Pin the digest, never a tag: `latest` moves, and a digest identifies the exact
 bytes an estate runs. A published version tag is never rebuilt. `sha-*` tags
