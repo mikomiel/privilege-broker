@@ -1367,11 +1367,14 @@ def install_unifi_routes(
             **_pickup(row, now),
         }
 
+    _BATCH_SUMMARY_KEYS = ("reorder_status", "steps_total", "steps_attempted", "steps_verified", "failed_step_index")
+
     def _summary(row: dict[str, Any], now: int) -> dict[str, Any]:
         view = _view(row, now)
         result = view["result"]
         if isinstance(result, dict) and isinstance(result.get("batch"), dict):
-            result = {**result, "batch": {k: v for k, v in result["batch"].items() if k != "steps"}}
+            batch = result["batch"]
+            result = {**result, "batch": {k: batch[k] for k in _BATCH_SUMMARY_KEYS if k in batch}}
         created_at = row["created_at"] if row["created_at"] is not None else max(0, row["expires_at"] - REQUEST_TTL)
         return {
             "request_id": view["request_id"],

@@ -220,8 +220,12 @@ def test_batch_approved_lifecycle_single_grant_and_detail_vs_summary(tmp_path):
         listed = client.get(API_PREFIX, headers=REQUESTER).json()["requests"]
         summary = next(item for item in listed if item["request_id"] == req_id)
         assert summary["operation"] == "policy_batch"
-        assert "steps" not in summary["result"]["batch"]
-        expected_compact = {k: v for k, v in batch_result.items() if k != "steps"}
+        for detail_only in ("steps", "created_policy_ids", "updated_policy_ids", "deleted_policy_ids"):
+            assert detail_only not in summary["result"]["batch"]
+        expected_compact = {
+            k: batch_result[k]
+            for k in ("reorder_status", "steps_total", "steps_attempted", "steps_verified", "failed_step_index")
+        }
         assert summary["result"]["batch"] == expected_compact
 
 
@@ -229,10 +233,12 @@ def test_batch_list_summary_stays_under_64kib_for_20_max_step_batches(tmp_path):
     store, client = app_at(tmp_path / "batch_size.sqlite", LeaseSigner.generate(), targets=[TARGET])
     with closing(store):
         for batch_idx in range(20):
+            refs = [f"ref:r{batch_idx:02d}-{i:02d}-" + ("a" * 53) for i in range(20)]
+            assert all(len(ref) == 64 for ref in refs)
             steps = [
                 {
                     "op": "create",
-                    "client_ref": f"ref:r{batch_idx:02d}-{i:02d}",
+                    "client_ref": refs[i],
                     "after": _policy_body(name=f"Rule {i}"),
                 }
                 for i in range(20)
@@ -247,7 +253,7 @@ def test_batch_list_summary_stays_under_64kib_for_20_max_step_batches(tmp_path):
             created_ids = [
                 {
                     "step_index": i,
-                    "client_ref": f"ref:r{batch_idx:02d}-{i:02d}",
+                    "client_ref": refs[i],
                     "policy_id": f"a5000000-0000-4000-8000-{batch_idx:06x}{i:06x}",
                 }
                 for i in range(20)
@@ -256,7 +262,7 @@ def test_batch_list_summary_stays_under_64kib_for_20_max_step_batches(tmp_path):
                 {
                     "index": i,
                     "op": "create",
-                    "client_ref": f"ref:r{batch_idx:02d}-{i:02d}",
+                    "client_ref": refs[i],
                     "policy_id": f"a5000000-0000-4000-8000-{batch_idx:06x}{i:06x}",
                     "status": "verified",
                 }
@@ -285,8 +291,12 @@ def test_batch_list_summary_stays_under_64kib_for_20_max_step_batches(tmp_path):
         listed = client.get(f"{API_PREFIX}?limit=20", headers=REQUESTER)
         assert listed.status_code == 200
         assert len(listed.content) < 65_536
-        for item in listed.json()["requests"]:
-            assert "steps" not in item["result"]["batch"]
+        rows = listed.json()["requests"]
+        for item in rows:
+            for detail_only in ("steps", "created_policy_ids", "updated_policy_ids", "deleted_policy_ids"):
+                assert detail_only not in item["result"]["batch"]
+        hundred = json.dumps({"requests": rows * 5}, separators=(",", ":")).encode()
+        assert len(hundred) < 65_536
 
 
 def test_batch_schema_refusals_and_accepted_edge_cases(tmp_path):

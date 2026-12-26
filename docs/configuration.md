@@ -1086,9 +1086,12 @@ It accepts optional `status` (`pending`, `approved`, `denied`, or `expired`,
 matched against effective status including unclaimed expiry) and `limit`
 (`1` to `100`, default `20`, applied after effective-status filtering);
 invalid query values fail with `422`. `GET /v1/unifi/requests/{id}` reads one request for the same requester and
-source, including full `result.batch.steps` details for `policy_batch`
-requests. `GET /v1/unifi/requests` omits `result.batch.steps` from list
-summaries so list responses stay compact. An executor can list approved IDs
+source, including full `result.batch` details (`created_policy_ids`,
+`updated_policy_ids`, `deleted_policy_ids`, and `steps`) for `policy_batch`
+requests. `GET /v1/unifi/requests` returns compact `result.batch` counts only
+(`reorder_status`, `steps_total`, `steps_attempted`, `steps_verified`, and
+`failed_step_index`) and omits `steps` and per-policy ID lists so list
+responses stay under 64 KiB even at `limit=100`. An executor can list approved IDs
 at `/v1/unifi/work`, then claim a request once through
 `/v1/unifi/requests/{id}/claim`. On `/v1/unifi/work`, `/claim`, and
 `/recovery`, an executor declares its supported operation classes in the
@@ -1108,7 +1111,7 @@ approval, and the grant expires 90 seconds after the claim. The claimed
 executor reports an outcome at `/v1/unifi/requests/{id}/result`; repeating the
 same outcome is idempotent. For `policy_batch`, `result.batch` is mutually
 exclusive with `observed_policy_id` and `observed_list_id`, is required on
-`succeeded` and `uncertain` results (optional on `refused`), bounds all arrays
+`succeeded` and `uncertain` results (optional on `refused` and `failed`), bounds all arrays
 to at most 20 items, and accepts `UNIFI_BATCH_PARTIAL_UNCERTAIN` while opening
 an unknown-outcome case on `uncertain`. A claimed request with an expired grant
 and no result reports uncertainty to its original requester. The executor can retrieve such a proposal through the
