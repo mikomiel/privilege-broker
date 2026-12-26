@@ -13,6 +13,7 @@ ContainerName=privilege-broker
 Image=localhost/privilege-broker:current
 Pull=never
 # The service listens on 127.0.0.1:8940 of the host, behind your TLS frontend.
+# UVICORN_PORT in the environment file changes the port.
 Network=host
 ReadOnly=true
 DropCapability=all

@@ -1131,8 +1131,8 @@ bridge = ApprovalBridge(
 )
 worker_config = WorkerConfig(
     state_dir=Path("/var/lib/example-broker"),
-    targets=("ops@node-a", "ops@node-b"),  # tried in order
-    ssh_port=8922,
+    targets=("ops@node-a", "ops@node-b:2222"),  # tried in order
+    ssh_port=8922,  # for each target without its own port
     known_hosts_path="/etc/example/known_hosts",  # pinned host keys
     poll_interval=5,
     ssh_timeout=240,
@@ -1477,8 +1477,8 @@ or the state directory. The sample unit then starts it again.
 | `PVE_BROKER_MTLS_CERT_PATH`, `PVE_BROKER_MTLS_KEY_PATH` | Required absolute paths of the mTLS client certificate and key |
 | `PVE_BROKER_TLS_CA_PATH` | Optional absolute path of the CA bundle that signed the broker certificate; unset uses the system trust store |
 | `PVE_BROKER_STATE_DIR` | Required absolute path, shared with the bridge |
-| `PVE_WORKER_SSH_TARGETS` | Required comma-separated `user@host` list, tried in order |
-| `PVE_WORKER_SSH_PORT` | Required SSH port of the targets |
+| `PVE_WORKER_SSH_TARGETS` | Required comma-separated `user@host` list, tried in order; each entry can [name a port](#ssh-port-of-a-target) |
+| `PVE_WORKER_SSH_PORT` | Required SSH port of each target that names none |
 | `PVE_WORKER_KNOWN_HOSTS` | Required absolute path of the pinned host keys |
 | `PVE_WORKER_POLL_INTERVAL`, `PVE_WORKER_SSH_TIMEOUT` | Optional positive seconds; defaults `5` and `240` |
 | `PVE_WORKER_EXPIRY_GRACE` | Optional seconds, at least `60`, the minimum pickup time; default `60` |
@@ -1491,6 +1491,28 @@ The [sample unit](../examples/worker/privilege-broker-worker.service) and
 [environment file](../examples/worker/worker.env) run the worker as a
 dedicated account. The bridge must use the same account, because request inputs
 and ephemeral keys are readable only by their owner.
+
+#### SSH port of a target
+
+A target can end with its own SSH port, from 1 to 65535. An IPv6 address then needs
+brackets:
+
+| Target | Port |
+| --- | --- |
+| `ops@node-a.example.test` | `PVE_WORKER_SSH_PORT` |
+| `ops@node-a.example.test:2222` | 2222 |
+| `ops@192.0.2.10:2222` | 2222 |
+| `ops@[2001:db8::10]:2222` | 2222 |
+| `ops@[2001:db8::10]` or `ops@2001:db8::10` | `PVE_WORKER_SSH_PORT` |
+
+An IPv6 address without brackets never names a port. The worker command does not start
+with a bad entry. In an `ssh://` target the port of the address has no effect, because
+the worker gives `ssh` the option `-p` with `PVE_WORKER_SSH_PORT`. Logs and results
+name a target as you wrote it.
+
+In the known-hosts file, OpenSSH finds the key of a node on a port other than 22 only
+under `[host]:port`, for example `[2001:db8::10]:2222`. For port 22, write the host
+alone, an IPv6 address without brackets.
 
 #### A node that is offline
 
@@ -1768,6 +1790,13 @@ environment variables as a direct install, so the service definition and the
 policy are unchanged. It binds `127.0.0.1:8940`, which is why the container is
 expected to run with host networking behind the host's TLS-terminating proxy;
 publishing the port instead would bypass the frontend trust boundary.
+
+To use another port, set `UVICORN_PORT` in the environment of the container, from 1
+to 65535. It moves the service, the health check of the image and
+[`privilege-broker-state ready`](database.md#check-that-the-service-is-ready)
+together. The host stays `127.0.0.1`. The TLS frontend must then use the same port:
+in the [nginx example](../examples/frontend/nginx.conf), change each `proxy_pass`
+line. Releases 0.10.0 and earlier ignore the setting and listen on port 8940.
 
 Give the container a writable state directory for the approval database and
 mount key material read-only. Certificate signing writes a temporary public

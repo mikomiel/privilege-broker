@@ -51,7 +51,7 @@ The sample units expect these values. Change them in the unit if yours differ.
   `PVE_BROKER_DATABASE` names the same file inside the container.
 - `PVE_BROKER_MONITORING_TOKEN_FILE` is set, because `apply` calls
   [`ready`](database.md#check-that-the-service-is-ready). The service listens on
-  `127.0.0.1:8940`.
+  `127.0.0.1:8940`, or on the port of `UVICORN_PORT`.
 - The service unit has `RequiresMountsFor=/var/lib/privilege-broker`.
 
 `apply` needs a running release and a new release that have

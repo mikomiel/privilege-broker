@@ -123,8 +123,10 @@ a wrong command line is status 2. Releases 0.9.0 and earlier do not have this
 command.
 
 The command reads the token from the file that
-`PVE_BROKER_MONITORING_TOKEN_FILE` names. It calls `127.0.0.1:8940`, where the
-service listens in the image, so a service on another port cannot use it. It uses
+`PVE_BROKER_MONITORING_TOKEN_FILE` names. It calls `127.0.0.1`, on the port of
+`--port`, else of `UVICORN_PORT`, else 8940. The image sets `UVICORN_PORT`, which
+also [moves the service](configuration.md#container-image). A port outside 1 to 65535
+is an error. Releases 0.10.0 and earlier always call port 8940. The command uses
 no proxy, follows no redirect and stops after 15 seconds. Run it in the
 container of the service:
 

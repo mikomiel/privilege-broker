@@ -1028,6 +1028,100 @@ def test_each_address_of_a_name_is_tested(nodes, monkeypatch) -> None:
 
 
 # ---------------------------------------------------------------------------
+# A port for each target
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("target", "port", "destination"),
+    [
+        ("ops@node-a", 8922, "ops@node-a"),
+        ("ops@node-a.example.test:2222", 2222, "ops@node-a.example.test"),
+        ("ops@192.0.2.10:1", 1, "ops@192.0.2.10"),
+        ("node-a:65535", 65535, "node-a"),
+        ("ops@[2001:db8::10]:2222", 2222, "ops@2001:db8::10"),
+        ("ops@[2001:db8::10]", 8922, "ops@2001:db8::10"),
+        ("ops@[fe80::1%eth0]:22", 22, "ops@fe80::1%eth0"),
+        # A bare IPv6 address is never split, also when its end looks like a port.
+        ("ops@2001:db8::10", 8922, "ops@2001:db8::10"),
+        ("ops@2001:db8::22", 8922, "ops@2001:db8::22"),
+        ("ops@::1", 8922, "ops@::1"),
+        # ssh reads an address of this form itself, and "-p" wins over its port.
+        ("ssh://ops@node-a.example.test:2222", 8922, "ssh://ops@node-a.example.test:2222"),
+        ("ssh://ops@[2001:db8::10]:2222", 8922, "ssh://ops@[2001:db8::10]:2222"),
+    ],
+)
+def test_ssh_gets_the_port_and_destination_of_the_target(config, target, port, destination) -> None:
+    _write_input(config)
+    ssh = ScriptedSsh([(0, _reply())])
+    process_pending_once(FakeBroker("approved"), replace(config, targets=(target,)), now=NOW, ssh_runner=ssh)
+
+    assert ssh.calls[0][0][-3:] == ["-p", str(port), destination]
+    assert _result(config)["node"] == target
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "ops@node-a:0",
+        "ops@node-a:65536",
+        "ops@node-a:",
+        "ops@node-a:+22",
+        "ops@node-a:-1",
+        "ops@node-a:2_2",
+        "ops@node-a: 22",
+        "ops@node-a:ssh",
+        "ops@node-a:\u0662\u0662",  # digits of another script, which int() accepts
+        "ops@:22",
+        "ops@[2001:db8::10]:",
+        "ops@[2001:db8::10]:0",
+        "ops@[2001:db8::10]22",
+        "ops@[2001:db8::10",
+        "ops@[192.0.2.10]:22",
+        "ops@[node-a]",
+        "ops@[]:22",
+    ],
+)
+def test_config_refuses_a_bad_target(tmp_path: Path, target: str) -> None:
+    with pytest.raises(ValueError):
+        WorkerConfig(state_dir=tmp_path, targets=("ops@node-b", target), ssh_port=22, known_hosts_path="kh")
+
+
+def test_each_target_is_tested_and_reached_on_its_own_port(config, tmp_path, monkeypatch, caplog) -> None:
+    log = tmp_path / "ssh.log"
+    program = tmp_path / "bin" / "ssh"
+    program.parent.mkdir()
+    program.write_text(
+        f"#!{sys.executable}\nimport json, sys\nsys.stdin.read()\n"
+        f"open({str(log)!r}, 'a').write(json.dumps(sys.argv[-3:]) + '\\n')\n"
+        f"here = sys.argv[-1] == 'ops@127.0.0.3'\n"
+        f"print({_reply()!r} if here else {_NOT_HERE!r})\nsys.exit(0 if here else 3)\n"
+    )
+    program.chmod(0o700)
+    monkeypatch.setenv("PATH", str(program.parent), prepend=os.pathsep)
+
+    with socket.socket() as refusing, socket.socket() as usual, socket.socket() as own:
+        refusing.bind(("127.0.0.1", 0))  # bound without listen: the port refuses
+        for listener, host in ((usual, "127.0.0.2"), (own, "127.0.0.3")):
+            listener.bind((host, 0))
+            listener.listen()
+        closed, default, other = (s.getsockname()[1] for s in (refusing, usual, own))
+        # A test on the default port would skip the last target and try the first.
+        offline = (f"ops@127.0.0.1:{closed}", f"ops@[::1]:{closed}")
+        targets = (*offline, "ops@127.0.0.2", f"ops@127.0.0.3:{other}")
+        _write_input(config)
+        process_pending_once(FakeBroker("approved"), replace(config, targets=targets, ssh_port=default), now=NOW)
+
+    assert [json.loads(line) for line in log.read_text().splitlines()] == [
+        ["-p", str(default), "ops@127.0.0.2"],
+        ["-p", str(other), "ops@127.0.0.3"],
+    ]
+    assert (_result(config)["status"], _result(config)["node"]) == ("succeeded", targets[-1])
+    for target in offline:
+        assert f"no connection to {target}; skipped" in caplog.text
+
+
+# ---------------------------------------------------------------------------
 # Reports for the broker
 # ---------------------------------------------------------------------------
 
