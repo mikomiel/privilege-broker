@@ -19,7 +19,7 @@ def test_the_skill_has_a_name_and_a_description() -> None:
 def test_the_skill_covers_every_action_state_and_tool() -> None:
     rows = "\n".join(line.split("|")[1] for line in SKILL.splitlines() if line.lstrip().startswith("|"))
     named = set(re.findall(r"`([^`]+)`", rows))
-    server = (ROOT / "mcp-server/frame.go").read_text(encoding="utf-8")
+    server = (ROOT / "mcp-server/cmd/privilege-broker-mcp/frame.go").read_text(encoding="utf-8")
     states = re.search(r"states += \[\]string{(.+)}", server)
     assert states
     # pending has its own section, because it is not a result.
@@ -28,7 +28,7 @@ def test_the_skill_covers_every_action_state_and_tool() -> None:
 
 
 def test_the_skill_calls_each_tool_with_its_arguments() -> None:
-    server = (ROOT / "mcp-server/server.go").read_text(encoding="utf-8")
+    server = (ROOT / "mcp-server/cmd/privilege-broker-mcp/server.go").read_text(encoding="utf-8")
     schemas = {name: json.loads(text) for name, text in re.findall(r"const (\w+)Schema = `([^`]+)`", server)}
     assert schemas.keys() == {"request", "status"}
     calls = {f"pve_mutation_{name}({', '.join(schema['properties'])})" for name, schema in schemas.items()}
