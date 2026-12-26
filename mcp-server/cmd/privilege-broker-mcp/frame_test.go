@@ -19,7 +19,7 @@ func loadVectors(t testing.TB) (vectors struct {
 	Texts    []struct{ Name, Text, Visible string }
 }) {
 	t.Helper()
-	document, err := os.ReadFile("../tests/vectors/bridge_frames.json")
+	document, err := os.ReadFile("../../../tests/vectors/bridge_frames.json")
 	if err == nil {
 		err = json.Unmarshal(document, &vectors)
 	}
