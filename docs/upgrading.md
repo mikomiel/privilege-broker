@@ -46,6 +46,16 @@ replaces the value of the caller. It passes the `Origin` of the browser once and
 without a change. Never set `Origin` to a fixed value. The
 [nginx example](../examples/frontend/nginx.conf) follows these rules.
 
+With your own systemd unit for the worker, copy `KillMode=mixed` and
+`TimeoutStopSec=360` from the
+[sample unit](../examples/worker/privilege-broker-worker.service) and run
+`systemctl daemon-reload` before the restart. Without them, a stop during an operation
+can still end with the outcome `unknown`. See
+[the worker command](configuration.md#worker-command).
+
+With two or more nodes, the worker now opens and closes a TCP connection to a node
+before SSH. See [A node that is offline](configuration.md#a-node-that-is-offline).
+
 ## From 0.9.0 to 0.10.0
 
 1. Wait until no request is pending or approved, and the worker has a result for
