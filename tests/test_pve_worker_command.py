@@ -6,14 +6,20 @@ No test starts the poll loop against a broker or opens a socket.
 from __future__ import annotations
 
 import configparser
+import json
+import signal
 import subprocess
 import sys
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
 
 from privilege_broker.pve import worker_command
 from privilege_broker.pve.environment import ConfigurationError
+from privilege_broker.pve.worker import WorkerConfig
 from privilege_broker.pve.worker_command import StartupError, exclusive_state, load_configuration, main
 
 EXAMPLES = Path(__file__).parent.parent / "examples" / "worker"
@@ -97,7 +103,7 @@ def test_a_second_worker_does_not_poll_the_same_state(tmp_path: Path, monkeypatc
         monkeypatch.setenv(name, value)
     started: list[Path] = []
     monkeypatch.setattr(worker_command, "_open_client", lambda config: config)
-    monkeypatch.setattr(worker_command, "run", lambda client, config: started.append(config.state_dir))
+    monkeypatch.setattr(worker_command, "run", lambda client, config, stopping: started.append(config.state_dir))
 
     with exclusive_state(tmp_path / "state"):
         assert main([]) == 2
@@ -157,3 +163,90 @@ def test_the_command_reports_configuration_errors_and_exits_2(tmp_path: Path) ->
     assert result.returncode == 2
     assert "PVE_BROKER_URL is not set" in result.stderr
     assert "Traceback" not in result.stderr
+
+
+def test_the_example_unit_lets_an_operation_end_on_a_stop() -> None:
+    unit = configparser.ConfigParser(strict=False, interpolation=None)
+    unit.optionxform = str  # type: ignore[assignment,method-assign]
+    unit.read(EXAMPLES / "privilege-broker-worker.service", encoding="utf-8")
+    assert unit["Service"]["KillMode"] == "mixed"
+    assert int(unit["Service"]["TimeoutStopSec"]) > WorkerConfig.ssh_timeout
+
+
+# The real command and its real ssh runner, with a broker that approves every request.
+_COMMAND = """
+import signal
+import sys
+from privilege_broker.pve import worker_command
+
+class Broker:
+    def request(self, method, path, payload=None, **options):
+        if path.endswith("/lease"):
+            return {"lease_id": "lease-1", "signature": "AAAA"}
+        if path.endswith("/certificate"):
+            return {"certificate": "synthetic"}
+        return {"status": "approved"}
+
+worker_command._open_client = lambda config: Broker()
+# A background job of a shell ignores SIGINT, and its children inherit that.
+signal.signal(signal.SIGINT, signal.default_int_handler)
+sys.exit(worker_command.main([]))
+"""
+_SSH = """#!/bin/sh
+echo call >> "$0.calls"
+sleep 1
+printf '{"exit_code": 0, "stdout": "", "stderr": "", "lease_id": "lease-1"}'
+"""
+
+
+@contextmanager
+def _running_command(tmp_path: Path) -> Iterator[subprocess.Popen[str]]:
+    (tmp_path / "ssh").write_text(_SSH)
+    (tmp_path / "ssh").chmod(0o700)
+    (tmp_path / "known_hosts").touch()
+    environment = {
+        **_example_environment(),
+        "PATH": f"{tmp_path}:/usr/bin:/bin",
+        "PVE_BROKER_STATE_DIR": str(tmp_path / "state"),
+        "PVE_WORKER_SSH_TARGETS": "pve-ai-ops@node-a.example.test",
+        "PVE_WORKER_KNOWN_HOSTS": str(tmp_path / "known_hosts"),
+        "PVE_WORKER_POLL_INTERVAL": "30",
+    }
+    command = [sys.executable, "-I", "-c", _COMMAND]
+    with subprocess.Popen(command, env=environment, stderr=subprocess.PIPE, text=True) as process:
+        try:
+            assert "polling every" in process.stderr.readline()
+            yield process
+        finally:
+            process.kill()
+
+
+@pytest.mark.parametrize(("number", "status"), [(signal.SIGTERM, 0), (signal.SIGINT, 130)])
+def test_a_signal_ends_an_idle_worker_at_once(number: int, status: int, tmp_path: Path) -> None:
+    with _running_command(tmp_path) as process:
+        time.sleep(0.2)  # the first poll finds nothing; the worker then sleeps
+        process.send_signal(number)
+        assert process.wait(timeout=5) == status
+
+
+def test_sigterm_during_an_operation_stores_its_result_and_starts_no_other(tmp_path: Path) -> None:
+    inputs = tmp_path / "state" / "input"
+    inputs.mkdir(parents=True)
+    (tmp_path / "state" / "keys").mkdir()
+    for number in (1, 2):
+        request = {"action": "ct.start", "ct_id": 9001, "public_key": "synthetic", "key_id": f"key-{number}"}
+        (inputs / f"req-{number}.json").write_text(json.dumps(request))
+
+    with _running_command(tmp_path) as process:
+        deadline = time.monotonic() + 5
+        while not (tmp_path / "ssh.calls").exists():
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+        process.send_signal(signal.SIGTERM)
+        assert process.wait(timeout=5) == 0
+
+    (result,) = (tmp_path / "state" / "results").iterdir()
+    assert json.loads(result.read_text())["status"] == "succeeded"
+    assert (tmp_path / "ssh.calls").read_text() == "call\n"
+    (pending,) = inputs.iterdir()
+    assert pending.stem != result.stem

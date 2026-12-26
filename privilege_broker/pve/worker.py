@@ -34,7 +34,9 @@ Once the certificate file exists, a request is never dispatched again. After
 the result is published, the report for the broker is stored, then the keys and
 then the input are deleted; a later poll finishes these steps after a stop. The
 report comes only from the stored result. Each poll sends the reports after the
-requests; a failed report never changes the result or repeats an operation.
+requests; a failed report never changes the result or repeats an operation. The caller
+of ``run`` can ask for a stop: the operation in progress then ends with its real result,
+and no further request starts.
 
 State directory layout::
 
@@ -56,6 +58,7 @@ import logging
 import socket
 import subprocess
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -78,6 +81,8 @@ _CONNECT_TIMEOUT = 10
 _TEST_TIMEOUT = 5.0
 #: No connection test starts later than this after the certificate, which is valid for 120 seconds.
 _TEST_PERIOD = 30.0
+#: Longest single sleep between two polls, so that a stop request is seen soon.
+_STOP_CHECK_SECONDS = 0.2
 
 #: Subdirectories of the state directory. The bridge does not use ``reports``.
 STATE_DIRECTORIES: tuple[str, ...] = ("input", "results", "keys", "reports")
@@ -396,20 +401,32 @@ def process_pending_once(
     now: int | None = None,
     ssh_runner: SshRunner | None = None,
     logger: logging.Logger | None = None,
+    stopping: Callable[[], bool] = lambda: False,
 ) -> None:
-    """Process every pending input file once, then send the reports that are due."""
+    """Process every pending input file once, then send the reports that are due.
+
+    Once ``stopping`` returns true, no further request starts and at most one
+    more report is sent.
+    """
     log = logger or _LOG
-    _process_inputs(client, config, int(time.time()) if now is None else now, ssh_runner or run_ssh, log)
+    _process_inputs(client, config, int(time.time()) if now is None else now, ssh_runner or run_ssh, log, stopping)
     # The operations above can take minutes.
-    send_reports(client, config.state_dir / "reports", int(time.time()) if now is None else now, log)
+    send_reports(client, config.state_dir / "reports", int(time.time()) if now is None else now, log, stopping)
 
 
 def _process_inputs(
-    client: BrokerClient, config: WorkerConfig, now: int, runner: SshRunner, log: logging.Logger
+    client: BrokerClient,
+    config: WorkerConfig,
+    now: int,
+    runner: SshRunner,
+    log: logging.Logger,
+    stopping: Callable[[], bool],
 ) -> None:
     for input_file in request_files(config.state_dir / "input", log):
+        if stopping():
+            return
         try:
-            _process_input(client, config, input_file, now, runner, log)
+            _process_input(client, config, input_file, now, runner, log, stopping)
         except (OSError, ValueError) as exc:
             # A file of this request cannot be read, written or deleted. The
             # certificate or the result, when there is one, prevents a second dispatch.
@@ -418,7 +435,13 @@ def _process_inputs(
 
 
 def _process_input(
-    client: BrokerClient, config: WorkerConfig, input_file: Path, now: int, runner: SshRunner, log: logging.Logger
+    client: BrokerClient,
+    config: WorkerConfig,
+    input_file: Path,
+    now: int,
+    runner: SshRunner,
+    log: logging.Logger,
+    stopping: Callable[[], bool],
 ) -> None:
     request_id = input_file.stem
     results_dir = config.state_dir / "results"
@@ -446,7 +469,7 @@ def _process_input(
         _finish_again(config, request_id, input_file, key_id, deadline)
         return
     if isinstance(key_id, str) and (config.state_dir / "keys" / f"{key_id}-cert.pub").exists():
-        # Written just before the first SSH, deleted after the result: an
+        # Written before the connection tests and SSH, deleted after the result: an
         # earlier run stopped in between, so the operation may have run.
         error = "worker stopped during dispatch; remote outcome unknown"
         stopped = {"status": "unknown", "error": error, "report": WORKER_STOPPED}
@@ -473,6 +496,9 @@ def _process_input(
         log.warning("request %s: broker status missing", request_id)
         return
     if status == "approved":
+        # A stop that arrived during the status call: nothing is used yet.
+        if stopping():
+            return
         try:
             result = dispatch(client, config, request_id, input_data, ssh_runner=runner)
         except BrokerUnavailable as exc:
@@ -498,16 +524,21 @@ def run(
     *,
     ssh_runner: SshRunner | None = None,
     logger: logging.Logger | None = None,
+    stopping: Callable[[], bool] = lambda: False,
 ) -> None:
-    """Poll forever; the deployer must run only one poller per state directory.
+    """Poll until ``stopping`` returns true; the deployer must run only one poller per state directory.
 
     Importing the module never starts a poller. No singleton lock is installed
-    here; the ``privilege-broker-worker`` command holds one.
+    here; the ``privilege-broker-worker`` command holds one. No signal handler
+    is installed here either.
     """
     log = logger or _LOG
     for name in STATE_DIRECTORIES:
         (config.state_dir / name).mkdir(mode=0o700, parents=True, exist_ok=True)
     log.info("polling every %ss; targets %s", config.poll_interval, ", ".join(config.targets))
-    while True:
-        process_pending_once(client, config, ssh_runner=ssh_runner, logger=log)
-        time.sleep(config.poll_interval)
+    while not stopping():
+        process_pending_once(client, config, ssh_runner=ssh_runner, logger=log, stopping=stopping)
+        wake = time.monotonic() + config.poll_interval
+        while not stopping() and (left := wake - time.monotonic()) > 0:
+            time.sleep(min(left, _STOP_CHECK_SECONDS))
+    log.info("stopped on request")

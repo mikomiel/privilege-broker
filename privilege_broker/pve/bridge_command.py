@@ -19,6 +19,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
+from ..core.canonical import unique_names
 from .bridge import ApprovalBridge, BridgeConfig, validate_mutation, validate_request_id
 from .client import BrokerClient, BrokerClientConfig, BrokerHTTPError, BrokerUnavailable
 from .dispatcher import read_request
@@ -46,13 +47,6 @@ class FrameError(ValueError):
         self.frame_id = frame_id
 
 
-def _unique_names(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    members = dict(pairs)
-    if len(members) != len(pairs):
-        raise ValueError("duplicate name")
-    return members
-
-
 def _no_constant(name: str) -> None:
     raise ValueError(f"{name} is not JSON")
 
@@ -60,7 +54,7 @@ def _no_constant(name: str) -> None:
 def parse_frame(document: str) -> tuple[str, str, dict[str, Any]]:
     """Return the ID, the operation and the checked arguments of one frame."""
     try:
-        frame = json.loads(document, object_pairs_hook=_unique_names, parse_constant=_no_constant)
+        frame = json.loads(document, object_pairs_hook=unique_names, parse_constant=_no_constant)
         # An escaped lone surrogate is valid JSON but not valid text.
         json.dumps(frame, ensure_ascii=False).encode("utf-8")
     except (ValueError, RecursionError):

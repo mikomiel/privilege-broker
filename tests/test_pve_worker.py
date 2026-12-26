@@ -997,6 +997,18 @@ def test_a_failed_ssh_is_unknown_and_ends_the_request(config, nodes, targets) ->
     assert _reports(config) == _report("uncertain", "NO_VALID_REPLY")
 
 
+def test_a_custom_runner_is_used_without_a_connection_test(config) -> None:
+    with socket.socket() as refusing:
+        refusing.bind(("127.0.0.1", 0))  # bound without listen: the port refuses
+        closed = replace(config, targets=(OFF, NODE_1), ssh_port=refusing.getsockname()[1])
+        _write_input(closed, expires_at=EXPIRES)
+        ssh = ScriptedSsh([(0, _reply())])
+        process_pending_once(FakeBroker("approved"), closed, now=NOW, ssh_runner=ssh)
+
+    assert [argv[-1] for argv, _ in ssh.calls] == [OFF]
+    assert _result(config)["status"] == "succeeded"
+
+
 def test_no_connection_test_starts_after_the_time_limit(nodes, monkeypatch) -> None:
     monkeypatch.setattr(worker, "_TEST_PERIOD", 0)
     result, started = nodes((OFF, NODE_1), {OFF: (255, "")})
@@ -1228,3 +1240,29 @@ def test_a_report_is_not_a_request(config) -> None:
     assert broker.calls == 0
     assert _reports(config) == before
     assert (config.state_dir / "reports" / "req-1.json").stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize("during", ["status", "ssh"])
+def test_a_stop_request_starts_no_further_operation(config: WorkerConfig, during: str) -> None:
+    for request_id in ("req-1", "req-2"):
+        _write_input(config, request_id)
+    stop: list[bool] = []
+
+    class Broker(FakeBroker):
+        def request(self, method, path, payload=None, **options):
+            if during == "status" and path.count("/") == 4:
+                stop.append(True)
+            return super().request(method, path, payload, **options)
+
+    class Ssh(ScriptedSsh):
+        def __call__(self, argv, **kwargs):
+            stop.append(True)
+            return super().__call__(argv, **kwargs)
+
+    ssh = Ssh([(0, _reply())])
+    process_pending_once(Broker("approved"), config, now=NOW, ssh_runner=ssh, stopping=lambda: bool(stop))
+
+    results = list((config.state_dir / "results").glob("*.json"))
+    assert len(ssh.calls) == len(results) == (1 if during == "ssh" else 0)
+    assert all(json.loads(path.read_text())["status"] == "succeeded" for path in results)
+    assert len(list((config.state_dir / "input").iterdir())) == 2 - len(results)

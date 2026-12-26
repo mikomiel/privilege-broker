@@ -6,15 +6,18 @@ credentials must not appear in raised errors, logs or audit summaries.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import re
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .core.redirects import RejectRedirects
 from .core.text import visible_text
 
 USER_AGENT = "privilege-broker-notify/1"
@@ -42,14 +45,43 @@ def _post(url: str, payload: dict[str, Any]) -> None:
             headers={"Content-Type": "application/json", "User-Agent": USER_AGENT},
             data=json.dumps(payload).encode("utf-8"),
         )
-        # Internet egress uses the deployer's normal proxy configuration.
-        with urllib.request.build_opener().open(request, timeout=TIMEOUT_SECONDS):
+        handlers: list[urllib.request.BaseHandler] = [RejectRedirects()]
+        # https uses the deployer's normal proxy configuration. http is only for a loopback
+        # address, and its credential URL must not go to a proxy.
+        if request.type == "http":
+            handlers.append(urllib.request.ProxyHandler({}))
+        with urllib.request.build_opener(*handlers).open(request, timeout=TIMEOUT_SECONDS):
             pass
     except urllib.error.HTTPError as exc:
         raise NotificationError(exc.code) from None
     except Exception:
         # urllib exceptions can contain the complete credential-bearing URL.
         raise NotificationError() from None
+
+
+def _is_usable_url(url: str) -> bool:
+    """Accept https with a host, and http only to a loopback address."""
+    # Check the text first: urlsplit removes tab and newline.
+    if any(char.isspace() or not char.isprintable() for char in url):
+        return False
+    try:
+        parts = urllib.parse.urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return False
+    # urllib decodes percent escapes in this part, so they could hide user info or a port.
+    if "@" in parts.netloc or "%" in parts.netloc or port == 0 or not parts.hostname:
+        return False
+    if parts.scheme == "https":
+        return True
+    if parts.scheme != "http":
+        return False
+    if parts.hostname == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(parts.hostname).is_loopback
+    except ValueError:
+        return False
 
 
 def describe_error(exc: BaseException) -> str:
@@ -154,6 +186,8 @@ class DiscordNotifier:
             raise ValueError("the webhook file cannot be read as UTF-8 text") from None
         if not url:
             raise ValueError("the webhook file is empty")
+        if not _is_usable_url(url):
+            raise ValueError("the webhook file needs an https:// URL, or an http:// URL to a loopback address")
         return cls(url, transport)
 
     def send(self, content: str) -> None:
