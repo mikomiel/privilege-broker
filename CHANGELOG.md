@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.11.0](https://github.com/mikomiel/privilege-broker/compare/v0.10.0...v0.11.0) (2026-12-26)
+
+
+### Features
+
+* delete unused private keys of the worker after a day ([#307](https://github.com/mikomiel/privilege-broker/issues/307)) ([af7c9e1](https://github.com/mikomiel/privilege-broker/commit/af7c9e1faa1aaeadc027e8a529f981ae82b1e888)), refs [#294](https://github.com/mikomiel/privilege-broker/issues/294)
+* let a target name its SSH port and the container its service port ([#315](https://github.com/mikomiel/privilege-broker/issues/315)) ([2c3fd15](https://github.com/mikomiel/privilege-broker/commit/2c3fd1529c9b3457848bf96f36cf80aff2395ace))
+* need the enrollment key only while enrollment is on ([#314](https://github.com/mikomiel/privilege-broker/issues/314)) ([d5a56c5](https://github.com/mikomiel/privilege-broker/commit/d5a56c5f13ca5fc88127301cc1b626417010f91c)), refs [#288](https://github.com/mikomiel/privilege-broker/issues/288)
+* send notifications to ntfy ([#308](https://github.com/mikomiel/privilege-broker/issues/308)) ([c4afc64](https://github.com/mikomiel/privilege-broker/commit/c4afc64a46a7d31c0a6847bf5c4968e8dfc786e5)), refs [#295](https://github.com/mikomiel/privilege-broker/issues/295)
+
+
+### Bug Fixes
+
+* check the broker settings before the database opens ([#302](https://github.com/mikomiel/privilege-broker/issues/302)) ([a9e2c2b](https://github.com/mikomiel/privilege-broker/commit/a9e2c2bcbcc6ab89e7e52908f451b10f6f4363eb)), refs [#288](https://github.com/mikomiel/privilege-broker/issues/288)
+* check the key ID before the worker makes a path from it ([#309](https://github.com/mikomiel/privilege-broker/issues/309)) ([f910058](https://github.com/mikomiel/privilege-broker/commit/f910058910d00f1c96f53c148ba94de4dc1ed1f7))
+* finish the operation in progress when the worker stops ([#300](https://github.com/mikomiel/privilege-broker/issues/300)) ([284be2d](https://github.com/mikomiel/privilege-broker/commit/284be2dba42f67ef593201f66f12839632d9b504)), refs [#292](https://github.com/mikomiel/privilege-broker/issues/292)
+* keep the MCP server alive after a panic in a tool ([#306](https://github.com/mikomiel/privilege-broker/issues/306)) ([d9dd0ac](https://github.com/mikomiel/privilege-broker/commit/d9dd0ac3b8fd7f82d870b1407ad39ea4e8b4b86c)), refs [#291](https://github.com/mikomiel/privilege-broker/issues/291)
+* make a failed passkey ceremony less likely and explain it ([68df694](https://github.com/mikomiel/privilege-broker/commit/68df69413989e081b91a0bedc546930f5c062ac6)), refs [#287](https://github.com/mikomiel/privilege-broker/issues/287)
+* make a failed passkey ceremony less likely and explain it ([#297](https://github.com/mikomiel/privilege-broker/issues/297)) ([68df694](https://github.com/mikomiel/privilege-broker/commit/68df69413989e081b91a0bedc546930f5c062ac6))
+* refuse a worker target without a host ([#317](https://github.com/mikomiel/privilege-broker/issues/317)) ([bce07c0](https://github.com/mikomiel/privilege-broker/commit/bce07c0ae09050c7786bee69c590d8efe32373db)), refs [#289](https://github.com/mikomiel/privilege-broker/issues/289)
+* refuse webhook redirects and repeated trust headers ([#303](https://github.com/mikomiel/privilege-broker/issues/303)) ([9c5483d](https://github.com/mikomiel/privilege-broker/commit/9c5483d500534d57ed9193e7b6a5a1cd3feeb79a)), refs [#290](https://github.com/mikomiel/privilege-broker/issues/290)
+* try the next node when a node is offline ([#304](https://github.com/mikomiel/privilege-broker/issues/304)) ([d154e1a](https://github.com/mikomiel/privilege-broker/commit/d154e1ab24c1d976375db843b1f537d670c1bbce)), refs [#292](https://github.com/mikomiel/privilege-broker/issues/292)
+
+
+### Performance
+
+* build console items outside the database lock ([#301](https://github.com/mikomiel/privilege-broker/issues/301)) ([3a5bd91](https://github.com/mikomiel/privilege-broker/commit/3a5bd9102478bfc01893e6e1bd392a77c175253f))
+
 ## [0.10.0](https://github.com/mikomiel/privilege-broker/compare/v0.9.0...v0.10.0) (2026-12-25)
 
 
