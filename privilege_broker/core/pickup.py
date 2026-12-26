@@ -45,6 +45,14 @@ def unifi_expired(status: str, expires_at: int, now: int, *, claimed: bool) -> b
     return not claimed and status in ("pending", "approved") and now >= expires_at
 
 
+#: SQLite expression matching :func:`unifi_expired` for the effective status of a
+#: ``unifi_broker_requests`` row; bind ``now`` (int unix seconds) as its single ``?`` parameter.
+UNIFI_EFFECTIVE_STATUS_SQL = (
+    "CASE WHEN claimed_at IS NULL AND status IN ('pending', 'approved') AND expires_at <= ? "
+    "THEN 'expired' ELSE status END"
+)
+
+
 def unifi_grant_deadline(expires_at: int, claimed_at: int) -> int:
     """Return when the grant of a claim ends."""
     return min(expires_at, claimed_at + UNIFI_GRANT_SECONDS)

@@ -544,6 +544,16 @@ def _step_14(execute: Execute) -> None:
     )
 
 
+def _step_15(execute: Execute) -> None:
+    """Index UniFi requests by requester and source for newest-first listing."""
+    execute(
+        """
+        CREATE INDEX idx_unifi_requests_requester_created
+            ON unifi_broker_requests (requester, source, created_at DESC, request_id DESC)
+        """
+    )
+
+
 #: Step 1 is the first entry. Only append: a released step never changes.
 STEPS: tuple[Callable[[Execute], None], ...] = (
     _step_1,
@@ -560,6 +570,7 @@ STEPS: tuple[Callable[[Execute], None], ...] = (
     _step_12,
     _step_13,
     _step_14,
+    _step_15,
 )
 
 

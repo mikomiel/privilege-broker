@@ -33,6 +33,7 @@ from .core.limits import (
 )
 from .core.outcomes import open_case, open_cases_job
 from .core.pickup import (
+    UNIFI_EFFECTIVE_STATUS_SQL,
     UNIFI_GRANT_SECONDS,
     UNIFI_PICKUP_WINDOW_SECONDS,
     pickup_view,
@@ -109,10 +110,6 @@ _PRUNE_TERMINAL_SQL = """
     ORDER BY claimed_at, expires_at, request_id LIMIT ?
 """
 _LIST_COLUMNS = "request_id, proposal, status, expires_at, claimed_at, result, created_at, pickup_deadline"
-_EFFECTIVE_STATUS_SQL = (
-    "CASE WHEN claimed_at IS NULL AND status IN ('pending', 'approved') AND expires_at <= ? "
-    "THEN 'expired' ELSE status END"
-)
 _LIST_REQUESTS_SQL = (
     f"SELECT {_LIST_COLUMNS} FROM unifi_broker_requests "
     "WHERE requester = ? AND source = ? "
@@ -120,7 +117,7 @@ _LIST_REQUESTS_SQL = (
 )
 _LIST_REQUESTS_BY_STATUS_SQL = (
     f"SELECT {_LIST_COLUMNS} FROM unifi_broker_requests "
-    f"WHERE requester = ? AND source = ? AND ({_EFFECTIVE_STATUS_SQL}) = ? "
+    f"WHERE requester = ? AND source = ? AND ({UNIFI_EFFECTIVE_STATUS_SQL}) = ? "
     "ORDER BY created_at DESC, request_id DESC LIMIT ?"
 )
 ListStatus = Literal["pending", "approved", "denied", "expired"]

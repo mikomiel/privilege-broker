@@ -23,7 +23,13 @@ from test_unifi import (
 
 from privilege_broker.core.codes import Code
 from privilege_broker.pve.authorization import LeaseSigner
-from privilege_broker.unifi import API_PREFIX, GRANT_TTL, REQUEST_TTL
+from privilege_broker.unifi import (
+    _LIST_REQUESTS_BY_STATUS_SQL,
+    _LIST_REQUESTS_SQL,
+    API_PREFIX,
+    GRANT_TTL,
+    REQUEST_TTL,
+)
 
 NOW = 1_000_000
 SUMMARY_KEYS = {
@@ -329,3 +335,18 @@ def test_list_rate_limit_is_per_requester(broker):
     statuses = [client.get(API_PREFIX, headers=REQUESTER).status_code for _ in range(61)]
     assert statuses == [200] * 60 + [429]
     assert client.get(API_PREFIX, headers=OTHER).status_code == 200
+
+
+def test_list_queries_use_requester_source_index_without_temp_btree(broker):
+    store, _ = broker
+    for query, params in (
+        (_LIST_REQUESTS_SQL, ("agent-example", "192.0.2.10", 20)),
+        (_LIST_REQUESTS_BY_STATUS_SQL, ("agent-example", "192.0.2.10", NOW, "pending", 20)),
+    ):
+        plan = " ".join(
+            row[3] for row in store.connection.execute(f"EXPLAIN QUERY PLAN {query}", params).fetchall()
+        )
+        assert "SEARCH" in plan
+        assert "idx_unifi_requests_requester_created" in plan
+        assert "requester=? AND source=?" in plan
+        assert "TEMP B-TREE" not in plan.upper()

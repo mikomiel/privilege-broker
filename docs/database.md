@@ -197,6 +197,12 @@ Release 0.7.0 and earlier do not open a PVE case. They also store no report and 
 announcement of one, so a request that such a release handles is no case after the next
 upgrade. A release that knows only 13 steps does not start on this database.
 
+Schema step 15 adds an index on `unifi_broker_requests` for requester-scoped
+listing (`requester`, `source`, `created_at DESC`, `request_id DESC`).
+Release 0.7.0 and earlier ignore the schema number and keep the index without
+using it for listing. A release that knows only 14 steps does not start on this
+database.
+
 The table `broker_enrollments` stays for earlier releases. This release does not
 use it, so an enrollment that was open during the upgrade must start again.
 
