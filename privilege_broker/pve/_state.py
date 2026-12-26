@@ -21,6 +21,11 @@ _DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 _READ = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 
 
+def is_key_id(value: object) -> bool:
+    """Tell whether *value* is a key ID; only a key ID may become part of a path."""
+    return isinstance(value, str) and re.fullmatch(_KEY_ID, value) is not None
+
+
 def request_files(directory: Path, log: logging.Logger) -> list[Path]:
     """Return the JSON files of requests in order.
 
@@ -121,7 +126,7 @@ def _named_keys(inputs: int) -> set[str]:
         with open(os.open(name, _READ, dir_fd=inputs), encoding="utf-8") as file:
             data = json.load(file)
         key_id = data.get("key_id") if isinstance(data, dict) else None
-        if not isinstance(key_id, str) or not re.fullmatch(_KEY_ID, key_id):
+        if not is_key_id(key_id):
             raise ValueError("an input names no key")
         named.add(f"{key_id}.key")
     return named

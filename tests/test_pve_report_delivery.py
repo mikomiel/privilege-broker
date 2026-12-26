@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 import pytest
-from test_pve_worker import NOW, FakeBroker, ScriptedSsh, _reply, _write_input
+from test_pve_worker import KEY_ID, NOW, FakeBroker, ScriptedSsh, _reply, _write_input
 
 from privilege_broker.pve import _report_delivery, worker
 from privilege_broker.pve._report import REPORTS, SUCCEEDED
@@ -334,7 +334,7 @@ def test_a_report_file_that_cannot_be_deleted_does_not_stop_the_others(config, m
     assert _left(config) == ["req-1"]
 
 
-@pytest.fixture(params=["keys/key-1.key", "keys/key-1-cert.pub", "input/req-1.json"])
+@pytest.fixture(params=[f"keys/{KEY_ID}.key", f"keys/{KEY_ID}-cert.pub", "input/req-1.json"])
 def undeletable(request, config, monkeypatch):
     """Finish an operation, but keep one of its files until the test ends the fault."""
     unlink = Path.unlink

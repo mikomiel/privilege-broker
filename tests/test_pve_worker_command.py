@@ -246,7 +246,7 @@ def test_sigterm_during_an_operation_stores_its_result_and_starts_no_other(tmp_p
     inputs.mkdir(parents=True)
     (tmp_path / "state" / "keys").mkdir()
     for number in (1, 2):
-        request = {"action": "ct.start", "ct_id": 9001, "public_key": "synthetic", "key_id": f"key-{number}"}
+        request = {"action": "ct.start", "ct_id": 9001, "public_key": "synthetic", "key_id": str(number) * 32}
         (inputs / f"req-{number}.json").write_text(json.dumps(request))
 
     with _running_command(tmp_path) as process:
