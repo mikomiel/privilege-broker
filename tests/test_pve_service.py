@@ -1907,11 +1907,11 @@ class TestExpiredRequest:
         assert resp.status_code == 201
         request_id = resp.json()["request_id"]
 
-        store.connection.execute(
-            "UPDATE broker_requests SET expires_at = ?, status = 'pending' WHERE request_id = ?",
-            (past, request_id),
-        )
-        store.connection.commit()
+        with store.lock:
+            store.connection.execute(
+                "UPDATE broker_requests SET expires_at = ?, status = 'pending' WHERE request_id = ?",
+                (past, request_id),
+            )
 
         with pytest.raises(ValueError, match="not awaiting approval"):
             store.begin_authentication(request_id, now=now + 10)
