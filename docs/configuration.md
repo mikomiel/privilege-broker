@@ -1506,9 +1506,9 @@ brackets:
 | `ops@[2001:db8::10]` or `ops@2001:db8::10` | `PVE_WORKER_SSH_PORT` |
 
 An IPv6 address without brackets never names a port. The worker command does not start
-with a bad entry. In an `ssh://` target the port of the address has no effect, because
-the worker gives `ssh` the option `-p` with `PVE_WORKER_SSH_PORT`. Logs and results
-name a target as you wrote it.
+with a bad entry, but it does not check an `ssh://` target. In an `ssh://` target the
+port of the address has no effect, because the worker gives `ssh` the option `-p` with
+`PVE_WORKER_SSH_PORT`. Logs and results name a target as you wrote it.
 
 In the known-hosts file, OpenSSH finds the key of a node on a port other than 22 only
 under `[host]:port`, for example `[2001:db8::10]:2222`. For port 22, write the host

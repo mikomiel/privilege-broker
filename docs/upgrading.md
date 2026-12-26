@@ -66,7 +66,7 @@ container, remove it or change the frontend to the same port.
 
 A target in `PVE_WORKER_SSH_TARGETS` can now
 [name its SSH port](configuration.md#ssh-port-of-a-target). A target with a bad port
-form now stops the worker command at start.
+form, except an `ssh://` target, now stops the worker command at start.
 
 ## From 0.9.0 to 0.10.0
 

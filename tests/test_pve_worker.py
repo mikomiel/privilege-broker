@@ -1081,6 +1081,7 @@ def test_each_address_of_a_name_is_tested(nodes, monkeypatch) -> None:
         ("ops@2001:db8::10", 8922, "ops@2001:db8::10"),
         ("ops@2001:db8::22", 8922, "ops@2001:db8::22"),
         ("ops@::1", 8922, "ops@::1"),
+        ("ops@fe80::1%eth0", 8922, "ops@fe80::1%eth0"),
         # ssh reads an address of this form itself, and "-p" wins over its port.
         ("ssh://ops@node-a.example.test:2222", 8922, "ssh://ops@node-a.example.test:2222"),
         ("ssh://ops@[2001:db8::10]:2222", 8922, "ssh://ops@[2001:db8::10]:2222"),
@@ -1115,6 +1116,8 @@ def test_ssh_gets_the_port_and_destination_of_the_target(config, target, port, d
         "ops@[192.0.2.10]:22",
         "ops@[node-a]",
         "ops@[]:22",
+        "ops@node-a:2222:3333",
+        "ops@:::",
     ],
 )
 def test_config_refuses_a_bad_target(tmp_path: Path, target: str) -> None:
