@@ -97,7 +97,7 @@ The same report again MUST succeed without a change. If a report differs from th
 ### Requirement: The worker reports no unclear result as clear
 The worker MUST report `succeeded`, `failed` or `refused` only with a valid dispatcher reply that proves it, or when each configured node said that it does not have the target. In every other case after an approval, it MUST report `uncertain`. The delivery of a report MUST NOT start, repeat or delay an operation, except for a bounded number of calls between two polls.
 
-Before it starts SSH for one of several targets, the worker MUST test if the target accepts a TCP connection, and MUST skip a target only when this test failed. It MUST NOT start SSH for a skipped target in the same request. The tests MUST have a total time limit that leaves time to use the certificate. After SSH started for a target, only the non-hosting reply of the dispatcher permits another target.
+Before it starts SSH for one of several targets, the worker MUST test if the target accepts a TCP connection on the SSH port of that target, which is the port that its entry names or else the configured port, and MUST skip a target only when this test failed. It MUST NOT start SSH for a skipped target in the same request. The tests MUST have a total time limit that leaves time to use the certificate. After SSH started for a target, only the non-hosting reply of the dispatcher permits another target.
 
 #### Scenario: First node is offline
 - **WHEN** the first of two configured nodes accepts no TCP connection

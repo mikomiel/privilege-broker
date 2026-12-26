@@ -33,7 +33,13 @@ def token_file(tmp_path, monkeypatch) -> Path:
     path = tmp_path / "token"
     path.write_text(TOKEN + "\n")
     monkeypatch.setenv(SETTING, str(path))
+    monkeypatch.delenv("UVICORN_PORT", raising=False)
     return path
+
+
+def _containerfile(instruction: str) -> str:
+    (line,) = re.findall(rf"^{instruction} (.+)$", (ROOT / "Containerfile").read_text(), re.MULTILINE)
+    return line
 
 
 def _run(capfd, *options: str) -> tuple[int, str]:
@@ -101,10 +107,66 @@ def service(monkeypatch):
 
 
 def test_address_is_the_one_of_the_image() -> None:
-    (line,) = re.findall(r"^ENTRYPOINT (.+)$", (ROOT / "Containerfile").read_text(), re.MULTILINE)
-    command = json.loads(line)
-    address = (command[command.index("--host") + 1], int(command[command.index("--port") + 1]))
-    assert state_command._SERVICE == address
+    command = json.loads(_containerfile("ENTRYPOINT"))
+    # An option on the command line would win over the setting.
+    assert "--port" not in command
+    (port,) = map(int, re.findall(r"^ENV UVICORN_PORT=(\d+)$", (ROOT / "Containerfile").read_text(), re.MULTILINE))
+    assert state_command._SERVICE == (command[command.index("--host") + 1], port)
+
+
+def test_the_environment_moves_only_the_port_of_the_image(monkeypatch) -> None:
+    """uvicorn itself reads the command of the image and the environment."""
+    settings = {"PORT": "9000", "HOST": "0.0.0.0", "PROXY_HEADERS": "true", "HTTP": "httptools"}
+    for name, value in settings.items():
+        monkeypatch.setenv(f"UVICORN_{name}", value)
+    command = json.loads(_containerfile("ENTRYPOINT"))
+    options = uvicorn.main.make_context("uvicorn", command[1:]).params
+    assert [options[name] for name in ("host", "port", "proxy_headers", "http")] == ["127.0.0.1", 9000, False, "h11"]
+
+
+def test_the_healthcheck_of_the_image_follows_the_setting() -> None:
+    command = json.loads(_containerfile("  CMD"))
+    assert command[:2] == ["python", "-c"]
+
+    def check(port: int) -> int:
+        environment = {"UVICORN_PORT": str(port)}
+        return subprocess.run([sys.executable, *command[1:]], env=environment, capture_output=True).returncode
+
+    with socket.create_server(("127.0.0.1", 0)) as listener, socket.socket() as refusing:
+        refusing.bind(("127.0.0.1", 0))
+        assert check(listener.getsockname()[1]) == 0
+        assert check(refusing.getsockname()[1]) == 1
+
+
+@pytest.mark.parametrize("by", ["setting", "option"])
+def test_ready_calls_the_configured_port(monkeypatch, capfd, by) -> None:
+    with socket.socket() as unused, _server({"/health": _reply(503, REFUSAL)}) as (port, calls):
+        unused.bind(("127.0.0.1", 0))
+        other = unused.getsockname()[1]
+        monkeypatch.setattr(state_command, "_SERVICE", ("127.0.0.1", other))
+        # The option wins over the setting.
+        monkeypatch.setenv("UVICORN_PORT", str(port if by == "setting" else other))
+        options = [] if by == "setting" else ["--port", str(port)]
+        assert _run(capfd, "--closed", *options) == (0, "")
+    assert calls == ["/ready", "/health"]
+
+
+BAD_PORTS = ["0", "65536", "", "+22", "-1", " 22", "2_2", "\u0662\u0662", "http"]
+
+
+@pytest.mark.parametrize("value", BAD_PORTS)
+def test_bad_port_setting_is_a_failure_without_a_call(service, monkeypatch, capfd, value) -> None:
+    calls = service({})
+    monkeypatch.setenv("UVICORN_PORT", value)
+    assert _run(capfd) == (1, "privilege-broker-state: UVICORN_PORT must be a port in 1-65535\n")
+    assert calls == []
+
+
+@pytest.mark.parametrize("value", BAD_PORTS)
+def test_bad_port_option_is_status_2(value) -> None:
+    with pytest.raises(SystemExit) as error:
+        main(["ready", f"--port={value}"])
+    assert error.value.code == 2
 
 
 @pytest.fixture

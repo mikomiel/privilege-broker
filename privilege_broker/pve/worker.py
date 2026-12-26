@@ -56,6 +56,7 @@ environment and starts no loop at import.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 import socket
@@ -117,9 +118,10 @@ class WorkerConfig:
 
     #: Persistent state root holding ``input/``, ``results/``, ``keys/`` and ``reports/``.
     state_dir: Path
-    #: SSH targets tried in order, e.g. ``("ops@node-a", "ops@node-b")``.
+    #: SSH targets tried in order, e.g. ``("ops@node-a", "ops@node-b:2222")``.
+    #: ``split_target`` owns the forms.
     targets: tuple[str, ...]
-    #: SSH port on the targets.
+    #: SSH port of each target that names none.
     ssh_port: int
     #: Pinned known-hosts file for the targets.
     known_hosts_path: str
@@ -139,10 +141,44 @@ class WorkerConfig:
             raise ValueError("targets must be a non-empty sequence of non-empty strings")
         if type(self.ssh_port) is not int or not 1 <= self.ssh_port <= 65535:
             raise ValueError("ssh_port must be an integer in 1-65535")
+        for target in self.targets:
+            split_target(target, self.ssh_port)
         if not self.known_hosts_path:
             raise ValueError("known_hosts_path is required")
         if self.poll_interval <= 0 or self.ssh_timeout <= 0 or self.expiry_grace < 0:
             raise ValueError("poll_interval and ssh_timeout must be positive, expiry_grace non-negative")
+
+
+def split_target(target: str, default_port: int) -> tuple[str, int]:
+    """Return the SSH destination and port of one target, or raise ``ValueError``.
+
+    The host after the last "@" can end with ":port". An IPv6 address then needs
+    brackets, which ``ssh`` does not remove itself. A host with two or more colons
+    must be a bare IPv6 address and names no port. An "ssh://" address is not checked.
+    """
+    if target.startswith("ssh://"):
+        return target, default_port
+    user, at, host = target.rpartition("@")
+    if host.startswith("["):
+        host, bracket, rest = host[1:].partition("]")
+        ipaddress.IPv6Address(host)
+        if not bracket or (rest and not rest.startswith(":")):
+            raise ValueError("an IPv6 address in brackets can only be followed by a port")
+        colon, port = rest[:1], rest[1:]
+    elif host.count(":") == 1:
+        host, colon, port = host.partition(":")
+    else:
+        if ":" in host:
+            ipaddress.IPv6Address(host)
+        return target, default_port
+    if not host:
+        raise ValueError("a target needs a host")
+    if not colon:
+        return user + at + host, default_port
+    # int() alone also accepts a sign, spaces, "_" and digits of other scripts.
+    if not (port.isascii() and port.isdigit() and 1 <= int(port) <= 65535):
+        raise ValueError("the port of a target must be in 1-65535")
+    return user + at + host, int(port)
 
 
 def _dispatcher_outcome(stdout: str) -> dict[str, Any]:
@@ -271,7 +307,9 @@ def dispatch(
     test_deadline = time.monotonic() + _TEST_PERIOD
     skipped: list[str] = []
     for target in config.targets:
-        if test_targets and not _may_accept_ssh(target, config.ssh_port, test_deadline):
+        # ``target`` stays the name of the node in logs and results.
+        destination, port = split_target(target, config.ssh_port)
+        if test_targets and not _may_accept_ssh(destination, port, test_deadline):
             # SSH never starts for this target, so nothing can run there.
             _LOG.warning("request %s: no connection to %s; skipped", request_id, target)
             skipped.append(target)
@@ -306,8 +344,8 @@ def dispatch(
             "-o",
             "StrictHostKeyChecking=yes",
             "-p",
-            str(config.ssh_port),
-            target,
+            str(port),
+            destination,
         ]
         try:
             result = ssh_runner(argv, input=payload, capture_output=True, text=True, timeout=config.ssh_timeout)
