@@ -564,7 +564,9 @@ def test_release_uses_only_the_shared_actions_at_one_commit() -> None:
     used = [release_step(job)["uses"] for job in names]
     assert all(PINNED_ACTION.match(uses) for uses in used)
     assert [uses.split("@")[0] for uses in used] == [RELEASE_ACTION + name for name in names]
-    assert len({uses.split("@")[1] for uses in used}) == 1
+    build = workflow("release.yml")["jobs"]["mcp-server"]["steps"][2]["uses"]
+    assert build.split("@")[0] == RELEASE_ACTION + "go"
+    assert len({uses.split("@")[1] for uses in (*used, build)}) == 1
 
 
 def test_release_publishes_the_github_release_last_and_uses_no_package_index() -> None:
@@ -683,19 +685,22 @@ def test_release_please_leaves_a_tagged_draft_for_the_release_workflow() -> None
 
 
 def test_the_go_jobs_use_the_toolchain_of_the_module_and_pinned_tools() -> None:
-    commands = {}
+    jobs = {}
     for name, file in (("go", "ci.yml"), ("go-vulnerabilities", "go-vulnerabilities.yml")):
         job = workflow(file)["jobs"][name]
-        assert job["env"] == {"GOTOOLCHAIN": "local"}
         assert "continue-on-error" not in job
         assert not any("if" in step or "continue-on-error" in step for step in job["steps"])
         setup = next(step for step in job["steps"] if "setup-go" in step.get("uses", ""))
         assert PINNED_ACTION.match(setup["uses"])
         assert setup["with"] == {"go-version-file": "mcp-server/go.mod", "cache": False}
-        commands[name] = "\n".join(step.get("run", "") for step in job["steps"])
-    for check in ("gofmt -l .", "go mod tidy -diff", "go vet ./...", "go test -race ./..."):
-        assert check in commands["go"]
-    assert re.search(r"govulncheck@v\d+\.\d+\.\d+ \./\.\.\.", commands["go-vulnerabilities"])
+        jobs[name] = job
+    (check,) = (step for step in jobs["go"]["steps"] if "/go-check@" in step.get("uses", ""))
+    assert PINNED_ACTION.match(check["uses"])
+    assert check["with"] == {"working-directory": "mcp-server"}
+    # The shared actions never download another toolchain. This job runs `go` itself.
+    assert jobs["go-vulnerabilities"]["env"] == {"GOTOOLCHAIN": "local"}
+    scan = jobs["go-vulnerabilities"]["steps"][-1]["run"]
+    assert re.search(r"govulncheck@v\d+\.\d+\.\d+ \./\.\.\.", scan)
     assert re.search(r"^toolchain go1\.\d+\.\d+$", (ROOT / "mcp-server/go.mod").read_text(), re.MULTILINE)
 
 
@@ -714,19 +719,21 @@ def test_the_vulnerability_scan_is_never_a_pull_request_check() -> None:
     assert job["if"] == "github.ref == 'refs/heads/main'"
 
 
-def test_ci_and_the_release_build_the_mcp_server_with_one_script() -> None:
-    script = "scripts/build_mcp_server.sh"
-    ci = "\n".join(step.get("run", "") for step in workflow("ci.yml")["jobs"]["go"]["steps"])
-    assert f"../{script} 0.0.0 " in ci
+def test_ci_and_the_release_build_the_mcp_server_in_the_same_way() -> None:
+    steps = workflow("ci.yml")["jobs"]["go"]["steps"]
+    (trial,) = (step for step in steps if "/release-go@" in step.get("uses", ""))
+    ci = "\n".join(step.get("run", "") for step in steps)
     # An empty value skips the end-to-end tests without a failure.
-    assert re.search(r'PRIVILEGE_BROKER_MCP="\$RUNNER_TEMP/[\w-]+"', ci)
+    assert re.search(r'PRIVILEGE_BROKER_MCP="\$RUNNER_TEMP/[\w./-]+/privilege-broker-mcp"', ci)
     assert "tests/test_mcp_server.py" in ci
-    job = workflow("release.yml")["jobs"]["mcp-server"]
-    assert job["env"] == {"GOTOOLCHAIN": "local"}
-    checkout, setup, build, upload = job["steps"]
+    checkout, setup, build, upload = workflow("release.yml")["jobs"]["mcp-server"]["steps"]
     assert checkout["with"] == {"persist-credentials": False, "ref": "${{ github.sha }}"}
     assert setup["with"] == {"go-version-file": "mcp-server/go.mod", "cache": False}
-    assert build["run"] == f'{script} "${{GITHUB_REF_NAME#v}}" "$RUNNER_TEMP/mcp-server"'
+    assert build["uses"] == trial["uses"]
+    assert trial["with"] == build["with"] | {"version": "0.0.0"}
+    assert build["with"]["version"] == "${{ needs.verify.outputs.version }}"
+    # The program shows this variable to the MCP client. The tag does not version its module.
+    assert build["with"]["version-variable"] == "main.version"
     # The finalize action attaches and attests each artifact with this prefix.
     assert upload["with"]["name"].startswith("release-")
     assert upload["with"]["if-no-files-found"] == "error"

@@ -327,7 +327,7 @@ def test_all_calls_end_before_the_mcp_server_stops_the_command(bridge, clock) ->
     with pytest.raises(ValueError, match="was cancelled"):
         bridge.request_mutation("ct.reboot", 9001, "reason", broker)
     assert [path for path, _, _ in broker.calls] == ["/v1/broker/requests", "/v1/broker/requests", CANCEL]
-    source = (Path(__file__).parents[1] / "mcp-server/command.go").read_text()
+    source = (Path(__file__).parents[1] / "mcp-server/cmd/privilege-broker-mcp/command.go").read_text()
     allowed = int(re.search(r"callTimeout = (\d+) \* time\.Second", source)[1])
     assert broker.now <= allowed - 5
 
