@@ -1,7 +1,7 @@
-"""Server-owned Discord approval notifications, independent of authorization.
+"""Server-owned approval notifications to Discord or ntfy, independent of authorization.
 
 The destination comes from deployer configuration, never a request. Webhook
-credentials must not appear in raised errors, logs or audit summaries.
+credentials and tokens must not appear in raised errors, logs or audit summaries.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ import urllib.request
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol, Self
 
 from .core.redirects import RejectRedirects
 from .core.text import visible_text
@@ -26,6 +26,8 @@ REASON_LIMIT = 300
 #: A new name has at most 100 characters. A migrated one can have more.
 NAME_LIMIT = 160
 _MARKDOWN = re.compile(r"([\\*_~`|>#\[\]()-])")
+#: A dot inside a word makes a bare domain or an address, which some clients turn into a link.
+_LINK_DOT = re.compile(r"(?<=[^\s.。．｡])[.。．｡](?=[^\s.。．｡])")
 Transport = Callable[[str, dict[str, Any]], None]
 
 
@@ -37,13 +39,26 @@ class NotificationError(RuntimeError):
         super().__init__("notification delivery failed")
 
 
+class Notifier(Protocol):
+    """What the broker needs of a notification backend."""
+
+    #: The name in the audit log. It also selects the Markdown or the plain form of a message.
+    backend: str
+
+    def send(self, content: str) -> None: ...
+
+
 def _post(url: str, payload: dict[str, Any]) -> None:
+    _request(url, lambda: json.dumps(payload).encode("utf-8"), {"Content-Type": "application/json"})
+
+
+def _request(url: str, body: Callable[[], bytes], headers: dict[str, str]) -> None:
     try:
         request = urllib.request.Request(
             url,
             method="POST",
-            headers={"Content-Type": "application/json", "User-Agent": USER_AGENT},
-            data=json.dumps(payload).encode("utf-8"),
+            headers=headers | {"User-Agent": USER_AGENT},
+            data=body(),
         )
         handlers: list[urllib.request.BaseHandler] = [RejectRedirects()]
         # https uses the deployer's normal proxy configuration. http is only for a loopback
@@ -100,13 +115,33 @@ def neutralise(text: str, limit: int = REASON_LIMIT) -> str:
     return escaped.replace("@", "@\u200b").replace("://", ":\u200b//")
 
 
-def _visible(text: str, limit: int = REASON_LIMIT) -> str:
+def _shown(text: str, limit: int) -> str:
+    """One line of at most *limit* characters, with a code point for each character without a glyph."""
     # Line breaks and other white space become one space, so only the remaining characters need a code point.
     shown = visible_text(" ".join(text.split()))
     if len(shown) > limit:
         # Do not cut a code point in the middle.
         shown = re.sub("⟦[^⟧]*$", "", shown[: limit - 1]) + "…"
-    return neutralise(shown, limit)
+    return shown
+
+
+def _visible(text: str, limit: int = REASON_LIMIT) -> str:
+    return neutralise(_shown(text, limit), limit)
+
+
+def _plain(text: str, limit: int = REASON_LIMIT) -> str:
+    """Plain text in which no link, address or bare domain acts.
+
+    One character gives at most 4 bytes, so the limits of the fields keep a message below 4096 bytes.
+    """
+    return _LINK_DOT.sub("[.]", _shown(text, limit)).replace("://", "[:]//").replace("@", "[@]")
+
+
+def _renderers(plain: bool) -> tuple[Callable[[str, int], str], ...]:
+    """Return the form of a typed broker value, of a label and of free text."""
+    if plain:
+        return _shown, _plain, _plain
+    return neutralise, neutralise, _visible
 
 
 def approval_message(
@@ -117,12 +152,14 @@ def approval_message(
     expires_at: int,
     approval_url: str,
     ct_label: str | None = None,
+    plain: bool = False,
 ) -> str:
+    typed, label, free = _renderers(plain)
     expiry = datetime.fromtimestamp(expires_at, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    target = f"CT {int(ct_id)} ({neutralise(ct_label, 64)})" if ct_label else f"CT {int(ct_id)}"
+    target = f"CT {int(ct_id)} ({label(ct_label, 64)})" if ct_label else f"CT {int(ct_id)}"
     return (
-        f"🔐 Approval requested: {neutralise(action, 64)} on {target}\n"
-        f"Reason: {_visible(reason)}\n"
+        f"🔐 Approval requested: {typed(action, 64)} on {target}\n"
+        f"Reason: {free(reason, REASON_LIMIT)}\n"
         f"Expires: {expiry}\n"
         f"{approval_url}"
     )
@@ -136,62 +173,104 @@ def unifi_approval_message(
     reason: str,
     expires_at: int,
     approval_url: str,
+    plain: bool = False,
 ) -> str:
+    typed, label, free = _renderers(plain)
     expiry = datetime.fromtimestamp(expires_at, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     return (
-        f"🔐 UniFi approval requested: {neutralise(operation, 64)}\n"
-        f"Target: {neutralise(target_summary, 160)}\n"
-        f"Change: {neutralise(change_summary, 200)}\n"
-        f"Reason: {_visible(reason)}\n"
+        f"🔐 UniFi approval requested: {typed(operation, 64)}\n"
+        f"Target: {label(target_summary, 160)}\n"
+        f"Change: {label(change_summary, 200)}\n"
+        f"Reason: {free(reason, REASON_LIMIT)}\n"
         f"Expires: {expiry}\n"
         f"{approval_url}"
     )
 
 
 def identity_message(
-    *, kind: str, actor: str, target: str, owner: str | None, created_at: int, origin: str
+    *, kind: str, actor: str, target: str, owner: str | None, created_at: int, origin: str, plain: bool = False
 ) -> str:
     """Describe a change of the admins that is already applied. Each name has its own line, and no link acts."""
+    typed, _, free = _renderers(plain)
     created = datetime.fromtimestamp(created_at, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     return (
-        f"🔑 Identity change: {neutralise(kind, 64)}\n"
-        f"Actor: {_visible(actor, NAME_LIMIT)}\n"
-        f"Target: {_visible(target, NAME_LIMIT)}\n"
-        + (f"Owner of the target: admin {_visible(owner, NAME_LIMIT)}\n" if owner is not None else "")
+        f"🔑 Identity change: {typed(kind, 64)}\n"
+        f"Actor: {free(actor, NAME_LIMIT)}\n"
+        f"Target: {free(target, NAME_LIMIT)}\n"
+        + (f"Owner of the target: admin {free(owner, NAME_LIMIT)}\n" if owner is not None else "")
         + f"Time: {created}\n"
         f"Broker: {origin}"
     )
 
 
-class DiscordNotifier:
+def _read_setting_file(path: str, name: str) -> str:
+    """Return the stripped text of a file. An error names neither the path nor the content."""
+    try:
+        text = Path(path).read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        raise ValueError(f"the {name} file does not exist") from None
+    except (OSError, UnicodeDecodeError):
+        raise ValueError(f"the {name} file cannot be read as UTF-8 text") from None
+    if not text:
+        raise ValueError(f"the {name} file is empty")
+    return text
+
+
+def read_token_file(path: str) -> str | None:
+    """Return None without a path. The token goes into a header, so only visible ASCII is accepted."""
+    if not path:
+        return None
+    token = _read_setting_file(path, "token")
+    if not re.fullmatch("[!-~]+", token):
+        raise ValueError("the token file needs printable ASCII without spaces or control characters")
+    return token
+
+
+class _WebhookNotifier:
     """Send to one server-configured destination; failures grant no authority."""
 
-    def __init__(self, webhook_url: str, transport: Transport | None = None) -> None:
+    def __init__(self, webhook_url: str) -> None:
         self._url = webhook_url
-        self._transport = transport or _post
 
     @classmethod
-    def from_file(cls, path: str, transport: Transport | None = None) -> DiscordNotifier | None:
+    def from_file(cls, path: str, *options: Any) -> Self | None:
         """Return None without a path. A file that cannot be used is an error.
 
         The error names neither the path nor the content.
         """
         if not path:
             return None
-        try:
-            url = Path(path).read_text(encoding="utf-8").strip()
-        except FileNotFoundError:
-            raise ValueError("the webhook file does not exist") from None
-        except (OSError, UnicodeDecodeError):
-            raise ValueError("the webhook file cannot be read as UTF-8 text") from None
-        if not url:
-            raise ValueError("the webhook file is empty")
+        url = _read_setting_file(path, "webhook")
         if not _is_usable_url(url):
             raise ValueError("the webhook file needs an https:// URL, or an http:// URL to a loopback address")
-        return cls(url, transport)
+        return cls(url, *options)
+
+
+class DiscordNotifier(_WebhookNotifier):
+    backend = "discord"
+
+    def __init__(self, webhook_url: str, transport: Transport | None = None) -> None:
+        super().__init__(webhook_url)
+        self._transport = transport or _post
 
     def send(self, content: str) -> None:
         self._transport(
             self._url,
             {"content": content[:2000], "allowed_mentions": {"parse": []}, "flags": 4},
         )
+
+
+class NtfyNotifier(_WebhookNotifier):
+    """Publish plain text to an ntfy topic URL. No header holds text of a request."""
+
+    backend = "ntfy"
+
+    def __init__(self, webhook_url: str, token: str | None = None) -> None:
+        super().__init__(webhook_url)
+        self._token = token
+
+    def send(self, content: str) -> None:
+        headers = {"Content-Type": "text/plain; charset=utf-8", "Title": "privilege-broker"}
+        if self._token:
+            headers["Authorization"] = f"Bearer {self._token}"
+        _request(self._url, lambda: content.encode("utf-8"), headers)

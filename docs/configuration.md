@@ -76,7 +76,9 @@ find it there, and the lines of that logger appear twice.
 | `PVE_BROKER_MTLS_CLIENTS_JSON` | Explicit identity-to-observed-IP map; unset rejects all agent calls. A value may be one address or a non-empty list, for example `{"agent-demo":"192.0.2.10"}`. An identity must not appear twice |
 | `PVE_BROKER_CA_KEY_PATH` | Optional private, unencrypted OpenSSH CA key for local `ssh-keygen`; absent returns `not_ready` for certificate fetch |
 | `PVE_BROKER_CERT_SOURCE` | Required when CA signing is configured: one explicit restricted address or CIDR with a prefix length (lists, netmasks and IPv6 zones are not supported) |
-| `PVE_BROKER_NOTIFY_WEBHOOK_FILE` | Optional private file containing the server-owned Discord webhook URL. The service does not start when it cannot use the file (see [operator notifications](#operator-notifications)) |
+| `PVE_BROKER_NOTIFY_BACKEND` | `discord` (default, also when empty) or `ntfy`. Any other value stops the start |
+| `PVE_BROKER_NOTIFY_WEBHOOK_FILE` | Optional private file containing the server-owned Discord webhook URL or ntfy topic URL. The service does not start when it cannot use the file (see [operator notifications](#operator-notifications)) |
+| `PVE_BROKER_NOTIFY_TOKEN_FILE` | Optional private file containing an [ntfy](#ntfy) access token. Only with the `ntfy` backend |
 | `PVE_BROKER_LABELS_FILE` | Optional version-1 JSON file mapping positive container ID strings to deployer-owned display labels (never grants authority; PVE `policy.json` remains unchanged) |
 | `PVE_BROKER_OPERATOR_SESSION_TTL_SECONDS` | Optional integer lifetime for operator console sessions on `/` (default `28800` / 8 hours, bounds `300` to `86400`) |
 | `PVE_BROKER_REQUEST_RETENTION_SECONDS` | Optional time in seconds, at least `172800` (2 days), after which the service deletes [old PVE requests](#retention-of-pve-requests). Without it, no PVE request is deleted |
@@ -1657,15 +1659,35 @@ Older versions started without notifications when the file was missing,
 unreadable or empty. Before an upgrade, make sure that the account of the service
 can read the file and that the file is not empty, or remove the setting.
 
-The sender escapes agent-controlled text, disables mentions and link embeds,
+For Discord, the sender escapes agent-controlled text, disables mentions and link embeds,
 uses English labels and explicit UTC expiry, and applies a transport timeout.
 Audit records distinguish successful delivery from failure without storing
-the webhook URL or raw provider error. Neither outcome approves the request.
+the webhook URL or raw provider error. A successful delivery records the backend name. Neither outcome approves the request.
 
 FastAPI owns after-response delivery tasks. For a request, this is not a durable
 notification queue: a crash can lose delivery, and an HTTP response is not evidence
 that a message reached an operator. Approval, notification and execution remain
 separate states. No Discord or PVE request is made by the test suite.
+
+### ntfy
+
+```sh
+PVE_BROKER_NOTIFY_BACKEND=ntfy
+PVE_BROKER_NOTIFY_WEBHOOK_FILE=/run/secrets/notify-url     # contains https://ntfy.example.test/your-topic
+PVE_BROKER_NOTIFY_TOKEN_FILE=/run/secrets/notify-token     # optional
+```
+
+The name of a public ntfy topic works like a password: everybody who knows it can
+read the messages and send their own. Use a long random name, or a server with
+access control. The reason text of each request, with the targets and names in the
+message, goes to the ntfy service.
+
+The service publishes plain text of at most 4096 bytes with the fixed title
+`privilege-broker`, and sends the token as `Authorization: Bearer`. In text that the
+broker did not create, it shows `.` inside a word as `[.]`, `://` as `[:]//` and `@`
+as `[@]`, so that no client turns it into a link. The token must be printable ASCII
+without spaces. The service does not start with a token file that it cannot use, or
+with a token file and the `discord` backend.
 
 ### Notices of identity changes
 

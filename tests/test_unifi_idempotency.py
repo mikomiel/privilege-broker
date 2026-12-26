@@ -46,7 +46,7 @@ def clock(monkeypatch):
 @pytest.fixture
 def sent(monkeypatch):
     messages = []
-    notifier = SimpleNamespace(send=messages.append)
+    notifier = SimpleNamespace(send=messages.append, backend="discord")
     monkeypatch.setattr("test_unifi.create_broker_app", partial(create_broker_app, notifier=notifier))
     return messages
 
