@@ -30,6 +30,8 @@ _IN_PROGRESS = 3
 _TOKEN_SETTING = "PVE_BROKER_MONITORING_TOKEN_FILE"
 #: Where the service listens in its image. ``ready`` runs in that container.
 _SERVICE = ("127.0.0.1", 8940)
+#: The image sets it. uvicorn reads it for its port, so it also moves this command.
+_PORT_SETTING = "UVICORN_PORT"
 #: For the whole check. ``/ready`` ends in less than 10 seconds.
 _READY_SECONDS = 15.0
 #: More than the refusal of a closed service needs.
@@ -124,9 +126,28 @@ def _time_limit(seconds: float) -> Iterator[None]:
         signal.signal(signal.SIGALRM, previous)
 
 
-def _get(path: str, headers: Mapping[str, str]) -> tuple[int, bytes]:
+def tcp_port(value: str) -> int:
+    """Accept only ASCII digits in 1-65535."""
+    if not (value.isascii() and value.isdigit() and 1 <= int(value) <= 65535):
+        raise ValueError
+    return int(value)
+
+
+def _service_address(port: int | None) -> tuple[str, int]:
+    """The host is fixed. *port* comes before the setting, the setting before the default."""
+    host, default = _SERVICE
+    if port is not None:
+        return host, port
+    value = os.environ.get(_PORT_SETTING)
+    try:
+        return host, default if value is None else tcp_port(value)
+    except ValueError:
+        raise StateCommandError(f"{_PORT_SETTING} must be a port in 1-65535") from None
+
+
+def _get(address: tuple[str, int], path: str, headers: Mapping[str, str]) -> tuple[int, bytes]:
     """Call the service directly: ``http.client`` uses no proxy and follows no redirect."""
-    with closing(http.client.HTTPConnection(*_SERVICE)) as connection:
+    with closing(http.client.HTTPConnection(*address)) as connection:
         connection.request("GET", path, headers=headers)
         with connection.getresponse() as reply:
             return reply.status, reply.read(_REPLY_BYTES)
@@ -140,7 +161,7 @@ def _is_closed_refusal(status: int, body: bytes) -> bool:
     return status == 503 and isinstance(reply, dict) and reply.get("code") == Code.SERVICE_CLOSED
 
 
-def ready(*, closed: bool) -> None:
+def ready(*, closed: bool, port: int | None = None) -> None:
     """Return only when the service is ready and, with *closed*, also refuses calls.
 
     No message contains the token or a text that the service sent.
@@ -148,16 +169,17 @@ def ready(*, closed: bool) -> None:
     token_file = os.environ.get(_TOKEN_SETTING, "")
     if not token_file:
         raise StateCommandError(f"{_TOKEN_SETTING} is not set")
+    address = _service_address(port)
     try:
         with _time_limit(_READY_SECONDS):
             try:
                 token = load_token(Path(token_file))
             except ValueError as exc:
                 raise StateCommandError(f"{_TOKEN_SETTING} is invalid: {exc}") from None
-            status, _ = _get("/ready", {"Authorization": f"Bearer {token}"})
+            status, _ = _get(address, "/ready", {"Authorization": f"Bearer {token}"})
             if status != 200:
                 raise StateCommandError(f"/ready replied with status {status}, not 200")
-            if closed and not _is_closed_refusal(*_get("/health", {})):
+            if closed and not _is_closed_refusal(*_get(address, "/health", {})):
                 raise StateCommandError("the service is not closed")
     except TimeoutError:
         raise StateCommandError("the service did not answer in time") from None
@@ -180,10 +202,11 @@ def main(argv: list[str] | None = None) -> int:
         command.add_argument("--database", type=Path, required=True, help="the database of the service; only read")
     command = commands.add_parser("ready", help="end with status 0 only when the running service is ready")
     command.add_argument("--closed", action="store_true", help="the service must also refuse calls as closed")
+    command.add_argument("--port", type=tcp_port, help=f"port of the service; default: {_PORT_SETTING}, else 8940")
     arguments = parser.parse_args(argv)
     try:
         if arguments.command == "ready":
-            ready(closed=arguments.closed)
+            ready(closed=arguments.closed, port=arguments.port)
             return 0
         if arguments.command == "backup":
             # Without it, SQLite puts /dev/null in its place, and the copy would be lost without an error.

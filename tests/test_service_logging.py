@@ -21,11 +21,10 @@ ENROLLMENT_KEY = "synthetic-enrollment-key"
 
 
 def _entrypoint() -> list[str]:
-    """The command of the image, with a free port instead of the fixed one."""
+    """The command of the image."""
     (line,) = re.findall(r"^ENTRYPOINT (.+)$", (ROOT / "Containerfile").read_text(), re.MULTILINE)
     command = json.loads(line)
     assert command[0] == "uvicorn"
-    command[command.index("--port") + 1] = "0"
     return [sys.executable, "-m", *command]
 
 
@@ -37,6 +36,8 @@ def _environment(tmp_path: Path) -> dict[str, str]:
     policy_path.write_text(json.dumps({"version": 2, "grants": {"ct.start": [9002]}, "snapshot_retention_days": 7}))
     kept = {k: v for k, v in os.environ.items() if not k.startswith(("PVE_BROKER_", "UNIFI_BROKER_", "UVICORN_"))}
     return kept | {
+        # A free port instead of the one of the image.
+        "UVICORN_PORT": "0",
         "PVE_BROKER_DATABASE": str(tmp_path / "broker.sqlite3"),
         "PVE_BROKER_LEASE_KEY_PATH": str(key_path),
         "PVE_BROKER_POLICY_FILE": str(policy_path),
