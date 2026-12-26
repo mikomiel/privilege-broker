@@ -285,9 +285,17 @@ sed -i 's/^PVE_BROKER_ENROLLMENT_ENABLED=.*/PVE_BROKER_ENROLLMENT_ENABLED=false/
 ```
 
 Then run the `podman run` command of the **service** from step 5 again. A `podman restart`
-is not enough, because it keeps the old settings. The service needs an enrollment key also
-later, so keep that line in the file. If you run the enrollment command again now, the
-reply must be `{"detail":"not found","code":"route_not_found"}`.
+is not enough, because it keeps the old settings. If you run the enrollment command again
+now, the reply must be `{"detail":"not found","code":"route_not_found"}`.
+
+With the enrollment off, the service does not need the enrollment key. After this check,
+you can remove its line from `broker.env`:
+
+```sh
+sed -i '/^PVE_BROKER_ENROLLMENT_KEY=/d' /etc/privilege-broker/broker.env
+```
+
+The running container keeps the old value until you run the same `podman run` command again.
 
 Open `https://broker.example.test/` and sign in with the passkey.
 
@@ -423,7 +431,7 @@ certificate of the agent invalid before its end.
 | --- | --- | --- |
 | `service/lease.pem` | Yes. It can sign a permission for each operation in the policy | User ID 10001 in the container |
 | `service/user_ca` | Yes. It can sign access to the node for the dispatcher account | User ID 10001 in the container |
-| `broker.env` | Yes, because of the enrollment key | root |
+| `broker.env` | Yes, while it has the enrollment key | root |
 | `proxy/server-key.pem` | Yes. It can imitate the broker | root, for nginx |
 | `/root/privilege-broker-ca/broker-ca-key.pem` | Yes. It can make a certificate for each agent | root |
 | `agent-key.pem` on the agent host | Yes. It can make requests as this agent | `privilege-broker-agent` |
