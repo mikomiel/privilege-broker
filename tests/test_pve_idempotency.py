@@ -41,7 +41,7 @@ def broker(tmp_path, monkeypatch, clock):
     monkeypatch.setattr("test_pve_refusals._PveExtractor", _Extractor)
     sent = []
     with closing(BrokerStore(tmp_path / "broker.sqlite3")) as store:
-        yield store, _app(store, notifier=SimpleNamespace(send=sent.append)), sent
+        yield store, _app(store, notifier=SimpleNamespace(send=sent.append, backend="discord")), sent
 
 
 def _create(client, key=UUID, headers=None, **changes):

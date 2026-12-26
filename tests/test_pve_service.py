@@ -33,6 +33,7 @@ from cryptography.hazmat.primitives.serialization import (
     PublicFormat,
 )
 from fastapi.testclient import TestClient
+from test_notifications import listener
 from test_unifi import proposal
 
 from privilege_broker.core.canonical import b64decode, b64encode
@@ -3016,6 +3017,45 @@ class TestFactoryFromEnv:
         assert "synthetic-secret" not in shown
         assert not complete_env.with_name("broker.sqlite3").exists()
 
+    @pytest.mark.parametrize(
+        ("backend", "token", "problem"),
+        [
+            ("synthetic-secret", None, "BACKEND is invalid"),
+            ("Ntfy", None, "BACKEND is invalid"),
+            (" ", None, "BACKEND is invalid"),
+            ("", "synthetic-secret", "TOKEN_FILE needs"),
+            ("discord", "synthetic-secret", "TOKEN_FILE needs"),
+            ("ntfy", "", "TOKEN_FILE is invalid"),
+            ("ntfy", "synthetic-secret x", "TOKEN_FILE is invalid"),
+        ],
+    )
+    def test_wrong_notify_settings_refuse_to_start(self, complete_env, monkeypatch, backend, token, problem):
+        monkeypatch.setenv("PVE_BROKER_NOTIFY_BACKEND", backend)
+        token_path = complete_env.with_name("token")
+        if token is not None:
+            token_path.write_text(token)
+            monkeypatch.setenv("PVE_BROKER_NOTIFY_TOKEN_FILE", str(token_path))
+        with pytest.raises(RuntimeError, match=f"PVE_BROKER_NOTIFY_{problem}") as error:
+            svc.create_broker_app_from_env()
+        shown = "".join(traceback.format_exception(error.value))
+        assert str(token_path) not in shown and "synthetic-secret" not in shown
+        assert not complete_env.with_name("broker.sqlite3").exists()
+
+    def test_ntfy_settings_select_the_notifier_and_its_token(self, complete_env, monkeypatch):
+        given = []
+        monkeypatch.setattr(svc, "create_broker_app", lambda **options: given.append(options))
+        webhook_path, token_path = complete_env.with_name("webhook"), complete_env.with_name("token")
+        token_path.write_text("synthetic-token\n")
+        monkeypatch.setenv("PVE_BROKER_NOTIFY_BACKEND", "ntfy")
+        monkeypatch.setenv("PVE_BROKER_NOTIFY_TOKEN_FILE", str(token_path))
+        with listener() as (url, received):
+            webhook_path.write_text(url)
+            monkeypatch.setenv("PVE_BROKER_NOTIFY_WEBHOOK_FILE", str(webhook_path))
+            svc.create_broker_app_from_env()
+            given[0]["notifier"].send("synthetic message")
+        given[0]["store"].close()
+        assert received[0][0]["Authorization"] == "Bearer synthetic-token"
+
     def test_usable_webhook_file_starts_without_a_log_line(self, complete_env, monkeypatch, client_factory, caplog):
         webhook_path = complete_env.with_name("webhook")
         webhook_path.write_text("https://notify.example.test/synthetic-only\n")
@@ -3312,6 +3352,8 @@ class TestStoreDiscipline:
 
 
 class _FakeNotifier:
+    backend = "discord"
+
     def __init__(self, error: Exception | None = None) -> None:
         self.error = error
         self.sent: list[str] = []
@@ -3371,6 +3413,16 @@ class TestApprovalNotification:
         assert response.status_code == 201
         assert response.json()["status"] == "pending"
         _wait_for_event(store, response.json()["request_id"], "notification_failed")
+
+    def test_ntfy_gets_plain_text_and_the_audit_names_it(self, store, signer, extractor, client_factory) -> None:  # noqa: ANN001
+        with listener() as (url, received):
+            client = _notify_app(store, signer, extractor, svc.NtfyNotifier(url), client_factory=client_factory)
+            response = client.post("/v1/broker/requests", json=_body(reason="see a.example.test (now)"))
+            request_id = response.json()["request_id"]
+            _wait_for_event(store, request_id, "notification_sent")
+        assert "Reason: see a[.]example[.]test (now)\n" in received[0][1].decode()
+        (sent,) = [e for e in store.audit_events(request_id) if e["event"] == "notification_sent"]
+        assert sent["summary"] == "ntfy"
 
     def test_env_without_webhook_file_disables_notification(self, monkeypatch) -> None:  # noqa: ANN001
         monkeypatch.delenv("PVE_BROKER_NOTIFY_WEBHOOK_FILE", raising=False)
