@@ -267,6 +267,25 @@ def test_neither_port_speaks_http_2_or_http_3(proxy) -> None:
             free.bind(("127.0.0.1", port))
 
 
+@pytest.mark.parametrize("version", [ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_3], ids=["1.2", "1.3"])
+def test_the_agent_port_does_not_resume_a_tls_session(proxy, version: ssl.TLSVersion) -> None:
+    context = ssl.create_default_context(cafile=proxy.certificates[0] / "broker-ca.pem")
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.maximum_version = version
+    context.load_cert_chain(proxy.certificates[0] / "agent-cert.pem", proxy.certificates[0] / "agent-key.pem")
+    # The browser port of Caddy resumes, which shows that this test can see it.
+    for port, resumes in (("443", proxy.kind == "caddy"), ("8443", False)):
+        session = None
+        for expected in (False, resumes):
+            raw = socket.create_connection(("127.0.0.1", proxy.ports[port]), timeout=10)
+            with context.wrap_socket(raw, server_hostname=NAME, session=session) as connection:
+                connection.sendall(f"GET / HTTP/1.1\r\nHost: {NAME}\r\nConnection: close\r\n\r\n".encode())
+                while connection.recv(4096):  # A ticket of TLS 1.3 arrives after the handshake.
+                    pass
+                assert connection.session_reused is expected, (port, connection.version())
+                session = connection.session
+
+
 def test_a_body_above_256_kib_does_not_reach_the_service(proxy) -> None:
     for port, path in (("443", "/v1/operator/session"), ("8443", "/v1/broker/requests")):
         assert _send(proxy, port, path, method="POST", body=b"x" * 262144) == 200

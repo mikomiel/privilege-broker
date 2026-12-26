@@ -423,16 +423,16 @@ Its comments say what must stay when you change it. The two samples differ in th
   sign a subject that an agent chose.
 - **Log:** `nginx.conf` writes one line for each request to the log of the container. The
   Caddy sample writes no access log.
-- **TLS sessions:** `nginx.conf` turns session resumption off. Caddy permits it, and the
-  `Caddyfile` has no option to turn it off. On a resumed session, Caddy checks the end
-  date and the CA of the certificate of the client again.
+- **TLS sessions:** with both samples, port 8443 resumes no session, so each new
+  connection checks the certificate of the client. On port 443, which asks for no
+  certificate, Caddy resumes sessions and `nginx.conf` does not.
 - **Limits:** nginx refuses a header line above 8 KB. Caddy permits 32 KB for all headers
   together. Caddy limits the time for a complete request body and reply, and nginx the time
   between two parts.
 
 To renew the certificate of the proxy, follow the next section: Caddy also reads the files
-only at its start. For a certificate of a public CA, change the `tls` line of the two ports
-and keep the private CA in `trust_pool`.
+only at its start. For a certificate of a public CA, change only the `tls` line of port
+443. Port 8443 keeps its certificate, so the agent needs no change.
 
 ## Renew the certificates
 
