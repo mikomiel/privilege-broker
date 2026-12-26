@@ -1719,6 +1719,15 @@ filesystem, and start the image with its own entrypoint and synthetic
 configuration until `/health` answers. A scheduled scan of the image of `main`
 reports high-severity vulnerabilities that have a fix.
 
+To get an image, replace `X.Y.Z` with a version from
+[GitHub Releases](https://github.com/mikomiel/privilege-broker/releases):
+
+```sh
+docker pull ghcr.io/mikomiel/privilege-broker:X.Y.Z
+```
+
+[Releases](releases.md) shows how to verify that this repository built it.
+
 Pin the digest, never a tag: `latest` moves, and a digest identifies the exact
 bytes an estate runs. A published version tag is never rebuilt. `sha-*` tags
 are no longer published; existing ones stay. The build emits an SBOM and a

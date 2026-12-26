@@ -73,14 +73,24 @@ type bridge struct {
 
 // call runs one operation. Each error text is fixed, except for the labelled
 // reason of a refusal. Details go only to the log.
-func (b *bridge) call(ctx context.Context, operation string, arguments map[string]any) (map[string]any, error) {
-	frame, id, err := newFrame(operation, arguments)
-	if err != nil {
-		return nil, err
-	}
+func (b *bridge) call(
+	ctx context.Context, operation string, arguments map[string]any,
+) (result map[string]any, err error) {
 	uncertain, refused := textUnknown, textRefused
 	if operation == "status" {
 		uncertain, refused = textStatusFailed, textStatusRefused
+	}
+	// The SDK does not recover a panic in a tool handler. The log gets a fixed
+	// line: the panic value and the stack can hold data of the call.
+	defer func() {
+		if recover() != nil {
+			log.Printf("%s: internal panic recovered", operation)
+			result, err = nil, errors.New(uncertain)
+		}
+	}()
+	frame, id, err := newFrame(operation, arguments)
+	if err != nil {
+		return nil, err
 	}
 	output, started, err := b.command.call(ctx, frame)
 	if err != nil {

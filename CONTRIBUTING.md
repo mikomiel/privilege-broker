@@ -1,19 +1,79 @@
 # Contributing
 
+## Your first pull request
+
+For a typo in the documentation, no issue is necessary. Fork the repository, fix
+the typo and open a pull request. CI runs the checks.
+
+For each other change:
+
+1. Find an [open issue](https://github.com/mikomiel/privilege-broker/issues), or
+   open one. Say in the issue that you work on it. Report a vulnerability through
+   the private route in [SECURITY.md](SECURITY.md), not in an issue.
+2. Set up. You need Git, uv, Python 3.11 or newer, the OpenSSH client tools
+   (`ssh-keygen`) and `openssl`. Fork the repository, clone your fork, make a branch and run:
+
+   ```sh
+   uv sync --frozen
+   ```
+
+3. Change one thing, with its tests and documentation. Then run:
+
+   ```sh
+   uv run ruff check .
+   uv run python -m pytest -q
+   ```
+
+4. Open a pull request to `main`. Write the title as a
+   [Conventional Commit](https://www.conventionalcommits.org/), for example
+   `docs: explain the policy file`. Fill in the template and link the issue.
+
+Do not put secrets, private addresses or real host names into files or commit
+messages. A check reads the whole history; see
+[the public-content check](#public-content-check-before-every-push).
+
+### What happens to a pull request from a fork
+
+- The pull request checks run with read access to the repository and use no
+  repository secret. They are CI, the dependency review and the image build. A
+  change of the updater or of a page can start more checks.
+- The workflow files define no approval step for these checks. GitHub settings,
+  which are not in this repository, can hold a run until the maintainer approves
+  it.
+- The checks `checks`, `public-content`, `dependency-review`, `go` and `review`
+  are required. Your branch must be up to date with `main`.
+- `review` stays pending until the exact head commit is approved. A requested
+  change blocks it. After each push, a new approval is necessary.
+- The automation merges a pull request only when every changed file is an
+  ordinary documentation path and the configured reviewer approved it. A
+  person merges every other change. For code and tests, the maintainer can
+  delegate the merge to an agent session that did not write the change. Workflows,
+  the review and release rules, licences, unknown paths and the other entries of
+  the [list of reserved changes](docs/maintenance/repository-standards.md#review-and-merge)
+  always stay with a person.
+- An automated merge can make the commit from the title and the description of
+  the pull request. It then leaves out the messages of your commits and
+  `Co-authored-by` lines.
+
+[Repository tooling and governance](docs/maintenance/repository-standards.md#review-and-merge)
+owns these rules.
+
+## Rules for every change
+
 Read [AGENTS.md](AGENTS.md) and [SECURITY.md](SECURITY.md) first. The project
 accepts focused changes to the documented PVE and UniFi providers and
 their approval interfaces.
 
-## Changes and checks
+### Changes and checks
 
 Use GitHub Issues as the repository work queue. Open or reuse a GitHub issue
 before starting repository work, including work covered by an active OpenSpec
-change. Keep technical design, acceptance criteria and source evidence in
-OpenSpec. Link each unfinished OpenSpec task to its issue. Do not duplicate the
+change. A typo fix in the documentation needs no issue. Keep technical design,
+acceptance criteria and source evidence in OpenSpec. Link each unfinished OpenSpec task to its issue. Do not duplicate the
 product backlog in another tracker.
 
-Link every PR to the issues it addresses. If the PR fully resolves an issue,
-put `Closes #<issue-number>` in the PR description. If the PR contributes only
+Link every PR to the issues it addresses; a typo fix has none. If the PR fully
+resolves an issue, put `Closes #<issue-number>` in the PR description. If the PR contributes only
 part of the work or is related to an issue, use `Refs #<issue-number>` instead.
 Do not use a closing reference when the issue has unmet acceptance criteria.
 Preserve generated PR content when adding links to automated PRs.
@@ -76,18 +136,21 @@ Install Gitleaks 8.30.1 from its official release and verify the archive
 checksum. CI runs the shared scan of
 [merge-guard](https://github.com/mikomiel/merge-guard), pinned by commit in
 `.github/workflows/ci.yml`. The shared scan pins the same Gitleaks version.
-Run from this repository with a clean, committed task branch:
+Run from this repository with a clean, committed task branch. The parentheses
+start a subshell, so a failure does not close your terminal:
 
 ```sh
-set -euo pipefail
-gitleaks git --config .gitleaks.toml --redact --no-banner --log-opts='--all' .
-git ls-tree --name-only -r -z HEAD | while IFS= read -r -d '' file; do
-  git show "HEAD:$file"
-  printf '\n'
-done | gitleaks stdin --config .gitleaks.toml --redact --no-banner
-git log --all --format=%B | gitleaks stdin --config .gitleaks.toml --redact --no-banner
-git log --all --format= --patch | uv run python scripts/check_estate_identifiers.py --stdin
-git log --all --format=%B | uv run python scripts/check_estate_identifiers.py --stdin
+(
+  set -euo pipefail
+  gitleaks git --config .gitleaks.toml --redact --no-banner --log-opts='--all' .
+  git ls-tree --name-only -r -z HEAD | while IFS= read -r -d '' file; do
+    git show "HEAD:$file"
+    printf '\n'
+  done | gitleaks stdin --config .gitleaks.toml --redact --no-banner
+  git log --all --format=%B | gitleaks stdin --config .gitleaks.toml --redact --no-banner
+  git log --all --format= --patch | uv run python scripts/check_estate_identifiers.py --stdin
+  git log --all --format=%B | uv run python scripts/check_estate_identifiers.py --stdin
+)
 ```
 
 Each Gitleaks command prints how much it scanned, and that size must be
@@ -126,6 +189,7 @@ diff and can reproduce its behaviour. Participation follows
 
 ## Licence and releases
 
+Copyright belongs to the project copyright holders.
 Contributions are accepted under AGPL-3.0-only. Confirm that you have the right
 to submit them. Release-please owns the version, the changelog, the tag and the
 GitHub Release; merging a release pull request publishes them and the container
