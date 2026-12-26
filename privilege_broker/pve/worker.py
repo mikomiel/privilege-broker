@@ -38,6 +38,9 @@ requests; a failed report never changes the result or repeats an operation. The 
 of ``run`` can ask for a stop: the operation in progress then ends with its real result,
 and no further request starts.
 
+``run`` also deletes private keys that no input names and temporary files, once they
+are one day old: after the first poll and then once per day.
+
 State directory layout::
 
     <state_dir>/
@@ -66,7 +69,7 @@ from typing import Any, Protocol
 from ._report import NO_VALID_REPLY, TARGET_NOT_FOUND, WORKER_ERROR, WORKER_STOPPED, dispatch_report, stored_report
 from ._report_delivery import send_reports
 from ._ssh_capture import SshCaptureError, SshOutputLimitExceeded, run_ssh
-from ._state import request_files, write_state_json
+from ._state import LEFTOVER_AGE, remove_leftovers, request_files, write_state_json
 from .client import BrokerClient, BrokerHTTPError, BrokerUnavailable
 
 _LOG = logging.getLogger("privilege_broker.pve.worker")
@@ -536,8 +539,13 @@ def run(
     for name in STATE_DIRECTORIES:
         (config.state_dir / name).mkdir(mode=0o700, parents=True, exist_ok=True)
     log.info("polling every %ss; targets %s", config.poll_interval, ", ".join(config.targets))
+    next_cleanup = time.monotonic()
     while not stopping():
         process_pending_once(client, config, ssh_runner=ssh_runner, logger=log, stopping=stopping)
+        # After the requests, so that it delays no operation that is due.
+        if not stopping() and time.monotonic() >= next_cleanup:
+            remove_leftovers(config.state_dir, time.time(), log)
+            next_cleanup = time.monotonic() + LEFTOVER_AGE
         wake = time.monotonic() + config.poll_interval
         while not stopping() and (left := wake - time.monotonic()) > 0:
             time.sleep(min(left, _STOP_CHECK_SECONDS))
