@@ -3,6 +3,7 @@
 import threading
 import traceback
 import urllib.error
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import Mock
 
@@ -100,8 +101,107 @@ def test_transport_errors_never_expose_a_credential_bearing_destination(monkeypa
     assert opener.open.call_args.kwargs["timeout"] == notify.TIMEOUT_SECONDS
 
 
+@contextmanager
+def listener():
+    """A local topic URL, and the headers and body of each request to it."""
+    received: list[tuple] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            received.append((self.headers, self.rfile.read(int(self.headers["Content-Length"]))))
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *_args):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}/synthetic-topic", received
+        finally:
+            server.shutdown()
+
+
+@pytest.mark.parametrize("token", [None, "synthetic-token"])
+def test_ntfy_publishes_plain_text_with_fixed_headers(token):
+    with listener() as (url, received):
+        notify.NtfyNotifier(url, token).send("Reason: Zoë 😀")
+    ((headers, body),) = received
+    assert body == "Reason: Zoë 😀".encode()
+    assert headers["Content-Type"] == "text/plain; charset=utf-8"
+    assert headers["Title"] == "privilege-broker"
+    assert headers["Authorization"] == (token and f"Bearer {token}")
+    assert headers["Markdown"] is None and headers["Click"] is None
+
+
+@pytest.mark.parametrize("content", [None, "", "synthetic x", "synthetic\ntoken", "synthetic-tökèn", "synthetic\0"])
+def test_a_token_file_that_cannot_be_used_is_an_error_without_its_content(tmp_path, content):
+    path = tmp_path / "token"
+    if content is not None:
+        path.write_text(content, encoding="utf-8")
+    with pytest.raises(ValueError, match="token file") as raised:
+        notify.read_token_file(str(path))
+    shown = "".join(traceback.format_exception(raised.value))
+    assert "synthetic" not in shown and str(path) not in shown
+
+
+def test_the_discord_form_is_unchanged():
+    url = "https://broker.example.test/a"
+    common = {"reason": "a.example.test @x\u200b", "expires_at": 1_800_000_000, "approval_url": url}
+    end = f"Reason: a.example.test @\u200bx⟦U+200B⟧\nExpires: 2027-01-15 08:00 UTC\n{url}"
+    assert notify.approval_message(action="ct.snapshot_prune", ct_id=1, ct_label="a-b", **common) == (
+        "🔐 Approval requested: ct.snapshot\\_prune on CT 1 (a\\-b)\n" + end
+    )
+    assert notify.unifi_approval_message(
+        operation="update", target_summary="A -> B", change_summary="(x)", **common
+    ) == "🔐 UniFi approval requested: update\nTarget: A \\-\\> B\nChange: \\(x\\)\n" + end
+    assert notify.identity_message(
+        kind="admin.sign-out", actor="a_b", target="c", owner="d", created_at=1_800_000_000, origin=url
+    ) == (
+        "🔑 Identity change: admin.sign\\-out\nActor: a\\_b\nTarget: c\nOwner of the target: admin d\n"
+        f"Time: 2027-01-15 08:00 UTC\nBroker: {url}"
+    )
+
+
+HOSTILE = "https://a.example.test/x www.example.test 192.0.2.1 b。test x@example.test **[y](z)**"
+INERT = (
+    "https[:]//a[.]example[.]test/x www[.]example[.]test 192[.]0[.]2[.]1 b[.]test x[@]example[.]test **[y](z)**"
+)
+
+
+def test_the_plain_form_has_no_escapes_and_no_untrusted_link():
+    url = "https://broker.example.test/v1/requests/synthetic/approval"
+    common = {"reason": HOSTILE, "expires_at": 1_800_000_000, "approval_url": url, "plain": True}
+    pve = notify.approval_message(action="ct.snapshot_prune", ct_id=9001, ct_label=HOSTILE[:30], **common)
+    unifi = notify.unifi_approval_message(operation="update", target_summary=HOSTILE, change_summary=HOSTILE, **common)
+    identity = notify.identity_message(
+        kind="admin.sign-out", actor=HOSTILE, target=HOSTILE, owner=HOSTILE, created_at=1, origin=url, plain=True
+    )
+    assert "ct.snapshot_prune on CT 9001 (https[:]//a[.]example[.]test/x www[.]e)" in pve
+    assert "admin.sign-out\n" in identity
+    assert pve.count(INERT) == 1 and unifi.count(INERT) == 3 and identity.count(INERT) == 3
+    for message in (pve, unifi, identity):
+        assert "\\" not in message and message.endswith(url)
+
+
+@pytest.mark.parametrize("text", ["😀" * 999, "😀." * 999, "@" * 999, "a://" * 999, "\U000e0100" * 999])
+def test_the_longest_plain_messages_fit_4096_bytes_with_the_whole_address(text):
+    url = "https://" + "a" * 253 + "/v1/unifi/requests/00000000-0000-0000-0000-000000000000/approval"
+    common = {"reason": text, "expires_at": 1_800_000_000, "approval_url": url, "plain": True}
+    for message in (
+        notify.approval_message(action=text, ct_id=10**9, ct_label=text, **common),
+        notify.unifi_approval_message(operation="update", target_summary=text, change_summary=text, **common),
+        notify.identity_message(
+            kind="admin.sign-out", actor=text, target=text, owner=text, created_at=1, origin=url, plain=True
+        ),
+    ):
+        assert len(message.encode("utf-8")) <= 4096 and message.endswith(url)
+
+
+@pytest.mark.parametrize("notifier", [notify.DiscordNotifier, notify.NtfyNotifier])
 @pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
-def test_a_redirect_is_a_failed_delivery_and_is_not_followed(monkeypatch, status):
+def test_a_redirect_is_a_failed_delivery_and_is_not_followed(monkeypatch, status, notifier):
     paths = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -125,7 +225,7 @@ def test_a_redirect_is_a_failed_delivery_and_is_not_followed(monkeypatch, status
         url = f"http://127.0.0.1:{server.server_port}/synthetic-secret"
         try:
             with pytest.raises(notify.NotificationError) as raised:
-                notify.DiscordNotifier(url).send("synthetic message")
+                notifier(url).send("synthetic message")
         finally:
             server.shutdown()
     assert raised.value.status == status

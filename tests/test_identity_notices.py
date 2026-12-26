@@ -16,6 +16,7 @@ from test_core_admin_changes import _apply, admins  # noqa: F401
 from test_core_admins import _add_admin, _reference, broker, enrolled  # noqa: F401
 from test_core_maintenance import WAIT, _until, _works
 from test_core_migrations import _create
+from test_notifications import listener
 from test_pve_admin_command import _run, path  # noqa: F401
 from test_pve_webauthn import BOOTSTRAP, ORIGIN, RP_ID, SoftwareAuthenticator
 
@@ -27,7 +28,7 @@ from privilege_broker.core.maintenance import Maintenance
 from privilege_broker.core.migrations import migrate
 from privilege_broker.core.passkeys import BrokerPasskey
 from privilege_broker.identity_notices import ATTEMPTS, RETRY_SECONDS, IdentityNotices
-from privilege_broker.notifications import DiscordNotifier, NotificationError
+from privilege_broker.notifications import DiscordNotifier, NotificationError, NtfyNotifier
 from privilege_broker.pve.authorization import LeaseSigner
 from privilege_broker.pve.common import Policy
 from privilege_broker.pve.service import BrokerStore, create_broker_app
@@ -191,6 +192,15 @@ def test_hostile_name_is_inert_and_cannot_imitate_another_line(store) -> None:
         kind="-" * 200, actor="@" * 999, target="-" * 999, owner="\u200b" * 999, created_at=NOW, origin=ORIGIN
     )
     assert len(longest) < 2000 and longest.endswith(ORIGIN)
+
+
+def test_ntfy_gets_the_plain_form_of_a_notice(store) -> None:
+    _change(store)
+    with listener() as (url, received):
+        assert IdentityNotices(store, ORIGIN, NtfyNotifier(url)).attempt(int(time.time()))
+    lines = received[0][1].decode().split("\n")
+    assert lines[0] == "🔑 Identity change: session.end-all"
+    assert lines[-1] == f"Broker: {ORIGIN}"
 
 
 # -- Attempts --------------------------------------------------------------
