@@ -12,7 +12,7 @@ has run, because there is no worker yet. Only after
 
 | Host in this guide | Address | What runs there |
 | --- | --- | --- |
-| Broker host, `broker.example.test` | `192.0.2.20` | The approval service and nginx, the TLS proxy in front of it |
+| Broker host, `broker.example.test` | `192.0.2.20` | The approval service and the TLS proxy in front of it |
 | Agent host | `198.51.100.88` | The bridge, which makes requests, and the worker, which uses an approved one |
 | PVE node | `192.0.2.10` | The dispatcher, which runs the approved operation |
 | Your computer or phone | any | A browser with a passkey |
@@ -61,6 +61,8 @@ podman pull ghcr.io/mikomiel/privilege-broker:X.Y.Z
 podman tag ghcr.io/mikomiel/privilege-broker:X.Y.Z localhost/privilege-broker:current
 podman pull docker.io/library/nginx:stable
 ```
+
+With [Caddy](#use-caddy-in-place-of-nginx), skip the last line: its command pulls the image.
 
 The local name `localhost/privilege-broker:current` changes only when you change it.
 
@@ -475,7 +477,7 @@ certificate of the agent invalid before its end.
 | `service/lease.pem` | Yes. It can sign a permission for each operation in the policy | User ID 10001 in the container |
 | `service/user_ca` | Yes. It can sign access to the node for the dispatcher account | User ID 10001 in the container |
 | `broker.env` | Yes, while it has the enrollment key | root |
-| `proxy/server-key.pem` | Yes. It can imitate the broker | root, for nginx |
+| `proxy/server-key.pem` | Yes. It can imitate the broker | root, for the proxy |
 | `/root/privilege-broker-ca/broker-ca-key.pem` | Yes. It can make a certificate for each agent | root |
 | `agent-key.pem` on the agent host | Yes. It can make requests as this agent | `privilege-broker-agent` |
 | `/var/lib/privilege-broker-agent` on the agent host | Yes. It has the private SSH key of each open request, for a short time also its certificate, and the requests and results | `privilege-broker-agent` |
@@ -493,8 +495,9 @@ The names without a full path are in `/etc/privilege-broker` on the broker host.
 - **Agent key:** make it on the agent host and move only the certificate request. Then the
   key is never on two hosts.
 - **Certificate of the proxy:** a public name with a certificate of a public CA needs no
-  import in a browser. Use it only in `ssl_certificate`. Keep the private CA in
-  `ssl_client_certificate`.
+  import in a browser. Give it only to port 443, so the agent needs no change. With nginx,
+  set `ssl_certificate` and `ssl_certificate_key` in that `server` block. For Caddy, see
+  [Use Caddy in place of nginx](#use-caddy-in-place-of-nginx).
 - **Agent account:** the sessions of the agent must not run as `privilege-broker-agent` or
   as root. The agent could then read the key and the state of the bridge.
   [Bridge command](configuration.md#bridge-command) has the sudo rule.
