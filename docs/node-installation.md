@@ -121,6 +121,13 @@ service:
   `[<node address>]:2222 ssh-ed25519 <key>`. Read the key on the node itself, not
   through the network.
 
+With more than one node, set all targets in one list. The worker skips a node that is
+offline and tries the next one. Use addresses, or names that also resolve while the
+node is offline. For this test, the worker opens a TCP connection and closes it, so
+sshd logs connections from the worker that end before authentication. Do not let a
+tool such as fail2ban block the worker for them. See
+[a node that is offline](configuration.md#a-node-that-is-offline).
+
 ## Change the policy
 
 Change `policy.json` and the sudo rules together. If the policy grants more than

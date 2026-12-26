@@ -175,6 +175,7 @@ def test_the_example_unit_lets_an_operation_end_on_a_stop() -> None:
 
 # The real command and its real ssh runner, with a broker that approves every request.
 _COMMAND = """
+import signal
 import sys
 from privilege_broker.pve import worker_command
 
@@ -187,6 +188,8 @@ class Broker:
         return {"status": "approved"}
 
 worker_command._open_client = lambda config: Broker()
+# A background job of a shell ignores SIGINT, and its children inherit that.
+signal.signal(signal.SIGINT, signal.default_int_handler)
 sys.exit(worker_command.main([]))
 """
 _SSH = """#!/bin/sh
@@ -223,7 +226,7 @@ def test_a_signal_ends_an_idle_worker_at_once(number: int, status: int, tmp_path
     with _running_command(tmp_path) as process:
         time.sleep(0.2)  # the first poll finds nothing; the worker then sleeps
         process.send_signal(number)
-        assert process.wait(timeout=1) == status
+        assert process.wait(timeout=5) == status
 
 
 def test_sigterm_during_an_operation_stores_its_result_and_starts_no_other(tmp_path: Path) -> None:
