@@ -105,8 +105,10 @@ The frontend sets the two mTLS headers and `X-Unifi-Broker-Operator` itself,
 replacing the value of the caller. It passes the `Origin` of the browser once and
 without a change; never set `Origin` to a fixed value.
 
-The [nginx example](../examples/frontend/nginx.conf) does this, and
-[First installation](first-installation.md) uses it.
+The [nginx example](../examples/frontend/nginx.conf) and the
+[Caddy example](../examples/frontend/Caddyfile) do this.
+[First installation](first-installation.md) uses nginx and says how to
+[use Caddy](first-installation.md#use-caddy-in-place-of-nginx).
 
 Keep the backend inaccessible to agents and untrusted local processes. Loopback
 alone does not authenticate a local caller. Disable Uvicorn proxy-header

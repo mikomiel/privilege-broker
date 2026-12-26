@@ -206,7 +206,8 @@ install -m 0644 /root/privilege-broker/examples/frontend/nginx.conf /etc/privile
 
 The [example](../examples/frontend/nginx.conf) needs only your name in `server_name`. Port
 443 is for browsers and has no agent routes. Port 8443 is for agents and has no approval
-pages. Its comments say what must stay when you change it.
+pages. Its comments say what must stay when you change it. You can also
+[use Caddy in place of nginx](#use-caddy-in-place-of-nginx).
 
 Start the service:
 
@@ -390,6 +391,48 @@ request from step 8 is `expired`:
 Now make a new request as in step 8 and approve it. This time the container starts, and
 the console shows the result that the worker reported. Check on the node with
 `pct status 7001`, because a report is not a proof.
+
+## Use Caddy in place of nginx
+
+[`examples/frontend/Caddyfile`](../examples/frontend/Caddyfile) has the same two ports,
+paths and trusted headers as `nginx.conf`. It needs no change of the name. In step 5,
+keep the three certificate files and the service. Use these commands in place of the two
+that install and start nginx:
+
+```sh
+install -m 0644 /root/privilege-broker/examples/frontend/Caddyfile /etc/privilege-broker/proxy/Caddyfile
+podman run --detach --replace --name privilege-broker-proxy --restart always \
+    --network host --read-only --tmpfs /data --tmpfs /config \
+    --volume /etc/privilege-broker/proxy:/etc/caddy/broker:ro \
+    --volume /etc/privilege-broker/proxy/Caddyfile:/etc/caddy/Caddyfile:ro \
+    docker.io/library/caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7
+```
+
+Its comments say what must stay when you change it. The two samples differ in these points:
+
+- **No valid certificate on port 8443:** Caddy ends the TLS handshake, so the check in
+  step 5 shows a TLS error of `curl` and no status 400.
+- **Name on port 8443:** the client must connect with a name and send the same name in
+  `Host`. Caddy answers other requests with status 421.
+- **Chunked body:** Caddy refuses it with status 411, because it would pass on the trailers
+  of the client. nginx accepts it and sends it on with its length. The bridge, the worker
+  and a browser send the length.
+- **Identity of the agent:** the two write the same text for a subject that has each of O,
+  OU and CN at most once, in this order and in ASCII, as in step 4. For other subjects the
+  text can differ, and Caddy can leave out parts: of two CN, only the last one stays. Never
+  sign a subject that an agent chose.
+- **Log:** `nginx.conf` writes one line for each request to the log of the container. The
+  Caddy sample writes no access log.
+- **TLS sessions:** `nginx.conf` turns session resumption off. Caddy permits it, and the
+  `Caddyfile` has no option to turn it off. On a resumed session, Caddy checks the end
+  date and the CA of the certificate of the client again.
+- **Limits:** nginx refuses a header line above 8 KB. Caddy permits 32 KB for all headers
+  together. Caddy limits the time for a complete request body and reply, and nginx the time
+  between two parts.
+
+To renew the certificate of the proxy, follow the next section: Caddy also reads the files
+only at its start. For a certificate of a public CA, change the `tls` line of the two ports
+and keep the private CA in `trust_pool`.
 
 ## Renew the certificates
 
