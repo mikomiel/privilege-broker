@@ -802,7 +802,7 @@ def _worker_config(state_dir: Path) -> WorkerConfig:
 def _worker_input(state_dir: Path) -> None:
     (state_dir / "input").mkdir(parents=True, exist_ok=True)
     (state_dir / "keys").mkdir(exist_ok=True)
-    (state_dir / "keys" / "key-1.key").write_text("synthetic", encoding="utf-8")
+    (state_dir / "keys" / f"{'1' * 32}.key").write_text("synthetic", encoding="utf-8")
     (state_dir / "input" / "req-1.json").write_text(
         json.dumps(
             {
@@ -810,7 +810,7 @@ def _worker_input(state_dir: Path) -> None:
                 "ct_id": CT_ID,
                 "reason": "synthetic",
                 "public_key": "ssh-ed25519 AAAA synthetic",
-                "key_id": "key-1",
+                "key_id": "1" * 32,
                 "expires_at": NOW + 300,
             }
         ),
