@@ -283,7 +283,9 @@ def main(argv: list[str] | None = None) -> int:
         env = Environment(os.environ)
         path = env.read("PVE_BROKER_DATABASE", absolute_path, "an absolute path")
         if starts:
-            origin = env.read("PVE_BROKER_ORIGIN", https_origin, "an https:// origin without a path")
+            origin = env.read(
+                "PVE_BROKER_ORIGIN", https_origin, "an https:// origin without a path (http:// only for localhost)"
+            )
         env.check()
         with closing(open_database(Path(path))) as store:
             if arguments.command == "revoke":

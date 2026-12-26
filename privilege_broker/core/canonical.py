@@ -1,4 +1,4 @@
-"""Canonical JSON, SHA-256 and base64 helpers for signed and stored documents."""
+"""JSON, SHA-256 and base64 helpers for signed and stored documents."""
 
 from __future__ import annotations
 
@@ -11,6 +11,14 @@ from typing import Any
 def canonical_json(value: dict[str, Any]) -> str:
     """Deterministic JSON: sorted keys, no whitespace."""
     return json.dumps(value, separators=(",", ":"), sort_keys=True, ensure_ascii=True)
+
+
+def unique_names(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """``object_pairs_hook`` for ``json.loads`` that refuses a duplicate name."""
+    members = dict(pairs)
+    if len(members) != len(pairs):
+        raise ValueError("duplicate name")
+    return members
 
 
 def sha256(data: bytes) -> str:
