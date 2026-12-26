@@ -1670,7 +1670,14 @@ def test_calls_and_the_creation_of_the_app_do_not_run_the_retention(tmp_path):
         store.close()
 
 
-def test_unifi_policy_labels_validation_and_approval_page_view(tmp_path):
+@pytest.mark.parametrize(
+    ("backend", "target", "change"),
+    [
+        ("discord", r"Zone A \-\> Zone B", r"enabled is now true \(was false\)"),
+        ("ntfy", "Zone A -> Zone B", "enabled is now true (was false)"),
+    ],
+)
+def test_unifi_policy_labels_validation_and_approval_page_view(tmp_path, backend, target, change):
     with pytest.raises(ValidationError):
         UniFiPolicy(
             requesters={"agent-example": "192.0.2.10"},
@@ -1697,6 +1704,7 @@ def test_unifi_policy_labels_validation_and_approval_page_view(tmp_path):
 
     class _CaptureNotifier(DiscordNotifier):
         def __init__(self) -> None:
+            self.backend = backend
             super().__init__(
                 "https://notify.example.test/synthetic",
                 lambda _url, payload: sent.append((_url, payload["content"])),
@@ -1720,8 +1728,8 @@ def test_unifi_policy_labels_validation_and_approval_page_view(tmp_path):
         req_id = created.json()["request_id"]
         url = f"{API_PREFIX}/{req_id}"
         assert len(sent) == 1
-        assert r"Zone A \-\> Zone B" in sent[0][1]
-        assert r"enabled is now true \(was false\)" in sent[0][1]
+        assert target in sent[0][1]
+        assert change in sent[0][1]
         assert "UTC" in sent[0][1]
 
         page = client.get(f"{url}/approval", headers=OPERATOR)

@@ -14,7 +14,7 @@ console import their shared parts from `privilege_broker.core`.
 - `privilege_broker.pve.authorization`: immutable requests, signed leases and restricted certificate argv.
 - `privilege_broker.pve.service`: the application factory, PVE approval state in SQLite, one-time certificate fetch, and the WebAuthn verifiers, which the factory also gives to the UniFi provider and the operator console.
 - `privilege_broker.ui`: optional deployer-owned display labels (`labels`), pure semantic diff and history view models (`view_models`), passkey-gated operator console at `/` (`operator`), the Security page and its routes for changes of the admins, off by default (`admin`), the session, cookie, origin check and passkey options that both use (`session`), page rendering with browser security headers (`pages`), and HTML templates that load nothing else (`templates/approval.html`, `templates/index.html`, `templates/security.html`). `pages` puts the style of `templates/console.css` into the Security, enrollment and registration pages.
-- `privilege_broker.notifications`: server-owned Discord delivery with credential-safe errors and inert agent text.
+- `privilege_broker.notifications`: server-owned Discord or ntfy delivery with credential-safe errors and inert agent text.
 - `privilege_broker.identity_notices`: one notice for each identity change, with its delivery state and a limited number of attempts in the database.
 - `privilege_broker.pve.client`: mTLS broker HTTP client; the endpoint and trust material are explicit constructor input and transient failures classify separately from final refusals.
 - `privilege_broker.pve.bridge`: agent-side request creation with an ephemeral Ed25519 key, strict response validation and pending-input publication.
@@ -186,7 +186,7 @@ only the base package. These are the supported surfaces at this stage:
 | Audit command | `privilege-broker-audit export` or `verify` | Copy new audit rows to files, or compare the files with the database; it only reads the database |
 | Target dispatcher | `privilege-broker-dispatcher` or `python -m privilege_broker.pve.dispatcher` | Verify the lease, claim it durably, run one fixed argv or the policy-bounded prune |
 | Policy and lease helpers | `privilege_broker.pve.common`, `privilege_broker.pve.authorization` | Version 2 policy, canonical payloads, lease signing and verification, certificate argv |
-| Notifications | `privilege_broker.notifications` | Server-owned Discord delivery with credential-safe errors |
+| Notifications | `privilege_broker.notifications` | Server-owned Discord or ntfy delivery with credential-safe errors |
 | Updater command | `privilege-broker-updater check` or `apply` | Report an approved and attested newer release and change nothing, or install it with a backup, a closed trial and a return; `apply` runs as root |
 
 Install and inspect the command from a clean environment:
