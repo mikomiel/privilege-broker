@@ -131,6 +131,17 @@ Before it starts SSH for one of several targets, the worker MUST test if the tar
 - **WHEN** an older worker starts with reports that were not delivered
 - **THEN** it does not process them as requests
 
+### Requirement: The worker deletes only unused private keys
+The worker MUST delete a private key that no input names, and a temporary file of a request, when the file is at least one day old. It MUST delete only regular files with a name that the product generates, inside the state directory. When an input is unreadable or names no valid key, it MUST delete none of these files. A failed deletion MUST NOT stop the worker.
+
+#### Scenario: Bridge stopped before the input
+- **WHEN** a key is one day old and no input names it
+- **THEN** the worker deletes the key
+
+#### Scenario: Input is unreadable
+- **WHEN** a key is one day old and one input cannot be read
+- **THEN** the key stays, and the worker logs a warning
+
 ### Requirement: The bridge checks the key of a new request
 The bridge MUST compare the SSH key fingerprint in the create reply with its own key before it gives the approval link to anyone. If the fingerprint is different or missing, it MUST NOT return the link or write an input for the worker, and it MUST try to cancel the request. After a lost create reply, the bridge MUST NOT say that no request exists unless it knows this.
 
