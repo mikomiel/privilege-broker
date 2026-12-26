@@ -1358,7 +1358,7 @@ def create_broker_app(
 
     def require_origin(request: Request) -> None:
         """Refuse a browser decision that another site could have sent."""
-        if request.headers.get("origin") != origin:
+        if request.headers.getlist("origin") != [origin]:
             raise Refusal(403, Code.ACCESS_DENIED, "valid origin header is required")
 
     # -------------------------------------------------------------------

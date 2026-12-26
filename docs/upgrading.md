@@ -18,10 +18,10 @@ because the first start runs all missing database steps.
 | 0.7.0 to 0.9.0 | First [From 0.7.0 to 0.8.0](#from-070-to-080), with the 0.9.0 files. Then the [changes in 0.9.0](#changes-in-090). |
 | 0.7.0 to 0.8.0 | [From 0.7.0 to 0.8.0](#from-070-to-080) |
 
-## Startup checks after 0.10.0
+## Changes after 0.10.0
 
-The service now refuses some values that 0.10.0 accepted at start, and names the
-variable. Correct them before the upgrade:
+The service now refuses some values at start that 0.10.0 accepted. Correct them
+before the upgrade:
 
 - `PVE_BROKER_ORIGIN` with a path, a slash at the end, a space, an upper-case
   letter, the default port, an IP address, or `http://` for another host than
@@ -29,9 +29,22 @@ variable. Correct them before the upgrade:
 - `PVE_BROKER_RP_ID` that is not the host of the origin or a parent domain of it.
 - `PVE_BROKER_CERT_SOURCE` with a netmask or an IPv6 zone.
 - `PVE_BROKER_MTLS_CLIENTS_JSON` with the same identity twice.
+- A [webhook file](configuration.md#operator-notifications) with a URL that is not
+  `https://` and not `http://` to a loopback address.
 
-`privilege-broker-admin recover start` applies the same rule to
-`PVE_BROKER_ORIGIN`. See [the settings](configuration.md).
+The error names the variable. `privilege-broker-admin recover start` applies the
+same rule to `PVE_BROKER_ORIGIN`. See [the settings](configuration.md).
+
+A redirect from the webhook is now a failed delivery. Put the final URL in the
+webhook file.
+
+The service now refuses (HTTP 403) a request in which a trust header that it
+checks occurs more than once: `X-Pve-Broker-Mtls-Identity`,
+`X-Pve-Broker-Mtls-Source-Ip`, `Origin` or `X-Unifi-Broker-Operator`. The
+frontend sets the two mTLS headers and `X-Unifi-Broker-Operator` itself and
+replaces the value of the caller. It passes the `Origin` of the browser once and
+without a change. Never set `Origin` to a fixed value. The
+[nginx example](../examples/frontend/nginx.conf) follows these rules.
 
 ## From 0.9.0 to 0.10.0
 

@@ -36,7 +36,7 @@ class OperatorSessions:
 
     def require_origin(self, request: Request) -> None:
         """Refuse a browser decision that another site could have sent."""
-        if request.headers.get("origin") != self._origin:
+        if request.headers.getlist("origin") != [self._origin]:
             raise Refusal(403, Code.ACCESS_DENIED, "valid origin header is required")
 
     def current(self, request: Request) -> dict[str, Any] | None:

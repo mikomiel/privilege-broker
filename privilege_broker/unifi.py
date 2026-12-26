@@ -880,13 +880,13 @@ def install_unifi_routes(
     worker_client = Depends(executor_client)
 
     def _operator(request: Request, *, changing: bool = False) -> None:
+        tokens = request.headers.getlist("x-unifi-broker-operator")
         if (
             request.client is None
             or request.client.host not in {"127.0.0.1", "::1"}
-            or (changing and request.headers.get("origin") != origin)
-            or not hmac.compare_digest(
-                request.headers.get("x-unifi-broker-operator", "").encode(), operator_token.encode()
-            )
+            or (changing and request.headers.getlist("origin") != [origin])
+            or len(tokens) != 1
+            or not hmac.compare_digest(tokens[0].encode(), operator_token.encode())
         ):
             refuse(request, "operator proxy authorization is required")
 

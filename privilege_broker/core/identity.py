@@ -67,12 +67,17 @@ class TrustedProxyMtlsExtractor:
         if getattr(client, "host", None) not in {"127.0.0.1", "::1"}:
             raise PermissionError("mTLS metadata requires the local proxy")
         headers = getattr(request, "headers", {})
-        identity = headers.get(self._IDENTITY_HEADER, "")
+        # A repeated header is refused: the first value can be the one that the caller sent.
+        # A plain mapping cannot repeat a name and has no getlist().
+        repeatable = hasattr(headers, "getlist")
+        identities = headers.getlist(self._IDENTITY_HEADER) if repeatable else [headers.get(self._IDENTITY_HEADER, "")]
+        sources = headers.getlist(self._SOURCE_HEADER) if repeatable else [headers.get(self._SOURCE_HEADER, "")]
+        identity = identities[0] if len(identities) == 1 else ""
         expected_sources = self._expected_clients.get(identity)
         if not expected_sources:
             raise PermissionError("unrecognized mTLS client identity")
         try:
-            source_ip = str(ipaddress.ip_address(headers.get(self._SOURCE_HEADER, "")))
+            source_ip = str(ipaddress.ip_address(sources[0] if len(sources) == 1 else ""))
         except ValueError as exc:
             raise PermissionError("invalid mTLS client source address") from exc
         if source_ip not in expected_sources:

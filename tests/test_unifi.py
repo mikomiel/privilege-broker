@@ -190,6 +190,23 @@ def test_optional_routes_are_absent_by_default(tmp_path):
         store.close()
 
 
+def test_a_repeated_trusted_header_is_refused(tmp_path):
+    store, client = app_at(tmp_path / "broker.sqlite", LeaseSigner.generate())
+    try:
+        for name, value in REQUESTER.items():
+            repeated = [*REQUESTER.items(), (name, value)]
+            assert client.post(API_PREFIX, json=proposal(), headers=repeated).status_code == 403
+        created = client.post(API_PREFIX, json=proposal(), headers=REQUESTER)
+        url = f"{API_PREFIX}/{created.json()['request_id']}"
+        credential = approve(client, url)
+        for name, value in OPERATOR.items():
+            repeated = [*OPERATOR.items(), (name, value)]
+            assert client.post(f"{url}/approval", json=credential, headers=repeated).status_code == 403
+        assert client.post(f"{url}/approval", json=credential, headers=OPERATOR).status_code == 200
+    finally:
+        store.close()
+
+
 @pytest.mark.parametrize("operation", ["create", "update", "delete"])
 def test_approved_lifecycle(tmp_path, operation):
     signer = LeaseSigner.generate()
