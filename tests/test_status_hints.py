@@ -76,7 +76,7 @@ def test_unifi_create_reply(firewall):
 @pytest.mark.parametrize("provider", ["pve", "unifi"])
 def test_the_link_equals_the_link_in_the_notification(tmp_path, monkeypatch, provider):
     sent = []
-    notifier = SimpleNamespace(send=sent.append)
+    notifier = SimpleNamespace(send=sent.append, backend="discord")
     with_notifier = partial(create_broker_app, notifier=notifier)
     monkeypatch.setattr("test_operator_ui.create_broker_app", with_notifier)
     monkeypatch.setattr("test_unifi.create_broker_app", with_notifier)

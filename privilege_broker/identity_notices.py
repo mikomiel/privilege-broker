@@ -14,7 +14,7 @@ from typing import Any
 
 from .core.passkeys import BrokerPasskey
 from .core.store import Store
-from .notifications import DiscordNotifier, describe_error, identity_message
+from .notifications import Notifier, describe_error, identity_message
 
 #: The pause doubles after each attempt, so the last one starts about two hours after the first.
 ATTEMPTS = 7
@@ -27,7 +27,7 @@ _LOG = logging.getLogger("privilege_broker.identity_notices")
 class IdentityNotices:
     """Send the pending notices. Without a *notifier*, they become ``disabled`` and are never sent."""
 
-    def __init__(self, store: Store, origin: str, notifier: DiscordNotifier | None) -> None:
+    def __init__(self, store: Store, origin: str, notifier: Notifier | None) -> None:
         self._store = store
         self._origin = origin
         self._notifier = notifier
@@ -95,7 +95,8 @@ class IdentityNotices:
             return row
 
     def _message(self, row: sqlite3.Row) -> str:
-        return identity_message(**describe_change(self._store, row), origin=self._origin)
+        plain = self._notifier is not None and self._notifier.backend == "ntfy"
+        return identity_message(**describe_change(self._store, row), origin=self._origin, plain=plain)
 
 
 def describe_change(store: Store, row: sqlite3.Row) -> dict[str, Any]:

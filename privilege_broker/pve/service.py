@@ -110,7 +110,14 @@ from ..core.registrations import (
 from ..core.replies import HttpReplies, ReplyCounterLayer
 from ..core.request_body import InputError, JsonObject, install_request_body_rules
 from ..identity_notices import IdentityNotices
-from ..notifications import DiscordNotifier, approval_message, describe_error
+from ..notifications import (
+    DiscordNotifier,
+    Notifier,
+    NtfyNotifier,
+    approval_message,
+    describe_error,
+    read_token_file,
+)
 from ..ui.admin import install_admin_ui
 from ..ui.labels import PveDisplayLabels, load_pve_labels
 from ..ui.operator import (
@@ -1145,7 +1152,7 @@ def _browser_status(row: dict[str, Any]) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def _notify(notifier: DiscordNotifier, store: BrokerStore, request_id: str, content: str) -> None:
+def _notify(notifier: Notifier, store: BrokerStore, request_id: str, content: str) -> None:
     """Send one approval notification and audit the outcome; never raises."""
     try:
         notifier.send(content)
@@ -1154,7 +1161,7 @@ def _notify(notifier: DiscordNotifier, store: BrokerStore, request_id: str, cont
         _LOG.warning("approval notification for %s failed: %s", request_id, detail)
         append_event(store, request_id, "notification_failed", detail, int(time.time()))
     else:
-        append_event(store, request_id, "notification_sent", "discord", int(time.time()))
+        append_event(store, request_id, "notification_sent", notifier.backend, int(time.time()))
 
 
 def missing_report_job(store: BrokerStore) -> Job:
@@ -1201,7 +1208,7 @@ def create_broker_app(
     cert_signer: CaCertificateSigner | None = None,
     *,
     policy: Policy,
-    notifier: DiscordNotifier | None = None,
+    notifier: Notifier | None = None,
     lifespan: Any = None,
     unifi_policy: UniFiPolicy | None = None,
     unifi_operator_token: str = "",
@@ -1411,6 +1418,7 @@ def create_broker_app(
                 expires_at=row["expires_at"],
                 approval_url=approval_url,
                 ct_label=effective_pve_labels.ct_label(row["ct_id"]),
+                plain=notifier.backend == "ntfy",
             )
             background_tasks.add_task(_notify, notifier, store, request_id, content)
         return {
@@ -1741,6 +1749,7 @@ def create_broker_app(
         agent_extractors += install_unifi_routes(
             app, store, signer, verifier, limiter, refuse, unifi_policy, unifi_operator_token,
             rp_id, origin, APPROVAL_HTML_TEMPLATE, notify_unifi,
+            plain_notices=notifier is not None and notifier.backend == "ntfy",
         )
     install_operator_ui(
         app,
@@ -1825,6 +1834,17 @@ def _show_log_lines() -> None:
     logger.setLevel(logging.INFO)
 
 
+def _boolean_setting(name: str) -> bool:
+    """Read a setting that is on or off, or refuse a value that does not clearly say which."""
+    value = os.environ.get(name, "").strip().casefold()
+    if value == "true":
+        return True
+    if value in ("", "false", "0", "no", "off"):
+        return False
+    # The value is not echoed: a credential can land in the wrong variable.
+    raise RuntimeError(f"{name} is invalid: it must be true, false, 0, no, off or empty")
+
+
 def create_broker_app_from_env() -> FastAPI:
     """Create an approval app from explicit deployment configuration.
 
@@ -1838,7 +1858,7 @@ def create_broker_app_from_env() -> FastAPI:
     rp_id = os.environ.get("PVE_BROKER_RP_ID", "")
     origin = os.environ.get("PVE_BROKER_ORIGIN", "")
     enrollment_key = os.environ.get("PVE_BROKER_ENROLLMENT_KEY", "")
-    enrollment_enabled = os.environ.get("PVE_BROKER_ENROLLMENT_ENABLED", "false").lower() == "true"
+    enrollment_enabled = _boolean_setting("PVE_BROKER_ENROLLMENT_ENABLED")
     policy_path = os.environ.get("PVE_BROKER_POLICY_FILE", "")
     cert_source = os.environ.get("PVE_BROKER_CERT_SOURCE", "")
     ca_key_path = os.environ.get("PVE_BROKER_CA_KEY_PATH", "")
@@ -1849,9 +1869,10 @@ def create_broker_app_from_env() -> FastAPI:
         "PVE_BROKER_LEASE_KEY_PATH": key_path,
         "PVE_BROKER_RP_ID": rp_id,
         "PVE_BROKER_ORIGIN": origin,
-        "PVE_BROKER_ENROLLMENT_KEY": enrollment_key,
         "PVE_BROKER_POLICY_FILE": policy_path,
     }
+    if enrollment_enabled:
+        required["PVE_BROKER_ENROLLMENT_KEY"] = enrollment_key.strip()
     if ca_key_path:
         required["PVE_BROKER_CERT_SOURCE"] = cert_source
     if unifi_policy_path:
@@ -1931,9 +1952,25 @@ def create_broker_app_from_env() -> FastAPI:
             CertificateCommandBuilder(CertificatePolicy(source=cert_source)),
         )
 
-    # A path, never the URL itself: the webhook URL is a credential.
+    # The value is not echoed: a credential can land in the wrong variable.
+    backend = os.environ.get("PVE_BROKER_NOTIFY_BACKEND", "") or "discord"
+    if backend not in ("discord", "ntfy"):
+        raise RuntimeError("PVE_BROKER_NOTIFY_BACKEND is invalid: it must be discord or ntfy")
+    token_path = os.environ.get("PVE_BROKER_NOTIFY_TOKEN_FILE", "")
+    if token_path and backend != "ntfy":
+        raise RuntimeError("PVE_BROKER_NOTIFY_TOKEN_FILE needs PVE_BROKER_NOTIFY_BACKEND=ntfy, or remove the file")
     try:
-        notifier = DiscordNotifier.from_file(os.environ.get("PVE_BROKER_NOTIFY_WEBHOOK_FILE", ""))
+        token = read_token_file(token_path)
+    except ValueError as exc:
+        raise RuntimeError(f"PVE_BROKER_NOTIFY_TOKEN_FILE is invalid: {exc}") from None
+    # A path, never the URL itself: the webhook URL is a credential.
+    webhook_path = os.environ.get("PVE_BROKER_NOTIFY_WEBHOOK_FILE", "")
+    notifier: Notifier | None
+    try:
+        if backend == "ntfy":
+            notifier = NtfyNotifier.from_file(webhook_path, token)
+        else:
+            notifier = DiscordNotifier.from_file(webhook_path)
     except ValueError as exc:
         raise RuntimeError(f"PVE_BROKER_NOTIFY_WEBHOOK_FILE is invalid: {exc}") from None
     if notifier is None:
@@ -1985,9 +2022,9 @@ def create_broker_app_from_env() -> FastAPI:
         except ValueError as exc:
             raise RuntimeError(f"PVE_BROKER_MONITORING_TOKEN_FILE is invalid: {exc}") from None
 
-    trust_client_address = os.environ.get("PVE_BROKER_TRUST_CLIENT_ADDRESS_HEADER", "false").lower() == "true"
-    admin_management = os.environ.get("PVE_BROKER_ADMIN_MANAGEMENT_ENABLED", "false").lower() == "true"
-    legacy_algorithms = os.environ.get("PVE_BROKER_PASSKEY_LEGACY_ALGORITHMS", "false").lower() == "true"
+    trust_client_address = _boolean_setting("PVE_BROKER_TRUST_CLIENT_ADDRESS_HEADER")
+    admin_management = _boolean_setting("PVE_BROKER_ADMIN_MANAGEMENT_ENABLED")
+    legacy_algorithms = _boolean_setting("PVE_BROKER_PASSKEY_LEGACY_ALGORITHMS")
     try:
         signer = LeaseSigner.from_pem_file(key_path)
     except RuntimeError as exc:

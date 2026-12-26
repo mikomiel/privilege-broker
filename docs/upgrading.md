@@ -31,9 +31,20 @@ before the upgrade:
 - `PVE_BROKER_MTLS_CLIENTS_JSON` with the same identity twice.
 - A [webhook file](configuration.md#operator-notifications) with a URL that is not
   `https://` and not `http://` to a loopback address.
+- `PVE_BROKER_ENROLLMENT_ENABLED`, `PVE_BROKER_TRUST_CLIENT_ADDRESS_HEADER`,
+  `PVE_BROKER_ADMIN_MANAGEMENT_ENABLED` or `PVE_BROKER_PASSKEY_LEGACY_ALGORITHMS`
+  with a value that is not `true`, `false`, `0`, `no`, `off` or empty, for example
+  `1` or `yes`. Write `true` for on and `false` for off. Capital letters and spaces
+  at the start or end do not count. Check for `true` with such spaces: 0.10.0 read
+  it as off, and now it turns the setting on.
 
 The error names the variable. `privilege-broker-admin recover start` applies the
 same rule to `PVE_BROKER_ORIGIN`. See [the settings](configuration.md).
+
+The service now needs `PVE_BROKER_ENROLLMENT_KEY` only while enrollment is on, and
+then a key of only spaces stops the start. With enrollment off, you can remove the key.
+Release 0.10.0 and older do not start without this key, so keep it for as long as you
+may go back to one of them.
 
 A redirect from the webhook is now a failed delivery. Put the final URL in the
 webhook file.

@@ -33,6 +33,7 @@ from cryptography.hazmat.primitives.serialization import (
     PublicFormat,
 )
 from fastapi.testclient import TestClient
+from test_notifications import listener
 from test_unifi import proposal
 
 from privilege_broker.core.canonical import b64decode, b64encode
@@ -2942,7 +2943,7 @@ class TestFactoryFromEnv:
         assert reply.json()["checks"]["certificate_authority"] == "missing"
 
     @pytest.mark.parametrize(
-        ("value", "status"), [(None, 404), ("", 404), ("false", 404), ("1", 404), ("true", 200), ("TRUE", 200)]
+        ("value", "status"), [(None, 404), ("", 404), ("false", 404), ("true", 200), ("TRUE", 200)]
     )
     def test_admin_management_setting(self, complete_env, monkeypatch, client_factory, value, status):
         monkeypatch.delenv("PVE_BROKER_ADMIN_MANAGEMENT_ENABLED", raising=False)
@@ -2950,7 +2951,7 @@ class TestFactoryFromEnv:
             monkeypatch.setenv("PVE_BROKER_ADMIN_MANAGEMENT_ENABLED", value)
         assert client_factory(svc.create_broker_app_from_env()).get("/security").status_code == status
 
-    @pytest.mark.parametrize(("value", "legacy"), [(None, False), ("false", False), ("1", False), ("true", True)])
+    @pytest.mark.parametrize(("value", "legacy"), [(None, False), ("false", False), ("true", True)])
     def test_legacy_algorithms_setting(self, complete_env, monkeypatch, value, legacy):
         monkeypatch.delenv("PVE_BROKER_PASSKEY_LEGACY_ALGORITHMS", raising=False)
         if value is not None:
@@ -2960,6 +2961,76 @@ class TestFactoryFromEnv:
         svc.create_broker_app_from_env()
         assert given["passkey_legacy_algorithms"] is legacy
         given["store"].close()
+
+    # Each on or off setting, with the argument of the application that it sets.
+    _SWITCHES = {
+        "PVE_BROKER_ENROLLMENT_ENABLED": "enrollment_enabled",
+        "PVE_BROKER_TRUST_CLIENT_ADDRESS_HEADER": "trust_client_address",
+        "PVE_BROKER_ADMIN_MANAGEMENT_ENABLED": "admin_management_enabled",
+        "PVE_BROKER_PASSKEY_LEGACY_ALGORITHMS": "passkey_legacy_algorithms",
+    }
+
+    @pytest.mark.parametrize(("name", "option"), _SWITCHES.items())
+    @pytest.mark.parametrize(
+        ("value", "on"),
+        [
+            (None, False),
+            ("", False),
+            (" \t", False),
+            ("false", False),
+            ("False", False),
+            ("0", False),
+            ("no", False),
+            ("NO", False),
+            ("off", False),
+            (" Off\n", False),
+            ("true", True),
+            ("TRUE", True),
+            (" true ", True),
+        ],
+    )
+    def test_on_or_off_setting(self, complete_env, monkeypatch, name, option, value, on):
+        monkeypatch.delenv(name, raising=False)
+        if value is not None:
+            monkeypatch.setenv(name, value)
+        given = {}
+        monkeypatch.setattr(svc, "create_broker_app", lambda **options: given.update(options))
+        svc.create_broker_app_from_env()
+        given["store"].close()
+        assert given[option] is on
+
+    @pytest.mark.parametrize("name", _SWITCHES)
+    @pytest.mark.parametrize("value", ["1", "yes", "on", "enabled", "tru", "true false", "synthetic-secret"])
+    def test_unclear_on_or_off_setting_refuses_to_start(self, complete_env, monkeypatch, name, value):
+        monkeypatch.setenv(name, value)
+        # The message is compared as a whole, so it cannot contain the value.
+        assert self._refused(complete_env, "synthetic-secret") == (
+            f"{name} is invalid: it must be true, false, 0, no, off or empty"
+        )
+
+    @pytest.mark.parametrize("key", [None, "", " ", " \t\n"], ids=["unset", "empty", "space", "blank"])
+    def test_enrollment_needs_a_key(self, complete_env, monkeypatch, key):
+        monkeypatch.setenv("PVE_BROKER_ENROLLMENT_ENABLED", "true")
+        monkeypatch.delenv("PVE_BROKER_ENROLLMENT_KEY")
+        if key is not None:
+            monkeypatch.setenv("PVE_BROKER_ENROLLMENT_KEY", key)
+        assert self._refused(complete_env, "") == (
+            "broker runtime configuration is incomplete: PVE_BROKER_ENROLLMENT_KEY is required"
+        )
+
+    @pytest.mark.parametrize("key", [None, ""], ids=["unset", "empty"])
+    def test_without_enrollment_the_service_starts_without_a_key(
+        self, complete_env, monkeypatch, client_factory, key
+    ):
+        monkeypatch.delenv("PVE_BROKER_ENROLLMENT_ENABLED", raising=False)
+        monkeypatch.delenv("PVE_BROKER_ENROLLMENT_KEY")
+        if key is not None:
+            monkeypatch.setenv("PVE_BROKER_ENROLLMENT_KEY", key)
+        client = client_factory(svc.create_broker_app_from_env())
+        assert client.get("/health").status_code == 200
+        for headers in ({}, {"X-Broker-Enrollment-Key": ""}, {"X-Broker-Enrollment-Key": _ENROLLMENT_KEY}):
+            reply = client.post("/v1/broker/enrollments", json={"operator": "test-operator"}, headers=headers)
+            assert (reply.status_code, reply.json()) == (404, {"detail": "not found", "code": "route_not_found"})
 
     @pytest.mark.parametrize("value", ["7775999", "0", "90d", "7_776_000"])
     def test_wrong_audit_retention_refuses_to_start(self, complete_env, monkeypatch, value):
@@ -3015,6 +3086,45 @@ class TestFactoryFromEnv:
         assert str(webhook_path) not in shown
         assert "synthetic-secret" not in shown
         assert not complete_env.with_name("broker.sqlite3").exists()
+
+    @pytest.mark.parametrize(
+        ("backend", "token", "problem"),
+        [
+            ("synthetic-secret", None, "BACKEND is invalid"),
+            ("Ntfy", None, "BACKEND is invalid"),
+            (" ", None, "BACKEND is invalid"),
+            ("", "synthetic-secret", "TOKEN_FILE needs"),
+            ("discord", "synthetic-secret", "TOKEN_FILE needs"),
+            ("ntfy", "", "TOKEN_FILE is invalid"),
+            ("ntfy", "synthetic-secret x", "TOKEN_FILE is invalid"),
+        ],
+    )
+    def test_wrong_notify_settings_refuse_to_start(self, complete_env, monkeypatch, backend, token, problem):
+        monkeypatch.setenv("PVE_BROKER_NOTIFY_BACKEND", backend)
+        token_path = complete_env.with_name("token")
+        if token is not None:
+            token_path.write_text(token)
+            monkeypatch.setenv("PVE_BROKER_NOTIFY_TOKEN_FILE", str(token_path))
+        with pytest.raises(RuntimeError, match=f"PVE_BROKER_NOTIFY_{problem}") as error:
+            svc.create_broker_app_from_env()
+        shown = "".join(traceback.format_exception(error.value))
+        assert str(token_path) not in shown and "synthetic-secret" not in shown
+        assert not complete_env.with_name("broker.sqlite3").exists()
+
+    def test_ntfy_settings_select_the_notifier_and_its_token(self, complete_env, monkeypatch):
+        given = []
+        monkeypatch.setattr(svc, "create_broker_app", lambda **options: given.append(options))
+        webhook_path, token_path = complete_env.with_name("webhook"), complete_env.with_name("token")
+        token_path.write_text("synthetic-token\n")
+        monkeypatch.setenv("PVE_BROKER_NOTIFY_BACKEND", "ntfy")
+        monkeypatch.setenv("PVE_BROKER_NOTIFY_TOKEN_FILE", str(token_path))
+        with listener() as (url, received):
+            webhook_path.write_text(url)
+            monkeypatch.setenv("PVE_BROKER_NOTIFY_WEBHOOK_FILE", str(webhook_path))
+            svc.create_broker_app_from_env()
+            given[0]["notifier"].send("synthetic message")
+        given[0]["store"].close()
+        assert received[0][0]["Authorization"] == "Bearer synthetic-token"
 
     def test_usable_webhook_file_starts_without_a_log_line(self, complete_env, monkeypatch, client_factory, caplog):
         webhook_path = complete_env.with_name("webhook")
@@ -3089,6 +3199,7 @@ class TestFactoryFromEnv:
         for name in required:
             monkeypatch.delenv(name)
         monkeypatch.delenv("UNIFI_BROKER_OPERATOR_PROXY_TOKEN", raising=False)
+        monkeypatch.setenv("PVE_BROKER_ENROLLMENT_ENABLED", "true")
         monkeypatch.setenv("PVE_BROKER_CA_KEY_PATH", "synthetic-ca")
         monkeypatch.setenv("UNIFI_BROKER_POLICY_FILE", "synthetic-unifi-policy")
         message = self._refused(complete_env, "synthetic")
@@ -3246,6 +3357,21 @@ class TestStoreDiscipline:
         migrate(unconfigured)
         assert unconfigured.consume_bootstrap("environment-key") is False
         assert unconfigured.consume_bootstrap("") is False
+        # The refusals left the bootstrap open: an empty key did not use it up.
+        assert unconfigured.bootstrap_closed() is False
+
+    @pytest.mark.parametrize("headers", [{}, {"X-Broker-Enrollment-Key": ""}], ids=["missing", "empty"])
+    def test_an_app_without_a_key_accepts_no_enrollment(
+        self, tmp_path: Path, signer: _LeaseSigner, resources, client_factory, headers
+    ) -> None:
+        """The factory refuses this combination. A caller of the application gets no access with it either."""
+        keyless = svc.BrokerStore(tmp_path / "keyless.sqlite3")
+        resources.callback(keyless.close)
+        client = client_factory(
+            svc.create_broker_app(store=keyless, signer=signer, policy=_POLICY, enrollment_enabled=True)
+        )
+        reply = client.post("/v1/broker/enrollments", json={"operator": "test-operator"}, headers=headers)
+        assert (reply.status_code, reply.json()["code"]) == (401, "authentication_required")
 
     def test_enrollment_options_runs_its_sql_under_the_store_lock(
         self,
@@ -3312,6 +3438,8 @@ class TestStoreDiscipline:
 
 
 class _FakeNotifier:
+    backend = "discord"
+
     def __init__(self, error: Exception | None = None) -> None:
         self.error = error
         self.sent: list[str] = []
@@ -3371,6 +3499,16 @@ class TestApprovalNotification:
         assert response.status_code == 201
         assert response.json()["status"] == "pending"
         _wait_for_event(store, response.json()["request_id"], "notification_failed")
+
+    def test_ntfy_gets_plain_text_and_the_audit_names_it(self, store, signer, extractor, client_factory) -> None:  # noqa: ANN001
+        with listener() as (url, received):
+            client = _notify_app(store, signer, extractor, svc.NtfyNotifier(url), client_factory=client_factory)
+            response = client.post("/v1/broker/requests", json=_body(reason="see a.example.test (now)"))
+            request_id = response.json()["request_id"]
+            _wait_for_event(store, request_id, "notification_sent")
+        assert "Reason: see a[.]example[.]test (now)\n" in received[0][1].decode()
+        (sent,) = [e for e in store.audit_events(request_id) if e["event"] == "notification_sent"]
+        assert sent["summary"] == "ntfy"
 
     def test_env_without_webhook_file_disables_notification(self, monkeypatch) -> None:  # noqa: ANN001
         monkeypatch.delenv("PVE_BROKER_NOTIFY_WEBHOOK_FILE", raising=False)

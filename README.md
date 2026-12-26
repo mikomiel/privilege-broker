@@ -28,7 +28,7 @@ Your policy file permits a restart of container 101.
    give tools to AI agents.
 2. The broker checks the policy, stores the request and returns a link to the
    approval page. The agent gives you the link, and the broker can send it to
-   Discord.
+   Discord or ntfy.
 3. The page shows the container, the action and the reason, marked as not
    verified. You have 5 minutes to decide. **After an approval, nothing has run
    yet.** The approval permits one run. It is not proof that something ran.

@@ -71,23 +71,30 @@ find it there, and the lines of that logger appear twice.
 | `PVE_BROKER_POLICY_FILE` | Required version-2 JSON policy path |
 | `PVE_BROKER_RP_ID` | Required WebAuthn relying-party hostname: the host of the origin or a parent domain of it, without a scheme, port or path |
 | `PVE_BROKER_ORIGIN` | Required browser origin, exactly as a browser sends it: `https://`, a lower-case host name (not an IP address) and a port only if it is not the default. No path, slash at the end or space. `http://` is permitted only for `localhost` and `*.localhost` |
-| `PVE_BROKER_ENROLLMENT_KEY` | Required bootstrap secret supplied by the deployment's credential mechanism; never print it or put it in command arguments |
-| `PVE_BROKER_ENROLLMENT_ENABLED` | Defaults to disabled; only the value `true` enables initial bootstrap enrollment |
+| `PVE_BROKER_ENROLLMENT_KEY` | Bootstrap secret, required only while enrollment is enabled (then not empty and not only spaces), supplied by the deployment's credential mechanism; never print it or put it in command arguments |
+| `PVE_BROKER_ENROLLMENT_ENABLED` | On or off (see below), default off. On enables initial bootstrap enrollment |
 | `PVE_BROKER_MTLS_CLIENTS_JSON` | Explicit identity-to-observed-IP map; unset rejects all agent calls. A value may be one address or a non-empty list, for example `{"agent-demo":"192.0.2.10"}`. An identity must not appear twice |
 | `PVE_BROKER_CA_KEY_PATH` | Optional private, unencrypted OpenSSH CA key for local `ssh-keygen`; absent returns `not_ready` for certificate fetch |
 | `PVE_BROKER_CERT_SOURCE` | Required when CA signing is configured: one explicit restricted address or CIDR with a prefix length (lists, netmasks and IPv6 zones are not supported) |
-| `PVE_BROKER_NOTIFY_WEBHOOK_FILE` | Optional private file containing the server-owned Discord webhook URL. The service does not start when it cannot use the file (see [operator notifications](#operator-notifications)) |
+| `PVE_BROKER_NOTIFY_BACKEND` | `discord` (default, also when empty) or `ntfy`. Any other value stops the start |
+| `PVE_BROKER_NOTIFY_WEBHOOK_FILE` | Optional private file containing the server-owned Discord webhook URL or ntfy topic URL. The service does not start when it cannot use the file (see [operator notifications](#operator-notifications)) |
+| `PVE_BROKER_NOTIFY_TOKEN_FILE` | Optional private file containing an [ntfy](#ntfy) access token. Only with the `ntfy` backend |
 | `PVE_BROKER_LABELS_FILE` | Optional version-1 JSON file mapping positive container ID strings to deployer-owned display labels (never grants authority; PVE `policy.json` remains unchanged) |
 | `PVE_BROKER_OPERATOR_SESSION_TTL_SECONDS` | Optional integer lifetime for operator console sessions on `/` (default `28800` / 8 hours, bounds `300` to `86400`) |
 | `PVE_BROKER_REQUEST_RETENTION_SECONDS` | Optional time in seconds, at least `172800` (2 days), after which the service deletes [old PVE requests](#retention-of-pve-requests). Without it, no PVE request is deleted |
 | `PVE_BROKER_AUDIT_RETENTION_SECONDS` | Optional age in seconds, at least `7776000` (90 days), after which the service deletes [audit rows](#audit-retention) that no request needs. Without it, no row is deleted |
-| `PVE_BROKER_ADMIN_MANAGEMENT_ENABLED` | Defaults to disabled; only the value `true` enables the [Security page](#security-page-security). Read [before you enable it](#before-you-enable-it) |
-| `PVE_BROKER_PASSKEY_LEGACY_ALGORITHMS` | Defaults to disabled; only the value `true` also offers ES256 and EdDSA for a passkey that an admin adds, or an invited person registers, with the [Security page](#add-replace-or-revoke-a-passkey) |
-| `PVE_BROKER_TRUST_CLIENT_ADDRESS_HEADER` | Defaults to disabled; only the value `true` makes the broker read `X-Broker-Client-Address` (see [request limits](#request-limits)) |
+| `PVE_BROKER_ADMIN_MANAGEMENT_ENABLED` | On or off (see below), default off. On enables the [Security page](#security-page-security). Read [before you enable it](#before-you-enable-it) |
+| `PVE_BROKER_PASSKEY_LEGACY_ALGORITHMS` | On or off (see below), default off. On also offers ES256 and EdDSA for a passkey that an admin adds, or an invited person registers, with the [Security page](#add-replace-or-revoke-a-passkey) |
+| `PVE_BROKER_TRUST_CLIENT_ADDRESS_HEADER` | On or off (see below), default off. On makes the broker read `X-Broker-Client-Address` (see [request limits](#request-limits)) |
 | `PVE_BROKER_MONITORING_TOKEN_FILE` | Optional private file with the bearer token for [`GET /ready`](#readiness) and [`GET /metrics`](#metrics): at least 32 printable ASCII characters without spaces. The service does not start when it cannot use the file |
 
 The factory checks these values before it creates the database. A refused start
 names the variable and does not repeat its value.
+
+For an "on or off" setting, the value `true` turns it on. `false`, `0`, `no`, `off` and an empty
+value turn it off, and so does a setting that is not set. Capital letters and spaces
+at the start or end do not count. Each other value, also `1`, `yes` or `on`, stops
+the start.
 
 The factory does not create keys, install a TLS frontend, populate a target
 policy or provision credentials. Protect secret files and process access with
@@ -105,8 +112,10 @@ The frontend sets the two mTLS headers and `X-Unifi-Broker-Operator` itself,
 replacing the value of the caller. It passes the `Origin` of the browser once and
 without a change; never set `Origin` to a fixed value.
 
-The [nginx example](../examples/frontend/nginx.conf) does this, and
-[First installation](first-installation.md) uses it.
+The [nginx example](../examples/frontend/nginx.conf) and the
+[Caddy example](../examples/frontend/Caddyfile) do this.
+[First installation](first-installation.md) uses nginx and says how to
+[use Caddy](first-installation.md#use-caddy-in-place-of-nginx).
 
 Keep the backend inaccessible to agents and untrusted local processes. Loopback
 alone does not authenticate a local caller. Disable Uvicorn proxy-header
@@ -705,7 +714,7 @@ A new enrollment replaces an open one. If the broker refuses an authenticator, t
 enrollment stays open for another one until its deadline, 5 minutes after the start.
 After the first passkey, or after a revocation or a recovery on the host, each
 enrollment link answers `enrollment bootstrap is unavailable`. Disable enrollment
-after provisioning. The [host command](database.md#show-the-admins-revoke-a-passkey-and-end-sessions)
+after provisioning; you can then also remove the enrollment key. The [host command](database.md#show-the-admins-revoke-a-passkey-and-end-sessions)
 revokes a passkey, and [recovers an admin](database.md#recover-an-admin) who has no
 usable passkey. In the browser, the [Security page](#security-page-security) can also
 add, rename and revoke a passkey.
@@ -1657,15 +1666,35 @@ Older versions started without notifications when the file was missing,
 unreadable or empty. Before an upgrade, make sure that the account of the service
 can read the file and that the file is not empty, or remove the setting.
 
-The sender escapes agent-controlled text, disables mentions and link embeds,
+For Discord, the sender escapes agent-controlled text, disables mentions and link embeds,
 uses English labels and explicit UTC expiry, and applies a transport timeout.
 Audit records distinguish successful delivery from failure without storing
-the webhook URL or raw provider error. Neither outcome approves the request.
+the webhook URL or raw provider error. A successful delivery records the backend name. Neither outcome approves the request.
 
 FastAPI owns after-response delivery tasks. For a request, this is not a durable
 notification queue: a crash can lose delivery, and an HTTP response is not evidence
 that a message reached an operator. Approval, notification and execution remain
 separate states. No Discord or PVE request is made by the test suite.
+
+### ntfy
+
+```sh
+PVE_BROKER_NOTIFY_BACKEND=ntfy
+PVE_BROKER_NOTIFY_WEBHOOK_FILE=/run/secrets/notify-url     # contains https://ntfy.example.test/your-topic
+PVE_BROKER_NOTIFY_TOKEN_FILE=/run/secrets/notify-token     # optional
+```
+
+The name of a public ntfy topic works like a password: everybody who knows it can
+read the messages and send their own. Use a long random name, or a server with
+access control. The reason text of each request, with the targets and names in the
+message, goes to the ntfy service.
+
+The service publishes plain text of at most 4096 bytes with the fixed title
+`privilege-broker`, and sends the token as `Authorization: Bearer`. In text that the
+broker did not create, it shows `.` inside a word as `[.]`, `://` as `[:]//` and `@`
+as `[@]`, so that no client turns it into a link. The token must be printable ASCII
+without spaces. The service does not start with a token file that it cannot use, or
+with a token file and the `discord` backend.
 
 ### Notices of identity changes
 
