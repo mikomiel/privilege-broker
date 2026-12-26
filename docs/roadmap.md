@@ -18,8 +18,6 @@ details.
   ([#133](https://github.com/mikomiel/privilege-broker/issues/133)).
 - Withdraw an approval that is not picked up
   ([#200](https://github.com/mikomiel/privilege-broker/issues/200)).
-- Add a tested Caddy example
-  ([#296](https://github.com/mikomiel/privilege-broker/issues/296)).
 - Let an executor check the passkey approval itself
   ([#141](https://github.com/mikomiel/privilege-broker/issues/141)).
 

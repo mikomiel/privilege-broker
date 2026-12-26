@@ -1,0 +1,150 @@
+# Sample TLS frontend for the approval service: a complete Caddyfile with the
+# same two listeners and rules as nginx.conf in this directory.
+# docs/first-installation.md says how the two differ.
+#
+# The service on 127.0.0.1:8940 believes the headers of this proxy, so a mistake
+# here is a security defect:
+# - "header_up -*" removes every header of the client. After it, each block sets
+#   only the headers that it permits or that the service trusts.
+# - Caddy sends an empty header for a value that is not there. The "vars" lines
+#   remove a permitted header that the client did not send. Keep one for each.
+# - Caddy expands a placeholder in a value only once, so a client cannot use one.
+# - Caddy passes on the trailers of a chunked body, and "header_up" does not
+#   remove them. So each block refuses a chunked body. Keep the "@chunked" lines.
+{
+	admin off
+	persist_config off
+	auto_https off
+	ocsp_stapling off
+	# IPv4 only, as in nginx.conf.
+	default_bind tcp4/0.0.0.0
+	servers {
+		# No HTTP/2 and no HTTP/3.
+		protocols h1
+		max_header_size 32KB
+		timeouts {
+			read_header 60s
+			read_body 60s
+			write 120s
+			idle 75s
+		}
+	}
+}
+
+(backend) {
+	# There is no access log. nginx.conf has one, because nginx writes it by
+	# default. Neither sample limits the rate of requests. The service does that.
+	compression off
+	dial_timeout 60s
+	response_header_timeout 60s
+	read_timeout 60s
+	write_timeout 60s
+}
+
+# Browsers of the operators. There is no client certificate here, so no agent
+# identity goes to the service.
+:443 {
+	tls /etc/caddy/broker/server-cert.pem /etc/caddy/broker/server-key.pem
+
+	# The console, the Security page, the pages that register a passkey and the
+	# approval page. The start of the first enrollment, POST
+	# /v1/broker/enrollments, is possible only on the broker host.
+	@browser path_regexp ^/(security)?$|^/v1/operator/|^/v1/broker/(enroll/|enrollments/|register$|registrations/)|^/v1/broker/requests/[^/]+/(approval|approval/options|denial|status)$
+	handle @browser {
+		@chunked header Transfer-Encoding *
+		respond @chunked 411
+		# The service accepts request bodies up to 256 KiB.
+		request_body {
+			max_size 256KiB
+		}
+		@no_origin not header_regexp Origin .
+		vars @no_origin no_origin Origin
+		@no_cookie not header_regexp Cookie .
+		vars @no_cookie no_cookie Cookie
+		@no_type not header_regexp Content-Type .
+		vars @no_type no_type Content-Type
+
+		reverse_proxy 127.0.0.1:8940 {
+			# Read the body before the call to the service, as nginx does,
+			# so that a slow client does not hold the service.
+			request_buffers 257KiB
+			transport http {
+				import backend
+			}
+			header_up -*
+			# An empty User-Agent stops the one that Caddy would add.
+			header_up User-Agent ""
+			header_up Host {host}
+			header_up Origin {header.Origin}
+			header_up Cookie {header.Cookie}
+			header_up Content-Type {header.Content-Type}
+			header_up X-Broker-Client-Address {remote_host}
+			header_up -{vars.no_origin}
+			header_up -{vars.no_cookie}
+			header_up -{vars.no_type}
+		}
+	}
+	# Everything else, also the agent routes, /ready and /metrics.
+	handle {
+		respond 404
+	}
+}
+
+# Agents. Caddy ends the TLS handshake of a client without a valid certificate of
+# this CA and does not contact the service.
+:8443 {
+	tls /etc/caddy/broker/server-cert.pem /etc/caddy/broker/server-key.pem {
+		# Use a CA that signs only certificates for agents of this broker.
+		# Never use a public CA. Any other mode would let clients in that Caddy
+		# did not verify.
+		client_auth {
+			mode require_and_verify
+			trust_pool file /etc/caddy/broker/broker-ca.pem
+		}
+	}
+
+	@agent path_regexp ^/v1/broker/(lease-public-key|requests|requests/[^/]+|requests/[^/]+/(lease|certificate|result|cancel))$
+	handle @agent {
+		@chunked header Transfer-Encoding *
+		respond @chunked 411
+		request_body {
+			max_size 256KiB
+		}
+		@no_type not header_regexp Content-Type .
+		vars @no_type no_type Content-Type
+		@no_key not header_regexp Idempotency-Key .
+		vars @no_key no_key Idempotency-Key
+		@no_report not header_regexp Execution-Report .
+		vars @no_report no_report Execution-Report
+
+		reverse_proxy 127.0.0.1:8940 {
+			request_buffers 257KiB
+			transport http {
+				import backend
+			}
+			header_up -*
+			header_up User-Agent ""
+			header_up Host {host}
+			header_up Content-Type {header.Content-Type}
+			header_up Idempotency-Key {header.Idempotency-Key}
+			header_up Execution-Report {header.Execution-Report}
+			# From the verified certificate and the connection. The identity is
+			# the subject, for example CN=agent-demo.
+			# PVE_BROKER_MTLS_CLIENTS_JSON must have exactly this text.
+			# Caddy does not always write the complete subject: of two CN, only
+			# the last one stays. Put each part in a subject once, in the order
+			# O, OU, CN, in ASCII. Then the text is the same as with nginx.
+			# Never sign a subject that an agent chose.
+			header_up X-Pve-Broker-Mtls-Identity {http.request.tls.client.subject}
+			header_up X-Pve-Broker-Mtls-Source-Ip {remote_host}
+			header_up X-Broker-Client-Address {remote_host}
+			header_up -{vars.no_type}
+			header_up -{vars.no_key}
+			header_up -{vars.no_report}
+		}
+	}
+	# Everything else, also the approval pages, /ready and /metrics.
+	handle {
+		respond 404
+	}
+}
