@@ -15,6 +15,13 @@ Restart=on-failure
 RestartSec=5
 # Exit 2 is a configuration error; a restart cannot fix it.
 RestartPreventExitStatus=2
+# On a stop, only the worker gets SIGTERM. It finishes the operation in progress
+# with its ssh process, stores the result and exits.
+KillMode=mixed
+# Seconds: lease 15 + certificate 15 + connection tests 35 +
+# PVE_WORKER_SSH_TIMEOUT 240 + report 10 = 315, plus a margin. Raise this value
+# when you raise the SSH timeout.
+TimeoutStopSec=360
 # PVE_BROKER_STATE_DIR. Pending requests survive a restart.
 StateDirectory=privilege-broker-agent
 StateDirectoryMode=0700
