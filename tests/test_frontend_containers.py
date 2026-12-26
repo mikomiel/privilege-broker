@@ -135,6 +135,7 @@ def _send(proxy, port: str, path: str, headers=(), method="GET", body=b"", clien
     proxy.seen.clear()
     own = proxy.certificates[0]
     context = ssl.create_default_context(cafile=own / "broker-ca.pem")
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
     if port == "8443" and client != Path():
         folder = client or own
         context.load_cert_chain(folder / "agent-cert.pem", folder / "agent-key.pem")
@@ -254,6 +255,7 @@ def test_a_trailer_of_the_client_does_not_reach_the_service(proxy) -> None:
 
 def test_neither_port_speaks_http_2_or_http_3(proxy) -> None:
     context = ssl.create_default_context(cafile=proxy.certificates[0] / "broker-ca.pem")
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(proxy.certificates[0] / "agent-cert.pem", proxy.certificates[0] / "agent-key.pem")
     context.set_alpn_protocols(["h2", "http/1.1"])
     for port in proxy.ports.values():
