@@ -1223,7 +1223,8 @@ and never requests a second certificate. Dispatch uses fixed non-interactive SSH
 sends `{"action", "ct_id", "lease", "signature"}` on stdin, preserving the
 dispatcher wire contract. A node that does not host the target answers exit 3
 with exactly `{"error": "not_on_this_node", "exit_code": 3}`, and the next configured
-node is tried with the same certificate. A transport timeout, capture-limit abort,
+node is tried with the same certificate. The worker also goes to the next node when a
+node [accepts no connection](#a-node-that-is-offline). A transport timeout, capture-limit abort,
 capture I/O failure, an outcome that the dispatcher marked as unknown, or any exit status without a valid
 dispatcher reply is `unknown`: the remote
 operation may have run, so no failover or redispatch is attempted. A request
@@ -1256,6 +1257,7 @@ never sends output, a node name or an error text.
 | The dispatcher marked the outcome as unknown | `uncertain` | `DISPATCHER_UNKNOWN` |
 | Timeout, lost connection or no valid dispatcher reply | `uncertain` | `NO_VALID_REPLY` |
 | The worker stopped during the dispatch | `uncertain` | `WORKER_STOPPED` |
+| At least one node was skipped, and no other node has the container | `uncertain` | `WORKER_ERROR` |
 | Any other error or an expiry | `uncertain` | `WORKER_ERROR` |
 
 A valid reply is one complete JSON object with the lease ID, the same exit status and
@@ -1467,9 +1469,40 @@ The [sample unit](../examples/worker/privilege-broker-worker.service) and
 dedicated account. The bridge must use the same account, because request inputs
 and ephemeral keys are readable only by their owner.
 
-The worker writes the certificate file just before the first SSH connection. After
-a stop with that file present, the next start ends the request as `unknown` and
-never repeats the operation. After an earlier stop, no operation ran. The next
+#### A node that is offline
+
+With two or more targets, the worker opens a TCP connection to the SSH port of a
+target and closes it before it starts `ssh`. It sends nothing on this connection.
+
+- **No address of the target accepts the connection in 5 seconds.** The worker logs a
+  warning and skips this target. It never starts `ssh` for it in this request.
+- **The connection works.** The worker starts `ssh`. If `ssh` then fails, for example
+  with exit status 255, the operation may have run. The result is `unknown`, and the
+  worker tries no other target.
+- **The test cannot decide.** The worker starts `ssh` without a test. This is so when
+  the name of the target does not resolve, when the target is an `ssh://` address, and
+  from 30 seconds after the worker received the certificate. The last limit leaves time
+  to use the certificate, which is valid for 120 seconds.
+
+The connection tests can add up to 35 seconds to one operation (30 seconds to start them
+and 5 seconds for the last one), plus the time to resolve the names, so include them in
+the stop time limit of the service (`TimeoutStopSec`).
+
+If a target was skipped and no other target has the container, the local result is
+`error`, and its text names the skipped targets. No operation ran. The report is
+`uncertain` with `WORKER_ERROR` and not `TARGET_NOT_FOUND`, because a skipped node can
+have the container. Start the node, then make a new request.
+
+The worker does no test with one target, or when a library caller supplies its own
+`ssh_runner`, which can use another route to the node. The worker uses `ssh -F /dev/null`.
+Thus a host alias, `ProxyJump` or `ProxyCommand` from an SSH configuration file has no
+effect, and the test uses the same direct route as `ssh`.
+
+The worker writes the certificate file just before the first SSH connection, or before
+the [connection tests](#a-node-that-is-offline) when it does them. After a stop with
+that file present, the next start ends the request as `unknown` and never repeats the
+operation. This is also so after a stop during the tests, although SSH did not start.
+After an earlier stop, no operation ran. The next
 start continues with the request, or ends it as `error` if the broker already
 issued the certificate.
 
