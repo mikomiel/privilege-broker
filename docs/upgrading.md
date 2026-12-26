@@ -1,85 +1,98 @@
 # Upgrade
 
-This page is for a person who runs release 0.7.0, 0.8.0 or 0.9.0. These releases
-do not have `privilege-broker-state`, so make the backup with
-[`sqlite3`](database.md#upgrade). Release 0.10.0 has the command, and its
-[`backup` command](database.md#check-for-work-and-make-a-backup) can make the
-backup before a later upgrade.
+This page is for a person who runs release 0.7.0, 0.8.0, 0.9.0 or 0.10.0. Releases
+0.7.0 to 0.9.0 do not have `privilege-broker-state`, so make the backup with
+[`sqlite3`](database.md#upgrade). With 0.10.0, you can use its
+[`backup` command](database.md#check-for-work-and-make-a-backup).
 
 You do not need to install the releases between your release and the new one,
 because the first start runs all missing database steps.
 
 | Upgrade | Read |
 | --- | --- |
+| 0.10.0 to 0.11.0 | [From 0.10.0 to 0.11.0](#from-0100-to-0110) |
+| 0.9.0 to 0.11.0 | First the [changes in 0.11.0](#changes-in-0110). Then [From 0.9.0 to 0.10.0](#from-090-to-0100), with the 0.11.0 files. The first start changes the schema from step 8 to step 14. |
+| 0.8.0 to 0.11.0 | First the changes in [0.10.0](#changes-in-0100) and [0.11.0](#changes-in-0110). Then [From 0.8.0 to 0.9.0](#from-080-to-090), with the 0.11.0 files. The first start changes the schema from step 7 to step 14. |
+| 0.7.0 to 0.11.0 | First the changes in [0.9.0](#changes-in-090), [0.10.0](#changes-in-0100) and [0.11.0](#changes-in-0110). Then [From 0.7.0 to 0.8.0](#from-070-to-080), with the 0.11.0 files. |
 | 0.9.0 to 0.10.0 | [From 0.9.0 to 0.10.0](#from-090-to-0100) |
 | 0.8.0 to 0.10.0 | [From 0.8.0 to 0.9.0](#from-080-to-090), with the 0.10.0 files. The first start changes the schema from step 7 to step 14. Then the [changes in 0.10.0](#changes-in-0100). |
 | 0.7.0 to 0.10.0 | [From 0.7.0 to 0.8.0](#from-070-to-080), with the 0.10.0 files. Then the changes in [0.9.0](#changes-in-090) and [0.10.0](#changes-in-0100). |
 | 0.8.0 to 0.9.0 | [From 0.8.0 to 0.9.0](#from-080-to-090) |
-| 0.7.0 to 0.9.0 | First [From 0.7.0 to 0.8.0](#from-070-to-080), with the 0.9.0 files. Then the [changes in 0.9.0](#changes-in-090). |
 | 0.7.0 to 0.8.0 | [From 0.7.0 to 0.8.0](#from-070-to-080) |
 
-## Changes after 0.10.0
+## From 0.10.0 to 0.11.0
 
-The service now refuses some values at start that 0.10.0 accepted. Correct them
-before the upgrade:
+1. Wait until no request is pending or approved, and the worker has a result for
+   each request. This is a precaution.
+2. Read the [changes in 0.11.0](#changes-in-0110) and correct the settings of the
+   service and the worker.
+3. Stop the bridge and the worker. Then stop the service and make a
+   [backup of the database](database.md#check-for-work-and-make-a-backup). The schema
+   stays at step 14, so this is a precaution.
+4. Start the new service with the corrected settings.
+5. Start the bridge and the worker. The service, the worker and the MCP server need
+   the new release to get its changes. The behavior of the bridge did not change, and
+   the dispatcher and the node files did not change. So you can upgrade the programs
+   at different times. A mix of 0.10.0 and 0.11.0 was not run as a test.
+6. Do the [checks after the upgrade](#after-the-upgrade).
+
+### Changes in 0.11.0
+
+The service refuses at start some values that 0.10.0 and older accepted:
 
 - `PVE_BROKER_ORIGIN` with a path, a slash at the end, a space, an upper-case
   letter, the default port, an IP address, or `http://` for another host than
-  `localhost` or `*.localhost`.
+  `localhost` or `*.localhost`. `privilege-broker-admin recover start` applies the
+  same rule.
 - `PVE_BROKER_RP_ID` that is not the host of the origin or a parent domain of it.
 - `PVE_BROKER_CERT_SOURCE` with a netmask or an IPv6 zone.
 - `PVE_BROKER_MTLS_CLIENTS_JSON` with the same identity twice.
 - A [webhook file](configuration.md#operator-notifications) with a URL that is not
-  `https://` and not `http://` to a loopback address.
+  `https://` and not `http://` to a loopback address, or that has user information.
 - `PVE_BROKER_ENROLLMENT_ENABLED`, `PVE_BROKER_TRUST_CLIENT_ADDRESS_HEADER`,
   `PVE_BROKER_ADMIN_MANAGEMENT_ENABLED` or `PVE_BROKER_PASSKEY_LEGACY_ALGORITHMS`
   with a value that is not `true`, `false`, `0`, `no`, `off` or empty, for example
-  `1` or `yes`. Write `true` for on and `false` for off. Capital letters and spaces
-  at the start or end do not count. Check for `true` with such spaces: 0.10.0 read
-  it as off, and now it turns the setting on.
+  `1` or `yes`. Capital letters and spaces at the start or end do not count. Check
+  for `true` with such spaces: 0.10.0 read it as off, and 0.11.0 turns the setting on.
 
-The error names the variable. `privilege-broker-admin recover start` applies the
-same rule to `PVE_BROKER_ORIGIN`. See [the settings](configuration.md).
+The error names the variable. See [the settings](configuration.md).
 
-The service now needs `PVE_BROKER_ENROLLMENT_KEY` only while enrollment is on, and
-then a key of only spaces stops the start. With enrollment off, you can remove the key.
-Release 0.10.0 and older do not start without this key, so keep it for as long as you
-may go back to one of them.
+| Change | Action |
+| --- | --- |
+| The service needs `PVE_BROKER_ENROLLMENT_KEY` only while enrollment is on, and then a key of only spaces stops the start. | With enrollment off, you can remove the key. Keep it for as long as you may [return](#return-to-0100). |
+| A redirect from the webhook is a failed delivery. | Put the final URL in the webhook file. |
+| The service refuses (HTTP 403) a request in which a trust header that it checks occurs more than once: `X-Pve-Broker-Mtls-Identity`, `X-Pve-Broker-Mtls-Source-Ip`, `Origin` or `X-Unifi-Broker-Operator`. | With your own TLS frontend, set the two mTLS headers and `X-Unifi-Broker-Operator` and replace the value of the caller. Pass the `Origin` of the browser once and without a change, never a fixed value. The [nginx example](../examples/frontend/nginx.conf) does this. |
+| A stopping worker finishes the operation in progress. | With your own systemd unit, copy `KillMode=mixed` and `TimeoutStopSec=360` from the [sample unit](../examples/worker/privilege-broker-worker.service) and run `systemctl daemon-reload` before the restart. Without them, a stop during an operation can still end with the outcome `unknown`. See [the worker command](configuration.md#worker-command). |
+| With two or more nodes, the worker opens and closes a TCP connection to a node before SSH. See [A node that is offline](configuration.md#a-node-that-is-offline). | None. |
+| The worker deletes private keys that no request uses and temporary files, when they are at least one day old. The first round is directly after the start. See [Leftover keys and temporary files](configuration.md#leftover-keys-and-temporary-files). | None. |
+| A target in `PVE_WORKER_SSH_TARGETS` with a bad port form or without a host stops the worker command at start. `ssh://` targets are not checked for the port form. | Correct the list. |
+| The [container image](configuration.md#container-image) listens on the port of `UVICORN_PORT`. 0.10.0 ignored this variable and listened on port 8940. | If the container has the variable already, remove it. With another port, change the TLS frontend when the new release starts. |
+| A panic in a tool no longer ends the [MCP server](configuration.md#mcp-server). | None. |
 
-A redirect from the webhook is now a failed delivery. Put the final URL in the
-webhook file.
+New and optional:
 
-The service now refuses (HTTP 403) a request in which a trust header that it
-checks occurs more than once: `X-Pve-Broker-Mtls-Identity`,
-`X-Pve-Broker-Mtls-Source-Ip`, `Origin` or `X-Unifi-Broker-Operator`. The
-frontend sets the two mTLS headers and `X-Unifi-Broker-Operator` itself and
-replaces the value of the caller. It passes the `Origin` of the browser once and
-without a change. Never set `Origin` to a fixed value. The
-[nginx example](../examples/frontend/nginx.conf) follows these rules.
+- [ntfy](configuration.md#ntfy) notifications.
+- A [Caddy example](first-installation.md#use-caddy-in-place-of-nginx) for the TLS frontend.
+- An [SSH port for each target](configuration.md#ssh-port-of-a-target).
+- A [port for the service in the container](configuration.md#container-image).
 
-With your own systemd unit for the worker, copy `KillMode=mixed` and
-`TimeoutStopSec=360` from the
-[sample unit](../examples/worker/privilege-broker-worker.service) and run
-`systemctl daemon-reload` before the restart. Without them, a stop during an operation
-can still end with the outcome `unknown`. See
-[the worker command](configuration.md#worker-command).
+### Return to 0.10.0
 
-With two or more nodes, the worker now opens and closes a TCP connection to a node
-before SSH. See [A node that is offline](configuration.md#a-node-that-is-offline).
+The database schema is step 14 in both releases, so 0.10.0 starts with the database of
+0.11.0. You do not need the backup. This return was not run as a test. Stop the bridge,
+the worker and the service, undo these settings and start 0.10.0:
 
-The worker now deletes private keys that no request uses and temporary files, when they
-are at least one day old. The first round is directly after the start. See
-[Leftover keys and temporary files](configuration.md#leftover-keys-and-temporary-files).
-
-The [container image](configuration.md#container-image) now listens on the port of
-`UVICORN_PORT`. 0.10.0 ignored this variable and listened on port 8940. If the variable is
-already in the environment of the container, the simple way is to remove it before the
-upgrade. With another port, change the frontend when the new release starts, and change it
-back after a return to 0.10.0.
-
-A target in `PVE_WORKER_SSH_TARGETS` can now
-[name its SSH port](configuration.md#ssh-port-of-a-target). A target with a bad port
-form, except an `ssh://` target, now stops the worker command at start.
+- Set `PVE_BROKER_ENROLLMENT_KEY`, also with enrollment off. 0.10.0 does not start
+  without it.
+- The 0.10.0 image ignores `UVICORN_PORT` and listens on port 8940. Change the TLS
+  frontend back to this port.
+- 0.10.0 does not take a port out of a worker target. It gives the whole entry to
+  `ssh`, with the port of `PVE_WORKER_SSH_PORT`. Remove the port and the brackets
+  from each entry. All nodes must then accept SSH on this one port.
+- 0.10.0 ignores `PVE_BROKER_NOTIFY_BACKEND` and `PVE_BROKER_NOTIFY_TOKEN_FILE`, and
+  sends the Discord format without a token to the URL in the webhook file. With ntfy,
+  put a Discord webhook URL in the file or remove
+  `PVE_BROKER_NOTIFY_WEBHOOK_FILE`.
 
 ## From 0.9.0 to 0.10.0
 
@@ -198,7 +211,8 @@ start it.
 
 Follow the steps first, then read the
 [changes that need an action](#changes-that-need-an-action). All of this section also
-applies to an upgrade from 0.7.0 to 0.9.0.
+applies to an upgrade from 0.7.0 to a later release: use its files, and read also the
+changes of each release up to it.
 
 ### Before the upgrade
 
@@ -279,7 +293,7 @@ If the versions are different for some time:
 
 Stop the bridge and the worker first. Then follow
 [Return to an earlier release](database.md#return-to-an-earlier-release). Release
-0.7.0 starts with the database of 0.8.0, 0.9.0 or 0.10.0, so you do not need the backup. After
+0.7.0 starts with the database of 0.8.0 to 0.11.0, so you do not need the backup. After
 the return:
 
 - `execution_state` is always `not_executed` again, and the reports are not visible.
