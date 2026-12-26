@@ -187,6 +187,23 @@ def test_agent_is_refused_before_everything_else(admins) -> None:
     assert store.connection.total_changes == changes
 
 
+@pytest.mark.parametrize("second", [ORIGIN, "https://other.example.test"])
+def test_a_repeated_origin_is_refused(admins, second) -> None:
+    store, first, *_ = admins
+    proposal = first.propose(name="New name").json()
+    credential = first.sign(proposal["options"]["challenge"])
+    changes = store.connection.total_changes
+    headers = [("origin", ORIGIN), ("origin", second)]
+    for path, body in (
+        (CHANGES, {"kind": "admin.rename", "params": {"name": "Other"}}),
+        (f"{CHANGES}/{proposal['change_id']}/apply", {"credential": credential}),
+        ("/v1/operator/logout", None),
+    ):
+        refused = first.client.post(path, json=body, headers=headers)
+        assert _result(refused) == (403, {"detail": "valid origin header is required", "code": "access_denied"})
+    assert store.connection.total_changes == changes
+
+
 @pytest.mark.parametrize("origin", [None, "null", "https://other.example.test", f"{ORIGIN}.example.test"])
 def test_another_origin_cannot_propose_or_apply(admins, origin) -> None:
     store, first, *_ = admins

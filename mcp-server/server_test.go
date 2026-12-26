@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -91,7 +92,15 @@ func connect(t *testing.T, mode string, timeout time.Duration) fixture {
 	if mode == "missing" {
 		argv = []string{"/missing/privilege-broker-bridge"}
 	}
-	server := newServer(&bridge{command: newCommand(argv, timeout), publicURL: testURL})
+	f := serve(t, &bridge{command: newCommand(argv, timeout), publicURL: testURL})
+	f.file = file
+	return f
+}
+
+// serve connects a client session to a server for this bridge.
+func serve(t *testing.T, b *bridge) fixture {
+	t.Helper()
+	server := newServer(b)
 	serverSide, clientSide := mcp.NewInMemoryTransports()
 	if _, err := server.Connect(t.Context(), serverSide, nil); err != nil {
 		t.Fatal(err)
@@ -102,7 +111,7 @@ func connect(t *testing.T, mode string, timeout time.Duration) fixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { session.Close() })
-	return fixture{session, file}
+	return fixture{session: session}
 }
 
 func (f fixture) starts() []string {
@@ -171,6 +180,43 @@ func TestEachOutcomeOfTheCommand(t *testing.T) {
 				t.Errorf("starts: %q", document)
 			}
 		})
+	}
+}
+
+func TestAPanicInAToolIsRecovered(t *testing.T) {
+	var logged bytes.Buffer
+	flags := log.Flags()
+	log.SetFlags(0)
+	log.SetOutput(&logged)
+	t.Cleanup(func() {
+		log.SetFlags(flags)
+		log.SetOutput(io.Discard)
+	})
+	program, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		tool, operation, mode, want string
+		arguments                   map[string]any
+	}{
+		{"pve_mutation_request", "request", "created", textUnknown, createArguments},
+		{"pve_mutation_status", "status", "succeeded", textStatusFailed, statusArguments},
+	} {
+		// An empty argument list panics after the call took the command slot.
+		c := newCommand(nil, 10*time.Second)
+		f := serve(t, &bridge{command: c, publicURL: testURL})
+		logged.Reset()
+		if text, failed := f.call(t.Context(), t, row.tool, row.arguments); !failed || text != row.want {
+			t.Errorf("%s: got %q, want %q", row.tool, text, row.want)
+		}
+		if want := row.operation + ": internal panic recovered\n"; logged.String() != want {
+			t.Errorf("%s: log %q, want %q", row.tool, logged.String(), want)
+		}
+		c.argv = []string{program, "helper", row.mode, filepath.Join(t.TempDir(), "starts")}
+		if text, failed := f.call(t.Context(), t, row.tool, row.arguments); failed {
+			t.Errorf("%s: the next call got %q", row.tool, text)
+		}
 	}
 }
 

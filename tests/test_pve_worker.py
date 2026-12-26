@@ -1,8 +1,8 @@
 """Tests for the poll-and-dispatch worker.
 
 Broker/network effects are fakes; local synthetic child processes exercise
-bounded SSH capture. No test opens a socket, contacts PVE or touches a real
-host. State lives in a temporary directory.
+bounded SSH capture. The tests for an offline node use loopback sockets. No
+test contacts PVE or touches a real host. State lives in a temporary directory.
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ import io
 import json
 import logging
 import os
+import socket
 import ssl
 import subprocess
 import sys
@@ -124,6 +125,17 @@ class ScriptedSsh:
             raise outcome
         code, stdout = outcome
         return CompletedProcess(argv, code, stdout, "")
+
+
+@pytest.fixture(autouse=True)
+def no_name_service(monkeypatch):
+    """Resolve only literal addresses, so that no test asks a name server."""
+    resolve = socket.getaddrinfo
+
+    def literal_only(*args, **options):
+        return resolve(*args, **{**options, "flags": socket.AI_NUMERICHOST})
+
+    monkeypatch.setattr(socket, "getaddrinfo", literal_only)
 
 
 @pytest.fixture
@@ -918,6 +930,104 @@ def test_capture_failures_are_unknown_and_do_not_echo_details(config, caplog, ki
 
 
 # ---------------------------------------------------------------------------
+# Nodes that are offline
+# ---------------------------------------------------------------------------
+
+OFF, NODE_1, NODE_2 = "ops@127.0.0.1", "ops@127.0.0.2", "ops@127.0.0.3"
+
+
+@pytest.fixture
+def nodes(config, tmp_path, monkeypatch):
+    """Run the worker with a fake ``ssh`` program; NODE_1 and NODE_2 listen, OFF refuses."""
+    log = tmp_path / "ssh.log"
+    log.touch()
+    program = tmp_path / "bin" / "ssh"
+    program.parent.mkdir()
+    program.write_text(
+        f"#!{sys.executable}\nimport json, os, sys\nsys.stdin.read()\n"
+        f"open({str(log)!r}, 'a').write(sys.argv[-1] + '\\n')\n"
+        "code, reply = json.loads(os.environ['FAKE_SSH'])[sys.argv[-1]]\nprint(reply)\nsys.exit(code)\n"
+    )
+    program.chmod(0o700)
+    monkeypatch.setenv("PATH", str(program.parent), prepend=os.pathsep)
+
+    with socket.socket() as refusing, socket.socket() as first, socket.socket() as second:
+        refusing.bind(("127.0.0.1", 0))  # bound without listen: the port refuses
+        port = refusing.getsockname()[1]
+        for listener, host in ((first, "127.0.0.2"), (second, "127.0.0.3")):
+            listener.bind((host, port))
+            listener.listen()
+
+        def run(targets: tuple[str, ...], replies: dict[str, tuple[int, str]]) -> tuple[dict, list[str]]:
+            monkeypatch.setenv("FAKE_SSH", json.dumps(replies))
+            _write_input(config, expires_at=EXPIRES)
+            process_pending_once(FakeBroker("approved"), replace(config, targets=targets, ssh_port=port), now=NOW)
+            return _result(config), log.read_text().split()
+
+        yield run
+
+
+@pytest.mark.parametrize("offline", [OFF, "ops@::1"])
+def test_an_offline_first_node_is_skipped(config, nodes, offline) -> None:
+    result, started = nodes((offline, NODE_1), {offline: (255, ""), NODE_1: (0, _reply())})
+    assert started == [NODE_1]
+    assert (result["status"], result["node"]) == ("succeeded", NODE_1)
+    assert _reports(config) == _report("succeeded", "OPERATION_SUCCEEDED")
+
+
+@pytest.mark.parametrize("targets", [(OFF, "ops@::1"), (OFF, NODE_1), (NODE_1, OFF)])
+def test_a_skipped_node_is_never_a_missing_target(config, nodes, targets) -> None:
+    result, started = nodes(targets, {OFF: (255, ""), "ops@::1": (255, ""), NODE_1: (3, _NOT_HERE)})
+    assert started == [target for target in targets if target == NODE_1]
+    skipped = ", ".join(target for target in targets if target != NODE_1)
+    error = f"no node started the operation; no connection to {skipped}"
+    assert result == {"status": "error", "error": error, "report": {"state": "uncertain", "code": "WORKER_ERROR"}}
+    assert _reports(config) == _report("uncertain", "WORKER_ERROR")
+
+
+@pytest.mark.parametrize(
+    "targets",
+    [(NODE_1, NODE_2), (OFF,), ("ssh://" + OFF, NODE_1), ("ops@node.invalid", NODE_1)],
+    ids=["connection-worked", "one-target", "uri", "name-does-not-resolve"],
+)
+def test_a_failed_ssh_is_unknown_and_ends_the_request(config, nodes, targets) -> None:
+    result, started = nodes(targets, {targets[0]: (255, "")})
+    assert started == [targets[0]]
+    assert (result["status"], result["exit_code"]) == ("unknown", 255)
+    assert _reports(config) == _report("uncertain", "NO_VALID_REPLY")
+
+
+def test_a_custom_runner_is_used_without_a_connection_test(config) -> None:
+    with socket.socket() as refusing:
+        refusing.bind(("127.0.0.1", 0))  # bound without listen: the port refuses
+        closed = replace(config, targets=(OFF, NODE_1), ssh_port=refusing.getsockname()[1])
+        _write_input(closed, expires_at=EXPIRES)
+        ssh = ScriptedSsh([(0, _reply())])
+        process_pending_once(FakeBroker("approved"), closed, now=NOW, ssh_runner=ssh)
+
+    assert [argv[-1] for argv, _ in ssh.calls] == [OFF]
+    assert _result(config)["status"] == "succeeded"
+
+
+def test_no_connection_test_starts_after_the_time_limit(nodes, monkeypatch) -> None:
+    monkeypatch.setattr(worker, "_TEST_PERIOD", 0)
+    result, started = nodes((OFF, NODE_1), {OFF: (255, "")})
+    assert started == [OFF] and result["status"] == "unknown"
+
+
+def test_each_address_of_a_name_is_tested(nodes, monkeypatch) -> None:
+    resolve = socket.getaddrinfo
+
+    def two_addresses(host, port, **options):
+        assert host == "node-a"
+        return [*resolve("127.0.0.1", port, **options), *resolve("127.0.0.2", port, **options)]
+
+    monkeypatch.setattr(socket, "getaddrinfo", two_addresses)
+    result, started = nodes(("ops@node-a", NODE_1), {"ops@node-a": (0, _reply())})
+    assert started == ["ops@node-a"] and result["status"] == "succeeded"
+
+
+# ---------------------------------------------------------------------------
 # Reports for the broker
 # ---------------------------------------------------------------------------
 
@@ -1130,3 +1240,29 @@ def test_a_report_is_not_a_request(config) -> None:
     assert broker.calls == 0
     assert _reports(config) == before
     assert (config.state_dir / "reports" / "req-1.json").stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize("during", ["status", "ssh"])
+def test_a_stop_request_starts_no_further_operation(config: WorkerConfig, during: str) -> None:
+    for request_id in ("req-1", "req-2"):
+        _write_input(config, request_id)
+    stop: list[bool] = []
+
+    class Broker(FakeBroker):
+        def request(self, method, path, payload=None, **options):
+            if during == "status" and path.count("/") == 4:
+                stop.append(True)
+            return super().request(method, path, payload, **options)
+
+    class Ssh(ScriptedSsh):
+        def __call__(self, argv, **kwargs):
+            stop.append(True)
+            return super().__call__(argv, **kwargs)
+
+    ssh = Ssh([(0, _reply())])
+    process_pending_once(Broker("approved"), config, now=NOW, ssh_runner=ssh, stopping=lambda: bool(stop))
+
+    results = list((config.state_dir / "results").glob("*.json"))
+    assert len(ssh.calls) == len(results) == (1 if during == "ssh" else 0)
+    assert all(json.loads(path.read_text())["status"] == "succeeded" for path in results)
+    assert len(list((config.state_dir / "input").iterdir())) == 2 - len(results)

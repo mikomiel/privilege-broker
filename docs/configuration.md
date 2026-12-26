@@ -69,13 +69,13 @@ find it there, and the lines of that logger appear twice.
 | `PVE_BROKER_DATABASE` | Required private SQLite state path; protect the database, WAL and shared-memory files together. Before an upgrade, make a [backup](database.md#upgrade) |
 | `PVE_BROKER_LEASE_KEY_PATH` | Required persistent Ed25519 PKCS#8 PEM private-key file, readable only by its owner |
 | `PVE_BROKER_POLICY_FILE` | Required version-2 JSON policy path |
-| `PVE_BROKER_RP_ID` | Required WebAuthn relying-party hostname, without a scheme or path |
-| `PVE_BROKER_ORIGIN` | Required exact HTTPS browser origin for that relying party |
+| `PVE_BROKER_RP_ID` | Required WebAuthn relying-party hostname: the host of the origin or a parent domain of it, without a scheme, port or path |
+| `PVE_BROKER_ORIGIN` | Required browser origin, exactly as a browser sends it: `https://`, a lower-case host name (not an IP address) and a port only if it is not the default. No path, slash at the end or space. `http://` is permitted only for `localhost` and `*.localhost` |
 | `PVE_BROKER_ENROLLMENT_KEY` | Required bootstrap secret supplied by the deployment's credential mechanism; never print it or put it in command arguments |
 | `PVE_BROKER_ENROLLMENT_ENABLED` | Defaults to disabled; only the value `true` enables initial bootstrap enrollment |
-| `PVE_BROKER_MTLS_CLIENTS_JSON` | Explicit identity-to-observed-IP map; unset rejects all agent calls. A value may be one address or a non-empty list, for example `{"agent-demo":"192.0.2.10"}` |
+| `PVE_BROKER_MTLS_CLIENTS_JSON` | Explicit identity-to-observed-IP map; unset rejects all agent calls. A value may be one address or a non-empty list, for example `{"agent-demo":"192.0.2.10"}`. An identity must not appear twice |
 | `PVE_BROKER_CA_KEY_PATH` | Optional private, unencrypted OpenSSH CA key for local `ssh-keygen`; absent returns `not_ready` for certificate fetch |
-| `PVE_BROKER_CERT_SOURCE` | Required when CA signing is configured: one explicit restricted CIDR (lists are not supported) |
+| `PVE_BROKER_CERT_SOURCE` | Required when CA signing is configured: one explicit restricted address or CIDR with a prefix length (lists, netmasks and IPv6 zones are not supported) |
 | `PVE_BROKER_NOTIFY_WEBHOOK_FILE` | Optional private file containing the server-owned Discord webhook URL. The service does not start when it cannot use the file (see [operator notifications](#operator-notifications)) |
 | `PVE_BROKER_LABELS_FILE` | Optional version-1 JSON file mapping positive container ID strings to deployer-owned display labels (never grants authority; PVE `policy.json` remains unchanged) |
 | `PVE_BROKER_OPERATOR_SESSION_TTL_SECONDS` | Optional integer lifetime for operator console sessions on `/` (default `28800` / 8 hours, bounds `300` to `86400`) |
@@ -85,6 +85,9 @@ find it there, and the lines of that logger appear twice.
 | `PVE_BROKER_PASSKEY_LEGACY_ALGORITHMS` | Defaults to disabled; only the value `true` also offers ES256 and EdDSA for a passkey that an admin adds, or an invited person registers, with the [Security page](#add-replace-or-revoke-a-passkey) |
 | `PVE_BROKER_TRUST_CLIENT_ADDRESS_HEADER` | Defaults to disabled; only the value `true` makes the broker read `X-Broker-Client-Address` (see [request limits](#request-limits)) |
 | `PVE_BROKER_MONITORING_TOKEN_FILE` | Optional private file with the bearer token for [`GET /ready`](#readiness) and [`GET /metrics`](#metrics): at least 32 printable ASCII characters without spaces. The service does not start when it cannot use the file |
+
+The factory checks these values before it creates the database. A refused start
+names the variable and does not repeat its value.
 
 The factory does not create keys, install a TLS frontend, populate a target
 policy or provision credentials. Protect secret files and process access with
@@ -98,6 +101,9 @@ proxy must verify client certificates, strip caller-supplied metadata and set
 `X-Pve-Broker-Mtls-Identity` and `X-Pve-Broker-Mtls-Source-Ip` from verified
 transport facts. The extractor accepts these headers only from a loopback
 peer and only when identity and observed address match the configured map.
+The frontend sets the two mTLS headers and `X-Unifi-Broker-Operator` itself,
+replacing the value of the caller. It passes the `Origin` of the browser once and
+without a change; never set `Origin` to a fixed value.
 
 The [nginx example](../examples/frontend/nginx.conf) does this, and
 [First installation](first-installation.md) uses it.
@@ -1215,7 +1221,8 @@ and never requests a second certificate. Dispatch uses fixed non-interactive SSH
 sends `{"action", "ct_id", "lease", "signature"}` on stdin, preserving the
 dispatcher wire contract. A node that does not host the target answers exit 3
 with exactly `{"error": "not_on_this_node", "exit_code": 3}`, and the next configured
-node is tried with the same certificate. A transport timeout, capture-limit abort,
+node is tried with the same certificate. The worker also goes to the next node when a
+node [accepts no connection](#a-node-that-is-offline). A transport timeout, capture-limit abort,
 capture I/O failure, an outcome that the dispatcher marked as unknown, or any exit status without a valid
 dispatcher reply is `unknown`: the remote
 operation may have run, so no failover or redispatch is attempted. A request
@@ -1248,6 +1255,7 @@ never sends output, a node name or an error text.
 | The dispatcher marked the outcome as unknown | `uncertain` | `DISPATCHER_UNKNOWN` |
 | Timeout, lost connection or no valid dispatcher reply | `uncertain` | `NO_VALID_REPLY` |
 | The worker stopped during the dispatch | `uncertain` | `WORKER_STOPPED` |
+| At least one node was skipped, and no other node has the container | `uncertain` | `WORKER_ERROR` |
 | Any other error or an expiry | `uncertain` | `WORKER_ERROR` |
 
 A valid reply is one complete JSON object with the lease ID, the same exit status and
@@ -1459,11 +1467,56 @@ The [sample unit](../examples/worker/privilege-broker-worker.service) and
 dedicated account. The bridge must use the same account, because request inputs
 and ephemeral keys are readable only by their owner.
 
-The worker writes the certificate file just before the first SSH connection. After
-a stop with that file present, the next start ends the request as `unknown` and
-never repeats the operation. After an earlier stop, no operation ran. The next
+#### A node that is offline
+
+With two or more targets, the worker opens a TCP connection to the SSH port of a
+target and closes it before it starts `ssh`. It sends nothing on this connection.
+
+- **No address of the target accepts the connection in 5 seconds.** The worker logs a
+  warning and skips this target. It never starts `ssh` for it in this request.
+- **The connection works.** The worker starts `ssh`. If `ssh` then fails, for example
+  with exit status 255, the operation may have run. The result is `unknown`, and the
+  worker tries no other target.
+- **The test cannot decide.** The worker starts `ssh` without a test. This is so when
+  the name of the target does not resolve, when the target is an `ssh://` address, and
+  from 30 seconds after the worker received the certificate. The last limit leaves time
+  to use the certificate, which is valid for 120 seconds.
+
+The connection tests can add up to 35 seconds to one operation (30 seconds to start them
+and 5 seconds for the last one), plus the time to resolve the names, so include them in
+the stop time limit of the service (`TimeoutStopSec`).
+
+If a target was skipped and no other target has the container, the local result is
+`error`, and its text names the skipped targets. No operation ran. The report is
+`uncertain` with `WORKER_ERROR` and not `TARGET_NOT_FOUND`, because a skipped node can
+have the container. Start the node, then make a new request.
+
+The worker does no test with one target, or when a library caller supplies its own
+`ssh_runner`, which can use another route to the node. The worker uses `ssh -F /dev/null`.
+Thus a host alias, `ProxyJump` or `ProxyCommand` from an SSH configuration file has no
+effect, and the test uses the same direct route as `ssh`.
+
+The worker writes the certificate file just before the first SSH connection, or before
+the [connection tests](#a-node-that-is-offline) when it does them. After a stop with
+that file present, the next start ends the request as `unknown` and never repeats the
+operation. This is also so after a stop during the tests, although SSH did not start.
+After an earlier stop, no operation ran. The next
 start continues with the request, or ends it as `error` if the broker already
 issued the certificate.
+
+On SIGTERM, for example from `systemctl stop` or `systemctl restart`, the command
+starts no further request and exits with status 0. An operation in progress ends
+first, and its real result is stored. A stop can thus take as long as
+`PVE_WORKER_SSH_TIMEOUT` plus the broker calls around it. The command then sends at
+most one more report; the others go after the next start. An idle worker exits within
+one second. A broker call in progress ends first. Ctrl-C does not wait: it ends the
+command with status 130.
+
+The unit must have `KillMode=mixed`, or systemd also ends `ssh` and the result stays
+`unknown`. `TimeoutStopSec` must be longer than the SSH timeout and the broker calls,
+or systemd kills the worker too early. To update an installation, copy both lines from
+the sample unit to your unit, run `systemctl daemon-reload`, and only then restart.
+A new worker with an old unit does not finish an operation correctly.
 
 ## Target dispatcher
 
@@ -1560,10 +1613,20 @@ request. The URL is a credential, so only its file path belongs in configuration
 
 Without the setting, or with an empty value, delivery is off, and the service
 writes one log line about it at start. When the setting has a value, the service
-does not start if the file is missing, unreadable or empty. The error names the
-setting and the problem, but not the path or the content. The service reads the
-file only at start and sends no test message, so it does not find a wrong URL.
-Operators must verify delivery separately.
+does not start if the file is missing, unreadable or empty, or if it does not
+contain a usable URL. A usable URL starts with `https://` and has a host.
+`http://` is accepted only for a loopback address (`localhost`, `127.0.0.0/8` or
+`::1`). The URL must have no user information, spaces, control characters or
+invalid port. The error names the setting and the problem, but not the path or the
+content. The service reads the file only at start and sends no test message, so it
+does not find a well-formed URL of the wrong destination. Operators must verify
+delivery separately.
+
+The service follows no redirect. A redirect is a failed delivery, so configure the
+final URL.
+
+An `https://` URL uses the proxy settings of the environment. An `http://` URL never
+goes through such a proxy.
 
 Older versions started without notifications when the file was missing,
 unreadable or empty. Before an upgrade, make sure that the account of the service

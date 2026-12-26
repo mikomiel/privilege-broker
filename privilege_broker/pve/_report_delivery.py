@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -29,7 +30,9 @@ _LONGEST_WAIT = 300
 _TIME_LIMIT = 86400
 
 
-def send_reports(client: BrokerClient, reports_dir: Path, now: int, log: logging.Logger) -> None:
+def send_reports(
+    client: BrokerClient, reports_dir: Path, now: int, log: logging.Logger, stopping: Callable[[], bool]
+) -> None:
     """Send the reports that are due and delete each one that has a final answer.
 
     When the broker cannot take any report, the one that found this out is the
@@ -67,7 +70,8 @@ def send_reports(client: BrokerClient, reports_dir: Path, now: int, log: logging
             _send(client, path, report, now, log)
         except OSError:
             log.warning("request %s: the report file cannot be used", path.stem)
-        if report["blocks_all"]:
+        # During a stop, one call is enough; the files of the others stay.
+        if report["blocks_all"] or stopping():
             return
 
 

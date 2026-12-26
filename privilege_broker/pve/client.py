@@ -16,6 +16,8 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Any
 
+from ..core.redirects import RejectRedirects
+
 #: Statuses that say "later", not "no": rate limiting and an unavailable
 #: upstream behind the broker's TLS front end.
 _RETRYABLE_STATUSES: frozenset[int] = frozenset({429, 502, 503, 504})
@@ -103,14 +105,6 @@ def _refusal_code(raw: bytes) -> str | None:
     return code if isinstance(code, str) and _CODE.fullmatch(code) else None
 
 
-class _RejectRedirects(urllib.request.HTTPRedirectHandler):
-    """Keep every request at its configured endpoint, including mTLS credentials."""
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        # Returning None makes urllib raise HTTPError without opening newurl.
-        return None
-
-
 class BrokerClient:
     """mTLS HTTP client for the PVE approval broker.
 
@@ -136,7 +130,7 @@ class BrokerClient:
             # must reach the broker directly.
             opener = urllib.request.build_opener(
                 urllib.request.ProxyHandler({}),
-                _RejectRedirects(),
+                RejectRedirects(),
                 urllib.request.HTTPSHandler(context=ssl_context),
             )
         self._opener = opener

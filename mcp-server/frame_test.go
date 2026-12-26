@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -13,7 +14,7 @@ const (
 )
 
 // The Python tests of the bridge command read the same file.
-func loadVectors(t *testing.T) (vectors struct {
+func loadVectors(t testing.TB) (vectors struct {
 	Requests []struct{ Name, Frame, Decision string }
 	Texts    []struct{ Name, Text, Visible string }
 }) {
@@ -55,6 +56,27 @@ func TestSharedVectors(t *testing.T) {
 			t.Errorf("%s: got %q, want %q", row.Name, got, row.Visible)
 		}
 	}
+}
+
+// An accepted document stays the same when it is written and read again.
+func FuzzDecodeObject(f *testing.F) {
+	for _, row := range loadVectors(f).Requests {
+		f.Add([]byte(row.Frame))
+	}
+	f.Fuzz(func(t *testing.T, document []byte) {
+		object, err := decodeObject(document)
+		if err != nil {
+			return
+		}
+		written, err := json.Marshal(object)
+		if err != nil {
+			t.Fatalf("%q: %v", document, err)
+		}
+		again, err := decodeObject(written)
+		if err != nil || !reflect.DeepEqual(again, object) {
+			t.Fatalf("%q became %q: %v", document, written, err)
+		}
+	})
 }
 
 func TestNewFrameIsAccepted(t *testing.T) {

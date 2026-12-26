@@ -5,7 +5,8 @@ On approval: fetches the lease and the one-time SSH certificate, dispatches to
 the typed dispatcher over SSH, and writes a result file. On denial, expiry or
 cancellation: writes a terminal status. The target container may live on any
 configured node; a node that does not host it answers ``not_on_this_node``
-(exit 3) without claiming the lease, and only then is the next node tried.
+(exit 3) without claiming the lease, and then the next node is tried. With
+several nodes, a node that accepts no TCP connection is skipped before any SSH.
 
 Terminal result statuses written to ``results/{request_id}.json``::
 
@@ -33,7 +34,9 @@ Once the certificate file exists, a request is never dispatched again. After
 the result is published, the report for the broker is stored, then the keys and
 then the input are deleted; a later poll finishes these steps after a stop. The
 report comes only from the stored result. Each poll sends the reports after the
-requests; a failed report never changes the result or repeats an operation.
+requests; a failed report never changes the result or repeats an operation. The caller
+of ``run`` can ask for a stop: the operation in progress then ends with its real result,
+and no further request starts.
 
 State directory layout::
 
@@ -52,13 +55,15 @@ from __future__ import annotations
 
 import json
 import logging
+import socket
 import subprocess
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
-from ._report import NO_VALID_REPLY, TARGET_NOT_FOUND, WORKER_STOPPED, dispatch_report, stored_report
+from ._report import NO_VALID_REPLY, TARGET_NOT_FOUND, WORKER_ERROR, WORKER_STOPPED, dispatch_report, stored_report
 from ._report_delivery import send_reports
 from ._ssh_capture import SshCaptureError, SshOutputLimitExceeded, run_ssh
 from ._state import request_files, write_state_json
@@ -72,6 +77,12 @@ _OUTPUT_LIMIT = 4096
 _REPORT_ENTRIES = 256
 #: SSH connect timeout; the overall dispatch timeout is ``WorkerConfig.ssh_timeout``.
 _CONNECT_TIMEOUT = 10
+#: Limit of the TCP connection test for one address.
+_TEST_TIMEOUT = 5.0
+#: No connection test starts later than this after the certificate, which is valid for 120 seconds.
+_TEST_PERIOD = 30.0
+#: Longest single sleep between two polls, so that a stop request is seen soon.
+_STOP_CHECK_SECONDS = 0.2
 
 #: Subdirectories of the state directory. The bridge does not use ``reports``.
 STATE_DIRECTORIES: tuple[str, ...] = ("input", "results", "keys", "reports")
@@ -177,6 +188,31 @@ def _failure_summary(exc: Exception, phase: str) -> str:
     return "broker status response unusable" if phase == "status" else "dispatch failed"
 
 
+def _may_accept_ssh(target: str, port: int, deadline: float) -> bool:
+    """Return ``False`` only when each address of *target* failed a TCP connection.
+
+    ``ssh -F /dev/null`` also connects directly to the part after the last "@".
+    Whenever this test cannot decide, the answer is ``True`` and SSH decides.
+    """
+    if target.startswith("ssh://"):
+        return True
+    try:
+        found = socket.getaddrinfo(target.rpartition("@")[2], port, type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError):
+        return True
+    for family, kind, protocol, _, address in found:
+        if time.monotonic() >= deadline:
+            return True
+        try:
+            with socket.socket(family, kind, protocol) as connection:
+                connection.settimeout(_TEST_TIMEOUT)
+                connection.connect(address)
+            return True
+        except OSError:
+            continue
+    return False
+
+
 def dispatch(
     client: BrokerClient,
     config: WorkerConfig,
@@ -225,7 +261,16 @@ def dispatch(
             "signature": signature,
         }
     )
+    # One target has no alternative, and a custom runner can use another route.
+    test_targets = len(config.targets) > 1 and ssh_runner is run_ssh
+    test_deadline = time.monotonic() + _TEST_PERIOD
+    skipped: list[str] = []
     for target in config.targets:
+        if test_targets and not _may_accept_ssh(target, config.ssh_port, test_deadline):
+            # SSH never starts for this target, so nothing can run there.
+            _LOG.warning("request %s: no connection to %s; skipped", request_id, target)
+            skipped.append(target)
+            continue
         _LOG.info(
             "request %s: dispatching %s on CT %s via %s",
             request_id,
@@ -296,6 +341,10 @@ def dispatch(
             **outcome,
             "report": report,
         }
+    if skipped:
+        # A skipped node can have the container, so this is not TARGET_NOT_FOUND.
+        error = f"no node started the operation; no connection to {', '.join(skipped)}"
+        return {"status": "error", "error": error, "report": WORKER_ERROR}
     return {"status": "error", "error": "container not found on any configured node", "report": TARGET_NOT_FOUND}
 
 
@@ -352,20 +401,32 @@ def process_pending_once(
     now: int | None = None,
     ssh_runner: SshRunner | None = None,
     logger: logging.Logger | None = None,
+    stopping: Callable[[], bool] = lambda: False,
 ) -> None:
-    """Process every pending input file once, then send the reports that are due."""
+    """Process every pending input file once, then send the reports that are due.
+
+    Once ``stopping`` returns true, no further request starts and at most one
+    more report is sent.
+    """
     log = logger or _LOG
-    _process_inputs(client, config, int(time.time()) if now is None else now, ssh_runner or run_ssh, log)
+    _process_inputs(client, config, int(time.time()) if now is None else now, ssh_runner or run_ssh, log, stopping)
     # The operations above can take minutes.
-    send_reports(client, config.state_dir / "reports", int(time.time()) if now is None else now, log)
+    send_reports(client, config.state_dir / "reports", int(time.time()) if now is None else now, log, stopping)
 
 
 def _process_inputs(
-    client: BrokerClient, config: WorkerConfig, now: int, runner: SshRunner, log: logging.Logger
+    client: BrokerClient,
+    config: WorkerConfig,
+    now: int,
+    runner: SshRunner,
+    log: logging.Logger,
+    stopping: Callable[[], bool],
 ) -> None:
     for input_file in request_files(config.state_dir / "input", log):
+        if stopping():
+            return
         try:
-            _process_input(client, config, input_file, now, runner, log)
+            _process_input(client, config, input_file, now, runner, log, stopping)
         except (OSError, ValueError) as exc:
             # A file of this request cannot be read, written or deleted. The
             # certificate or the result, when there is one, prevents a second dispatch.
@@ -374,7 +435,13 @@ def _process_inputs(
 
 
 def _process_input(
-    client: BrokerClient, config: WorkerConfig, input_file: Path, now: int, runner: SshRunner, log: logging.Logger
+    client: BrokerClient,
+    config: WorkerConfig,
+    input_file: Path,
+    now: int,
+    runner: SshRunner,
+    log: logging.Logger,
+    stopping: Callable[[], bool],
 ) -> None:
     request_id = input_file.stem
     results_dir = config.state_dir / "results"
@@ -402,7 +469,7 @@ def _process_input(
         _finish_again(config, request_id, input_file, key_id, deadline)
         return
     if isinstance(key_id, str) and (config.state_dir / "keys" / f"{key_id}-cert.pub").exists():
-        # Written just before the first SSH, deleted after the result: an
+        # Written before the connection tests and SSH, deleted after the result: an
         # earlier run stopped in between, so the operation may have run.
         error = "worker stopped during dispatch; remote outcome unknown"
         stopped = {"status": "unknown", "error": error, "report": WORKER_STOPPED}
@@ -429,6 +496,9 @@ def _process_input(
         log.warning("request %s: broker status missing", request_id)
         return
     if status == "approved":
+        # A stop that arrived during the status call: nothing is used yet.
+        if stopping():
+            return
         try:
             result = dispatch(client, config, request_id, input_data, ssh_runner=runner)
         except BrokerUnavailable as exc:
@@ -454,16 +524,21 @@ def run(
     *,
     ssh_runner: SshRunner | None = None,
     logger: logging.Logger | None = None,
+    stopping: Callable[[], bool] = lambda: False,
 ) -> None:
-    """Poll forever; the deployer must run only one poller per state directory.
+    """Poll until ``stopping`` returns true; the deployer must run only one poller per state directory.
 
     Importing the module never starts a poller. No singleton lock is installed
-    here; the ``privilege-broker-worker`` command holds one.
+    here; the ``privilege-broker-worker`` command holds one. No signal handler
+    is installed here either.
     """
     log = logger or _LOG
     for name in STATE_DIRECTORIES:
         (config.state_dir / name).mkdir(mode=0o700, parents=True, exist_ok=True)
     log.info("polling every %ss; targets %s", config.poll_interval, ", ".join(config.targets))
-    while True:
-        process_pending_once(client, config, ssh_runner=ssh_runner, logger=log)
-        time.sleep(config.poll_interval)
+    while not stopping():
+        process_pending_once(client, config, ssh_runner=ssh_runner, logger=log, stopping=stopping)
+        wake = time.monotonic() + config.poll_interval
+        while not stopping() and (left := wake - time.monotonic()) > 0:
+            time.sleep(min(left, _STOP_CHECK_SECONDS))
+    log.info("stopped on request")
