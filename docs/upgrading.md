@@ -11,9 +11,9 @@ because the first start runs all missing database steps.
 | Upgrade | Read |
 | --- | --- |
 | 0.10.0 to 0.11.0 | [From 0.10.0 to 0.11.0](#from-0100-to-0110) |
-| 0.9.0 to 0.11.0 | First the [changes in 0.11.0](#changes-in-0110). Then [From 0.9.0 to 0.10.0](#from-090-to-0100), with the 0.11.0 files. The first start changes the schema from step 8 to step 14. |
-| 0.8.0 to 0.11.0 | First the changes in [0.10.0](#changes-in-0100) and [0.11.0](#changes-in-0110). Then [From 0.8.0 to 0.9.0](#from-080-to-090), with the 0.11.0 files. The first start changes the schema from step 7 to step 14. |
-| 0.7.0 to 0.11.0 | First the changes in [0.9.0](#changes-in-090), [0.10.0](#changes-in-0100) and [0.11.0](#changes-in-0110). Then [From 0.7.0 to 0.8.0](#from-070-to-080), with the 0.11.0 files. |
+| 0.9.0 to 0.11.0 | First the [changes in 0.11.0](#changes-in-0110): correct the settings before the start. Then [From 0.9.0 to 0.10.0](#from-090-to-0100), with the 0.11.0 files. The first start changes the schema from step 8 to step 14. |
+| 0.8.0 to 0.11.0 | First the changes in [0.10.0](#changes-in-0100) and [0.11.0](#changes-in-0110): correct the settings before the start. Then [From 0.8.0 to 0.9.0](#from-080-to-090), with the 0.11.0 files. The first start changes the schema from step 7 to step 14. |
+| 0.7.0 to 0.11.0 | First the changes in [0.9.0](#changes-in-090), [0.10.0](#changes-in-0100) and [0.11.0](#changes-in-0110): correct the settings before the start. Then [From 0.7.0 to 0.8.0](#from-070-to-080), with the 0.11.0 files. |
 | 0.9.0 to 0.10.0 | [From 0.9.0 to 0.10.0](#from-090-to-0100) |
 | 0.8.0 to 0.10.0 | [From 0.8.0 to 0.9.0](#from-080-to-090), with the 0.10.0 files. The first start changes the schema from step 7 to step 14. Then the [changes in 0.10.0](#changes-in-0100). |
 | 0.7.0 to 0.10.0 | [From 0.7.0 to 0.8.0](#from-070-to-080), with the 0.10.0 files. Then the changes in [0.9.0](#changes-in-090) and [0.10.0](#changes-in-0100). |
@@ -65,7 +65,7 @@ The error names the variable. See [the settings](configuration.md).
 | A stopping worker finishes the operation in progress. | With your own systemd unit, copy `KillMode=mixed` and `TimeoutStopSec=360` from the [sample unit](../examples/worker/privilege-broker-worker.service) and run `systemctl daemon-reload` before the restart. Without them, a stop during an operation can still end with the outcome `unknown`. See [the worker command](configuration.md#worker-command). |
 | With two or more nodes, the worker opens and closes a TCP connection to a node before SSH. See [A node that is offline](configuration.md#a-node-that-is-offline). | None. |
 | The worker deletes private keys that no request uses and temporary files, when they are at least one day old. The first round is directly after the start. See [Leftover keys and temporary files](configuration.md#leftover-keys-and-temporary-files). | None. |
-| A target in `PVE_WORKER_SSH_TARGETS` with a bad port form or without a host stops the worker command at start. `ssh://` targets are not checked for the port form. | Correct the list. |
+| A target in `PVE_WORKER_SSH_TARGETS` with a bad port form or without a host stops the worker command at start. `ssh://` targets are not checked at start, neither the form nor the host. | Correct the list. |
 | The [container image](configuration.md#container-image) listens on the port of `UVICORN_PORT`. 0.10.0 ignored this variable and listened on port 8940. | If the container has the variable already, remove it. With another port, change the TLS frontend when the new release starts. |
 | A panic in a tool no longer ends the [MCP server](configuration.md#mcp-server). | None. |
 
@@ -79,8 +79,9 @@ New and optional:
 ### Return to 0.10.0
 
 The database schema is step 14 in both releases, so 0.10.0 starts with the database of
-0.11.0. You do not need the backup. This return was not run as a test. Stop the bridge,
-the worker and the service, undo these settings and start 0.10.0:
+0.11.0. You do not need the backup. A start of 0.10.0 after 0.11.0 was tested with an
+empty database. A return with real data was not tested. Stop the bridge, the worker and
+the service, undo these settings and start 0.10.0:
 
 - Set `PVE_BROKER_ENROLLMENT_KEY`, also with enrollment off. 0.10.0 does not start
   without it.
@@ -88,7 +89,9 @@ the worker and the service, undo these settings and start 0.10.0:
   frontend back to this port.
 - 0.10.0 does not take a port out of a worker target. It gives the whole entry to
   `ssh`, with the port of `PVE_WORKER_SSH_PORT`. Remove the port and the brackets
-  from each entry. All nodes must then accept SSH on this one port.
+  from each entry without `ssh://`. All nodes must then accept SSH on this one port.
+  `ssh://` entries stay as they are: in both releases, `PVE_WORKER_SSH_PORT` replaces
+  their port.
 - 0.10.0 ignores `PVE_BROKER_NOTIFY_BACKEND` and `PVE_BROKER_NOTIFY_TOKEN_FILE`, and
   sends the Discord format without a token to the URL in the webhook file. With ntfy,
   put a Discord webhook URL in the file or remove
