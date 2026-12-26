@@ -65,9 +65,16 @@ func (c *command) call(ctx context.Context, frame []byte) (output []byte, starte
 	case <-wait.Done():
 		return nil, false, errBusy
 	}
+	// Until the goroutine below owns the slot, each way out frees it, also a
+	// panic: the server recovers it and continues.
+	handedOver := false
+	defer func() {
+		if !handedOver {
+			<-c.slot
+		}
+	}()
 	// With a free slot and a canceled call, select can take either case.
 	if wait.Err() != nil {
-		<-c.slot
 		return nil, false, errBusy
 	}
 
@@ -83,10 +90,10 @@ func (c *command) call(ctx context.Context, frame []byte) (output []byte, starte
 	process.WaitDelay = stopDelay
 	if err := process.Start(); err != nil {
 		cancel()
-		<-c.slot
 		return nil, false, err
 	}
 	done := make(chan error, 1)
+	handedOver = true
 	go func() {
 		err := process.Wait()
 		cancel()

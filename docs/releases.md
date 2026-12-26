@@ -57,6 +57,12 @@ gh attestation verify privilege_broker-X.Y.Z-py3-none-any.whl \
     --source-ref refs/tags/vX.Y.Z
 ```
 
+To verify that this repository built the image, run:
+
+```sh
+gh attestation verify oci://ghcr.io/mikomiel/privilege-broker:X.Y.Z --repo mikomiel/privilege-broker
+```
+
 Releases that were published before these steps do not have all of these files.
 
 Pin deployments to the verified digest. Deployment remains a separate

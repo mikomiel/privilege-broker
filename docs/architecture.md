@@ -200,7 +200,9 @@ cd /tmp
 ```
 
 The second interpreter invocation runs outside the checkout with `-I`, so the
-source tree cannot shadow the installed wheel.
+source tree cannot shadow the installed wheel. The wheel is self-contained
+Python with explicit configuration: no private path, host name, credential or
+service is required to install it or to read the dispatcher help.
 
 The dispatcher CLI takes `--policy`, `--lease-public-key`, `--claim-db` and
 `--lxc-conf-dir`, with optional `--sudo-path`, `--pct-path` and
@@ -273,6 +275,11 @@ submitted key with the stored key, signs the stored key and releases the
 certificate only when it holds that key.
 
 ## Verification and limits
+
+[`examples/pve_authorization.py`](../examples/pve_authorization.py) is a library
+demonstration, not an authorization service. It uses ephemeral keys in memory and
+synthetic data, and performs no network access, passkey approval, certificate
+signing or PVE operation.
 
 Synthetic tests cover source/identity isolation, enrollment bootstrap,
 challenge and request expiry, altered keys, denial, scoped leases, one-time
