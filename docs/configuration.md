@@ -593,6 +593,7 @@ worker, which asks for the status of each request every 5 seconds:
 | Route | PVE | UniFi |
 | --- | --- | --- |
 | Create a request | 10 | 60 |
+| List requests | - | 60 |
 | Read the status of a request | 300 | 300 |
 | Lease | 120 | - |
 | Certificate, cancel and lease public key, each | 60 | - |
@@ -1075,7 +1076,16 @@ secret on those authenticated routes. Serve the pages on the configured
 WebAuthn origin. The provider accepts an encoded proposal up to 32 KiB; see
 [request bodies](#request-bodies) for the limit of the complete request.
 
-Requester routes start at `/v1/unifi/requests`. An executor can list approved
+Requester routes start at `/v1/unifi/requests`. `GET /v1/unifi/requests` lists
+the authenticated requester's own requests matching both its mTLS identity and
+observed source address, newest first, returning `{"requests": [...]}` with only
+non-secret summary fields (`request_id`, `operation`, `status`,
+`execution_state`, `created_at`, `expires_at`, `pickup_deadline`, and `result`).
+It accepts optional `status` (`pending`, `approved`, `denied`, or `expired`,
+matched against effective status including unclaimed expiry) and `limit`
+(`1` to `100`, default `20`, applied after effective-status filtering);
+invalid query values fail with `422`. `GET /v1/unifi/requests/{id}` reads one
+request for the same requester and source. An executor can list approved
 IDs at `/v1/unifi/work`, then claim a request once through
 `/v1/unifi/requests/{id}/claim`. On `/v1/unifi/work`, `/claim`, and
 `/recovery`, an executor declares its supported operation classes in the

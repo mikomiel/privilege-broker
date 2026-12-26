@@ -208,7 +208,7 @@ def test_every_agent_route_has_one_count_per_identity(console):
         # The public key route has no mTLS dependency, but agents read it.
         and (_checks(route) - OPERATOR_CHECKS or route.path == "/v1/broker/lease-public-key")
     }
-    assert len(agent_routes) == 13
+    assert len(agent_routes) == 14
     for name in agent_routes:
         scopes = {(limit.key_func, limit.scope) for limit in limiter._route_limits[name]}
         assert scopes == {(limits.identity_key, name)}

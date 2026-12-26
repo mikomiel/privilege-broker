@@ -233,7 +233,9 @@ ordering (`reorder`), or an opted-in site traffic-matching list
 (`traffic_list_create`, `traffic_list_update`, `traffic_list_delete`). The
 configured UniFi executor atomically claims an approved request and receives a
 signed grant for that proposal. A result is accepted from that executor and
-shown to the original requester. The maintenance task
+shown to the original requester. The requester can also list its own requests
+through `GET /v1/unifi/requests` with non-secret summary fields only, optional
+effective-status filtering, and a bounded limit. The maintenance task
 [stores the expiry](configuration.md#stored-expiry) of the requests of both providers. It also prunes expired, denied,
 and completed rows past `request_retention_seconds` from
 `unifi_broker_requests` without deleting `broker_audit_events` rows, and never
