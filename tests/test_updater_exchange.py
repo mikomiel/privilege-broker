@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import signal
@@ -95,13 +96,21 @@ class Host:
         with self.versions.open() as versions:
             return versions.current()
 
-    def run(self, function, *arguments):
-        with self.versions.open() as versions:
-            return function(versions, *arguments)
+    def confirmed(self) -> dict:
+        """What a person sees before the question."""
+        world = self.world()
+        ran = None if world["LoadState"] == "not-found" else world["ActiveState"] not in ("inactive", "failed")
+        return {"current": os.path.basename(os.readlink(self.link)) if self.link.is_symlink() else None, "ran": ran}
 
-    def fails(self, function, *arguments) -> str:
+    def run(self, function, *arguments, **options):
+        if function in (exchange, return_to):
+            options = self.confirmed() | options
+        with self.versions.open() as versions:
+            return function(versions, *arguments, **options)
+
+    def fails(self, function, *arguments, **options) -> str:
         with pytest.raises(UpdaterError) as failure:
-            self.run(function, *arguments)
+            self.run(function, *arguments, **options)
         return str(failure.value)
 
     def assert_done(self, version: str, runs: bool) -> None:
@@ -219,6 +228,73 @@ def test_other_requests_are_refused_before_a_change(host) -> None:
     host.file.write_text(json.dumps({name: value for name, value in world.items() if name != "MainPID"}))
     assert "does not describe" in host.fails(exchange, NEW, UNIT)
     assert host.world()["calls"] == [] and host.current() == OLD and not host.record.exists()
+
+
+@pytest.mark.parametrize("change", [exchange, return_to])
+def test_a_refusal_names_the_current_version_once(host, change) -> None:
+    end = f"; {OLD} is current; nothing was stopped"
+    assert host.fails(change, "1.3.0", UNIT) == f"exchange: 1.3.0 is not completely installed{end}"
+    assert host.fails(change, NEW, "-a") == f"worker: the name of the unit is not valid{end}"
+    assert host.fails(change, OLD, UNIT) == f"exchange: {OLD} is current already; nothing was stopped"
+    host.link.unlink()
+    host.link.symlink_to(host.versions.base / "1.3.0")
+    error = host.fails(change, NEW, UNIT)
+    assert error.count("does not name") == 1
+    assert error.endswith("; it is not known which version is current; nothing was stopped")
+
+
+@pytest.mark.parametrize("change", [exchange, return_to])
+@pytest.mark.parametrize("other", [{"current": NEW}, {"current": None}, {"ran": False}, {"ran": None}])
+def test_a_host_that_the_person_did_not_confirm_is_refused(host, change, other) -> None:
+    error = host.fails(change, NEW, UNIT, **other)
+    assert error.startswith("exchange: the version or the worker changed; run the command again")
+    assert host.world()["calls"] == [] and host.current() == OLD and not host.record.exists()
+    host.reset(**STOPPED)  # It ran when the person was asked, so there must be a trial.
+    assert "the worker changed" in host.fails(change, NEW, UNIT, ran=True)
+    host.assert_done(OLD, False)
+
+
+@pytest.mark.parametrize("change", [exchange, return_to])
+def test_the_message_comes_directly_before_the_stop(host, change) -> None:
+    seen = []
+
+    def message() -> None:
+        seen.append((host.record.exists(), host.world()["calls"]))
+        raise OSError(errno.EIO, "the terminal is closed")
+
+    host.fails(change, NEW, UNIT, ran=False, before_stop=message)
+    host.run(change, NEW, UNIT, before_stop=message)
+    host.assert_done(NEW, True)
+    assert seen == [(True, [])]
+    host.reset(**STOPPED)
+    host.run(change, NEW, UNIT, before_stop=message)
+    assert len(seen) == 1  # Nothing had to stop.
+
+
+def test_a_link_that_is_right_needs_no_new_name(host, monkeypatch) -> None:
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "symlink", lambda *_, **__: os.close(-1))  # An OSError.
+        assert f"; {OLD} is current, and {UNIT} ran" in host.fails(exchange, NEW, UNIT)
+    host.assert_done(OLD, True)
+
+
+@pytest.mark.parametrize("current", [OLD, NEW, "1.3.0"])  # The last one is not complete.
+def test_a_failed_sync_of_the_link_starts_the_worker_and_keeps_the_record(host, monkeypatch, current) -> None:
+    host.reset(**STOPPED)
+    host.record.write_text(json.dumps(RECORD))
+    host.record.chmod(0o600)
+    host.link.unlink()
+    host.link.symlink_to(host.versions.base / current)
+    parent, sync = os.stat(host.link.parent), os.fsync
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "fsync", lambda file: sync(9999 if os.path.samestat(os.fstat(file), parent) else file))
+        error = host.fails(go_back)
+        assert "perhaps not on the disk" in error and f"{OLD} is current; a person must act" in error
+        assert host.record.exists() and host.world()["version"] == OLD
+        host.reset(**STOPPED)
+        assert "perhaps not on the disk" in host.fails(exchange, NEW, UNIT) and host.current() == OLD
+    host.run(go_back)
+    host.assert_done(OLD, False)
 
 
 def test_a_return_replaces_a_worker_that_starts_again_and_again(host) -> None:
