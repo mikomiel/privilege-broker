@@ -58,6 +58,7 @@ class _Host:
     current: str | None
     others: tuple[str, ...]  # The other complete versions.
     mcp_server: bool  # The current version has it.
+    keeps_mcp_server: bool  # An installed version has it, for example the one before a return.
     ran: bool | None  # None without a worker.
     options: tuple[str, ...]  # They give the check the account and the settings of the worker.
     unchecked: str | None  # Why no check of the worker runs.
@@ -86,7 +87,7 @@ def upgrade(version: str, source: str | None, unit: str | None, with_mcp_server:
         return 0
     if current is None and host.ran:
         raise UpdaterError(f"worker: stop {name} first, because there is no version to go back to")
-    mcp_server = with_mcp_server or host.mcp_server
+    mcp_server = with_mcp_server or host.keeps_mcp_server
     source = source if source is None else os.path.abspath(source)
     trial = f"it must run for {updater._STABLE_SECONDS} seconds, or {current} comes back"
     origin = "GitHub" if source is None else f"the directory {source!r}, without a network"
@@ -173,11 +174,12 @@ def _open(unit: str | None) -> Iterator[Versions]:
         with open_versions(_BASE, _LINK) as versions:
             yield versions
     except NoVersionDirectories as exc:
+        option = "" if unit is None else f" --worker-unit {unit}"
         raise UpdaterError(
             f"{exc}. Nothing was changed. For the first use, read docs/component-updates.md, and then "
             "(without a worker, only the second and the third line):\n"
             f"  systemctl stop {unit or _UNIT}\n  mv {_LINK} {_LINK}-before\n"
-            f"  run upgrade X.Y.Z\n  systemctl start {unit or _UNIT}"
+            f"  run upgrade X.Y.Z{option}\n  systemctl start {unit or _UNIT}"
         ) from None
 
 
@@ -232,9 +234,11 @@ def _look(versions: Versions, unit: str | None, *, returns: bool = False) -> _Ho
         elif unit is not None:  # After a wrong name, the worker would continue with its version.
             raise UpdaterError(f"worker: there is no unit {unit}")
         others = tuple(name for name in versions.installed() if name != current)
+        program = f"bin/{updater_files._PROGRAM}"
+        having = [name for name in versions.installed() if os.path.lexists(f"{_BASE}/{name}/{program}")]
         wrapper, dispatcher_unchecked = _read_wrapper()
-    mcp_server = current is not None and os.path.lexists(f"{_BASE}/{current}/bin/{updater_files._PROGRAM}")
-    return _Host(current, others, mcp_server, ran, options, unchecked, wrapper, dispatcher_unchecked)
+    checks = (options, unchecked, wrapper, dispatcher_unchecked)
+    return _Host(current, others, current in having, bool(having), ran, *checks)
 
 
 def _check_options(versions: Versions, unit: str, ran: bool) -> tuple[tuple[str, ...], str | None]:
@@ -294,7 +298,8 @@ def _read_wrapper() -> tuple[str | None, str | None]:
 
 
 def _ask(command: str, host: _Host, unit: str, trial: str, rule: str, question: str) -> None:
-    states = {None: "none", True: f"{unit} runs, and stops for the change", False: f"{unit} is stopped and stays so"}
+    states = {True: f"{unit} runs, and stops for the change", False: f"{unit} is stopped and stays so"}
+    states[None] = f"there is no unit {unit}"
     check = f"does NOT run, because {host.unchecked}" if host.unchecked else "settings and files, before a stop"
     dispatcher = "none" if host.wrapper is None else "no stop; its policy, lease key and claim database are checked"
     if host.dispatcher_unchecked:
@@ -363,7 +368,7 @@ def _run_check(
     if result.returncode != 0 or f"{program}: check passed".encode() not in result.stdout.splitlines():
         # Only its own messages, which name a setting without the value. Another text could have one.
         lines = result.stderr.decode(errors="replace").splitlines()
-        reasons = [line.partition(": ")[2] for line in lines if line.startswith(f"{program}: ")]
+        reasons = [updater._plain(line.partition(": ")[2]) for line in lines if line.startswith(f"{program}: ")]
         if result.returncode == 2 and reasons == [_NO_CHECK]:
             raise UpdaterError(f"check: {version} is too old to have --check, so nothing is known about its settings")
         reason = "; ".join(reasons) or f"status {result.returncode}, without a reason that can be shown"

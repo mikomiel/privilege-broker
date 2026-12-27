@@ -1095,7 +1095,7 @@ def _check_claim_db(path: Path) -> None:
     with ClaimStore.copy_in_memory(path) as store:
         store.claim("check", "ct.start", 1, 0)
         store.complete("check", "SUCCEEDED", 0, "", "", 0)
-        if store.claim("check", "ct.start", 1, 0)[0] != "SUCCEEDED":
+        if store.claim("check", "ct.start", 1, 1)[0] != "SUCCEEDED":  # a later time, as in a real replay
             raise sqlite3.DatabaseError("its schema does not keep a used lease")
 
 
@@ -1139,23 +1139,25 @@ def main(
 
     out = stdout if stdout is not None else sys.stdout
     source = stdin if stdin is not None else sys.stdin
-    config = DispatchConfig(
-        policy_path=arguments.policy_path,
-        lease_public_key_path=arguments.lease_public_key_path,
-        claim_db_path=arguments.claim_db_path,
-        lxc_conf_dir=arguments.lxc_conf_dir,
-        sudo_path=arguments.sudo_path,
-        pct_path=arguments.pct_path,
-        command_timeout=arguments.command_timeout,
-    )
-    if arguments.check:
-        try:
+    try:
+        config = DispatchConfig(
+            policy_path=arguments.policy_path,
+            lease_public_key_path=arguments.lease_public_key_path,
+            claim_db_path=arguments.claim_db_path,
+            lxc_conf_dir=arguments.lxc_conf_dir,
+            sudo_path=arguments.sudo_path,
+            pct_path=arguments.pct_path,
+            command_timeout=arguments.command_timeout,
+        )
+        if arguments.check:
             _check(config)
-        except ValueError as exc:
-            print(f"privilege-broker-dispatcher: {exc}", file=sys.stderr)
-            return 1
-        print("privilege-broker-dispatcher: check passed", file=out)
-        return 0
+            print("privilege-broker-dispatcher: check passed", file=out)
+            return 0
+    except ValueError as exc:
+        if not arguments.check:
+            raise
+        print(f"privilege-broker-dispatcher: {exc}", file=sys.stderr)
+        return 1
     try:
         request = parse_request(read_request(source))
         public_key = load_lease_public_key(config.lease_public_key_path)

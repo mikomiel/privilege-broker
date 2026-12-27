@@ -75,9 +75,15 @@ def _no_key(db: Path, columns: str = _COLUMNS) -> None:
         ("claims.sqlite3", lambda path: path.write_text("text" * 99), _DB + "file is not", 1),
         ("claims.sqlite3", lambda path: _no_key(path, "lease_id PRIMARY KEY"), _DB + "table dispatch_claims has", 1),
         ("claims.sqlite3", lambda path: path.symlink_to("missing/target"), _DB + "Permission", 1),
-        # A start does not notice these two: it answers "not_on_this_node", or can run a used lease again.
+        # A start does not notice these: it answers "not_on_this_node", or can run a used lease again.
         ("lxc", shutil.rmtree, "--lxc-conf-dir cannot be used: No such file or directory", 3),
         ("claims.sqlite3", _no_key, _DB + "its schema does not keep a used lease", 0),
+        (
+            "claims.sqlite3",
+            lambda path: _no_key(path, f"{_COLUMNS}, UNIQUE(lease_id, created_at)"),
+            _DB + "its schema does not keep a used lease",
+            0,
+        ),
     ],
 )
 def test_the_check_refuses_an_unusable_file(name, make, message, status, config, private_key, tmp_path, capsys):
@@ -162,6 +168,11 @@ def test_the_check_refuses_beside_an_open_database(mode, statement, message, con
         other.execute(statement)
         assert _check(config) == 1
     assert capsys.readouterr().err == f"privilege-broker-dispatcher: --claim-db cannot be used: {message}\n"
+
+
+def test_the_check_reports_an_unusable_setting(config, capsys) -> None:
+    assert main([*_options(config), "--command-timeout", "0", "--check"], stdin=object()) == 1
+    assert capsys.readouterr() == ("", "privilege-broker-dispatcher: command_timeout must be a positive integer\n")
 
 
 def test_an_unknown_argument_ends_with_status_2(config, capsys) -> None:

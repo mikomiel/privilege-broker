@@ -146,7 +146,7 @@ def test_a_host_without_a_running_worker_has_no_trial(host, change) -> None:
     assert "stays stopped, so there was no trial" in host.run(change, NEW, UNIT)
     host.assert_done(NEW, False)
     host.reset(**STOPPED, LoadState="not-found")
-    assert host.run(change, NEW, UNIT) == f"{NEW} is current, and this host has no worker"
+    assert host.run(change, NEW, UNIT) == f"{NEW} is current, and there is no unit {UNIT}"
     assert host.world()["calls"] == []
 
 
@@ -340,6 +340,24 @@ def test_a_record_that_others_can_change_is_refused(host) -> None:
     host.record.unlink()
     host.record.symlink_to(host.file)
     assert host.fails(go_back).startswith("record: ")
+
+
+@pytest.mark.parametrize("started", [True, False])
+def test_the_way_back_names_a_worker_that_only_it_stopped(host, started) -> None:
+    host.reset(**{} if started else STOPPED)
+    host.record.write_text(json.dumps(RECORD | {"ran": False}))
+    host.record.chmod(0o600)
+    result = host.run(go_back)
+    assert (f'This run stopped it: use "systemctl start {UNIT}"' in result) == started
+    assert ("was stopped before and stays stopped" in result) != started
+    host.assert_done(OLD, False)
+
+
+def test_the_way_back_without_a_worker_names_no_unit(host) -> None:
+    host.reset(**STOPPED, LoadState="not-found")
+    host.record.write_text(json.dumps(RECORD | {"unit": None, "ran": False}))
+    host.record.chmod(0o600)
+    assert host.run(go_back) == f"{OLD} is current, and the exchange had no worker"
 
 
 @pytest.mark.parametrize("verb", ["stop", "start"])
