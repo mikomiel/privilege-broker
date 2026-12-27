@@ -232,7 +232,8 @@ def test_a_host_without_a_worker_has_no_check(person, capsys) -> None:
     assert person.upgrade() == 0
     output = capsys.readouterr().out
     assert f"Worker:          there is no unit {UNIT}\n" in output
-    assert f"does NOT run, because this host has no {UNIT}" in output and "this host has no worker" in output
+    assert f"does NOT run, because this host has no {UNIT}" in output
+    assert f"{NEW} is current, and there is no unit {UNIT}" in output
     assert person.host.current() == NEW and not (person.bin / "check").exists()
 
 
