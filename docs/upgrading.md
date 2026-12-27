@@ -71,7 +71,7 @@ executor.
 
 ### Upgrade the updater first
 
-The updater does not upgrade itself. Only the updater of 0.13.0 has `approve`, and only it
+The updater of 0.13.0 does not upgrade itself. Only the updater of 0.13.0 has `approve`, and only it
 checks the settings of the new version before it closes the service, if it
 [can repeat the options](updater.md#install-the-units) of your container. The version of the
 updater does not depend on the version of the service. On a host with an updater of an
@@ -79,8 +79,14 @@ earlier release:
 
 1. [Stop the timer and wait for its run](updater.md#stop-the-updates).
 2. [Verify the wheel of 0.13.0 and copy it to the host](updater.md#install-the-updater).
-   There, compare the sum and run the `pip install` command of that section. It replaces
-   the earlier version in the same environment, so do not make a new one.
+   There, compare the sum. Then run this command and not the others of that section. It
+   replaces the earlier version in the same environment:
+
+   ```sh
+   /usr/local/lib/privilege-broker-updater/bin/pip install --no-deps --no-index \
+       ./privilege_broker-0.13.0-py3-none-any.whl
+   ```
+
 3. Make sure that this command ends with status 0. An earlier updater refuses it:
 
    ```sh
