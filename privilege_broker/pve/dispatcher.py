@@ -44,6 +44,7 @@ starts nothing at import.
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 import re
@@ -54,6 +55,8 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -62,6 +65,7 @@ from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.hazmat.primitives.serialization import load_ssh_public_key
 
+from ._paths import existing_directory, require_access, require_creatable
 from ._ssh_capture import SshCaptureError, SshOutputLimitExceeded, run_ssh
 from .common import (
     TYPED_ACTIONS,
@@ -119,6 +123,7 @@ _UMASK_LOCK = threading.Lock()
 # left of it, so a peer that never releases the database still fails closed.
 _STATEMENT_TIMEOUT_SECONDS = 5.0
 _SCHEMA_DEADLINE_SECONDS = 5.0
+_CHECK_TIMEOUT_SECONDS = 1.0
 _SCHEMA_RETRY_SECONDS = 0.02
 _SCHEMA_BUSY_MARKERS = ("database is locked", "database table is locked", "database schema is locked")
 
@@ -395,6 +400,24 @@ class ClaimStore:
         except OSError:
             # A filesystem that refuses chmod keeps the umask-protected mode.
             pass
+
+    @classmethod
+    def copy_in_memory(cls, db_path: Path) -> ClaimStore:
+        """Open a copy of an existing database in memory, for ``--check``.
+
+        SQLite can leave its ``-wal`` and ``-shm`` files, as a start does.
+        """
+        store = cls.__new__(cls)
+        store._connection = sqlite3.connect(":memory:", isolation_level=None)
+        store._connection.row_factory = sqlite3.Row
+        uri = f"{db_path.absolute().as_uri()}?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, isolation_level=None, timeout=_CHECK_TIMEOUT_SECONDS)) as source:
+            # backup() waits without a limit for a lock. This read has one, and keeps the lock.
+            source.execute("BEGIN")
+            source.execute("SELECT count(*) FROM sqlite_schema").fetchone()
+            source.backup(store._connection)
+        store._initialize_schema()
+        return store
 
     def _initialize_schema(self) -> None:
         """Create or migrate the claim schema, tolerating a peer that opens at once.
@@ -1035,6 +1058,60 @@ def read_request(
     return b"".join(chunks).decode("utf-8", errors=errors)
 
 
+@contextmanager
+def _usable(option: str) -> Iterator[None]:
+    """Name the option whose path failed, without its value."""
+    try:
+        yield
+    except OSError as exc:
+        raise ValueError(f"{option} cannot be used: {exc.strerror or type(exc).__name__}") from exc
+    except sqlite3.Error as exc:
+        raise ValueError(f"{option} cannot be used: {exc}") from exc
+
+
+def _check_claim_db(path: Path) -> None:
+    """Refuse what ``ClaimStore`` would refuse, but create no database and change no claim."""
+    if not existing_directory(path.parent):
+        require_creatable(path.parent)
+        return
+    # SQLite follows a link and puts its other files beside the target.
+    path = Path(os.path.realpath(path))
+    require_access(path.parent, os.W_OK | os.X_OK)
+    try:
+        mode = os.stat(path).st_mode
+    except FileNotFoundError:
+        return
+    if not stat.S_ISREG(mode):
+        raise OSError(errno.EINVAL, "not a regular file")
+    require_access(path, os.R_OK | os.W_OK)
+    for suffix in ("-wal", "-shm"):
+        companion = path.with_name(path.name + suffix)
+        try:
+            require_access(companion, os.R_OK | os.W_OK)
+        except PermissionError:
+            if companion.exists():  # a dispatcher that ends removes these files
+                raise
+    # The real schema step and one claim, both only in a copy in memory.
+    with ClaimStore.copy_in_memory(path) as store:
+        store.claim("check", "ct.start", 1, 0)
+        store.complete("check", "SUCCEEDED", 0, "", "", 0)
+        if store.claim("check", "ct.start", 1, 0)[0] != "SUCCEEDED":
+            raise sqlite3.DatabaseError("its schema does not keep a used lease")
+
+
+def _check(config: DispatchConfig) -> None:
+    """Test what a request needs from the files of this node; raise ``ValueError`` for a problem."""
+    load_lease_public_key(config.lease_public_key_path)
+    load_policy(config.policy_path)
+    with _usable("--lxc-conf-dir"):
+        # Without the directory, a start answers "not_on_this_node" for each container.
+        if not existing_directory(config.lxc_conf_dir):
+            raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT))
+    _on_this_node(config, 1)
+    with _usable("--claim-db"):
+        _check_claim_db(config.claim_db_path)
+
+
 def main(
     argv: list[str] | None = None,
     *,
@@ -1045,6 +1122,7 @@ def main(
 ) -> int:
     """Read one request, dispatch it and print one JSON document.
 
+    With ``--check`` it reads no request and only tests the settings and files.
     ``runner`` and ``clock`` are injectable so a test never runs ``pct`` and
     never depends on wall-clock time.
     """
@@ -1056,6 +1134,7 @@ def main(
     parser.add_argument("--sudo-path", default="/usr/bin/sudo", dest="sudo_path")
     parser.add_argument("--pct-path", default="/usr/sbin/pct", dest="pct_path")
     parser.add_argument("--command-timeout", type=int, default=180)
+    parser.add_argument("--check", action="store_true", help="test the settings and files, then exit")
     arguments = parser.parse_args(argv)
 
     out = stdout if stdout is not None else sys.stdout
@@ -1069,6 +1148,14 @@ def main(
         pct_path=arguments.pct_path,
         command_timeout=arguments.command_timeout,
     )
+    if arguments.check:
+        try:
+            _check(config)
+        except ValueError as exc:
+            print(f"privilege-broker-dispatcher: {exc}", file=sys.stderr)
+            return 1
+        print("privilege-broker-dispatcher: check passed", file=out)
+        return 0
     try:
         request = parse_request(read_request(source))
         public_key = load_lease_public_key(config.lease_public_key_path)
