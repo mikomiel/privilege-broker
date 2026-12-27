@@ -55,7 +55,4 @@ An invalid setting and a wrong attestation stop before the service closes. A ver
 - **`cosign` and the tag.** Checked on 2026-12-27 with `cosign` 3.1.7 and the public release 0.12.0: `verify-attestation` for the tag prints one signed statement, whose subject has the digest. The same call with the identity of 0.11.0 fails.
 - **A digest that had its attempt.** `apply` refuses it without `--retry`. `approve` says so, writes nothing and names that command.
 - **Where the digest is added.** A step in the release workflow of this repository, which reads the digest from the version tag and verifies its attestation. It needs no change of the shared release actions.
-
-## Open Questions
-
-**Source of the settings for `check-config`.** Proposal: read `--env`, `--env-file` and `--volume` from `Config.CreateCommand` of the running container. The first step of that pull request checks that Podman gives this field for a Quadlet unit. If not, the updater gets an explicit `--env-file` option. A change of the unit that is not yet applied to a container is not in this field.
+- **Source of the settings for `check-config`.** The updater reads `--env`, `--env-file`, `--volume`, `--secret` and `--security-opt` from `Config.CreateCommand` of the running container. Podman 5.4.2 gives this field for the sample Quadlet file. There is no `--env-file` option of the updater. For an option that it cannot repeat, the updater says that the check did not run. A change of the unit that is not yet applied to a container is not in this field.

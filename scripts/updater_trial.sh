@@ -78,6 +78,7 @@ PY
     # It accepts only the exact calls that build_release writes down. For a tag, it prints the statement.
     cat >"$COSIGN" <<'SH'
 #!/bin/sh
+[ "$*" != version ] || exit 0
 cd /var/lib/privilege-broker-trial && grep -Fxq -- "$*" attested || exit 1
 call=$*
 statement=statement-${call##*:}
@@ -330,6 +331,11 @@ after() { # [WHAT WAS NOT TESTED]
     systemctl enable --now "$TIMER"
     wait_for 600 runs_open 90.0.5
     systemctl is-active "$TIMER"
+    "$LIB/bin/privilege-broker-updater" doctor || fail "doctor found a failure on the good host"
+    chmod g+w "$PIN"
+    if "$LIB/bin/privilege-broker-updater" doctor >"$TRIAL/message"; then fail "doctor missed the mode"; fi
+    expect_message "write $PIN as root with mode 0644"
+    chmod g-w "$PIN"
     echo "TRIAL PASSED${1:+ ($1)}"
 }
 
