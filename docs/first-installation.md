@@ -3,6 +3,9 @@
 This guide goes from an empty host to the first request that you approve with a
 passkey. It shows one path, not all options. You need some knowledge of Linux and
 Proxmox VE. [Configuration](configuration.md) has the detail and the other options.
+The service runs as a systemd unit, which the [updater](updater.md) needs. For a
+service that you started with `podman run`, see
+[Move an existing podman run installation](#move-an-existing-podman-run-installation).
 
 At the end of step 8, an agent has made a request and you have approved it, but nothing
 has run, because there is no worker yet. Only after
@@ -29,9 +32,10 @@ that runs the broker.
 
 ## What you need
 
-- A broker host with Linux, for example Debian 12 or later, with Podman, OpenSSL, `curl`,
-  `git` and the OpenSSH client. For Docker, use `docker` instead of `podman`, and
-  `docker rm --force NAME` before the command instead of `--replace`.
+- A broker host with Linux and systemd, with Podman 4.6 or later, OpenSSL, `curl`, `git`
+  and the OpenSSH client, for example Debian 13 or Ubuntu 24.04. Debian 12 has Podman 4.3,
+  which cannot read the unit file of step 5. This guide does not cover Docker: it has no
+  such unit files, and the updater does not support it.
 - An agent host with Linux, Python 3.11 or later with `venv`, OpenSSL, `curl`, `git` and
   the OpenSSH client.
 - A name for the broker that your computer and the agent host can resolve. A passkey
@@ -64,7 +68,8 @@ podman pull docker.io/library/nginx:stable
 
 With [Caddy](#use-caddy-in-place-of-nginx), skip the last line: its command pulls the image.
 
-The local name `localhost/privilege-broker:current` changes only when you change it.
+The local name `localhost/privilege-broker:current` changes only when you change it, or
+when you set up the [updater](updater.md).
 
 ## 2. Make the keys and the policy
 
@@ -81,9 +86,15 @@ install -d -m 0700 -o 10001 -g 10001 /var/lib/privilege-broker
 
 openssl genpkey -algorithm ed25519 -out /etc/privilege-broker/service/lease.pem
 ssh-keygen -q -t ed25519 -N '' -C privilege-broker-user-ca -f /etc/privilege-broker/service/user_ca
+openssl rand -hex 32 > /etc/privilege-broker/service/monitoring-token
 chown 10001:10001 /etc/privilege-broker/service/lease.pem /etc/privilege-broker/service/user_ca
+chown 10001:10001 /etc/privilege-broker/service/monitoring-token
 chmod 0400 /etc/privilege-broker/service/lease.pem /etc/privilege-broker/service/user_ca
+chmod 0400 /etc/privilege-broker/service/monitoring-token
 ```
+
+The monitoring token permits the [readiness](configuration.md#readiness) check, which this
+guide and the updater use.
 
 The policy says which operations an agent can request. Everything else is refused. The
 example permits some operations on container 7001:
@@ -102,11 +113,11 @@ On the broker host:
 
 ```sh
 cat > /etc/privilege-broker/broker.env <<'END'
-PVE_BROKER_DATABASE=/state/broker.sqlite3
 PVE_BROKER_LEASE_KEY_PATH=/config/lease.pem
 PVE_BROKER_CA_KEY_PATH=/config/user_ca
 PVE_BROKER_CERT_SOURCE=198.51.100.88/32
 PVE_BROKER_POLICY_FILE=/config/policy.json
+PVE_BROKER_MONITORING_TOKEN_FILE=/config/monitoring-token
 PVE_BROKER_RP_ID=broker.example.test
 PVE_BROKER_ORIGIN=https://broker.example.test
 PVE_BROKER_MTLS_CLIENTS_JSON={"CN=agent-demo":"198.51.100.88"}
@@ -121,6 +132,7 @@ printf 'PVE_BROKER_ENROLLMENT_KEY=%s\n' "$(openssl rand -hex 32)" >> /etc/privil
 - `PVE_BROKER_MTLS_CLIENTS_JSON` names the agent and its address. The name is the
   complete subject of its certificate from step 4.
 - The last command makes the enrollment key, the secret that starts the first enrollment.
+- The path of the database is not in this file. The unit file of step 5 sets it.
 
 [Approval service](configuration.md#approval-service) describes each setting.
 
@@ -211,17 +223,19 @@ The [example](../examples/frontend/nginx.conf) needs only your name in `server_n
 pages. Its comments say what must stay when you change it. You can also
 [use Caddy in place of nginx](#use-caddy-in-place-of-nginx).
 
-Start the service:
+Start the service. [The unit file](../examples/updater/privilege-broker.container) is a
+Quadlet file: Podman makes the unit `privilege-broker.service` from it. Read it, then
+install it:
 
 ```sh
-podman run --detach --replace --name privilege-broker --restart always --pull never \
-    --network host --read-only --tmpfs /tmp \
-    --cap-drop all --security-opt no-new-privileges \
-    --env-file /etc/privilege-broker/broker.env \
-    --volume /var/lib/privilege-broker:/state \
-    --volume /etc/privilege-broker/service:/config:ro \
-    localhost/privilege-broker:current
+install -D -o root -g root -m 0644 /root/privilege-broker/examples/updater/privilege-broker.container \
+    -t /etc/containers/systemd/
+systemctl daemon-reload
+systemctl start privilege-broker.service
 ```
+
+The unit also starts after a restart of the host. It needs no `systemctl enable`, and
+`systemctl enable` refuses it.
 
 Start the proxy:
 
@@ -233,11 +247,15 @@ podman run --detach --replace --name privilege-broker-proxy --restart always \
     docker.io/library/nginx:stable
 ```
 
-`--network host` is necessary: the service accepts the proxy only from `127.0.0.1`. Do not
-publish port 8940. On a host with SELinux, each volume also needs the option `z`, for
-example `:/state:z` and `:/config:ro,z`.
+The network of the host is necessary for both: the service accepts the proxy only from
+`127.0.0.1`. Do not publish port 8940. On a host with SELinux, each volume also needs the
+option `z`, for example `:/etc/nginx/broker:ro,z` for the proxy. In the installed unit
+file, write `:/state:z` and `:/config:ro,z`, then run `systemctl daemon-reload` and
+`systemctl restart privilege-broker.service`. The [updater](updater.md#needs-of-the-service)
+is not tested with SELinux.
 
-Let Podman start both again after a restart of the host:
+Let Podman start the proxy again after a restart of the host. The service does not need
+this:
 
 ```sh
 systemctl enable podman-restart.service
@@ -248,16 +266,17 @@ In the firewall, permit port 443 from your computer and port 8443 only from the 
 Check the service, and the proxy with the certificate of the agent:
 
 ```sh
-curl http://127.0.0.1:8940/health
+podman exec privilege-broker privilege-broker-state ready
 curl --connect-to broker.example.test:8443:127.0.0.1:8443 \
     --cacert broker-ca.pem --cert agent-cert.pem --key agent-key.pem \
     https://broker.example.test:8443/v1/broker/lease-public-key
 ```
 
-The replies are `{"status":"ok"}` and the public lease key. Without `--cert` and `--key`,
-the second command must show `400 No required SSL certificate was sent`. If a command
-fails, read `podman logs privilege-broker` or `podman logs privilege-broker-proxy`. Never
-publish the output of `podman inspect`, because it contains the enrollment key.
+The first command prints nothing and ends with status 0. Directly after the start it can
+fail: repeat it for a few seconds. The second command prints the public lease key. Without
+`--cert` and `--key`, it must show `400 No required SSL certificate was sent`. If a command
+fails, read `journalctl -u privilege-broker.service` or `podman logs privilege-broker-proxy`.
+Never publish the output of `podman inspect`, because it contains the enrollment key.
 
 ## 6. Enroll your passkey
 
@@ -287,9 +306,17 @@ Now turn the enrollment off:
 sed -i 's/^PVE_BROKER_ENROLLMENT_ENABLED=.*/PVE_BROKER_ENROLLMENT_ENABLED=false/' /etc/privilege-broker/broker.env
 ```
 
-Then run the `podman run` command of the **service** from step 5 again. A `podman restart`
-is not enough, because it keeps the old settings. If you run the enrollment command again
-now, the reply must be `{"detail":"not found","code":"route_not_found"}`.
+Then restart the service:
+
+```sh
+systemctl restart privilege-broker.service
+podman exec privilege-broker privilege-broker-state ready
+```
+
+The restart removes the container and makes a new one, which reads `broker.env` again. As
+in step 5, repeat the second command until it ends with status 0. A `podman restart` is not
+the same: do not use it for the service. If you run the enrollment command again now, the
+reply must be `{"detail":"not found","code":"route_not_found"}`.
 
 With the enrollment off, the service does not need the enrollment key. After this check,
 you can remove its line from `broker.env`:
@@ -298,7 +325,8 @@ you can remove its line from `broker.env`:
 sed -i '/^PVE_BROKER_ENROLLMENT_KEY=/d' /etc/privilege-broker/broker.env
 ```
 
-The running container keeps the old value until you run the same `podman run` command again.
+The running container keeps the old value until the next
+`systemctl restart privilege-broker.service`.
 
 Open `https://broker.example.test/` and sign in with the passkey.
 
@@ -470,12 +498,60 @@ and the agent do not trust.
 A certificate cannot be valid for longer than its CA. A renewal does not make the old
 certificate of the agent invalid before its end.
 
+## Move an existing podman run installation
+
+For a service that an earlier form of this guide started with `podman run`. The data stays
+in the directories of the host. You need release 0.10.0 or later and the Podman version of
+[What you need](#what-you-need). With an earlier release,
+[upgrade](database.md#upgrade) first. The service is down for a part of these steps, so
+[make a backup](database.md#check-for-work-and-make-a-backup) first.
+
+On the broker host, as root, update the clone, and give the image that runs now the local
+name of the unit:
+
+```sh
+umask 077
+git -C /root/privilege-broker pull --ff-only
+podman tag "$(podman container inspect --format '{{.Image}}' privilege-broker)" \
+    localhost/privilege-broker:current
+```
+
+Make the monitoring token and set it. Skip this block if `broker.env` already has
+`PVE_BROKER_MONITORING_TOKEN_FILE`:
+
+```sh
+openssl rand -hex 32 > /etc/privilege-broker/service/monitoring-token
+chown 10001:10001 /etc/privilege-broker/service/monitoring-token
+chmod 0400 /etc/privilege-broker/service/monitoring-token
+printf '\nPVE_BROKER_MONITORING_TOKEN_FILE=/config/monitoring-token\n' >> /etc/privilege-broker/broker.env
+```
+
+The unit file sets the path of the database, `/state/broker.sqlite3`. Remove the old line,
+then replace the container with the unit:
+
+```sh
+sed -i '/^PVE_BROKER_DATABASE=/d' /etc/privilege-broker/broker.env
+podman stop privilege-broker
+podman rm privilege-broker
+install -D -o root -g root -m 0644 /root/privilege-broker/examples/updater/privilege-broker.container \
+    -t /etc/containers/systemd/
+systemctl daemon-reload
+systemctl start privilege-broker.service
+podman exec privilege-broker privilege-broker-state ready
+```
+
+The last command must end with status 0. Repeat only this command for a few seconds, and if
+it still fails, read `journalctl -u privilege-broker.service`. If your settings, directories
+or volume options differ from this guide, change the installed unit file before the start.
+Keep `podman-restart.service` enabled for the proxy.
+
 ## Which file is secret
 
 | File | Secret | Who reads it |
 | --- | --- | --- |
 | `service/lease.pem` | Yes. It can sign a permission for each operation in the policy | User ID 10001 in the container |
 | `service/user_ca` | Yes. It can sign access to the node for the dispatcher account | User ID 10001 in the container |
+| `service/monitoring-token` | Yes. It reads the readiness and the metrics of the service | User ID 10001 in the container |
 | `broker.env` | Yes, while it has the enrollment key | root |
 | `proxy/server-key.pem` | Yes. It can imitate the broker | root, for the proxy |
 | `/root/privilege-broker-ca/broker-ca-key.pem` | Yes. It can make a certificate for each agent | root |
@@ -513,7 +589,7 @@ The proxy cannot protect against these cases:
 
 - A process on the broker host that connects directly to `127.0.0.1:8940`.
 - A stolen agent key that is used from the address of the agent. Remove the agent from
-  `PVE_BROKER_MTLS_CLIENTS_JSON` and start the service again as in step 6.
+  `PVE_BROKER_MTLS_CLIENTS_JSON` and run `systemctl restart privilege-broker.service`.
 - A person who controls the proxy, its files or the CA key.
 - An operator who approves without reading the request.
 
@@ -524,4 +600,5 @@ The proxy cannot protect against these cases:
 - [A second passkey](configuration.md#before-you-enable-it), before you lose the first one.
   Releases 0.9.0 and earlier do not have this page.
 - [Readiness](configuration.md#readiness) and [alerts](configuration.md#alerts).
+- [Updater](updater.md#first-setup), which installs a newer release that you approve.
 - [Upgrade](database.md#upgrade) and [backup](database.md#check-for-work-and-make-a-backup).

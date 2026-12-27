@@ -63,8 +63,14 @@ directory of the database.
 
 ## First setup
 
-Do these steps in this order. For a service that already runs in another way,
-[make a backup](database.md#upgrade) and stop it first.
+A host from [First installation](first-installation.md) already has the
+directories, the settings, the monitoring token and the unit. There, do step 3,
+run `systemctl restart privilege-broker.service`, and continue with step 5. For a
+service that you started with `podman run` as in that guide, first
+[move it to the unit](first-installation.md#move-an-existing-podman-run-installation).
+
+For another host, do all steps in this order. For a service that already runs in
+another way, [make a backup](database.md#upgrade) and stop it first.
 
 1. Create the directories. The image runs as the account 10001, which must also
    own a database that you bring:
