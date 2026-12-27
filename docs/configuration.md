@@ -1811,7 +1811,7 @@ bytes an estate runs. A published version tag is never rebuilt. `sha-*` tags
 are no longer published; existing ones stay. The build emits an SBOM and a
 provenance attestation. Before the release tags the image, it verifies the
 attestation and that both platforms pull anonymously. It records the digest in
-the job summary. The image also carries `org.opencontainers.image.source`,
+the job summary and in the notes of the GitHub Release. The image also carries `org.opencontainers.image.source`,
 `.version` and `.revision` labels.
 
 Released digests are kept. The
