@@ -115,8 +115,8 @@ def test_the_command_keeps_the_bare_name_without_a_program_path(tmp_path, capsys
 
 
 @pytest.mark.parametrize(("pin", "container", "options"), [
-    ("/srv/other place/image", "other broker", ["--pin", "/srv/other place/image", "--container", "other broker"]),
-    ("/srv/other place/image", CONTAINER, ["--pin", "/srv/other place/image"]),
+    ("/etc/other place/image", "other broker", ["--pin", "/etc/other place/image", "--container", "other broker"]),
+    ("/etc/other place/image", CONTAINER, ["--pin", "/etc/other place/image"]),
     (PIN, "other broker", ["--container", "other broker"]),
     ("pin file", CONTAINER, ["--pin", "{}/pin file"]),
     (PIN, CONTAINER, []),
