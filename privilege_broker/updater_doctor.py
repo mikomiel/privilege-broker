@@ -56,6 +56,9 @@ def diagnose(pin: str, service: updater.Service, unit: str) -> int:
     results: list[bool] = []
     running = ""  # The ID of the image of the container.
     create: list[str] = []  # The command that made the container.
+    version, digests = "", []  # Of the image of the container.
+    approved: updater.Release | None = None
+    pending = False  # The approved release is an update.
     timer = updater._timer(unit)
     current, image = updater._CURRENT, updater._IMAGE
     state_directory = updater_storage._STATE_DIRECTORY
@@ -105,8 +108,8 @@ def diagnose(pin: str, service: updater.Service, unit: str) -> int:
         quadlet = f"{_QUADLETS}/{service.unit.removesuffix('.service')}.container"
         loaded(service.unit, f"install {quadlet} from examples/updater/privilege-broker.container")
         with _corrects(f"systemctl status {service.unit}", "systemctl does not answer"):
-            active = updater._unit_property(service.unit, "ActiveState")
-        _require(active == "active", f"{service.unit} is not active", f"systemctl start {service.unit}")
+            active = updater._is_active(service.unit)
+        _require(active, f"{service.unit} is not active", f"systemctl start {service.unit}")
 
     def container() -> None:
         nonlocal running, create
@@ -120,9 +123,10 @@ def diagnose(pin: str, service: updater.Service, unit: str) -> int:
         create = (entry.get("Config") or {}).get("CreateCommand") or []
 
     def running_image() -> None:
+        nonlocal version, digests
         correction = f"podman tag {image}@sha256:DIGEST {current} && systemctl restart {service.unit}"
         with _corrects(correction, "the image has no usable version label"):
-            _, digests, _ = updater.running_release(service.container)
+            version, digests, _ = updater.running_release(service.container)
         released = any(str(digest).startswith(f"{image}@") for digest in digests)
         _require(released, "the image has no registry digest of a release", f"podman pull {image}@sha256:DIGEST")
 
@@ -139,13 +143,29 @@ def diagnose(pin: str, service: updater.Service, unit: str) -> int:
         with _corrects(correction), updater_storage.read_storage(service.database) as storage:
             storage.database_status()
 
+    def load_state() -> updater_storage.State:
+        with _corrects(f"install -d -o root -g root -m 0700 {state_directory}"):
+            if not updater_storage.check_state_directory():
+                return updater_storage.State()
+        correction = f'follow "Manual recovery" in docs/updater.md for {state_directory}/state.json'
+        with _corrects(correction), updater_storage.read_storage(service.database) as storage:
+            return storage.load_state()
+
     def closed_file() -> None:
         with _corrects("give --database the path of the database on this host"):
             with updater_storage.read_storage(service.database) as storage:
-                found = updater_storage._PERSON_CLOSED in storage.closed_files()
-        file = os.path.join(os.path.dirname(service.database), updater_storage._PERSON_CLOSED)
+                found = storage.closed_files()
+        if not found:
+            return
+        file = os.path.join(os.path.dirname(service.database), found[0])
         correction = f'a person must decide whether to remove {file}, see "Closed state" in docs/configuration.md'
-        _require(not found, "a person closed the service, and each apply fails", correction)
+        by_person = found[0] == updater_storage._PERSON_CLOSED
+        _require(not by_person, "a person closed the service, and each apply fails", correction)
+        if load_state().phase != "idle":
+            raise _Failed("the service is closed for an update that is not complete", f"systemctl start {unit}")
+        correction = f"keep {file} until a person knows that the running version and the database belong together, "
+        correction += 'see "Manual recovery" in docs/updater.md'
+        raise _Failed(f"{found[0]} exists without an open update, and each apply fails", correction)
 
     def database_in_use() -> None:
         inside = PurePosixPath("/state") / os.path.basename(service.database)
@@ -164,8 +184,15 @@ def diagnose(pin: str, service: updater.Service, unit: str) -> int:
             updater._require_space(storage)
 
     def consent_file() -> None:
+        nonlocal approved
         with _corrects(f"write {pin} as root with mode 0644 and the one line {image}:X.Y.Z@sha256:DIGEST"):
-            updater.approved_release(pin)
+            approved = updater.approved_release(pin)
+
+    def approved_release() -> None:
+        nonlocal pending
+        correction = f"{sys.argv[0]} approve X.Y.Z with a newer release, or write the running one into {pin}"
+        with _corrects(correction):
+            pending = updater._is_update(approved, version, digests)
 
     def consent_directory() -> None:
         parent = os.path.dirname(pin)
@@ -177,21 +204,19 @@ def diagnose(pin: str, service: updater.Service, unit: str) -> int:
 
     def updater_timer() -> None:
         loaded(timer, f"install -o root -g root -m 0644 examples/updater/{timer} {_UNITS}/{timer}")
-        correction = f"systemctl enable --now {timer}"
-        with _corrects(correction, "systemctl does not answer"):
-            enabled = updater._unit_property(timer, "UnitFileState")
-        _require(enabled == "enabled", f"{timer} is not enabled", correction)
+        with _corrects(f"systemctl status {timer}", "systemctl does not answer"):
+            enabled, active = updater._unit_property(timer, "UnitFileState"), updater._is_active(timer)
+        _require(enabled == "enabled", f"{timer} is not enabled", f"systemctl enable --now {timer}")
+        _require(active, f"{timer} is enabled but not active", f"systemctl start {timer}")
 
     def update_state() -> None:
-        with _corrects(f"install -d -o root -g root -m 0700 {state_directory}"):
-            if not updater_storage.check_state_directory():
-                return
-        correction = f'follow "Manual recovery" in docs/updater.md for {state_directory}/state.json'
-        with _corrects(correction), updater_storage.read_storage(service.database) as storage:
-            state = storage.load_state()
+        state = load_state()
         _require(state.phase == "idle", "an update is not complete", f"systemctl start {unit}")
-        correction = f"{sys.argv[0]} approve X.Y.Z with a newer release"
-        _require(state.failed is None, f"the attempt of {state.failed} failed", correction)
+        if state.failed and "approved release" not in passed:
+            raise _Skipped("approved release")
+        if pending:
+            with _corrects(f"{sys.argv[0]} approve X.Y.Z with a newer release"):
+                updater._require_attempt(approved, state)
 
     check("root", root)
     check("Podman", podman, "root")
@@ -207,6 +232,7 @@ def diagnose(pin: str, service: updater.Service, unit: str) -> int:
     check("readiness", readiness, "container")
     check("free space", free_space, "database")
     check("consent file", consent_file)
+    check("approved release", approved_release, "consent file", "running image")
     check("consent directory", consent_directory, "root")
     check("updater unit", updater_unit, "systemd")
     check("updater timer", updater_timer, "systemd")
