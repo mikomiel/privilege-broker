@@ -1,9 +1,10 @@
-"""The command ``upgrade``: another version of the components on this host.
+"""The commands ``upgrade`` and ``return``: another version of the components on this host.
 
-A person confirms the change. Then the updater looks at the host again, gets and builds the
-new version, and lets it check the settings of the worker. Only then ``updater_exchange``
-stops something. A run that finds an exchange that is not complete goes back, does nothing
-else and fails, so the person decides again.
+A person confirms the change. Then the updater looks at the host again, and ``upgrade`` gets
+and builds the new version. ``return`` uses the other one that is installed. That version
+checks the settings of the worker, and only then ``updater_exchange`` stops something. A run
+that finds an exchange that is not complete goes back, does nothing else and fails, so the
+person decides again.
 
 It imports only the standard library.
 """
@@ -12,6 +13,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import shutil
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -32,6 +34,14 @@ _CHECK_SECONDS = 60
 _REPEATED = ("User", "Group", "SupplementaryGroups")
 _NOT_REPEATED = ("Environment", "PassEnvironment", "UnsetEnvironment", "DynamicUser", "PAMName", "AmbientCapabilities")
 _NOT_REPEATED += ("RootDirectory", "RootImage", "BindPaths", "BindReadOnlyPaths", "TemporaryFileSystem")
+# systemd makes this directory at the start, so before the first start the check would miss it. Not for a
+# worker that runs: it has the directory, and systemd could give it to another account at this time.
+_REPEATED_IF_STOPPED = ("StateDirectory", "StateDirectoryMode")
+# The answer of argparse in a worker without --check. A message about a setting starts with its name.
+_NO_CHECK = "error: unrecognized arguments: --check"
+_BY_HAND = 'to go back without this check, read "Change the version by hand" in docs/component-updates.md'
+_BROKER_RULE = "it works with components of its own minor release and of the previous one.\n"
+_BROKER_RULE += "This command cannot see the version of the broker.\n"
 
 
 @dataclass(frozen=True)
@@ -39,6 +49,7 @@ class _Host:
     """What the person decides about. It must be the same after the question."""
 
     current: str | None
+    others: tuple[str, ...]  # The other complete versions.
     mcp_server: bool  # The current version has it.
     keeps_mcp_server: bool  # An installed version has it, for example the one before a return.
     ran: bool | None  # None without a worker.
@@ -46,16 +57,25 @@ class _Host:
     unchecked: str | None  # Why no check runs.
 
 
-def upgrade(version: str, unit: str | None, with_mcp_server: bool) -> int:
-    """Install *version*, make it current and keep the earlier one. Return 0 when it is current."""
+def upgrade(version: str, source: str | None, unit: str | None, with_mcp_server: bool) -> int:
+    """Install *version*, make it current and keep the earlier one. Return 0 when it is current.
+
+    *source* is a directory with the copied files, for a host without a network.
+    """
     updater._require_person("upgrade")
     if re.fullmatch(updater._VERSION, version) is None:
         raise UpdaterError("upgrade: it needs a version X.Y.Z")
-    with _open(unit) as versions:
+    source = source if source is None else os.path.abspath(source)
+    if source is not None and not source.isprintable():  # The messages show it, also in a command to copy.
+        raise UpdaterError("upgrade: the path of --from has a character that a terminal cannot show")
+    words = [version, *([] if source is None else ["--from", source])]
+    again = shlex.join(words + ["--with-mcp-server"] * with_mcp_server)  # For the steps of a first use.
+    with _open(unit, again) as versions:
         host = _look(versions, unit)
     current, name = host.current, unit or _UNIT
     if current is not None and updater._order(version) < updater._order(current):
-        raise UpdaterError(f"version: {version} is older than {current}, which is current; nothing was changed")
+        reason = f"{version} is older than {current}, which is current; nothing was changed"
+        raise UpdaterError(f"version: {reason}. The command return goes to the other installed version")
     if version == current:
         if with_mcp_server and not host.mcp_server:
             raise UpdaterError(f"upgrade: {version} is current without an MCP server; only a newer version can add it")
@@ -64,19 +84,19 @@ def upgrade(version: str, unit: str | None, with_mcp_server: bool) -> int:
     if current is None and host.ran:
         raise UpdaterError(f"worker: stop {name} first, because there is no version to go back to")
     mcp_server = with_mcp_server or host.keeps_mcp_server
-    _ask(host, version, name, mcp_server)
-    with _open(unit) as versions, _removes_failed(versions, version):
-        if _look(versions, unit) != host:
-            raise UpdaterError("upgrade: the version or the worker changed during the question; run the command again")
-        updater._report(f"Download and check of {version}. Nothing stops before they pass.")
+    trial = f"it must run for {updater._STABLE_SECONDS} seconds, or {current} comes back"
+    origin = "GitHub" if source is None else f"the directory {source!r}, without a network"
+    print(f"\nCurrent version: {current or 'none'}\nNew version:     {version}\nFiles from:      {origin}")
+    print(f"Release notes:   {updater._NOTES}{version}\nMCP server:      {'yes' if mcp_server else 'no'}")
+    _ask("upgrade", host, name, trial, f"Update the broker first: {_BROKER_RULE}", f"Install {version}?")
+    with _open_again("upgrade", host, unit, again) as versions, _removes_failed(versions, version):
+        updater._report(f"Files and check of {version}. Nothing stops before they pass.")
         with updater_exchange._names_current(versions, "nothing was stopped"):
-            _build(versions, version, mcp_server)
-            if host.unchecked is None:
-                _check(versions, version, name, host.options)
-        stops = f"{name} stops now. It first completes its operation, so this can take minutes."
+            _build(versions, version, mcp_server, source)
+            _check(versions, version, name, host)
         try:
             result = updater_exchange.exchange(
-                versions, version, name, current=current, ran=host.ran, before_stop=lambda: updater._report(stops)
+                versions, version, name, current=current, ran=host.ran, before_stop=lambda: _announce_stop(name)
             )
         except UpdaterError as exc:
             raise UpdaterError(f"the update to {version} failed: {exc}") from exc
@@ -84,6 +104,53 @@ def upgrade(version: str, unit: str | None, with_mcp_server: bool) -> int:
             versions.keep_only([version, current] if current else [version])
         except (UpdaterError, KeyboardInterrupt) as exc:  # The new version is accepted already.
             result += f".\nOlder versions were not removed: {str(exc) or 'interrupted'}"
+    return _done(result, version, mcp_server)
+
+
+def return_to_other(unit: str | None) -> int:
+    """The command ``return``: make the one other installed version current. Return 0 when it is.
+
+    Both versions stay installed. It uses no network and no broker.
+    """
+    updater._require_person("return")
+    with _open(unit) as versions:
+        host = _look(versions, unit, returns=True)
+    current, name = host.current, unit or _UNIT
+    if current is None or len(host.others) != 1:
+        reason = "there is no other installed version"
+        if current is None:
+            reason = "no version is current"
+        elif host.others:
+            reason = f"there is more than one other installed version: {', '.join(host.others)}"
+            reason += '; to use one, read "Change the version by hand" in docs/component-updates.md'
+        raise UpdaterError(f"return: {reason}; {current or 'no version'} is current, and nothing was changed")
+    (version,) = host.others
+    mcp_server = os.path.lexists(f"{_BASE}/{version}/bin/{updater_files._PROGRAM}")
+    lost = f"no, but {current} has it, so its clients cannot start it" if host.mcp_server else "no"
+    trial = f"it must run for {updater._STABLE_SECONDS} seconds. If not, a person must act"
+    print(f"\nCurrent version: {current}\nReturn to:       {version}")
+    print(f"MCP server:      {'yes' if mcp_server else lost}")
+    _ask("return", host, name, trial, f"The broker must permit {version}: {_BROKER_RULE}", f"Return to {version}?")
+    with _open_again("return", host, unit) as versions:
+        with updater_exchange._names_current(versions, "nothing was stopped"):
+            try:
+                _check(versions, version, name, host)
+            except UpdaterError as exc:
+                raise UpdaterError(f"{exc}; {_BY_HAND}") from exc
+        try:
+            result = updater_exchange.return_to(
+                versions, version, name, current=current, ran=host.ran, before_stop=lambda: _announce_stop(name)
+            )
+        except UpdaterError as exc:
+            raise UpdaterError(f"the return to {version} failed: {exc}") from exc
+    return _done(result, version, mcp_server or host.mcp_server)
+
+
+def _announce_stop(unit: str) -> None:
+    updater._report(f"{unit} stops now. It first completes its operation, so this can take minutes.")
+
+
+def _done(result: str, version: str, mcp_server: bool) -> int:
     updater._report(f"{result}.\nThe bridge uses {version} from its next call.")
     if mcp_server:
         updater._report("A running MCP server keeps its version until its client starts it again.")
@@ -91,19 +158,29 @@ def upgrade(version: str, unit: str | None, with_mcp_server: bool) -> int:
 
 
 @contextmanager
-def _open(unit: str | None) -> Iterator[Versions]:
+def _open(unit: str | None, again: str = "X.Y.Z") -> Iterator[Versions]:
+    """Open the versions. For a first use, show the steps with *again*, the words after ``upgrade``."""
     try:
         with open_versions(_BASE, _LINK) as versions:
             yield versions
     except NoVersionDirectories as exc:
-        name = unit or _UNIT
+        name, option = unit or _UNIT, "" if unit is None else f" --worker-unit {shlex.quote(unit)}"
         condition = f'only if "systemctl is-active {name}" says "active" or "activating" before them'
         raise UpdaterError(
             f"{exc}. Nothing was changed. For the first use, read docs/component-updates.md, and then\n"
             f"(run the systemctl lines {condition}):\n"
             f"  systemctl stop {name}\n  mv {_LINK} {_LINK}-before\n"
-            f"  run this command again\n  systemctl start {name}"
+            f"  run upgrade {again}{option}\n  systemctl start {name}"
         ) from None
+
+
+@contextmanager
+def _open_again(command: str, host: _Host, unit: str | None, again: str = "X.Y.Z") -> Iterator[Versions]:
+    """Open the versions after the question, and fail if the host is not the one of the question."""
+    with _open(unit, again) as versions:
+        if _look(versions, unit, returns=command == "return") != host:
+            raise UpdaterError(f"{command}: the version or the worker changed during the question; run it again")
+        yield versions
 
 
 @contextmanager
@@ -129,31 +206,37 @@ def _removes_failed(versions: Versions, version: str) -> Iterator[None]:
         raise
 
 
-def _look(versions: Versions, unit: str | None) -> _Host:
+def _look(versions: Versions, unit: str | None, *, returns: bool = False) -> _Host:
     """Look at the host. If an earlier exchange is not complete, go back and fail."""
     if (result := updater_exchange.go_back(versions)) is not None:
         reason = f"an earlier run did not complete its exchange, so this run only went back: {result}"
-        raise UpdaterError(f"exchange: {reason}. To continue, run the command again")
+        # A return can be done now, and another one would go to the version that failed.
+        advice = "To continue, run the command again"
+        if returns:
+            advice = "Run return again only if you want the other version"
+        raise UpdaterError(f"exchange: {reason}. {advice}")
     options, unchecked = (), f"this host has no {_UNIT}"
     with updater_exchange._names_current(versions, "nothing was changed"):
         current = versions.current()
-        ran = updater_exchange._worker_runs(versions, unit or _UNIT)
+        ran = updater_exchange._worker_runs(versions, unit or _UNIT, or_starts=returns)
         if ran is not None:
-            options, unchecked = _check_options(versions, unit or _UNIT)
+            options, unchecked = _check_options(versions, unit or _UNIT, ran)
         elif unit is not None:  # After a wrong name, the worker would continue with its version.
             raise UpdaterError(f"worker: there is no unit {unit}")
+        others = tuple(name for name in versions.installed() if name != current)
         program = f"bin/{updater_files._PROGRAM}"
         having = [name for name in versions.installed() if os.path.lexists(f"{_BASE}/{name}/{program}")]
-    return _Host(current, current in having, bool(having), ran, options, unchecked)
+    return _Host(current, others, current in having, bool(having), ran, options, unchecked)
 
 
-def _check_options(versions: Versions, unit: str) -> tuple[tuple[str, ...], str | None]:
+def _check_options(versions: Versions, unit: str, ran: bool) -> tuple[tuple[str, ...], str | None]:
     """Return the options that repeat the account and settings of the loaded unit, or why this is not possible.
 
     The replies of systemd can have values of settings, so no message has a text from them.
     """
     seconds, found = updater._COMMAND_SECONDS, {}
-    names = ",".join(("ExecStart", "EnvironmentFiles", *_REPEATED, *_NOT_REPEATED))
+    repeated = _REPEATED if ran else _REPEATED + _REPEATED_IF_STOPPED
+    names = ",".join(("ExecStart", "EnvironmentFiles", *repeated, *_NOT_REPEATED))
     for line in updater_exchange._systemctl(versions, seconds, "show", f"--property={names}", "--", unit).splitlines():
         name, _, value = line.partition("=")
         # "no" is also a valid name of an account or a group. Only for DynamicUser it means "not set".
@@ -167,7 +250,7 @@ def _check_options(versions: Versions, unit: str) -> tuple[tuple[str, ...], str 
     text = updater_exchange._systemctl(versions, seconds, "cat", "--", unit)
     if re.search(r"^\s*(Load|Set|Import)Credential", text, re.MULTILINE):
         reasons.append("credentials")
-    options = [f"--property={name}={found[name][0]}" for name in _REPEATED if name in found]
+    options = [f"--property={name}={found[name][0]}" for name in repeated if name in found]
     for value in found.get("EnvironmentFiles", []):
         path, _, optional = value.rpartition(" (ignore_errors=")
         options.append(f"--property=EnvironmentFile={'-' if optional == 'yes)' else ''}{path}")
@@ -176,43 +259,41 @@ def _check_options(versions: Versions, unit: str) -> tuple[tuple[str, ...], str 
     return tuple(options), None
 
 
-def _ask(host: _Host, version: str, unit: str, mcp_server: bool) -> None:
-    current = host.current or "none"
+def _ask(command: str, host: _Host, unit: str, trial: str, rule: str, question: str) -> None:
     states = {True: f"{unit} runs, and stops for the change", False: f"{unit} is stopped and stays so"}
     states[None] = f"there is no unit {unit}"
-    trial = f"it must run for {updater._STABLE_SECONDS} seconds, or {current} comes back" if host.ran else "none"
     check = f"does NOT run, because {host.unchecked}" if host.unchecked else "settings and files, before a stop"
-    print(f"\nCurrent version: {current}\nNew version:     {version}\nRelease notes:   {updater._NOTES}{version}")
-    print(f"MCP server:      {'yes' if mcp_server else 'no'}\nWorker:          {states[host.ran]}")
-    print(f"Check:           {check}\nTrial:           {trial}\n")
-    print("Update the broker first: it works with components of its own minor release and of the previous one.")
-    print("This command cannot see the version of the broker.\n")
-    if not updater._confirm(f"Install {version}?"):
-        raise UpdaterError(f"upgrade: no consent, so nothing was changed; the current version is {current}")
+    print(f"Worker:          {states[host.ran]}\nCheck:           {check}")
+    print(f"Trial:           {trial if host.ran else 'none'}\n\n{rule}")
+    if not updater._confirm(question):
+        current = host.current or "none"
+        raise UpdaterError(f"{command}: no consent, so nothing was changed; the current version is {current}")
 
 
-def _build(versions: Versions, version: str, mcp_server: bool) -> None:
+def _build(versions: Versions, version: str, mcp_server: bool, source: str | None) -> None:
     for name in os.listdir(_BASE):
         if name.startswith("files-"):  # Of a run that was killed.
             shutil.rmtree(f"{_BASE}/{name}", ignore_errors=True)
     os.environ["HOME"] = _BASE  # For the cache of cosign. With sudo, HOME can belong to another account.
     machine = os.uname().machine
     wanted = [updater_files.WHEELS, updater_files.MCP_SERVER][: 1 + mcp_server]
-    files = updater_files.fetch(version, _ARCHITECTURES.get(machine, machine), wanted, _BASE)
+    files = updater_files.fetch(version, _ARCHITECTURES.get(machine, machine), wanted, _BASE, source)
     try:
         versions.build(version, files, mcp_server=mcp_server)
     finally:
         shutil.rmtree(files, ignore_errors=True)
 
 
-def _check(versions: Versions, version: str, unit: str, options: tuple[str, ...]) -> None:
-    """Let the worker of *version* check its settings and files, in a transient unit.
+def _check(versions: Versions, version: str, unit: str, host: _Host) -> None:
+    """Let the worker of *version* check its settings and files, in a transient unit, if this is possible.
 
     It has no terminal, so a key with a passphrase is a failure. systemd reads the environment
     files, so no value reaches the updater.
     """
-    arguments = ["--wait", "--pipe", "--collect", "--quiet", f"--property=RuntimeMaxSec={_CHECK_SECONDS}", *options]
-    arguments += ["--", f"{_BASE}/{version}/bin/{_WORKER}", "--check"]
+    if host.unchecked is not None:
+        return
+    arguments = ["--wait", "--pipe", "--collect", "--quiet", f"--property=RuntimeMaxSec={_CHECK_SECONDS}"]
+    arguments += [*host.options, "--", f"{_BASE}/{version}/bin/{_WORKER}", "--check"]
     seconds, lock = updater._COMMAND_SECONDS, (versions._directory,)
     result = updater._tool(
         "check", "systemd-run", arguments, seconds, statuses=range(256), quiet=True, inherited=lock
@@ -221,5 +302,7 @@ def _check(versions: Versions, version: str, unit: str, options: tuple[str, ...]
         # Only its own messages, which name a setting without the value. Another text could have one.
         lines = result.stderr.decode(errors="replace").splitlines()
         reasons = [updater._plain(line.partition(": ")[2]) for line in lines if line.startswith(f"{_WORKER}: ")]
+        if result.returncode == 2 and reasons == [_NO_CHECK]:
+            raise UpdaterError(f"check: {version} is too old to have --check, so nothing is known about its settings")
         reason = "; ".join(reasons) or f"status {result.returncode}, without a reason that can be shown"
         raise UpdaterError(f"check: {version} does not start with the settings of {unit}: {reason}")

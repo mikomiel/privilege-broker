@@ -2,7 +2,8 @@
 
 `privilege-broker-updater upgrade` installs a release of the components on their host.
 It verifies the files of the release, keeps the earlier version, and goes back to it if
-the new worker does not start. For the broker service, use [`approve`](updater.md).
+the new worker does not start. `return` goes back later. For the broker service, use
+[`approve`](updater.md).
 
 > **Update the broker first.** The broker works with components of its own minor release
 > and of the previous one. The command cannot see the version of the broker.
@@ -15,6 +16,7 @@ It needs:
   [replace the updater](updater.md#install-the-updater).
 - HTTPS access to `github.com`, `api.github.com`, `release-assets.githubusercontent.com` and
   `tuf-repo-cdn.sigstore.dev`. From the last one, `cosign` gets the keys for its check.
+  A host without this access uses [copied files](#a-host-without-internet-access).
 - A release that has the file `privilege-broker-wheels_X.Y.Z_linux_ARCH.zip`.
 - For a worker, a unit that starts a program below `/usr/local/lib/privilege-broker/`, as the
   [sample unit](../examples/worker/privilege-broker-worker.service) does.
@@ -32,6 +34,7 @@ Run this as root in a terminal. The first time, do the steps of [First use](#fir
 - `--worker-unit UNIT` names a worker unit other than `privilege-broker-worker.service`.
 - `--with-mcp-server` also installs `bin/privilege-broker-mcp`. An update keeps it if an installed
   version has it.
+- `--from DIRECTORY` uses [copied files](#a-host-without-internet-access) and no network.
 
 The command shows both versions and asks. After your `y`, it does these steps:
 
@@ -51,16 +54,91 @@ broker.** Read `journalctl -u privilege-broker-worker.service` after the update.
 
 The question says if the check cannot run, for example because the unit has
 `Environment=` or a credential. The check also does not repeat the sandbox of the unit.
-A stopped worker stays stopped and has no trial.
+A stopped worker stays stopped and has no trial. Its check makes the `StateDirectory` of the
+unit, as a start does.
 
 If the updater or the host stops in step 2 or 3, run the command again. It only goes back to
 the earlier version and ends with a failure. Then run it again for the update.
+
+## Return to the other version
+
+An update keeps the earlier version. To make it current again, run this as root in a terminal:
+
+```sh
+/usr/local/lib/privilege-broker-updater/bin/privilege-broker-updater return
+```
+
+It takes `--worker-unit` as `upgrade` does. It needs no network and no broker, and both
+versions stay installed, so a second `return` goes forward again. Read the question: it names
+both versions. The broker must also permit the version to which you return.
+
+The other version first checks the settings of the worker. If this fails, nothing changes, and the
+message has the reason: repair the setting, or [change the version by hand](#change-the-version-by-hand).
+Then the worker stops and starts as in an update. A worker that systemd starts again and again
+also stops and starts. A worker in the state `failed` stays stopped: if you need it, start it after the return.
+
+`return` refuses if there is no other version, or more than one. For example, an update can leave
+its version installed if the updater or the host stopped, or if a person had to act. Then change the
+version by hand.
+
+If the worker does not run for 30 seconds after a `return`, no automatic way back exists: a person
+must act.
+
+## A host without internet access
+
+Do this also on a host that can reach GitHub but not all hosts in the requirements above.
+Without `--from`, `cosign` gets its keys from the network and does not use the trusted root below.
+
+Use a trusted machine with internet access. It needs a [GitHub CLI](https://cli.github.com/) that has
+the command `gh attestation`, with a login. `amd64` or `arm64` is the architecture of the host:
+
+```sh
+mkdir files && cd files
+gh release download vX.Y.Z --repo mikomiel/privilege-broker \
+    --pattern 'privilege-broker-wheels_X.Y.Z_linux_amd64.zip' \
+    --pattern 'privilege-broker-mcp_X.Y.Z_linux_amd64.tar.gz'
+for file in *.zip *.tar.gz; do
+    gh attestation download "$file" --repo mikomiel/privilege-broker
+done
+```
+
+The MCP server file is only necessary with `--with-mcp-server`, or if an installed version has it.
+Copy the directory to the host, with the `sha256:....jsonl` files and all names as they are. Links are refused.
+
+**The trusted root** decides which signatures are valid. Install it once, before the first use.
+Make it on the trusted machine with [cosign](updater.md#install-cosign):
+
+```sh
+cosign trusted-root create --with-default-services --out sigstore-root.json
+sha256sum sigstore-root.json
+```
+
+Copy it to the host separately from the release files, compare its checksum there, and install it:
+
+```sh
+install -d -o root -g root -m 0755 /etc/privilege-broker
+install -o root -g root -m 0644 sigstore-root.json /etc/privilege-broker/sigstore-root.json
+```
+
+Only this path is used. **A trusted root in the directory of the release files is never used**,
+because the person who can change those files could also change it. When Sigstore changes its keys,
+a new release can fail the check: then make the file again in the same way.
+
+On the host:
+
+```sh
+/usr/local/lib/privilege-broker-updater/bin/privilege-broker-updater upgrade X.Y.Z --from /root/files
+```
 
 ## First use
 
 The guides made a real directory at the path of the link. First make sure that
 `/usr/local/lib/privilege-broker-updater/bin/privilege-broker-updater upgrade --help` gives
 status 0.
+
+Add the same options to `upgrade` below as for an [update](#update): `--from DIRECTORY` for a host
+without internet access, and `--with-mcp-server` to add the MCP server at the first use, because no
+installed version has it yet.
 
 Before you start, note the output of `systemctl is-active privilege-broker-worker.service`.
 Run the `systemctl` lines only if it is `active` or `activating`. If not, the worker does not run
@@ -102,20 +180,20 @@ After the first use, do not run `pip` in `/usr/local/lib/privilege-broker`.
 
 ## Change the version by hand
 
-Use this to return to the earlier version, or if the message says that a person must act and
-the next run does not help. If the earlier worker does not start, first read its journal and
-repair the cause, for example a setting. Then run `upgrade` again: it completes the return.
+Use this if [`return`](#return-to-the-other-version) refuses, or if the message says that a person
+must act and the next run does not help. If the earlier worker does not start, first read its journal and
+repair the cause, for example a setting. Then run the command again: it completes the return.
 
 If that is not possible, set the link to an installed version. **Only a directory with the file
 `complete` is an installed version.** Do not use another one or make this file. `ls` shows the
-complete versions, and `earlier` in `exchange.json` names the one from before the update.
-Leave out the `stop` line if `systemctl is-active privilege-broker-worker.service` does not say
-`active` or `activating`:
+complete versions, and `earlier` in `exchange.json`, if this file exists, names the one to which
+the next run goes. Leave out the `stop` line if `systemctl is-active privilege-broker-worker.service`
+does not say `active` or `activating`:
 
 ```sh
 cd /usr/local/lib/privilege-broker-releases
 ls -d */complete
-cat exchange.json
+cat exchange.json  # Only after a run that did not complete.
 systemctl stop privilege-broker-worker.service
 ln -sfn /usr/local/lib/privilege-broker-releases/X.Y.Z /usr/local/lib/privilege-broker.new
 mv -T /usr/local/lib/privilege-broker.new /usr/local/lib/privilege-broker
@@ -130,4 +208,4 @@ systemctl start privilege-broker-worker.service
 ```
 
 Remove `exchange.json` last, and if you started the worker, only when it runs. While it is there,
-the next `upgrade` goes back to the version that it names.
+the next `upgrade` or `return` goes back to the version that it names.

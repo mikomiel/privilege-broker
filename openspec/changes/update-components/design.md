@@ -55,7 +55,7 @@ The new version checks the host before anything changes:
 
 The updater runs the first two as the account and with the settings that the unit or the wrapper gives. If it cannot find these out, it says that the check did not run, and does not guess. A failed check ends the update with no change of the running version.
 
-The worker check runs in a transient unit without a terminal. It repeats the account, the groups and the environment files of the loaded unit. With an inline value, a credential or another view of the file system in the unit, the check does not run, and the person sees this before the question.
+The worker check runs in a transient unit without a terminal. It repeats the account, the groups and the environment files of the loaded unit. With an inline value, a credential or another view of the file system in the unit, the check does not run, and the person sees this before the question. For a stopped worker, the unit also repeats `StateDirectory`, because systemd makes this directory only at a start. For a running worker it does not: the directory exists, and systemd could change its owner. The working directory has no effect on the result, because the worker accepts only absolute paths.
 
 ### 5. The worker
 
@@ -104,7 +104,9 @@ The updater never copies, moves, restores or removes the claim database, also no
 
 ### 9. Only forward, and an explicit return
 
-`upgrade` refuses a version older than the current one. `return` needs root and a terminal, asks, and goes to the one earlier version that is still installed, with the steps of part 5. It needs no network and no broker.
+`upgrade` refuses a version older than the current one. `return` needs root and a terminal, asks, and goes to the one other version that is installed, with the steps of part 5. It needs no network and no broker. Both versions stay installed, so a second `return` goes forward again. Without another version, or with more than one, it refuses.
+
+The other version first checks the settings, as in part 4. A failed check refuses the return, because a failed trial of a return has no automatic way back. The message then names the reason and the manual way, so the check cannot lock a person in. A version without `--check` is refused with its own message.
 
 ## Failure and recovery
 

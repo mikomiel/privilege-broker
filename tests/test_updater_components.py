@@ -1,4 +1,4 @@
-"""The command ``upgrade``, with a person, a fake download and a fake systemd."""
+"""The commands ``upgrade`` and ``return``, with a person, a fake download and a fake systemd."""
 
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ from test_updater_versions import host as versions_host  # noqa: E402, F401
 from privilege_broker import updater, updater_components, updater_exchange, updater_files, updater_versions  # noqa: E402
 
 SECRET = "synthetic-secret"
+TOO_OLD = "error: unrecognized arguments: --check"
 CHECK = f"""#!{sys.executable} -I
 import json, os, pathlib, sys
 
@@ -72,9 +73,10 @@ class Person:
         self.on_question()
         return self.answer
 
-    def fetch(self, version, architecture, wanted, parent) -> Path:
+    def fetch(self, version, architecture, wanted, parent, source) -> Path:
         assert not list(self.versions.base.glob("files-*")) and os.environ["HOME"] == parent
         self.wanted.append((version, architecture, wanted))
+        self.source = source
         self.on_fetch()
         return Path(shutil.copytree(self.versions.files, f"{parent}/files-new"))
 
@@ -84,15 +86,25 @@ class Person:
     def upgrade(self, version: str = NEW, *options: str) -> int:
         return updater.main(["upgrade", version, *options])
 
+    def go_to_other(self, *options: str) -> int:
+        return updater.main(["return", *options])
+
 
 @pytest.fixture
 def person(exchange_host, monkeypatch) -> Person:  # noqa: F811
     return Person(exchange_host, monkeypatch)
 
 
-def refused(person: Person, capsys, reason: str, *arguments: str, asked: bool = False) -> str:
+@pytest.fixture
+def two(person) -> Person:
+    """Both versions are complete, and the older one is current."""
+    person.versions.build(NEW)
+    return person
+
+
+def refused(person: Person, capsys, reason: str, *arguments: str, asked: bool = False, command=Person.upgrade) -> str:
     """The command fails with *reason* and stops nothing. The earlier version stays current."""
-    assert person.upgrade(*arguments) == 1
+    assert command(person, *arguments) == 1
     output = capsys.readouterr()
     assert reason in output.err and SECRET not in output.out + output.err
     assert (bool(person.asked), person.calls(), person.host.current()) == (asked, [], OLD)
@@ -111,6 +123,7 @@ def test_a_person_updates_the_components(person, capsys, monkeypatch) -> None:
         f"{NEW} is current, and {UNIT} ran for", f"The bridge uses {NEW} from", "A running MCP server keeps",
     ):  # fmt: skip
         assert text in output
+    assert "Files from:      GitHub\n" in output and person.source is None
     assert person.wanted == [(NEW, "amd64", ["wheels", "mcp-server"])] and person.asked == [f"Install {NEW}? [y/N] "]
     assert output.count(f"{UNIT} stops now") == 1
     person.host.assert_done(NEW, True)
@@ -138,7 +151,7 @@ def test_an_update_keeps_the_mcp_server_of_the_other_version(person, capsys, ver
     ({"terminal": 0}, (), "a person must run it in a terminal"),
     ({"terminal": 1}, (), "a person must run it in a terminal"),
     ({}, (f"v{NEW}",), "it needs a version X.Y.Z"),
-    ({}, ("1.0.9",), f"1.0.9 is older than {OLD}, which is current; nothing was changed"),
+    ({}, ("1.0.9",), f"1.0.9 is older than {OLD}, which is current; nothing was changed. The command return goes"),
     ({}, (OLD, "--with-mcp-server"), "is current without an MCP server"),
     ({"LoadState": "not-found", **STOPPED}, (NEW, "--worker-unit", UNIT), f"there is no unit {UNIT}; {OLD}"),
     (RESTARTING, (), "must first run or be stopped"),
@@ -169,6 +182,8 @@ def test_a_change_during_the_question_is_refused(person, capsys, change) -> None
 @pytest.mark.parametrize(("reply", "reason"), [
     ([2, f"Traceback {SECRET}\nprivilege-broker-worker: A is not set"], f"settings of {UNIT}: A is not set; {OLD}"),
     ([1, SECRET], "status 1, without a reason that can be shown"),
+    ([2, f"usage: x\nprivilege-broker-worker: {TOO_OLD}"], "is too old to have --check, so nothing is known about"),
+    ([1, f"privilege-broker-worker: {TOO_OLD}"], f"settings of {UNIT}: {TOO_OLD}"),  # Not from argparse.
     ([2, f"privilege-broker-worker: {'a' * 400}\x1b[2J\x9b8m\u202e"], f"of {UNIT}: {'a' * 292}?[2J?8m?; {OLD}"),
 ])  # fmt: skip
 def test_a_failed_check_stops_nothing(person, capsys, reply, reason) -> None:
@@ -205,6 +220,17 @@ def test_a_current_version_that_changes_during_the_download_stays(person, capsys
     assert output.err.endswith("worker changed; run the command again; 1.1.5 is current; nothing was stopped\n")
     assert "stops now" not in output.out and person.calls() == [] and person.host.current() == "1.1.5"
     assert person.versions.installed() == [OLD, "1.1.5"]
+
+
+@pytest.mark.parametrize(("reply", "reason"), [
+    ([2, f"Traceback {SECRET}\nprivilege-broker-worker: A is not set"], f"settings of {UNIT}: A is not set; to go"),
+    ([2, f"usage: x\nprivilege-broker-worker: {TOO_OLD}"], "is too old to have --check, so nothing is known about"),
+])  # fmt: skip
+def test_a_failed_check_of_a_return_names_the_way_by_hand(two, capsys, reply, reason) -> None:
+    two.reset(check=reply)
+    error = refused(two, capsys, reason, asked=True, command=Person.go_to_other)
+    way = 'to go back without this check, read "Change the version by hand" in docs/component-updates.md'
+    assert error.endswith(f"; {way}; {OLD} is current; nothing was stopped\n")
 
 
 def test_an_interrupted_download_stops_nothing(person, capsys, monkeypatch) -> None:
@@ -320,7 +346,7 @@ def test_a_failed_removal_does_not_hide_the_success(person, capsys, monkeypatch)
     assert "Older versions were not removed: removal: synthetic" in capsys.readouterr().out
 
 
-def test_a_first_version_needs_the_link_path_and_a_stopped_worker(person, capsys) -> None:
+def test_a_first_version_needs_the_link_path_and_a_stopped_worker(person, capsys, monkeypatch, tmp_path) -> None:
     script = (person.bin / "systemctl").read_text()
     person.write("systemctl", script.replace('os.path.basename(os.readlink(here.parent / "current"))', "None"))
     link = person.versions.link
@@ -329,7 +355,19 @@ def test_a_first_version_needs_the_link_path_and_a_stopped_worker(person, capsys
     assert person.upgrade() == 1
     error = capsys.readouterr().err
     assert f'only if "systemctl is-active {UNIT}" says "active" or "activating" before them' in error
-    assert f"  mv {link} {link}-before\n" in error
+    assert f"  mv {link} {link}-before\n  run upgrade {NEW}\n" in error
+    for command, words in ((("upgrade", NEW), NEW), (("return",), "X.Y.Z")):
+        assert updater.main([*command, "--worker-unit", "my-worker.service"]) == 1
+        steps = f"  run upgrade {words} --worker-unit my-worker.service\n  systemctl start my-worker.service\n"
+        assert steps in capsys.readouterr().err
+    monkeypatch.chdir(tmp_path)  # The person can change the directory before the next run.
+    options = ("--from", "my files", "--with-mcp-server", "--worker-unit", "my-worker.service")
+    assert person.upgrade(NEW, *options) == 1
+    words = f"{NEW} --from '{tmp_path}/my files' --with-mcp-server --worker-unit my-worker.service"
+    assert f"  run upgrade {words}\n" in capsys.readouterr().err
+    assert person.upgrade(NEW, "--from", "files\x1b[2J") == 1  # No quoting makes it safe on a terminal.
+    error = capsys.readouterr().err
+    assert "upgrade: the path of --from has a character that a terminal cannot show" in error and "\x1b" not in error
     link.rmdir()
     assert person.upgrade() == 1
     assert "there is no version to go back to" in capsys.readouterr().err
@@ -347,3 +385,127 @@ def test_a_closed_terminal_does_not_change_the_status() -> None:
     program = "from privilege_broker import updater; updater._report('a'); updater._report('b', error=True)"
     with open("/dev/full", "wb") as full:
         assert subprocess.run([sys.executable, "-c", program], stdout=full, stderr=full, timeout=60).returncode == 0
+
+
+def test_the_question_names_the_directory_of_the_copied_files(person, capsys, monkeypatch) -> None:
+    monkeypatch.chdir(person.bin)
+    assert person.upgrade(NEW, "--from", "../copied") == 0
+    source = str(person.bin.parent / "copied")
+    assert f"Files from:      the directory {source!r}, without a network\n" in capsys.readouterr().out
+    assert person.source == source
+
+
+def test_argparse_still_refuses_an_unknown_check_with_this_text() -> None:
+    program = "import argparse; argparse.ArgumentParser(prog='privilege-broker-worker').parse_args(['--check'])"
+    result = subprocess.run([sys.executable, "-c", program], capture_output=True, text=True, timeout=60)
+    line = f"privilege-broker-worker: {updater_components._NO_CHECK}"
+    assert (result.returncode, result.stderr.splitlines()[-1]) == (2, line)
+
+
+@pytest.mark.parametrize("ran", [True, False])
+def test_the_check_of_a_stopped_worker_has_its_state_directory(person, ran) -> None:
+    person.reset(StateDirectory="agent", StateDirectoryMode="0700", **{} if ran else STOPPED)
+    assert person.upgrade() == 0
+    arguments, _ = json.loads((person.bin / "check").read_text())
+    options = {"--property=StateDirectory=agent", "--property=StateDirectoryMode=0700"}
+    assert options & set(arguments) == (set() if ran else options)
+
+
+@pytest.mark.parametrize("state", [{}, RESTARTING, STOPPED])
+def test_a_person_returns_to_the_other_version_and_back(two, capsys, monkeypatch, state) -> None:
+    monkeypatch.setattr(updater_files, "fetch", None)  # No network.
+    two.reset(**state)
+    (two.versions.base / OLD / "bin/privilege-broker-mcp").touch()
+    assert two.go_to_other() == 0
+    output = capsys.readouterr().out
+    for text in (
+        f"Current version: {OLD}\nReturn to:       {NEW}\n", f"no, but {OLD} has it", f"must permit {NEW}: it works",
+        f"{NEW} is current, and {UNIT} ran for" if state != STOPPED else "stays stopped, so there was no trial",
+        "A running MCP server keeps",
+    ):  # fmt: skip
+        assert text in output
+    assert two.asked == [f"Return to {NEW}? [y/N] "] and (UNIT + " stops now" in output) == (state != STOPPED)
+    two.host.assert_done(NEW, state != STOPPED)
+    program = f"{two.versions.base}/{NEW}/bin/privilege-broker-worker"
+    assert json.loads((two.bin / "check").read_text())[0][-2:] == [program, "--check"]
+    assert two.go_to_other() == 0 and two.host.current() == OLD
+    assert two.host.versions.installed() == [OLD, NEW]
+
+
+def test_a_return_needs_a_person_and_the_consent(two, monkeypatch, capsys) -> None:
+    two.answer = ""
+    refused(two, capsys, "return: no consent, so nothing was changed", asked=True, command=Person.go_to_other)
+    two.asked.clear()
+    two.reset(LoadState="not-found", **STOPPED)
+    refused(two, capsys, "there is no unit other", "--worker-unit", "other", command=Person.go_to_other)
+    monkeypatch.setattr(os, "isatty", lambda _: False)
+    refused(two, capsys, "return: a person must run it in a terminal", command=Person.go_to_other)
+    monkeypatch.setattr(updater, "_PIN_OWNER", -1)
+    refused(two, capsys, "return: it must run as root", command=Person.go_to_other)
+
+
+def test_a_return_needs_one_other_version(person, capsys) -> None:
+    back = Person.go_to_other
+    (person.versions.base / NEW).mkdir()  # Not complete.
+    refused(person, capsys, f"there is no other installed version; {OLD} is current, and nothing", command=back)
+    person.versions.build("1.0.0")
+    person.versions.build(NEW)
+    refused(person, capsys, f"more than one other installed version: 1.0.0, {NEW}; to use one", command=back)
+    for version in ("1.0.0", NEW):
+        shutil.rmtree(person.versions.base / version)
+    person.versions.link.unlink()
+    script = (person.bin / "systemctl").read_text()
+    person.write("systemctl", script.replace('os.path.basename(os.readlink(here.parent / "current"))', "None"))
+    assert back(person) == 1 and "return: no version is current" in capsys.readouterr().err
+    assert person.asked == []
+
+
+@pytest.mark.parametrize("change", ["worker", "versions"])
+def test_a_change_during_the_question_of_a_return_is_refused(two, capsys, change) -> None:
+    other = {"worker": lambda: two.host.set(**STOPPED), "versions": lambda: two.versions.build("1.3.0")}
+    two.on_question = other[change]
+    refused(two, capsys, "return: the version or the worker changed", asked=True, command=Person.go_to_other)
+
+
+@pytest.mark.parametrize(("before", "during"), [
+    (STOPPED, {"ActiveState": "active", "MainPID": "8", "version": OLD}), ({}, STOPPED), (RESTARTING, STOPPED),
+    ({}, "1.1.5"),  # Another version is current.
+])  # fmt: skip
+def test_a_change_during_the_check_of_a_return_stops_nothing(two, capsys, monkeypatch, before, during) -> None:
+    check, current = updater_components._check, during if isinstance(during, str) else OLD
+
+    def change(*arguments) -> None:
+        check(*arguments)
+        if current == OLD:
+            return two.host.set(**during)
+        arguments[0].build(current, two.versions.files, mcp_server=False)  # With the lock of this run.
+        two.versions.link.unlink()
+        two.versions.link.symlink_to(two.versions.base / current)
+
+    two.reset(**before)
+    monkeypatch.setattr(updater_components, "_check", change)
+    assert two.go_to_other() == 1
+    output = capsys.readouterr()
+    reason = "exchange: the version or the worker changed; run the command again"
+    end = f"the return to {NEW} failed: {reason}; {current} is current; nothing was stopped\n"
+    assert output.err.endswith(end) and "stops now" not in output.out
+    assert two.calls() == [] and two.host.current() == current and not two.host.record.exists()
+    assert two.versions.installed() == sorted({OLD, NEW, current})
+
+
+def test_a_return_first_completes_an_earlier_exchange(two, capsys) -> None:
+    two.host.record.write_text(json.dumps(RECORD))
+    two.host.record.chmod(0o600)
+    assert two.go_to_other() == 1
+    error = capsys.readouterr().err
+    assert f"only went back: {OLD} is current" in error and "only if you want the other version" in error
+    assert two.asked == []
+    two.host.assert_done(OLD, True)
+
+
+def test_a_failed_return_needs_a_person(two, capsys) -> None:
+    two.reset(broken=[NEW])
+    assert two.go_to_other() == 1
+    error = capsys.readouterr().err
+    assert f"the return to {NEW} failed: worker: " in error and f"; {NEW} is current; a person must act" in error
+    assert two.host.record.exists()
