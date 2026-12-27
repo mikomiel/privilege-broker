@@ -30,6 +30,7 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 
 from . import updater_storage
+from .core.version import package_version
 from .updater_storage import State, Storage, UpdaterError, open_storage, write_all
 
 # These are not options, because an option could turn the attestation check off.
@@ -699,6 +700,7 @@ def apply(pin: str, service: Service, *, retry: bool = False) -> int:
 def main(argv: list[str] | None = None) -> int:
     """Return the status of the command; 1 for a failed step."""
     parser = argparse.ArgumentParser(prog="privilege-broker-updater", description="Update the broker service.")
+    parser.add_argument("--version", action="version", version=package_version())
     commands = parser.add_subparsers(dest="command", required=True)
     for name, text in (
         ("check", "report an approved newer release and change nothing"),

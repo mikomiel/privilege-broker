@@ -161,6 +161,8 @@ echo $?
 | 3 | An attested update waits |
 | 1 | A failure. The message names the step |
 
+`privilege-broker-updater --version` prints only the installed version; it needs no root, file or network.
+
 ## Install the units
 
 Read [the service](../examples/updater/privilege-broker-updater.service) and

@@ -20,6 +20,7 @@ import os
 import re
 import shutil
 import stat
+import subprocess
 import sys
 from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager, suppress
@@ -32,7 +33,6 @@ _COMPLETE = "complete"
 _PYTHONS = ((3, 11), (3, 12), (3, 13), (3, 14))  # The release has wheels only for these.
 _GROWTH = 4  # An environment has less than this many times the size of the release files.
 _MARGIN = 64 << 20  # Also for pip, which comes from Python and not from the release.
-_VERSION_CODE = "from importlib.metadata import version; print(version('privilege-broker'))"
 
 
 class NoVersionDirectories(UpdaterError):
@@ -87,9 +87,9 @@ class Versions:
                 self._run("installation", f"{path}/bin/python", *pip)
             if mcp_server:
                 _add_mcp_server(f"{path}/bin", files / updater_files._PROGRAM)
-            found = self._run("version", f"{path}/bin/python", "-c", _VERSION_CODE)
-            if found != f"{version}\n".encode():
-                raise UpdaterError(f"version: the environment in {path} does not have {version}")
+            self._require_version(f"{path}/bin/privilege-broker-updater", version)
+            if mcp_server:
+                self._require_version(f"{path}/bin/{updater_files._PROGRAM}", version)
             if new:
                 # The whole file system: pip syncs nothing, and the new names in the base also count.
                 updater._tool("sync", "sync", ["-f", "--", path], updater._COMMAND_SECONDS)
@@ -133,14 +133,28 @@ class Versions:
         if space.f_bavail * space.f_frsize < needed:
             raise UpdaterError(f"free space: {self._base} needs {needed >> 20} MiB")
 
-    def _run(self, step: str, python: str, *arguments: str) -> bytes:
-        """Run Python without the settings of the host. The lock stays until it ends."""
+    def _require_version(self, program: str, version: str) -> None:
+        """Fail unless *program* starts and says that it has *version*."""
+        # Status 2: a release without --version does not know the argument.
+        result = self._program("version", program, ["--version"], statuses=(0, 2))
+        if result.returncode or result.stdout != f"{version}\n".encode():
+            raise UpdaterError(
+                f"version: {program} does not answer --version with {version}; "
+                "it is from another release, or from one that is too old to have --version"
+            )
+
+    def _run(self, step: str, python: str, *arguments: str) -> None:
+        """Run Python without the settings of the host."""
+        self._program(step, python, ["-I", *arguments])
+
+    def _program(self, step: str, program: str, arguments: list[str], statuses=(0,)) -> subprocess.CompletedProcess:
+        """Run a program with a clean environment. The lock stays until it ends."""
         # With this value, pip reads no configuration file at all. --isolated permits that of the host.
         variables = {"PIP_CONFIG_FILE": os.devnull}
-        command = ["-I", *arguments]
-        lock = (self._directory,)
-        seconds = updater._COMMAND_SECONDS
-        return updater._tool(step, python, command, seconds, variables=variables, inherited=lock).stdout
+        seconds, lock = updater._COMMAND_SECONDS, (self._directory,)
+        return updater._tool(
+            step, program, arguments, seconds, statuses=statuses, variables=variables, inherited=lock
+        )
 
 
 @contextmanager
