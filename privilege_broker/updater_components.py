@@ -158,11 +158,13 @@ def _open(unit: str | None) -> Iterator[Versions]:
         with open_versions(_BASE, _LINK) as versions:
             yield versions
     except NoVersionDirectories as exc:
-        option = "" if unit is None else f" --worker-unit {unit}"
+        name, option = unit or _UNIT, "" if unit is None else f" --worker-unit {unit}"
+        condition = f'only if "systemctl is-active {name}" says "active" or "activating" before them'
         raise UpdaterError(
-            f"{exc}. Nothing was changed. For the first use, read docs/component-updates.md, and then:\n"
-            f"  systemctl stop {unit or _UNIT}\n  mv {_LINK} {_LINK}-before\n"
-            f"  run upgrade X.Y.Z{option}\n  systemctl start {unit or _UNIT}"
+            f"{exc}. Nothing was changed. For the first use, read docs/component-updates.md, and then\n"
+            f"(run the systemctl lines {condition}):\n"
+            f"  systemctl stop {name}\n  mv {_LINK} {_LINK}-before\n"
+            f"  run upgrade X.Y.Z{option}\n  systemctl start {name}"
         ) from None
 
 
@@ -231,7 +233,8 @@ def _check_options(versions: Versions, unit: str, ran: bool) -> tuple[tuple[str,
     names = ",".join(("ExecStart", "EnvironmentFiles", *repeated, *_NOT_REPEATED))
     for line in updater_exchange._systemctl(versions, seconds, "show", f"--property={names}", "--", unit).splitlines():
         name, _, value = line.partition("=")
-        if value not in ("", "no"):
+        # "no" is also a valid name of an account or a group. Only for DynamicUser it means "not set".
+        if value and (name, value) != ("DynamicUser", "no"):
             found.setdefault(name, []).append(value)
     programs = found.get("ExecStart", [])
     if not programs or not all(value.startswith(f"{{ path={_LINK}/") for value in programs):

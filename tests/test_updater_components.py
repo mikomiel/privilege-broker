@@ -253,6 +253,13 @@ def test_a_check_that_cannot_run_is_not_a_passed_check(person, capsys, change, r
     assert SECRET not in output and not (person.bin / "check").exists()
 
 
+def test_an_account_with_the_name_no_is_repeated(person) -> None:
+    person.reset(User="no", Group="no")
+    assert person.upgrade() == 0
+    arguments = json.loads((person.bin / "check").read_text())[0]
+    assert {"--property=User=no", "--property=Group=no"} <= set(arguments)
+
+
 def test_a_host_without_a_worker_has_no_check(person, capsys) -> None:
     person.reset(**STOPPED | {"LoadState": "not-found"})
     assert person.upgrade() == 0
@@ -346,7 +353,9 @@ def test_a_first_version_needs_the_link_path_and_a_stopped_worker(person, capsys
     link.unlink()
     link.mkdir()
     assert person.upgrade() == 1
-    assert f"  mv {link} {link}-before\n  run upgrade X.Y.Z\n" in capsys.readouterr().err
+    error = capsys.readouterr().err
+    assert f'only if "systemctl is-active {UNIT}" says "active" or "activating" before them' in error
+    assert f"  mv {link} {link}-before\n  run upgrade X.Y.Z\n" in error
     for command in (("upgrade", NEW), ("return",)):
         assert updater.main([*command, "--worker-unit", "my-worker.service"]) == 1
         steps = "  run upgrade X.Y.Z --worker-unit my-worker.service\n  systemctl start my-worker.service\n"
