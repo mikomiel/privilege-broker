@@ -105,7 +105,7 @@ def upgrade(version: str, source: str | None, unit: str | None, with_mcp_server:
     with _open_again("upgrade", host, unit, again) as versions, _removes_failed(versions, version):
         updater._report(f"Files and check of {version}. Nothing stops before they pass.")
         with updater_exchange._names_current(versions, "nothing was stopped"):
-            _build(versions, version, mcp_server, source)
+            _build(versions, version, [updater_files.WHEELS, updater_files.MCP_SERVER][: 1 + mcp_server], source)
             _check(versions, version, name, host)
             _check_dispatcher(versions, version, host)
         try:
@@ -114,10 +114,7 @@ def upgrade(version: str, source: str | None, unit: str | None, with_mcp_server:
             )
         except UpdaterError as exc:
             raise UpdaterError(f"the update to {version} failed: {exc}") from exc
-        try:
-            versions.keep_only([version, current] if current else [version])
-        except (UpdaterError, KeyboardInterrupt) as exc:  # The new version is accepted already.
-            result += f".\nOlder versions were not removed: {str(exc) or 'interrupted'}"
+        result += _remove_older(versions, [version, current] if current else [version])
     return _done(result, version, mcp_server, host)
 
 
@@ -130,15 +127,7 @@ def return_to_other(unit: str | None) -> int:
     with _open(unit) as versions:
         host = _look(versions, unit, returns=True)
     current, name = host.current, unit or _UNIT
-    if current is None or len(host.others) != 1:
-        reason = "there is no other installed version"
-        if current is None:
-            reason = "no version is current"
-        elif host.others:
-            reason = f"there is more than one other installed version: {', '.join(host.others)}"
-            reason += '; to use one, read "Change the version by hand" in docs/component-updates.md'
-        raise UpdaterError(f"return: {reason}; {current or 'no version'} is current, and nothing was changed")
-    (version,) = host.others
+    version = _only_other("return", current, host.others, '"Change the version by hand" in docs/component-updates.md')
     mcp_server = os.path.lexists(f"{_BASE}/{version}/bin/{updater_files._PROGRAM}")
     lost = f"no, but {current} has it, so its clients cannot start it" if host.mcp_server else "no"
     trial = f"it must run for {updater._STABLE_SECONDS} seconds. If not, a person must act"
@@ -159,6 +148,27 @@ def return_to_other(unit: str | None) -> int:
         except UpdaterError as exc:
             raise UpdaterError(f"the return to {version} failed: {exc}") from exc
     return _done(result, version, mcp_server or host.mcp_server, host)
+
+
+def _only_other(command: str, current: str | None, others: tuple[str, ...], guide: str) -> str:
+    """Return the version to which a return goes, or fail if there is not exactly one."""
+    if current is None or len(others) != 1:
+        reason = "there is no other installed version"
+        if current is None:
+            reason = "no version is current"
+        elif others:
+            reason = f"there is more than one other installed version: {', '.join(others)}; to use one, read {guide}"
+        raise UpdaterError(f"{command}: {reason}; {current or 'no version'} is current, and nothing was changed")
+    return others[0]
+
+
+def _remove_older(versions: Versions, keep: list[str]) -> str:
+    """Remove the other versions. The new one is accepted already, so a failure is only a text for the result."""
+    try:
+        versions.keep_only(keep)
+    except (UpdaterError, KeyboardInterrupt) as exc:
+        return f".\nOlder versions were not removed: {str(exc) or 'interrupted'}"
+    return ""
 
 
 def _announce_stop(unit: str) -> None:
@@ -325,16 +335,18 @@ def _ask(command: str, host: _Host, unit: str, trial: str, rule: str, question: 
         raise UpdaterError(f"{command}: no consent, so nothing was changed; the current version is {current}")
 
 
-def _build(versions: Versions, version: str, mcp_server: bool, source: str | None) -> None:
-    for name in os.listdir(_BASE):
+def _build(versions: Versions, version: str, wanted: list[str], source: str | None) -> None:
+    """Get, verify and build *version* from the *wanted* files. Also for ``self-upgrade``."""
+    base = versions._base
+    for name in os.listdir(base):
         if name.startswith("files-"):  # Of a run that was killed.
-            shutil.rmtree(f"{_BASE}/{name}", ignore_errors=True)
-    os.environ["HOME"] = _BASE  # For the cache of cosign. With sudo, HOME can belong to another account.
+            shutil.rmtree(f"{base}/{name}", ignore_errors=True)
+    os.environ["HOME"] = base  # For the cache of cosign. With sudo, HOME can belong to another account.
     machine = os.uname().machine
-    wanted = [updater_files.WHEELS, updater_files.MCP_SERVER][: 1 + mcp_server]
-    files = updater_files.fetch(version, _ARCHITECTURES.get(machine, machine), wanted, _BASE, source)
+    files = updater_files.fetch(version, _ARCHITECTURES.get(machine, machine), wanted, base, source)
+    mcp_server, only_package = updater_files.MCP_SERVER in wanted, updater_files.WHEELS not in wanted
     try:
-        versions.build(version, files, mcp_server=mcp_server)
+        versions.build(version, files, mcp_server=mcp_server, only_package=only_package)
     finally:
         shutil.rmtree(files, ignore_errors=True)
 

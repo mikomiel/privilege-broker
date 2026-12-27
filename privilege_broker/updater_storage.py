@@ -286,19 +286,7 @@ class Storage:
 
         An unfinished update of another database is refused: its files are not in this directory.
         """
-        with _step("state"):
-            content = _read_file(self._state, _STATE, "state: the state file is not a file that only root can change")
-        if content is None:
-            return State()
-        try:
-            values = json.loads(content)
-            names = {field.name for field in fields(State)} | {"database"}
-            if len(content) > _STATE_LIMIT or not isinstance(values, dict) or set(values) != names:
-                raise ValueError
-            database = values.pop("database")
-            state = State(**values)
-        except (ValueError, RecursionError):
-            raise UpdaterError("state: the state file cannot be read") from None
+        state, database = _read_state(self._state)
         if state.phase != "idle" and database != self._database:
             raise UpdaterError(f"state: --database is not {database!r}, which has an unfinished update")
         return state
@@ -407,6 +395,23 @@ class Storage:
                 os.close(descriptor)
 
 
+def _read_state(directory: int) -> tuple[State, str | None]:
+    """Return the state and the path of its database. Without a file it is idle."""
+    with _step("state"):
+        content = _read_file(directory, _STATE, "state: the state file is not a file that only root can change")
+    if content is None:
+        return State(), None
+    try:
+        values = json.loads(content)
+        names = {field.name for field in fields(State)} | {"database"}
+        if len(content) > _STATE_LIMIT or not isinstance(values, dict) or set(values) != names:
+            raise ValueError
+        database = values.pop("database")
+        return State(**values), database
+    except (ValueError, RecursionError):
+        raise UpdaterError("state: the state file cannot be read") from None
+
+
 def _require_usable_name(name: str) -> None:
     # Another name of the updater must not be the name of the database.
     if name in ("", ".", "..", _PERSON_CLOSED) or name.startswith((_BACKUP, _CLOSED)):
@@ -435,6 +440,34 @@ def read_storage(database: str) -> Iterator[Storage]:
             os.close(descriptor)
 
 
+def _lock_state_directory(directory: int) -> None:
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise UpdaterError("lock: another run of the updater is active") from None
+
+
+@contextmanager
+def no_open_update() -> Iterator[None]:
+    """Hold the lock of the updater, and fail if an update of the service is not complete.
+
+    A host without the state directory never had an update. Nothing is created there.
+    """
+    if not check_state_directory():
+        yield
+        return
+    with _step("lock"):
+        directory = _open_state_directory()
+    try:
+        with _step("lock"):
+            _lock_state_directory(directory)
+        if _read_state(directory)[0].phase != "idle":
+            raise UpdaterError("state: an update of the service is not complete; first start the unit of the updater")
+        yield
+    finally:
+        os.close(directory)
+
+
 @contextmanager
 def open_storage(database: str) -> Iterator[Storage]:
     """Take the lock of the updater and open the directory of *database*."""
@@ -444,10 +477,7 @@ def open_storage(database: str) -> Iterator[Storage]:
     try:
         with _step("lock"):
             descriptors.append(_open_state_directory())
-            try:
-                fcntl.flock(descriptors[0], fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                raise UpdaterError("lock: another run of the updater is active") from None
+            _lock_state_directory(descriptors[0])
         with _step("database"):
             descriptors.append(_open_directory(directory))
         storage = Storage(*descriptors, database)

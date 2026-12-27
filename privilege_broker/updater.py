@@ -7,7 +7,8 @@ asks GitHub for the newest release, only to print a notice.
 ``approve`` finds the digest of a version, asks a person, writes that file and
 starts the unit that runs ``apply``. ``doctor``, in ``updater_doctor``, checks the
 host and changes nothing. ``upgrade`` and ``return``, in ``updater_components``, change the
-version of the bridge, the worker and the MCP server on their host.
+version of the bridge, the worker and the MCP server on their host. ``self-upgrade``, in
+``updater_self``, changes the version of the updater.
 
 ``apply`` replaces the image: ``prepare`` completes an earlier run, ``back_up``
 closes the service and copies its database, and ``exchange`` tries the new version
@@ -1052,6 +1053,11 @@ def main(argv: list[str] | None = None) -> int:
     back = commands.add_parser("return", help="go to the other installed version of the components, after a question")
     for each in (command, back):
         each.add_argument("--worker-unit", metavar="UNIT", help="default: privilege-broker-worker.service")
+    command = commands.add_parser("self-upgrade", help="install a version of this updater, after a question")
+    target = command.add_mutually_exclusive_group(required=True)
+    target.add_argument("version", nargs="?", metavar="X.Y.Z", help="the version to install")
+    target.add_argument("--return", dest="back", action="store_true", help="go to the other installed version")
+    command.add_argument("--from", dest="source", metavar="DIRECTORY", help="use the copied files of a release")
     arguments = parser.parse_args(argv)
     try:
         if arguments.command == "upgrade":
@@ -1062,6 +1068,10 @@ def main(argv: list[str] | None = None) -> int:
             from .updater_components import return_to_other
 
             return return_to_other(arguments.worker_unit)
+        if arguments.command == "self-upgrade":
+            from .updater_self import self_upgrade
+
+            return self_upgrade(None if arguments.back else arguments.version, arguments.source)
         if arguments.command == "check":
             return check(arguments.pin, arguments.container, arguments.notice)
         service = Service(arguments.service, arguments.container, arguments.database)
