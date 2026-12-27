@@ -3,7 +3,13 @@
 import subprocess
 import sys
 import tomllib
+from contextlib import closing
 from pathlib import Path
+
+import pytest
+
+from privilege_broker.core.migrations import migrate
+from privilege_broker.core.store import Store
 
 ROOT = Path(__file__).parents[1]
 SERVER = ("fastapi", "pydantic", "slowapi", "starlette", "uvicorn", "webauthn")
@@ -22,7 +28,9 @@ sys.meta_path.insert(0, Missing)
 
 
 def _python(code: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run([sys.executable, "-c", BLOCK + code], capture_output=True, text=True, timeout=30, cwd=ROOT)
+    command = [sys.executable, "-c", BLOCK + code]
+    # ``backup`` writes a database, which is not all valid text.
+    return subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=30, cwd=ROOT)
 
 
 def test_base_package_has_only_cryptography() -> None:
@@ -58,3 +66,24 @@ def test_only_the_settings_check_of_the_state_command_needs_the_extra() -> None:
     result = _python("from privilege_broker.pve.state_command import main; sys.exit(main(['check-config']))")
     assert result.returncode == 1
     assert result.stderr.startswith("privilege-broker-state: the approval service needs the server extra")
+
+
+@pytest.mark.parametrize(
+    ("command", "status", "output", "error"),
+    [
+        ("in-progress", 0, "in progress: 0 PVE, 0 UniFi", ""),
+        ("backup", 0, "SQLite format 3", ""),
+        ("schema", 0, '{"database": ', ""),
+        # No service runs here, so the command stops at its first setting.
+        ("ready", 1, "", "privilege-broker-state: PVE_BROKER_MONITORING_TOKEN_FILE is not set\n"),
+    ],
+)
+def test_other_state_commands_need_no_server_package(tmp_path, monkeypatch, command, status, output, error) -> None:
+    monkeypatch.delenv("PVE_BROKER_MONITORING_TOKEN_FILE", raising=False)
+    database = tmp_path / "broker.sqlite3"
+    with closing(Store(database)) as store:
+        migrate(store)
+    arguments = [command] if command == "ready" else [command, "--database", str(database)]
+    result = _python(f"from privilege_broker.pve.state_command import main; sys.exit(main({arguments!r}))")
+    assert (result.returncode, result.stderr) == (status, error)
+    assert result.stdout.startswith(output)
