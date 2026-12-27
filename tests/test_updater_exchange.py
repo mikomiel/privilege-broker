@@ -210,7 +210,7 @@ def test_a_worker_that_something_else_started_is_not_the_trial(host) -> None:
 @pytest.mark.parametrize(
     "state",
     [RESTARTING, {"ActiveState": "deactivating"}, {"MainPID": "0"}, {"LoadState": "masked"},
-     {"CollectMode": "inactive-or-failed"}],
+     {"CollectMode": "inactive-or-failed"}, STOPPED | {"CollectMode": "inactive-or-failed"}],
 )  # fmt: skip
 def test_an_unclear_worker_is_refused_before_a_change(host, state) -> None:
     host.reset(**state)
@@ -341,6 +341,18 @@ def test_a_record_that_others_can_change_is_refused(host) -> None:
     host.record.unlink()
     host.record.symlink_to(host.file)
     assert host.fails(go_back).startswith("record: ")
+
+
+def test_the_way_back_does_not_stop_a_worker_with_a_result_that_is_lost(host) -> None:
+    host.reset(CollectMode="inactive-or-failed")  # Somebody changed the unit after the record.
+    host.record.write_text(json.dumps(RECORD))
+    host.record.chmod(0o600)
+    error = host.fails(go_back)
+    assert "set CollectMode=inactive in the unit and run systemctl daemon-reload" in error
+    assert host.world()["calls"] == [] and host.record.exists()
+    host.set(CollectMode="inactive")
+    host.run(go_back)
+    host.assert_done(OLD, True)
 
 
 @pytest.mark.parametrize("started", [True, False])
