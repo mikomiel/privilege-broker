@@ -61,7 +61,10 @@ class Terminal(Host):
             self.schema_call, reply = arguments, self.schema
         elif name in (UNIT, TIMER) and arguments[0] == "show":
             state = self.unit if name == UNIT else self.timer
-            reply = str(self.status) if "--property=ExecMainStatus" in arguments else state
+            if "--property=ExecMainStatus" in arguments:
+                # systemd unloads a unit that nothing needs after its run, and the status then reads 0.
+                state = str(self.status if self.timer == "active" else 0)
+            reply = state
         elif name == UNIT:
             self.starts += 1
             self.on_start()
@@ -323,6 +326,29 @@ def test_later_and_work_in_progress_leave_the_start_to_the_timer(host, capsys, t
     output = capsys.readouterr().out
     assert "0.9.0 still runs" in output and text in output and "Updated" not in output
     assert (host.starts, host.pin.read_text()) == (1, NEW_LINE)
+
+
+def test_without_the_timer_a_wait_is_no_failure(host, capsys) -> None:
+    host.timer = "inactive"
+    host.set(in_progress=3)
+    assert host.approve() == 3
+    output = capsys.readouterr()
+    assert "0.9.0 still runs" in output.out and "update failed" not in output.err
+    again = f"so no timer starts the update. Run: systemctl enable --now {TIMER}, or later: systemctl start {UNIT}\n"
+    assert output.out.endswith(again)
+    host.set(in_progress=0, unready=NEW)  # A real failure stays one.
+    assert host.approve() == 1
+    assert "result: the update failed, and 0.9.0 runs" in capsys.readouterr().err
+
+
+def test_a_run_for_another_consent_is_no_wait(host, monkeypatch, capsys) -> None:
+    """Another person can write the consent after this approval. A success of that run is not a wait."""
+    host.on_start = lambda: host.pin.write_text(f"{IMAGE}:0.11.0@{OTHER}\n")
+    monkeypatch.setattr(updater, "apply", lambda *_, **__: 0)
+    assert host.approve() == 1
+    output = capsys.readouterr()
+    assert "result: the consent changed during the run, and 0.9.0 runs; read journalctl" in output.err
+    assert "still runs" not in output.out
 
 
 def test_a_run_with_the_earlier_consent_gets_one_further_start(host, capsys) -> None:

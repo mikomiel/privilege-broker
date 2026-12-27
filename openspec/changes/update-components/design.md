@@ -106,7 +106,7 @@ The updater never copies, moves, restores or removes the claim database, also no
 
 `upgrade` refuses a version older than the current one. `return` needs root and a terminal, asks, and goes to the one other version that is installed, with the steps of part 5. It needs no network and no broker. Both versions stay installed, so a second `return` goes forward again. Without another version, or with more than one, it refuses.
 
-The other version first checks the settings, as in part 4. A failed check refuses the return, because a failed trial of a return has no automatic way back. The message then names the reason and the manual way, so the check cannot lock a person in. A version without `--check` is refused with its own message.
+The other version first checks the settings, as in part 4. A failed check refuses the return, because a failed trial of a return has no automatic way back. The message then names the reason and the manual way, so the check cannot lock a person in. When the check runs, a version without `--check` is refused with its own message.
 
 ## Failure and recovery
 

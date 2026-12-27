@@ -31,6 +31,10 @@ class _Skipped(Exception):
     """The check has the same cause as an earlier failure."""
 
 
+class _Unchecked(Exception):
+    """The updater cannot make this check on this host. This is no failure."""
+
+
 @contextmanager
 def _corrects(correction: str, reason: str | None = None) -> Iterator[None]:
     """Turn a failed step into a failed check. Without *reason*, show the message of the updater.
@@ -49,7 +53,7 @@ def _require(condition: bool, reason: str, correction: str) -> None:
 
 
 def diagnose(pin: str, service: updater.Service, unit: str) -> int:
-    """Print one line for each check. Return 0 only if each check passed."""
+    """Print one line for each check. Return 0 only if no check failed, or needs a failed one."""
     if not re.fullmatch(updater._UNIT, unit):
         raise UpdaterError("doctor: the name of the updater unit is not valid")
     passed: set[str] = set()
@@ -71,6 +75,9 @@ def diagnose(pin: str, service: updater.Service, unit: str) -> int:
             test()
         except _Skipped as cause:
             print(f"not checked: {name} (needs: {cause})")
+        except _Unchecked as cause:
+            passed.add(name)  # The exit status stays.
+            print(f"not checked: {name} ({cause})")
         except _Failed as failure:
             reason, correction = failure.args
             print(f"FAIL: {name}: {reason}. Correction: {correction}")
@@ -137,6 +144,13 @@ def diagnose(pin: str, service: updater.Service, unit: str) -> int:
     def container_tag() -> None:
         correction = f"set Image={current} in the .container file of {service.unit}"
         _require(current in create, f"the container was not made from {current}", correction)
+
+    def settings_check() -> None:
+        try:
+            updater._service_options(create)  # The decision of the update itself.
+        except ValueError:
+            reason = "the options of the service container cannot be repeated"
+            raise _Unchecked(f"{reason}, so only the closed trial protects an update") from None
 
     def database() -> None:
         correction = "give --database the path of the database on this host"
@@ -226,6 +240,7 @@ def diagnose(pin: str, service: updater.Service, unit: str) -> int:
     check("running image", running_image, "container")
     check("current tag", current_tag, "container")
     check("image of the container", container_tag, "container")
+    check("settings check before an update", settings_check, "image of the container")
     check("database", database, "root")
     check("closed file", closed_file, "database")
     check("database of the container", database_in_use, "database", "container")
