@@ -352,7 +352,7 @@ def test_a_failed_removal_does_not_hide_the_success(person, capsys, monkeypatch)
     assert "Older versions were not removed: removal: synthetic" in capsys.readouterr().out
 
 
-def test_a_first_version_needs_the_link_path_and_a_stopped_worker(person, capsys) -> None:
+def test_a_first_version_needs_the_link_path_and_a_stopped_worker(person, capsys, monkeypatch, tmp_path) -> None:
     script = (person.bin / "systemctl").read_text()
     person.write("systemctl", script.replace('os.path.basename(os.readlink(here.parent / "current"))', "None"))
     link = person.versions.link
@@ -361,11 +361,19 @@ def test_a_first_version_needs_the_link_path_and_a_stopped_worker(person, capsys
     assert person.upgrade() == 1
     error = capsys.readouterr().err
     assert f'only if "systemctl is-active {UNIT}" says "active" or "activating" before them' in error
-    assert f"  mv {link} {link}-before\n  run upgrade X.Y.Z\n" in error
-    for command in (("upgrade", NEW), ("return",)):
+    assert f"  mv {link} {link}-before\n  run upgrade {NEW}\n" in error
+    for command, words in ((("upgrade", NEW), NEW), (("return",), "X.Y.Z")):
         assert updater.main([*command, "--worker-unit", "my-worker.service"]) == 1
-        steps = "  run upgrade X.Y.Z --worker-unit my-worker.service\n  systemctl start my-worker.service\n"
+        steps = f"  run upgrade {words} --worker-unit my-worker.service\n  systemctl start my-worker.service\n"
         assert steps in capsys.readouterr().err
+    monkeypatch.chdir(tmp_path)  # The person can change the directory before the next run.
+    options = ("--from", "my files", "--with-mcp-server", "--worker-unit", "my-worker.service")
+    assert person.upgrade(NEW, *options) == 1
+    words = f"{NEW} --from '{tmp_path}/my files' --with-mcp-server --worker-unit my-worker.service"
+    assert f"  run upgrade {words}\n" in capsys.readouterr().err
+    assert person.upgrade(NEW, "--from", "files\x1b[2J") == 1  # No quoting makes it safe on a terminal.
+    error = capsys.readouterr().err
+    assert "upgrade: the path of --from has a character that a terminal cannot show" in error and "\x1b" not in error
     link.rmdir()
     assert person.upgrade() == 1
     assert "there is no version to go back to" in capsys.readouterr().err
