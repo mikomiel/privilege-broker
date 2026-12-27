@@ -247,9 +247,14 @@ def running_release(container: str) -> tuple[str, list[str], str]:
     return version, digests, image_id
 
 
+def _identity(version: str) -> list[str]:
+    """Return the options that make cosign accept only the release workflow of this version."""
+    return ["--certificate-identity", f"{_IDENTITY}{version}", "--certificate-oidc-issuer", _ISSUER]
+
+
 def verify_attestation(release: Release) -> None:
     """Fail unless the release workflow of this version attested this digest."""
-    identity = ["--certificate-identity", f"{_IDENTITY}{release.version}", "--certificate-oidc-issuer", _ISSUER]
+    identity = _identity(release.version)
     arguments = ["verify-attestation", "--type", "slsaprovenance1", *identity, f"{_IMAGE}@{release.digest}"]
     _tool("attestation", _COSIGN, arguments, _COSIGN_SECONDS)
 
