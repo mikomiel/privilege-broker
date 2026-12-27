@@ -11,9 +11,40 @@ release workflow of this project attested it.
 > were not tried. Keep your own [backup](database.md#upgrade), and read the
 > [manual recovery](#manual-recovery) before the first update.
 
+## Approve an update
+
+To install a version, run this command as root in a terminal of the broker host:
+
+```sh
+/usr/local/lib/privilege-broker-updater/bin/privilege-broker-updater approve X.Y.Z
+```
+
+It takes the digest from the statement that the release workflow signed for exactly
+this version. It pulls the image, and shows both versions, the release notes, the digest
+and the change of the database schema, which the new image reads without write access.
+After your `y`, it writes the [consent file](#consent), starts
+`privilege-broker-updater.service`, waits, and reports the version that runs then.
+If the running version, the consent or the last attempt changed during the question, or
+if a run of the updater is active, it writes nothing, and you run it again.
+Status 0 means that the version runs and is ready, status 3 that work is in progress and
+the timer tries again, and status 1 a refusal, no consent or a failed update. An update
+can also fail after the new version started; the message names the version that runs.
+
+- `--later` only writes the consent, and the timer starts the update.
+- `--digest sha256:...` compares with a second source, for example the job summary of
+  the [release workflow](releases.md). The command asks for it if the signed statements
+  do not name exactly one digest.
+- **Read the line about the schema.** If the schema changes, or if the change is not
+  known, a return to the running version after the update needs the
+  [backup](database.md#the-backup-of-the-updater).
+
+The command needs a terminal. This only prevents an accident, for example a call from a
+timer. It does not stop a process of root, which can open a terminal or write the file.
+
 ## Consent
 
-The consent file names the one image that may run:
+`approve` writes this file. You can also write it by hand and wait for the timer, or
+start `privilege-broker-updater.service`. The file names the one image that may run:
 
 ```text
 ghcr.io/mikomiel/privilege-broker:X.Y.Z@sha256:DIGEST
@@ -58,7 +89,8 @@ The sample units expect these values. Change them in the unit if yours differ.
 `privilege-broker-state`. Releases 0.9.0 and earlier do not have it.
 
 The host needs Podman 4.8 or later, systemd and Python 3.11 or newer with `venv`. With an
-earlier Podman, the sample unit has no writable `/tmp`. SELinux is
+earlier Podman, the sample unit has no writable `/tmp`. [`doctor`](#check-the-host)
+checks most of these needs. SELinux is
 not tested. There, the containers of the updater must also have access to the
 directory of the database.
 
@@ -109,9 +141,10 @@ another way, [make a backup](database.md#upgrade) and stop it first.
    podman exec privilege-broker privilege-broker-state ready
    ```
 
-5. Write this running version into the [consent file](#consent).
+5. Write this running version by hand into the [consent file](#consent).
 6. [Install the updater](#install-the-updater). [`check`](#check-first) must give
-   status 0. Then [install the units](#install-the-units).
+   status 0. Then [install the units](#install-the-units). At the end,
+   [`doctor`](#check-the-host) must give status 0.
 
 ## Install the updater
 
@@ -161,6 +194,31 @@ echo $?
 | 3 | An attested update waits |
 | 1 | A failure. The message names the step |
 
+`check` also asks `api.github.com` for the newest public release of this project, so
+GitHub sees the address of the host. If that release is newer than the running and the
+approved version, one line names it, its release notes and the `approve` command. This is
+information only: it is not an attestation or a consent, and it does not change a file or
+the status. A failed lookup gives one line. `--no-release-notice` turns the lookup off.
+`apply`, `approve` and `doctor` do not do it.
+
+## Check the host
+
+`doctor` shows if this host is ready for an update. Run it as root, after the
+installation and after a change of the host. It has the options and the defaults of `approve`:
+
+```sh
+/usr/local/lib/privilege-broker-updater/bin/privilege-broker-updater doctor
+```
+
+Each check gives one line: `ok`, `FAIL` with one correction, or `not checked`
+because an earlier check failed. Status 0 means that every check passed, else the
+status is 1. An approved newer version is `ok`, but not an older version, another digest
+of the running version, or the digest of the last failed attempt. It does not check
+an attestation or the registry; [`check`](#check-first) does.
+
+It changes no file, image, tag or unit. It runs the readiness command in the running
+container, as `apply` does, so the service writes its own readiness row.
+
 ## Install the units
 
 Read [the service](../examples/updater/privilege-broker-updater.service) and
@@ -185,22 +243,28 @@ A proxy needs `Environment=HTTPS_PROXY=...` in the service.
 - A failed unit is the only alarm. Connect your alert to it. A run that systemd
   does not start, for example without the disk, does not make the unit failed.
   Watch also the time of the last successful run.
-- `apply` returns 0 when the approved version runs, and 3 when work is in
-  progress. The unit counts both as success.
+- `apply` returns 0 when the approved version runs and is ready, and 3 when work is in
+  progress. The unit counts both as success. If the approved version runs but is not
+  ready within a minute, each run fails until it is ready: read
+  `journalctl -u privilege-broker.service` and [Readiness](configuration.md#readiness).
 - Before it closes the service, `apply` runs
   [`check-config`](database.md#check-the-settings) of the new version. If a setting is
   invalid, the run fails, the service continues without a break, and the digest keeps
-  its attempt. The check uses the present environment files, and the other options
+  its attempt. The consent stays, so the next run tries again.
+  The check uses the present environment files, and the other options
   with which the running container was made: after a change of the unit, restart the
   service first. The message names only the setting; run the command by hand for the
   reason. If the new version does not have the command, or if the container has an
   option that the check cannot repeat, for example `--user`, `--mount` or a volume
   with `Z`, the run says `settings: not checked` and continues.
-- Each digest gets one attempt. After a failed one, each run fails until the
-  consent file names another digest, or a person runs the command of the unit
+- Each digest gets one attempt. After a failed one, each run fails until you
+  [approve](#approve-an-update) another version, or a person runs the command of the unit
   with `--retry`.
 - A file `closed` of a person makes each run fail. See
-  [closed state](configuration.md#closed-state).
+  [closed state](configuration.md#closed-state). A file `closed-by-updater` in the
+  phase `idle` does too, for example after the loss of the state file. Do not only
+  remove it: the running version and the database possibly do not belong together.
+  Use the [manual recovery](#manual-recovery).
 
 Show the last run with `journalctl -u privilege-broker-updater.service`.
 

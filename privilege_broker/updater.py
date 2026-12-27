@@ -1,7 +1,12 @@
 """Command that installs an approved and attested newer release of the service.
 
 ``check`` reads the approved image from a file, reads the running release from
-Podman and verifies the attestation of a newer release. It changes nothing.
+Podman and verifies the attestation of a newer release. It changes nothing. It also
+asks GitHub for the newest release, only to print a notice.
+
+``approve`` finds the digest of a version, asks a person, writes that file and
+starts the unit that runs ``apply``. ``doctor``, in ``updater_doctor``, checks the
+host and changes nothing.
 
 ``apply`` replaces the image: ``prepare`` completes an earlier run, ``back_up``
 closes the service and copies its database, and ``exchange`` tries the new version
@@ -14,28 +19,37 @@ It imports only the standard library, so it runs without the dependencies.
 from __future__ import annotations
 
 import argparse
+import base64
+import http.client
 import json
 import os
 import re
 import selectors
+import shlex
 import shutil
 import stat
 import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
 from . import updater_storage
+from .core.redirects import RejectRedirects
 from .updater_storage import State, Storage, UpdaterError, open_storage, write_all
 
 # These are not options, because an option could turn the attestation check off.
 _IMAGE = "ghcr.io/mikomiel/privilege-broker"
 _IDENTITY = "https://github.com/mikomiel/privilege-broker/.github/workflows/release.yml@refs/tags/v"
+_NOTES = "https://github.com/mikomiel/privilege-broker/releases/tag/v"
 _ISSUER = "https://token.actions.githubusercontent.com"
+_LATEST = "https://api.github.com/repos/mikomiel/privilege-broker/releases/latest"
+_LATEST_SECONDS = 5
+_LATEST_LIMIT = 1024 * 1024
 _COSIGN = "/usr/local/bin/cosign"
 _PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 # No other variable reaches a tool: cosign has variables that change its trust root.
@@ -60,6 +74,7 @@ _OPEN_SECONDS = 60  # How long an opening waits for the container and for readin
 _TRIAL_SECONDS = 300  # How long the new version has to become ready and stay ready.
 _STABLE_SECONDS = 30
 _RETRY_SECONDS = 2
+_UPDATE_SECONDS = 4 * 3600 + 300  # Longer than TimeoutStartSec of the sample unit.
 _MARGIN = 16 * 1024 * 1024
 _PIN_OWNER = 0  # Root. Also the only account that can run ``apply``.
 # Longer than every valid line, so a file that is cut here never matches.
@@ -69,7 +84,8 @@ _NUMBER = r"(?:0|[1-9][0-9]{0,8})"
 _VERSION = rf"{_NUMBER}\.{_NUMBER}\.{_NUMBER}"
 _NAME = r"[a-zA-Z0-9][a-zA-Z0-9_.-]*"
 _UNIT = r"[a-zA-Z0-9][a-zA-Z0-9_.@:-]*"
-_PIN = re.compile(rf"{re.escape(_IMAGE)}:({_VERSION})@(sha256:[0-9a-f]{{64}})\n?")
+_DIGEST = r"sha256:[0-9a-f]{64}"
+_PIN = re.compile(rf"{re.escape(_IMAGE)}:({_VERSION})@({_DIGEST})\n?")
 
 
 class WorkInProgress(UpdaterError):
@@ -140,8 +156,9 @@ def _failure(step: str, name: str, status: int, stderr: bytes) -> UpdaterError:
     message = f"{step}: {name} failed with status {status}"
     lines = stderr.decode(errors="replace").strip().splitlines()
     if lines:
-        # The end of a long line has the cause.
-        message += ": " + "".join(char if char.isprintable() else "?" for char in lines[-1][-300:])
+        # A proxy URL can have a password, also with "@". The end of a long line has the cause.
+        line = re.sub(r"//[^/\s]*@", "//", lines[-1])
+        message += ": " + "".join(char if char.isprintable() else "?" for char in line[-300:])
     return UpdaterError(message)
 
 
@@ -230,15 +247,20 @@ def _version_label(image: dict) -> str | None:
     return version if isinstance(version, str) and re.fullmatch(_VERSION, version) else None
 
 
-def running_release(container: str) -> tuple[str, list[str], str]:
-    """Return the version, the repository digests and the ID of the image that runs."""
+def _running_container(container: str) -> tuple[dict, str]:
+    """Return the entry of the container, which must run, and the ID of its image."""
     if not re.fullmatch(_NAME, container):
         raise UpdaterError("running release: the container name is not valid")
     entry = _inspect("container", container)
     state = entry.get("State")
     if not isinstance(state, dict) or state.get("Running") is not True:
         raise UpdaterError("running release: the container does not run")
-    image_id = _image_id(entry.get("Image"), "running release")
+    return entry, _image_id(entry.get("Image"), "running release")
+
+
+def running_release(container: str) -> tuple[str, list[str], str]:
+    """Return the version, the repository digests and the ID of the image that runs."""
+    _, image_id = _running_container(container)
     # The labels of the image count. A person can set any label on a container.
     image = _inspect("image", image_id)
     version = _version_label(image)
@@ -255,39 +277,91 @@ def _identity(version: str) -> list[str]:
     return ["--certificate-identity", f"{_IDENTITY}{version}", "--certificate-oidc-issuer", _ISSUER]
 
 
+def _attestations(version: str, reference: str) -> subprocess.CompletedProcess:
+    """Return the signed statements of this image. Without one of the release workflow of *version*, fail."""
+    arguments = ["verify-attestation", "--type", "slsaprovenance1", *_identity(version), reference]
+    return _tool("attestation", _COSIGN, arguments, _COSIGN_SECONDS)
+
+
 def verify_attestation(release: Release) -> None:
     """Fail unless the release workflow of this version attested this digest."""
-    identity = _identity(release.version)
-    arguments = ["verify-attestation", "--type", "slsaprovenance1", *identity, f"{_IMAGE}@{release.digest}"]
-    _tool("attestation", _COSIGN, arguments, _COSIGN_SECONDS)
+    _attestations(release.version, f"{_IMAGE}@{release.digest}")
+
+
+def _tag_digest(version: str) -> str:
+    """Return the one digest in the verified statements of the version tag, never an unsigned reply."""
+    found = set()
+    try:
+        for line in _attestations(version, f"{_IMAGE}:{version}").stdout.splitlines():
+            for subject in json.loads(base64.b64decode(json.loads(line)["payload"]))["subject"]:
+                if subject["name"] == _IMAGE:
+                    found.add("sha256:" + subject["digest"]["sha256"])
+    except (ValueError, KeyError, TypeError, RecursionError):
+        found.clear()
+    if len(found) != 1 or not re.fullmatch(_DIGEST, *found):
+        raise UpdaterError(f"digest: the signed statements of the tag {version} do not name exactly one digest")
+    return found.pop()
 
 
 def _order(version: str) -> tuple[int, ...]:
     return tuple(int(part) for part in version.split("."))
 
 
+def _is_update(release: Release, version: str, digests: list[str]) -> bool:
+    """Compare the approved release with the running one. Refuse an older version and another digest."""
+    if _order(release.version) < _order(version):
+        raise UpdaterError(f"version: the approved {release.version} is older than the running {version}")
+    if release.version == version and f"{_IMAGE}@{release.digest}" not in digests:
+        raise UpdaterError(f"version: the running {version} does not have the approved digest")
+    return release.version != version
+
+
 def find_update(pin: str, container: str) -> tuple[str, str, Release | None]:
     """Return the running version and image ID, and the attested newer release if one has consent."""
     release = approved_release(pin)
     version, digests, image = running_release(container)
-    if _order(release.version) < _order(version):
-        raise UpdaterError(f"version: the approved {release.version} is older than the running {version}")
-    if release.version == version:
-        if f"{_IMAGE}@{release.digest}" not in digests:
-            raise UpdaterError(f"version: the running {version} does not have the approved digest")
+    if not _is_update(release, version, digests):
         return version, image, None
     verify_attestation(release)
     return version, image, release
 
 
-def check(pin: str, container: str) -> int:
+def _open_release() -> http.client.HTTPResponse:
+    # A redirect is refused, so the request cannot leave this host name or HTTPS.
+    request = urllib.request.Request(_LATEST, headers={"User-Agent": "privilege-broker-updater"})
+    return urllib.request.build_opener(RejectRedirects).open(request, timeout=_LATEST_SECONDS)
+
+
+def _release_notice(known: str) -> None:
+    """Print one line if GitHub names a release after *known*. The reply is untrusted and changes nothing."""
+    # The timeout of urllib is for each read, so a slow reply also needs a deadline.
+    deadline = time.monotonic() + _LATEST_SECONDS
+    try:
+        body = bytearray()
+        with _open_release() as reply:
+            while chunk := reply.read1(65536):
+                body += chunk
+                if len(body) > _LATEST_LIMIT or time.monotonic() > deadline:
+                    raise ValueError("the reply is too large or too slow")
+        latest = re.fullmatch(f"v({_VERSION})", json.loads(body)["tag_name"])[1]
+    except Exception:  # The text of an error can have the URL of a proxy with its password.
+        print("The lookup of a newer release failed.")
+        return
+    if _order(latest) > _order(known):
+        approve = f"privilege-broker-updater approve {latest}"
+        print(f"Newer release: {latest}. Notes: {_NOTES}{latest} Approve it with: {approve}")
+
+
+def check(pin: str, container: str, notice: bool) -> int:
     """Return 0 when the approved version runs and 3 when an attested update waits."""
     version, _, release = find_update(pin, container)
     if release is None:
         print(f"The approved version {version} runs.")
-        return 0
-    print(f"Approved update: {version} -> {release.version} {release.digest}")
-    return 3
+    else:
+        print(f"Approved update: {version} -> {release.version} {release.digest}")
+    if notice:
+        _release_notice(release.version if release else version)  # The newest that has consent.
+    return 0 if release is None else 3
 
 
 def _helper(image: str, command: list[str], database: str | None = None, options: Iterable[str] = ()) -> list[str]:
@@ -356,6 +430,23 @@ def _wait(attempt: Callable[[], None]) -> None:
             if time.monotonic() >= deadline:
                 raise
         time.sleep(_RETRY_SECONDS)
+
+
+def _require_ready(service: Service, version: str, image: str) -> None:
+    """Refuse a success if *version* is not ready, or if its *image* does not run after the wait."""
+    journal, failure = f"read journalctl -u {service.unit}", None
+    try:
+        _wait(lambda: _ready(service.container))
+    except UpdaterError as exc:
+        failure = exc
+    try:
+        running = running_release(service.container)[2]  # The check of readiness names only the container.
+    except UpdaterError as exc:
+        raise UpdaterError(f"result: it is not known which version runs: {exc}; {journal}") from exc
+    if running != image:
+        raise UpdaterError(f"result: another version runs now, not {version}; {journal}")
+    if failure is not None:
+        raise UpdaterError(f"result: {version} runs, but it is not ready: {failure}; {journal}")
 
 
 def _set_tag(image: str, name: str) -> None:
@@ -427,10 +518,8 @@ def prepare(storage: Storage, service: Service) -> State:
     return state
 
 
-def _pull(service: Service, release: Release, running: str) -> str:
-    """Step 3: pull the approved image and check both images. Return the ID of the new one."""
-    if _image_id(_inspect("image", _CURRENT, "current tag").get("Id"), "current tag") != running:
-        raise UpdaterError(f"current tag: the running container does not have the image of {_CURRENT}")
+def _download(release: Release) -> str:
+    """Pull the image by its digest and return its ID."""
     reference = f"{_IMAGE}@{release.digest}"
     _tool("pull", "podman", ["pull", "--quiet", reference], _PULL_SECONDS)
     pulled = _inspect("image", reference, "pulled image")
@@ -438,6 +527,19 @@ def _pull(service: Service, release: Release, running: str) -> str:
     # Without this, each later run would see the same release as an update.
     if _version_label(pulled) != release.version:
         raise UpdaterError(f"pulled image: its version label is not {release.version}")
+    return image
+
+
+def _require_current(running: str) -> None:
+    """Fail unless the tag of the service names the image that runs."""
+    if _image_id(_inspect("image", _CURRENT, "current tag").get("Id"), "current tag") != running:
+        raise UpdaterError(f"current tag: the running container does not have the image of {_CURRENT}")
+
+
+def _pull(service: Service, release: Release, running: str) -> str:
+    """Step 3: pull the approved image and check both images. Return the ID of the new one."""
+    _require_current(running)
+    image = _download(release)
     for each in (running, image):
         with _removes_helper_on_failure():
             _tool("state command", "podman", _helper(each, ["ready", "--help"]), _COMMAND_SECONDS, quiet=True)
@@ -512,12 +614,18 @@ def _check_settings(service: Service, image: str) -> None:
             raise UpdaterError(f"settings: the new version refuses {names or 'them'}; the service still runs")
 
 
-def _check_work(storage: Storage, service: Service, running: str) -> int:
-    """Step 4: check the space and the work in progress. Return the size limit of the backup."""
+def _require_space(storage: Storage) -> int:
+    """Fail without the free space for a backup and the state. Return the size limit of the backup."""
     needed = storage.database_bytes() + _MARGIN
     beside, state = storage.free_bytes()
     if beside < needed or state < _MARGIN:
         raise UpdaterError(f"free space: {needed} bytes next to the database and {_MARGIN} for the state are needed")
+    return needed
+
+
+def _check_work(storage: Storage, service: Service, running: str) -> int:
+    """Step 4: check the space and the work in progress. Return the size limit of the backup."""
+    needed = _require_space(storage)
     arguments = _helper(running, ["in-progress"], service.database)
     with _removes_helper_on_failure():
         result = _tool("in-progress", "podman", arguments, _COMMAND_SECONDS, statuses=(0, 3), quiet=True)
@@ -526,21 +634,28 @@ def _check_work(storage: Storage, service: Service, running: str) -> int:
     return needed
 
 
+def _require_attempt(release: Release, state: State) -> None:
+    """Refuse the digest whose last attempt failed."""
+    if release.digest == state.failed:
+        raise UpdaterError(f"attempt: {release.digest} had its attempt; approve another digest or use --retry")
+
+
 def back_up(storage: Storage, service: Service, pin: str, *, retry: bool = False) -> Exchange | None:
     """Steps 2 to 7: from the consent to the backup of the closed and stopped service.
 
-    Call ``prepare`` first. Return None when the approved version runs. After a
-    success, the service is stopped and closed in the phase "open". After a
+    Call ``prepare`` first. Return None when the approved version runs and is ready.
+    After a success, the service is stopped and closed in the phase "open". After a
     failure from step 6 on, the earlier version is opened again.
     """
     state = storage.load_state()
     if state.phase != "idle":
         raise UpdaterError("state: an earlier update is not complete")
-    _, running, release = find_update(pin, service.container)
+    version, running, release = find_update(pin, service.container)
     if release is None:
+        _require_ready(service, version, running)  # An earlier run can have failed there, after the opening.
         return None
-    if release.digest == state.failed and not retry:
-        raise UpdaterError(f"attempt: {release.digest} had its attempt; approve another digest or use --retry")
+    if not retry:
+        _require_attempt(release, state)
     image = _pull(service, release, running)
     _check_settings(service, image)
     limit = _check_work(storage, service, running)
@@ -696,6 +811,170 @@ def apply(pin: str, service: Service, *, retry: bool = False) -> int:
     return 0
 
 
+def _schema_change(service: Service, image: str) -> str:
+    """Say what the new image does to the schema. Its container can only read the database."""
+    # SQLite can read a WAL database without write access while the service has it open.
+    directory, name = os.path.split(service.database)
+    run = _helper(image, ["schema", "--database", f"/state/{name}"], options=[f"--volume={directory}:/state:ro"])
+    try:
+        with _removes_helper_on_failure():
+            steps = json.loads(_tool("schema", "podman", run, _COMMAND_SECONDS, quiet=True).stdout)
+        before, after = steps["database"], steps["release"]
+        if type(before) is not int or type(after) is not int:
+            raise ValueError
+    except (UpdaterError, ValueError, KeyError, TypeError, RecursionError):
+        return "the change is not known. Assume that a return to the running version needs the backup"
+    if before >= after:
+        newer = f"but the new version knows only {after} and does not start with this database"
+        return f"step {before}, {'no change' if before == after else newer}"
+    return f"step {before} -> {after}. After the update, a return to the running version NEEDS THE BACKUP"
+
+
+def _unit_property(unit: str, name: str) -> str:
+    result = _tool("unit", "systemctl", ["show", f"--property={name}", "--value", "--", unit], _COMMAND_SECONDS)
+    return result.stdout.decode(errors="replace").strip()
+
+
+def _timer(updater: str) -> str:
+    return f"{updater.removesuffix('.service')}.timer"
+
+
+def _is_active(unit: str) -> bool:
+    return _unit_property(unit, "ActiveState") == "active"
+
+
+def _leave_to_timer(updater: str) -> None:
+    timer = _timer(updater)
+    if _is_active(timer):
+        print("The consent stays, and the timer starts the update.")
+    else:
+        print(f"The consent stays, but the timer is not active: systemctl enable --now {timer}")
+
+
+def _start_update(service: Service, updater: str, release: Release) -> int:
+    """Start the unit of the updater, wait, and report from the running release."""
+    journal = f"read journalctl -u {updater}"
+    # A run that is active now can have read the earlier consent. The first start only waits for it.
+    starts = 1 if _unit_property(updater, "ActiveState") in ("inactive", "failed") else 2
+    print("The update runs. Wait for its result; it can take some minutes.")
+    for _ in range(starts):
+        try:
+            _tool("start", "systemctl", ["start", "--", updater], _UPDATE_SECONDS)
+            waits, failure = _unit_property(updater, "ExecMainStatus") == "3", None
+        except UpdaterError as exc:
+            waits, failure = False, exc
+        except KeyboardInterrupt:
+            raise UpdaterError(f"result: not known, because the update continues; {journal}") from None
+    try:
+        with open_storage(service.database) as storage:
+            state = storage.load_state()
+            version, digests, image = running_release(service.container)
+    except UpdaterError as exc:
+        raise UpdaterError(f"result: not known: {exc}; {journal}") from exc
+    if state.phase != "idle":
+        raise UpdaterError(f"result: the update is not complete, and the next run continues it; {journal}")
+    if version == release.version and f"{_IMAGE}@{release.digest}" in digests:
+        if failure is not None:
+            raise UpdaterError(f"result: {version} runs, but without a proven success: {failure}; {journal}")
+        _require_ready(service, version, image)
+        print(f"Updated: {version} runs.")
+        return 0
+    if not waits:
+        following = "the consent stays, and the next run, for example of the timer, tries again"
+        if state.failed == release.digest:
+            following = "no run tries this digest again without --retry; or approve another version"
+        raise UpdaterError(f"result: the update failed, and {version} runs; {following}; {journal}")
+    print(f"Work is in progress, so {version} still runs.")
+    _leave_to_timer(updater)
+    return 3
+
+
+def _situation(storage: Storage, pin: str, service: Service, updater: str) -> tuple:
+    """Return what the decision of a person depends on: the state, the consent and the running release."""
+    state = storage.load_state()
+    if state.phase != "idle":
+        message = f"first run systemctl start {updater}, then approve again"
+        raise UpdaterError(f"state: an earlier update is not complete; {message}")
+    consent = None
+    with suppress(UpdaterError):  # The new consent replaces a file that is missing or not valid.
+        consent = approved_release(pin)
+    running = running_release(service.container)
+    _check_database(service)
+    return state, consent, running
+
+
+def _require_unchanged(storage: Storage, seen: tuple, pin: str, service: Service, updater: str) -> None:
+    """Refuse when the timer or a person changed the situation *seen* while the lock was not held."""
+    if _situation(storage, pin, service, updater) != seen:
+        what = "the running version, the consent or the last attempt"
+        raise UpdaterError(f"approve: {what} changed while the command ran, so nothing was written; approve again")
+
+
+def approve(pin: str, service: Service, updater: str, version: str, digest: str | None, later: bool) -> int:
+    """Ask a person for the consent to *version*, write it and start the update. Return 0, or 3 when it waits."""
+    if os.geteuid() != _PIN_OWNER:
+        raise UpdaterError("approve: it must run as root")
+    if not (os.isatty(0) and os.isatty(1)):  # Against an accident. Root can make a terminal.
+        raise UpdaterError("approve: a person must run it in a terminal")
+    if not re.fullmatch(_VERSION, version) or not (digest is None or re.fullmatch(_DIGEST, digest)):
+        raise UpdaterError("approve: it needs a version X.Y.Z, and --digest needs sha256: with 64 hexadecimal digits")
+    if not re.fullmatch(_UNIT, updater):
+        raise UpdaterError("approve: the name of the updater unit is not valid")
+    # The lock is not held during the download and the question, because a run of the timer would fail.
+    with open_storage(service.database) as storage:
+        os.environ["HOME"] = updater_storage._STATE_DIRECTORY  # As in apply.
+        seen = _situation(storage, pin, service, updater)
+    state, _, (running, digests, running_image) = seen
+    if _order(version) < _order(running):
+        raise UpdaterError(f"version: {version} is older than the running {running}")
+    try:
+        found = _tag_digest(version)
+    except UpdaterError as exc:
+        if digest is None:
+            raise UpdaterError(f"{exc}; if this version exists, give its digest with --digest") from exc
+        print(f"The tag was not compared with --digest: {exc}")
+        found = digest
+    if digest not in (None, found):
+        raise UpdaterError(f"digest: the tag {version} has {found}, not the digest of --digest")
+    release = Release(version, found)
+    line = f"{_IMAGE}:{version}@{found}"
+    if version == running:
+        if f"{_IMAGE}@{found}" not in digests:
+            raise UpdaterError(f"version: the running {running} does not have the digest {found}")
+        _require_ready(service, version, running_image)
+        with open_storage(service.database) as storage:
+            _require_unchanged(storage, seen, pin, service, updater)
+        print(f"{version} runs already with this digest. The consent file was not changed.")
+        return 0
+    if found == state.failed:
+        command = ["apply", "--pin", pin, "--container", service.container, "--service", service.unit]
+        retry = shlex.join([sys.argv[0], *command, "--database", service.database, "--retry"])
+        raise UpdaterError(f"attempt: {found} had its attempt. For another one, {pin} must have {line}; run {retry}")
+    verify_attestation(release)
+    print(f"Download of {version}")
+    image = _download(release)
+    with open_storage(service.database):  # The helper has one name, so no run may be active.
+        schema = _schema_change(service, image)
+    print(f"\nRunning version: {running}\nNew version:     {version}\nRelease notes:   {_NOTES}{version}")
+    print(f"Digest:          {found}\nDatabase schema: {schema}.\n")
+    answer = ""
+    with suppress(EOFError, KeyboardInterrupt, UnicodeDecodeError):
+        answer = input(f"Approve {version}? It gets the keys of the broker. [y/N] ")
+    if answer.strip().lower() not in ("y", "yes"):
+        raise UpdaterError("approve: no consent, so nothing was changed")
+    # No run can start between this comparison and the write. The unit needs the lock after it.
+    with open_storage(service.database) as storage:
+        _require_unchanged(storage, seen, pin, service, updater)
+        updater_storage.write_consent(pin, f"{line}\n")
+        if approved_release(pin) != release:
+            raise UpdaterError(f"consent: {pin} does not have the approved release")
+    print(f"The consent for {version} is in {pin}.")
+    if later:
+        _leave_to_timer(updater)
+        return 0
+    return _start_update(service, updater, release)
+
+
 def main(argv: list[str] | None = None) -> int:
     """Return the status of the command; 1 for a failed step."""
     parser = argparse.ArgumentParser(prog="privilege-broker-updater", description="Update the broker service.")
@@ -707,14 +986,38 @@ def main(argv: list[str] | None = None) -> int:
         command = commands.add_parser(name, help=text)
         command.add_argument("--pin", required=True, metavar="FILE", help="file with the approved image")
         command.add_argument("--container", required=True, metavar="NAME", help="container of the service")
+        if name == "check":
+            option = "do not ask GitHub for a newer release"
+            command.add_argument("--no-release-notice", dest="notice", action="store_false", help=option)
     command.add_argument("--service", required=True, metavar="UNIT", help="systemd unit of the service")
     command.add_argument("--database", required=True, metavar="FILE", help="database of the service on this host")
     command.add_argument("--retry", action="store_true", help="try a digest again that had its attempt")
+    command = commands.add_parser("approve", help="ask a person in a terminal for the consent, and start the update")
+    command.add_argument("version", metavar="X.Y.Z", help="the version to install")
+    command.add_argument("--digest", metavar="sha256:...", help="digest of the release from a second source")
+    command.add_argument("--later", action="store_true", help="only write the consent; the timer starts the update")
+    doctor = commands.add_parser("doctor", help="check the host for an update, and change nothing")
+    for option, value in (
+        ("--pin", "/etc/privilege-broker/approved-image"),
+        ("--container", "privilege-broker"),
+        ("--service", "privilege-broker.service"),
+        ("--database", "/var/lib/privilege-broker/broker.sqlite3"),
+        ("--updater", "privilege-broker-updater.service"),
+    ):
+        for each in (command, doctor):
+            each.add_argument(option, default=value, help="default: %(default)s")
     arguments = parser.parse_args(argv)
     try:
         if arguments.command == "check":
-            return check(arguments.pin, arguments.container)
+            return check(arguments.pin, arguments.container, arguments.notice)
         service = Service(arguments.service, arguments.container, arguments.database)
+        if arguments.command == "approve":
+            consent = arguments.version, arguments.digest, arguments.later
+            return approve(arguments.pin, service, arguments.updater, *consent)
+        if arguments.command == "doctor":
+            from .updater_doctor import diagnose  # It imports this module.
+
+            return diagnose(arguments.pin, service, arguments.updater)
         return apply(arguments.pin, service, retry=arguments.retry)
     except UpdaterError as exc:
         print(f"privilege-broker-updater: {exc}", file=sys.stderr)
