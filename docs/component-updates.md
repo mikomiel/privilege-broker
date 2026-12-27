@@ -13,7 +13,7 @@ It needs:
 - [The updater](updater.md#install-the-updater) and [cosign](updater.md#install-cosign)
   on this host, and Python 3.11 to 3.14 with `venv`. An older updater does not have the command.
   Before the first use, `/usr/local/lib/privilege-broker-updater/bin/privilege-broker-updater upgrade --help`
-  must give status 0. If not, [replace the updater](updater.md#install-the-updater).
+  must give status 0. If not, [update the updater](updater.md#first-use-of-self-upgrade).
 - HTTPS access to `github.com`, `api.github.com`, `release-assets.githubusercontent.com` and
   `tuf-repo-cdn.sigstore.dev`. From the last one, `cosign` gets the keys for its check.
   A host without this access uses [copied files](#a-host-without-internet-access).
