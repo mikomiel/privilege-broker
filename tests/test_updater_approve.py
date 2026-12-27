@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import os
 import re
@@ -20,7 +21,7 @@ from privilege_broker import updater, updater_storage  # noqa: E402
 from privilege_broker.updater_storage import State  # noqa: E402
 
 UNIT, TIMER = "broker-updater.service", "broker-updater.timer"
-OTHER = "sha256:" + "e" * 64
+OTHER, NEWER = "sha256:" + "e" * 64, "f" * 64
 NEW_LINE = f"{IMAGE}:0.10.0@{DIGEST}\n"
 OLD_LINE = f"{IMAGE}:0.9.0@{OLD_DIGEST}\n"
 
@@ -37,7 +38,7 @@ class Terminal(Host):
         super().__init__(path, monkeypatch)
         prepare_host(self, monkeypatch)
         self.pin.write_text(OLD_LINE)
-        self.terminals, self.answer, self.asked = {0, 1}, "y", []
+        self.terminals, self.answer, self.asked, self.on_question = {0, 1}, "y", [], lambda: None
         self.tag, self.schema = statement(DIGEST), '{"database": 14, "release": 15}'
         self.unit, self.timer, self.status, self.starts, self.on_start = "inactive", "active", 0, 0, lambda: None
         self.schema_call, self.real = [], updater._tool
@@ -47,6 +48,7 @@ class Terminal(Host):
 
     def input(self, prompt: str) -> str:
         self.asked.append(prompt)
+        self.on_question()
         if self.answer is None:
             raise EOFError
         return self.answer
@@ -152,9 +154,14 @@ def test_without_one_signed_digest_it_asks_for_a_digest(host, capsys, tag) -> No
     assert "The tag was not compared with --digest" in capsys.readouterr().out
 
 
-def test_no_message_has_the_password_of_a_proxy() -> None:
-    error = updater._failure("pull", "podman", 1, b"proxy http://user:synthetic@proxy.example:3128 failed")
-    assert str(error).endswith("proxy http://proxy.example:3128 failed")
+@pytest.mark.parametrize(("text", "shown"), [
+    ("proxy http://user:synthetic@proxy.example:3128 failed", "proxy http://proxy.example:3128 failed"),
+    ("proxy http://user:syn@the@tic@proxy.example:3128/ failed", "proxy http://proxy.example:3128/ failed"),
+    ("http://a:syn@thetic@one.example/x@y,https://b:synth@etic@two.example", "http://one.example/x@y,https://two.example"),
+    ("get https://registry.example/image@sha256:1 failed", "get https://registry.example/image@sha256:1 failed"),
+])  # fmt: skip
+def test_no_message_has_the_password_of_a_proxy(text, shown) -> None:
+    assert str(updater._failure("pull", "podman", 1, text.encode())).endswith(f"status 1: {shown}")
 
 
 def test_a_digest_that_had_its_attempt_names_the_command(host, capsys, monkeypatch) -> None:
@@ -179,6 +186,50 @@ def test_only_a_yes_is_a_consent(host, capsys, answer) -> None:
     assert host.approve() == 1
     assert "no consent, so nothing was changed" in capsys.readouterr().err
     assert (len(host.asked), host.starts, host.pin.read_text()) == (1, 0, OLD_LINE)
+
+
+@pytest.mark.parametrize("options", [(), ("--later",)], ids=["start", "later"])
+@pytest.mark.parametrize(("change", "message"), [
+    ("version", "changed during the question"),
+    ("consent", "changed during the question"),
+    ("attempt", "changed during the question"),
+    ("unfinished", f"first run systemctl start {UNIT}, then approve again"),
+    ("lock", "lock: another run of the updater is active"),
+])  # fmt: skip
+def test_a_change_during_the_question_keeps_the_consent(host, capsys, change, message, options) -> None:
+    with contextlib.ExitStack() as stack:
+
+        def question() -> None:
+            if change == "version":
+                host.set(container=NEWER, images=host.world["images"] | {NEWER: ["0.11.0", OTHER]})
+            elif change == "consent":
+                host.pin.write_text(f"{IMAGE}:0.11.0@{OTHER}\n")
+            elif change == "lock":
+                stack.enter_context(host.files.open())
+            else:
+                with host.files.open() as storage:
+                    storage.save_state(State(failed=DIGEST) if change == "attempt" else State("open", image=OLD))
+
+        host.on_question = question
+        assert host.approve("0.10.0", *options) == 1
+    output = capsys.readouterr()
+    assert message in output.err and "The consent" not in output.out
+    expected = f"{IMAGE}:0.11.0@{OTHER}\n" if change == "consent" else OLD_LINE
+    assert (len(host.asked), host.starts, host.pin.read_bytes()) == (1, 0, expected.encode())
+
+
+def test_the_consent_is_written_under_the_lock(host, monkeypatch) -> None:
+    write = updater_storage.write_consent
+
+    def locked(*arguments) -> None:
+        with pytest.raises(updater.UpdaterError, match="another run"), host.files.open():
+            pass
+        write(*arguments)
+
+    monkeypatch.setattr(updater_storage, "write_consent", locked)
+    host.pin.unlink()  # The first consent has no earlier one.
+    assert host.approve("0.10.0", "--later") == 0
+    assert host.pin.read_text() == NEW_LINE
 
 
 @pytest.mark.parametrize(("schema", "text"), [
@@ -234,6 +285,26 @@ def test_a_run_with_the_earlier_consent_gets_one_further_start(host, capsys) -> 
     assert host.approve() == 0
     assert "Updated: 0.10.0 runs." in capsys.readouterr().out
     assert host.starts == 2
+
+
+@pytest.mark.parametrize("unit", ["inactive", "activating"])
+def test_a_new_version_that_is_not_ready_after_the_opening_is_no_success(host, monkeypatch, capsys, unit) -> None:
+    """With an active run, the second start finds the approved version, so the unit reports a success."""
+    ready = updater._ready
+
+    def not_ready_when_open(container: str, *, closed: bool = False) -> None:
+        if not closed and host.now()["container"] == NEW:
+            raise updater.UpdaterError("ready: synthetic failure")
+        ready(container, closed=closed)
+
+    monkeypatch.setattr(updater, "_ready", not_ready_when_open)
+    host.unit = unit
+    assert host.approve() == 1
+    output = capsys.readouterr()
+    cause = "start" if unit == "inactive" else "ready"
+    assert f"result: 0.10.0 runs, but without a proven success: {cause}: synthetic failure; read" in output.err
+    assert "Updated: " not in output.out
+    assert (host.now()["container"], host.state(), host.status) == (NEW, State(), 1 if unit == "inactive" else 0)
 
 
 @pytest.mark.parametrize(("end", "message"), [

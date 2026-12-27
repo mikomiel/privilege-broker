@@ -148,8 +148,8 @@ def _failure(step: str, name: str, status: int, stderr: bytes) -> UpdaterError:
     message = f"{step}: {name} failed with status {status}"
     lines = stderr.decode(errors="replace").strip().splitlines()
     if lines:
-        # A proxy URL can have a password. The end of a long line has the cause.
-        line = re.sub(r"//[^/@\s]*@", "//", lines[-1])
+        # A proxy URL can have a password, also with "@". The end of a long line has the cause.
+        line = re.sub(r"//[^/\s]*@", "//", lines[-1])
         message += ": " + "".join(char if char.isprintable() else "?" for char in line[-300:])
     return UpdaterError(message)
 
@@ -764,9 +764,9 @@ def _start_update(service: Service, updater: str, release: Release) -> int:
     for _ in range(starts):
         try:
             _tool("start", "systemctl", ["start", "--", updater], _UPDATE_SECONDS)
-            waits = _unit_property(updater, "ExecMainStatus") == "3"
-        except UpdaterError:
-            waits = False  # The running release decides about the result.
+            waits, failure = _unit_property(updater, "ExecMainStatus") == "3", None
+        except UpdaterError as exc:
+            waits, failure = False, exc
         except KeyboardInterrupt:
             raise UpdaterError(f"result: not known, because the update continues; {journal}") from None
     try:
@@ -778,6 +778,13 @@ def _start_update(service: Service, updater: str, release: Release) -> int:
     if state.phase != "idle":
         raise UpdaterError(f"result: the update is not complete, and the next run continues it; {journal}")
     if version == release.version and f"{_IMAGE}@{release.digest}" in digests:
+        try:
+            if failure is not None:
+                raise failure
+            # A run that finds the approved version does not check it, and an earlier run can have failed there.
+            _wait(lambda: _ready(service.container))
+        except UpdaterError as exc:
+            raise UpdaterError(f"result: {version} runs, but without a proven success: {exc}; {journal}") from exc
         print(f"Updated: {version} runs.")
         return 0
     if not waits:
@@ -788,6 +795,20 @@ def _start_update(service: Service, updater: str, release: Release) -> int:
     print(f"Work is in progress, so {version} still runs.")
     _leave_to_timer(updater)
     return 3
+
+
+def _situation(storage: Storage, pin: str, service: Service, updater: str) -> tuple:
+    """Return what the decision of a person depends on: the state, the consent and the running release."""
+    state = storage.load_state()
+    if state.phase != "idle":
+        message = f"first run systemctl start {updater}, then approve again"
+        raise UpdaterError(f"state: an earlier update is not complete; {message}")
+    consent = None
+    with suppress(UpdaterError):  # The new consent replaces a file that is missing or not valid.
+        consent = approved_release(pin)
+    running = running_release(service.container)
+    _check_database(service)
+    return state, consent, running
 
 
 def approve(pin: str, service: Service, updater: str, version: str, digest: str | None, later: bool) -> int:
@@ -803,11 +824,8 @@ def approve(pin: str, service: Service, updater: str, version: str, digest: str 
     # The lock is not held during the download and the question, because a run of the timer would fail.
     with open_storage(service.database) as storage:
         os.environ["HOME"] = updater_storage._STATE_DIRECTORY  # As in apply.
-        state = storage.load_state()
-        if state.phase != "idle":
-            raise UpdaterError(f"state: an earlier update is not complete; first run systemctl start {updater}")
-        running, digests, _ = running_release(service.container)
-        _check_database(service)
+        seen = _situation(storage, pin, service, updater)
+    state, _, (running, digests, _) = seen
     if _order(version) < _order(running):
         raise UpdaterError(f"version: {version} is older than the running {running}")
     try:
@@ -842,9 +860,14 @@ def approve(pin: str, service: Service, updater: str, version: str, digest: str 
         answer = input(f"Approve {version}? It gets the keys of the broker. [y/N] ")
     if answer.strip().lower() not in ("y", "yes"):
         raise UpdaterError("approve: no consent, so nothing was changed")
-    updater_storage.write_consent(pin, f"{line}\n")
-    if approved_release(pin) != release:
-        raise UpdaterError(f"consent: {pin} does not have the approved release")
+    # No run can start between this comparison and the write. The unit needs the lock after it.
+    with open_storage(service.database) as storage:
+        if _situation(storage, pin, service, updater) != seen:
+            what = "the running version, the consent or the last attempt"
+            raise UpdaterError(f"approve: {what} changed during the question, so nothing was written; approve again")
+        updater_storage.write_consent(pin, f"{line}\n")
+        if approved_release(pin) != release:
+            raise UpdaterError(f"consent: {pin} does not have the approved release")
     print(f"The consent for {version} is in {pin}.")
     if later:
         _leave_to_timer(updater)

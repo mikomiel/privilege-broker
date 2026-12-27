@@ -24,8 +24,11 @@ this version. It pulls the image, and shows both versions, the release notes, th
 and the change of the database schema, which the new image reads without write access.
 After your `y`, it writes the [consent file](#consent), starts
 `privilege-broker-updater.service`, waits, and reports the version that runs then.
-Status 0 means that the version runs, status 3 that work is in progress and the timer
-tries again, and status 1 a refusal, no consent or a failed update.
+If the running version, the consent or the last attempt changed during the question, or
+if a run of the updater is active, it writes nothing, and you run it again.
+Status 0 means that the version runs and is ready, status 3 that work is in progress and
+the timer tries again, and status 1 a refusal, no consent or a failed update. An update
+can also fail after the new version started; the message names the version that runs.
 
 - `--later` only writes the consent, and the timer starts the update.
 - `--digest sha256:...` compares with a second source, for example the job summary of

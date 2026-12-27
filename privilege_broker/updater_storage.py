@@ -164,7 +164,10 @@ def _write_file(directory: int, name: str, fill: Callable[[int], None], mode: in
 
 
 def write_consent(path: str, line: str) -> None:
-    """Replace the consent file atomically. A reader finds the complete earlier or the complete new line."""
+    """Replace the consent file atomically. A reader finds the complete earlier or the complete new line.
+
+    The caller holds the lock of the updater, because two approvals would use the same temporary name.
+    """
     parent, name = os.path.split(path)
 
     def fill(descriptor: int) -> None:
@@ -177,7 +180,6 @@ def write_consent(path: str, line: str) -> None:
             status = os.fstat(directory)
             if status.st_uid != os.geteuid() or status.st_mode & 0o022:
                 raise UpdaterError("consent: its directory must belong to root, without group or other write access")
-            fcntl.flock(directory, fcntl.LOCK_EX)  # Two approvals would use the same temporary name.
             _write_file(directory, name, fill, 0o644)
         finally:
             os.close(directory)
