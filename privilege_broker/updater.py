@@ -269,10 +269,14 @@ def running_release(container: str) -> tuple[str, list[str], str]:
     return version, digests, image_id
 
 
+def _identity(version: str) -> list[str]:
+    """Return the options that make cosign accept only the release workflow of this version."""
+    return ["--certificate-identity", f"{_IDENTITY}{version}", "--certificate-oidc-issuer", _ISSUER]
+
+
 def _attestations(version: str, reference: str) -> subprocess.CompletedProcess:
     """Return the signed statements of this image. Without one of the release workflow of *version*, fail."""
-    identity = ["--certificate-identity", f"{_IDENTITY}{version}", "--certificate-oidc-issuer", _ISSUER]
-    arguments = ["verify-attestation", "--type", "slsaprovenance1", *identity, reference]
+    arguments = ["verify-attestation", "--type", "slsaprovenance1", *_identity(version), reference]
     return _tool("attestation", _COSIGN, arguments, _COSIGN_SECONDS)
 
 
