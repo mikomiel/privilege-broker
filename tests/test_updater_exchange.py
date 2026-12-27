@@ -7,6 +7,7 @@ import json
 import os
 import signal
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -379,12 +380,16 @@ def test_ctrl_c_goes_back_and_a_second_one_keeps_the_record(host, monkeypatch) -
     def interrupt(*_):
         raise KeyboardInterrupt
 
+    def clock(sleep):
+        # Not the function of the module "time": subprocess also calls it while it waits for a command.
+        return types.SimpleNamespace(monotonic=updater_exchange.time.monotonic, sleep=sleep)
+
     with monkeypatch.context() as patch:
-        patch.setattr(updater.time, "sleep", lambda _: patch.undo() or interrupt())
+        patch.setattr(updater_exchange, "time", clock(lambda _: patch.undo() or interrupt()))
         assert host.fails(exchange, NEW, UNIT).startswith(f"interrupted; {OLD} is current")
     host.assert_done(OLD, True)
     with monkeypatch.context() as patch:
-        patch.setattr(updater.time, "sleep", interrupt)
+        patch.setattr(updater_exchange, "time", clock(interrupt))
         assert f"interrupted; then interrupted; {OLD} is current; a person" in host.fails(exchange, NEW, UNIT)
     assert host.record.exists()
 
