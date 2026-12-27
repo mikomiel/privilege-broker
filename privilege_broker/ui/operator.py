@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import secrets
 import time
 import uuid
@@ -19,7 +20,7 @@ from ..core.outcomes import close_case
 from ..core.pickup import UNIFI_EFFECTIVE_STATUS_SQL, pickup_view
 from ..core.refusals import Refusal
 from ..core.request_body import JsonObject
-from ..core.version import package_version
+from ..core.version import ComponentVersions, package_version
 from .labels import PveDisplayLabels, UniFiDisplayLabels
 from .pages import html_page
 from .session import NO_STORE_HEADERS, OperatorSessions, hash_token, passkey_options
@@ -81,6 +82,21 @@ def _strip_internal(item: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in item.items() if key != "search_text"}
 
 
+def _component_list(versions: ComponentVersions) -> str:
+    """Return the versions that the components reported, as HTML for a signed-in admin."""
+    rows = "".join(
+        f"<li>{html.escape(identity)}: {html.escape(component)} {html.escape(reported)}, "
+        f"last call {time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime(seen))}</li>"
+        for identity, component, reported, seen in versions.entries()
+    )
+    return (
+        '<details class="refresh-note"><summary>Components</summary>'
+        "<p>Reported by each component and not verified. After a restart of the service, "
+        "a component is missing until its next call. Load the page again to update the list.</p>"
+        f"<ul>{rows or '<li>No call since the start of the service</li>'}</ul></details>"
+    )
+
+
 def validate_session_ttl(value: int) -> int:
     """Validate an operator session TTL in seconds."""
     if type(value) is not int or not MIN_OPERATOR_SESSION_TTL_SECONDS <= value <= MAX_OPERATOR_SESSION_TTL_SECONDS:
@@ -106,6 +122,7 @@ def install_operator_ui(
     unifi_grant_ttl_seconds: int,
     session_ttl_seconds: int = DEFAULT_OPERATOR_SESSION_TTL_SECONDS,
     security_page: bool = False,
+    component_versions: ComponentVersions,
 ) -> None:
     """Install the passkey-gated operator console at ``/`` and ``/v1/operator/*``."""
     session_ttl = validate_session_ttl(session_ttl_seconds)
@@ -382,8 +399,11 @@ def install_operator_ui(
                 ),
             }
         link = '<a class="ghost-btn" href="/security">Security</a>' if security_page and session else ""
-        # Only a signed-in admin sees which version runs.
-        running = f'<div class="refresh-note">Version {package_version()}</div>' if session else ""
+        # Only a signed-in admin sees which versions run.
+        running = ""
+        if session:
+            running = f'<div class="refresh-note">Version {package_version()}</div>'
+            running += _component_list(component_versions)
         return html_page(
             _INDEX_HTML_TEMPLATE,
             {"__SESSION__": html_json_attribute(payload), "__SECURITY_LINK__": link, "__VERSION__": running},

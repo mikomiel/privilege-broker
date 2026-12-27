@@ -200,7 +200,10 @@ def open_consent_directory(parent: str) -> int:
 
 
 def write_consent(path: str, line: str) -> None:
-    """Replace the consent file atomically. A reader finds the complete earlier or the complete new line."""
+    """Replace the consent file atomically. A reader finds the complete earlier or the complete new line.
+
+    The caller holds the lock of the updater, because two approvals would use the same temporary name.
+    """
     parent, name = os.path.split(path)
 
     def fill(descriptor: int) -> None:
@@ -210,7 +213,6 @@ def write_consent(path: str, line: str) -> None:
     with _step("consent"):
         directory = open_consent_directory(parent)
         try:
-            fcntl.flock(directory, fcntl.LOCK_EX)  # Two approvals would use the same temporary name.
             _write_file(directory, name, fill, 0o644)
         finally:
             os.close(directory)

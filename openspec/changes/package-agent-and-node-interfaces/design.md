@@ -104,6 +104,8 @@ The operation `status` has the one argument `request_id`. Reply, at most 1 MiB:
 
 Each side treats the other as untrusted, because SSH can connect different hosts and versions. Both accept only one UTF-8 JSON object with exactly the known members. They refuse duplicate names, names with different letter case, wrong types, trailing data and too much data. The Go standard JSON decoder accepts the first two, so the server needs an explicit check.
 
+A request frame can also have the one optional member `mcp_server_version`, which the server sends only with a create call. It is information for the operator. The bridge command takes a bad value as `unknown`, refuses nothing because of it and decides nothing with it.
+
 The bridge command reads the frame with the size and time limits of the dispatcher input and refuses a device. It validates every argument again before it reads a credential or connects to the broker. An invalid frame with a readable ID gets a `refused` reply. Without a readable ID the command gives no reply.
 
 The server also checks the content of a create result: a canonical request ID, the status `pending`, an integer expiry time, and an approval URL that equals the configured public URL plus the path for this ID. A changed bridge host therefore cannot send the operator to another page. A status result needs a known `status` value. Its other members are data from the worker, and the server keeps their names and types.
@@ -128,9 +130,11 @@ An MCP client can show a dialog, or accept a tool call automatically. Neither pr
 
 ### 10. An uncertain request is reported as uncertain
 
-After the command starts for a create call, only a valid `refused` reply proves that no request exists. A timeout, a signal, a lost SSH connection, a non-zero exit, an oversized reply and an invalid reply all give the `unknown` text. The server never uses `failed` for a create call and never repeats it. The text says that the request may exist, that the call must not be repeated, and that the operator must check the pending requests first.
+After the command starts for a create call, only a valid `refused` reply proves that no request exists. A timeout, a signal, a lost SSH connection, a non-zero exit, an oversized reply and an invalid reply all give the `unknown` text. The server never uses `failed` for a create call and never repeats a call with an uncertain outcome. The text says that the request may exist, that the call must not be repeated, and that the operator must check the pending requests first.
 
 Only two cases are certain without a reply: the server refused the arguments itself, or the operating system could not start the command. The exit status of `ssh` does not show if the remote command ran, so it is not a certain case.
+
+The server starts the command a second time for one create call in one case only. An older bridge command refuses a frame with `mcp_server_version` with exactly `the frame members are not valid`, before it reads a credential or contacts the broker. No request exists then. The server starts the command once more without the member, and does not send the member again until it restarts.
 
 A command that is stopped after it sent the create call leaves one of these states:
 

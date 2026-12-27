@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import os
 import re
@@ -20,7 +21,7 @@ from privilege_broker import updater, updater_storage  # noqa: E402
 from privilege_broker.updater_storage import State  # noqa: E402
 
 UNIT, TIMER = "broker-updater.service", "broker-updater.timer"
-OTHER = "sha256:" + "e" * 64
+OTHER, NEWER = "sha256:" + "e" * 64, "f" * 64
 NEW_LINE = f"{IMAGE}:0.10.0@{DIGEST}\n"
 OLD_LINE = f"{IMAGE}:0.9.0@{OLD_DIGEST}\n"
 
@@ -37,7 +38,7 @@ class Terminal(Host):
         super().__init__(path, monkeypatch)
         prepare_host(self, monkeypatch)
         self.pin.write_text(OLD_LINE)
-        self.terminals, self.answer, self.asked = {0, 1}, "y", []
+        self.terminals, self.answer, self.asked, self.on_question = {0, 1}, "y", [], lambda: None
         self.tag, self.schema = statement(DIGEST), '{"database": 14, "release": 15}'
         self.unit, self.timer, self.status, self.starts, self.on_start = "inactive", "active", 0, 0, lambda: None
         self.schema_call, self.real = [], updater._tool
@@ -47,6 +48,7 @@ class Terminal(Host):
 
     def input(self, prompt: str) -> str:
         self.asked.append(prompt)
+        self.on_question()
         if self.answer is None:
             raise EOFError
         return self.answer
@@ -152,9 +154,14 @@ def test_without_one_signed_digest_it_asks_for_a_digest(host, capsys, tag) -> No
     assert "The tag was not compared with --digest" in capsys.readouterr().out
 
 
-def test_no_message_has_the_password_of_a_proxy() -> None:
-    error = updater._failure("pull", "podman", 1, b"proxy http://user:synthetic@proxy.example:3128 failed")
-    assert str(error).endswith("proxy http://proxy.example:3128 failed")
+@pytest.mark.parametrize(("text", "shown"), [
+    ("proxy http://user:synthetic@proxy.example:3128 failed", "proxy http://proxy.example:3128 failed"),
+    ("proxy http://user:syn@the@tic@proxy.example:3128/ failed", "proxy http://proxy.example:3128/ failed"),
+    ("http://a:syn@thetic@one.example/x@y,https://b:synth@etic@two.example", "http://one.example/x@y,https://two.example"),
+    ("get https://registry.example/image@sha256:1 failed", "get https://registry.example/image@sha256:1 failed"),
+])  # fmt: skip
+def test_no_message_has_the_password_of_a_proxy(text, shown) -> None:
+    assert str(updater._failure("pull", "podman", 1, text.encode())).endswith(f"status 1: {shown}")
 
 
 def test_a_digest_that_had_its_attempt_names_the_command(host, capsys, monkeypatch) -> None:
@@ -173,12 +180,107 @@ def test_the_running_version_needs_no_consent(host, capsys) -> None:
     assert (host.asked, host.starts) == ([], 0)
 
 
+@pytest.mark.parametrize("options", [(), ("--later",)], ids=["start", "later"])
+@pytest.mark.parametrize(("change", "message"), [
+    ("none", None),
+    ("consent", "changed while the command ran, so nothing was written; approve again"),
+    ("timer", "result: another version runs now, not 0.9.0; read journalctl -u broker.service"),
+    ("timer, not ready", "result: another version runs now, not 0.9.0; read journalctl -u broker.service"),
+    ("timer, stopped", "result: it is not known which version runs: running release: "),
+    ("lock", "lock: another run of the updater is active"),
+])  # fmt: skip
+def test_the_running_version_is_the_one_after_the_tag_lookup(
+    host, monkeypatch, capsys, change, message, options
+) -> None:
+    """The consent of an earlier ``--later`` waits, and the timer can install it during the lookup."""
+    host.pin.write_text(OLD_LINE if change == "consent" else NEW_LINE)
+    with contextlib.ExitStack() as stack:
+
+        def lookup(version: str) -> str:
+            host.pin.write_text(NEW_LINE)
+            if change.startswith("timer"):
+                assert updater.main(["apply", "--pin", str(host.pin), *host.service_options()]) == 0
+                host.set(unready=NEW if change == "timer, not ready" else None, running=change != "timer, stopped")
+                host.set(fail={"exec ready": "fail"} if change == "timer, stopped" else {})
+            elif change == "lock":
+                stack.enter_context(host.files.open())
+            return OLD_DIGEST
+
+        monkeypatch.setattr(updater, "_tag_digest", lookup)
+        assert host.approve("0.9.0", *options) == (0 if message is None else 1)
+    output = capsys.readouterr()
+    assert ("0.9.0 runs already" in output.out) == (message is None)
+    assert (message or "") in output.err and "0.9.0 runs" not in output.err
+    assert host.now()["container"] == (NEW if change.startswith("timer") else OLD)
+    assert (host.asked, host.starts, host.pin.read_text()) == ([], 0, NEW_LINE)
+
+
+@pytest.mark.parametrize("unready", [None, NEWER], ids=["ready", "not ready"])
+def test_another_version_during_the_last_readiness_check_is_no_success(host, monkeypatch, capsys, unready) -> None:
+    """The check names only the container, so it can find the version of a later approval."""
+    require = updater._require_ready
+
+    def replaced(*arguments) -> None:
+        host.set(container=NEWER, unready=unready, images=host.world["images"] | {NEWER: ["0.11.0", OTHER]})
+        require(*arguments)
+
+    monkeypatch.setattr(updater, "_require_ready", replaced)
+    assert host.approve() == 1
+    output = capsys.readouterr()
+    assert "result: another version runs now, not 0.10.0; read journalctl -u broker.service" in output.err
+    assert "0.10.0 runs" not in output.err and "Updated: " not in output.out
+
+
 @pytest.mark.parametrize("answer", ["", "n", "yea", None])
 def test_only_a_yes_is_a_consent(host, capsys, answer) -> None:
     host.answer = answer
     assert host.approve() == 1
     assert "no consent, so nothing was changed" in capsys.readouterr().err
     assert (len(host.asked), host.starts, host.pin.read_text()) == (1, 0, OLD_LINE)
+
+
+@pytest.mark.parametrize("options", [(), ("--later",)], ids=["start", "later"])
+@pytest.mark.parametrize(("change", "message"), [
+    ("version", "changed while the command ran"),
+    ("consent", "changed while the command ran"),
+    ("attempt", "changed while the command ran"),
+    ("unfinished", f"first run systemctl start {UNIT}, then approve again"),
+    ("lock", "lock: another run of the updater is active"),
+])  # fmt: skip
+def test_a_change_during_the_question_keeps_the_consent(host, capsys, change, message, options) -> None:
+    with contextlib.ExitStack() as stack:
+
+        def question() -> None:
+            if change == "version":
+                host.set(container=NEWER, images=host.world["images"] | {NEWER: ["0.11.0", OTHER]})
+            elif change == "consent":
+                host.pin.write_text(f"{IMAGE}:0.11.0@{OTHER}\n")
+            elif change == "lock":
+                stack.enter_context(host.files.open())
+            else:
+                with host.files.open() as storage:
+                    storage.save_state(State(failed=DIGEST) if change == "attempt" else State("open", image=OLD))
+
+        host.on_question = question
+        assert host.approve("0.10.0", *options) == 1
+    output = capsys.readouterr()
+    assert message in output.err and "The consent" not in output.out
+    expected = f"{IMAGE}:0.11.0@{OTHER}\n" if change == "consent" else OLD_LINE
+    assert (len(host.asked), host.starts, host.pin.read_bytes()) == (1, 0, expected.encode())
+
+
+def test_the_consent_is_written_under_the_lock(host, monkeypatch) -> None:
+    write = updater_storage.write_consent
+
+    def locked(*arguments) -> None:
+        with pytest.raises(updater.UpdaterError, match="another run"), host.files.open():
+            pass
+        write(*arguments)
+
+    monkeypatch.setattr(updater_storage, "write_consent", locked)
+    host.pin.unlink()  # The first consent has no earlier one.
+    assert host.approve("0.10.0", "--later") == 0
+    assert host.pin.read_text() == NEW_LINE
 
 
 @pytest.mark.parametrize(("schema", "text"), [
@@ -234,6 +336,46 @@ def test_a_run_with_the_earlier_consent_gets_one_further_start(host, capsys) -> 
     assert host.approve() == 0
     assert "Updated: 0.10.0 runs." in capsys.readouterr().out
     assert host.starts == 2
+
+
+NOT_READY = "result: 0.10.0 runs, but it is not ready: ready: synthetic failure; read journalctl -u broker.service"
+
+
+@pytest.mark.parametrize(("unit", "second", "message"), [
+    ("inactive", None, "0.10.0 runs, but without a proven success: start: synthetic failure; read"),
+    ("activating", None, "0.10.0 runs, but without a proven success: start: synthetic failure; read"),
+    ("activating", 0, NOT_READY),
+], ids=["one run", "two runs", "the unit reports a success"])  # fmt: skip
+def test_a_new_version_that_is_not_ready_after_the_opening_is_no_success(
+    host, monkeypatch, capsys, unit, second, message
+) -> None:
+    ready, healthy = updater._ready, []
+
+    def not_ready_when_open(container: str, *, closed: bool = False) -> None:
+        if not closed and not healthy and host.now()["container"] == NEW:
+            raise updater.UpdaterError("ready: synthetic failure")
+        ready(container, closed=closed)
+
+    def start() -> None:
+        if host.starts == 2 and second is not None:
+            patch.setattr(updater, "apply", lambda *_, **__: second)
+
+    monkeypatch.setattr(updater, "_ready", not_ready_when_open)
+    host.unit, host.on_start = unit, start
+    with monkeypatch.context() as patch:
+        assert host.approve() == 1
+    output = capsys.readouterr()
+    assert message in output.err and "Updated: " not in output.out
+    assert (host.now()["container"], host.state()) == (NEW, State())
+    starts = host.starts
+    for options in ((), ("--later",)):  # The person repeats the approval.
+        assert host.approve("0.10.0", *options) == 1
+        output = capsys.readouterr()
+        assert NOT_READY in output.err and "runs already" not in output.out
+    healthy.append(True)
+    assert host.approve() == 0
+    assert "0.10.0 runs already" in capsys.readouterr().out
+    assert (len(host.asked), host.starts, host.pin.read_text()) == (1, starts, NEW_LINE)
 
 
 @pytest.mark.parametrize(("end", "message"), [
