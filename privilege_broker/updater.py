@@ -79,6 +79,13 @@ _RETRY_SECONDS = 2
 _UPDATE_SECONDS = 4 * 3600 + 300  # Longer than TimeoutStartSec of the sample unit.
 _MARGIN = 16 * 1024 * 1024
 _PIN_OWNER = 0  # Root. Also the only account that can run ``apply``.
+_DEFAULTS = {  # Of ``approve`` and ``doctor``.
+    "--pin": "/etc/privilege-broker/approved-image",
+    "--container": "privilege-broker",
+    "--service": "privilege-broker.service",
+    "--database": "/var/lib/privilege-broker/broker.sqlite3",
+    "--updater": "privilege-broker-updater.service",
+}
 # Longer than every valid line, so a file that is cut here never matches.
 _PIN_LIMIT = 256
 
@@ -339,7 +346,15 @@ def _open_release() -> http.client.HTTPResponse:
     return urllib.request.build_opener(RejectRedirects).open(request, timeout=_LATEST_SECONDS)
 
 
-def _release_notice(known: str) -> None:
+def _program() -> str:
+    """Return this command for a shell: the path of the installed program, which PATH need not have."""
+    name, path = "privilege-broker-updater", os.path.abspath(sys.argv[0])
+    # A link can have another name. For ``python -m`` and for a call of ``main``, argv[0] is another file.
+    installed = os.path.basename(os.path.realpath(path)) == name and os.access(path, os.X_OK)
+    return shlex.quote(path) if installed else name
+
+
+def _release_notice(known: str, pin: str, container: str) -> None:
     """Print one line if GitHub names a release after *known*. The reply is untrusted and changes nothing."""
     # The timeout of urllib is for each read, so a slow reply also needs a deadline.
     deadline = time.monotonic() + _LATEST_SECONDS
@@ -355,8 +370,12 @@ def _release_notice(known: str) -> None:
         print("The lookup of a newer release failed.")
         return
     if _order(latest) > _order(known):
-        approve = f"privilege-broker-updater approve {latest}"
-        print(f"Newer release: {latest}. Notes: {_NOTES}{latest} Approve it with: {approve}")
+        given = (("--pin", os.path.abspath(pin)), ("--container", container))
+        options = [part for option, value in given if value != _DEFAULTS[option] for part in (option, value)]
+        approve = f"{_program()} {shlex.join(['approve', latest, *options])}"
+        # A host with such a value can also have values that ``check`` does not know.
+        hint = " Add the other options of this host." if options else ""
+        print(f"Newer release: {latest}. Notes: {_NOTES}{latest}{hint} Approve it with: {approve}")
 
 
 def check(pin: str, container: str, notice: bool) -> int:
@@ -367,7 +386,7 @@ def check(pin: str, container: str, notice: bool) -> int:
     else:
         print(f"Approved update: {version} -> {release.version} {release.digest}")
     if notice:
-        _release_notice(release.version if release else version)  # The newest that has consent.
+        _release_notice(release.version if release else version, pin, container)  # The newest with consent.
     return 0 if release is None else 3
 
 
@@ -1023,13 +1042,7 @@ def main(argv: list[str] | None = None) -> int:
     command.add_argument("--digest", metavar="sha256:...", help="digest of the release from a second source")
     command.add_argument("--later", action="store_true", help="only write the consent; the timer starts the update")
     doctor = commands.add_parser("doctor", help="check the host for an update, and change nothing")
-    for option, value in (
-        ("--pin", "/etc/privilege-broker/approved-image"),
-        ("--container", "privilege-broker"),
-        ("--service", "privilege-broker.service"),
-        ("--database", "/var/lib/privilege-broker/broker.sqlite3"),
-        ("--updater", "privilege-broker-updater.service"),
-    ):
+    for option, value in _DEFAULTS.items():
         for each in (command, doctor):
             each.add_argument(option, default=value, help="default: %(default)s")
     command = commands.add_parser("upgrade", help="install a version of the components on this host, after a question")
