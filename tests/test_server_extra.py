@@ -52,3 +52,9 @@ def test_admin_command_without_the_extra_names_the_extra_and_the_guide() -> None
     last = result.stderr.strip().splitlines()[-1]
     assert last.startswith("ModuleNotFoundError: privilege-broker-admin needs the server extra")
     assert "docs/configuration.md" in last
+
+
+def test_only_the_settings_check_of_the_state_command_needs_the_extra() -> None:
+    result = _python("from privilege_broker.pve.state_command import main; sys.exit(main(['check-config']))")
+    assert result.returncode == 1
+    assert result.stderr.startswith("privilege-broker-state: the approval service needs the server extra")

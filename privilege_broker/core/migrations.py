@@ -593,9 +593,14 @@ def migrate(store: Store) -> None:
             store.connection.execute(f"PRAGMA user_version = {len(STEPS)}")
 
 
+def stored_number(connection: sqlite3.Connection) -> int:
+    """Return the number of the last step that ran, also of a newer release. Only for a report."""
+    return connection.execute("PRAGMA user_version").fetchone()[0]
+
+
 def schema_number(connection: sqlite3.Connection) -> int:
     """Return the number of the last step that ran, or refuse the database of a newer release."""
-    number = connection.execute("PRAGMA user_version").fetchone()[0]
+    number = stored_number(connection)
     if number > len(STEPS):
         raise SchemaVersionError(
             f"the broker database has schema number {number}, but this release knows only {len(STEPS)}; "

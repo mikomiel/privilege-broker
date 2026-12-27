@@ -1,7 +1,8 @@
-"""Command for the broker host: find work in progress, copy the database, check the service.
+"""Command for the broker host: find work in progress, copy the database, check the service and its settings.
 
 It only reads the database, also while the service runs, and never migrates it.
 ``ready`` does not open the database. It calls the running service.
+``check-config`` does neither. ``pve.state_command`` gives it, because the settings belong to the providers.
 ``docs/database.md`` describes the commands and their status codes.
 """
 
@@ -15,12 +16,12 @@ import signal
 import sqlite3
 import sys
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import closing, contextmanager
 from pathlib import Path
 
 from .codes import Code
-from .migrations import SchemaVersionError, schema_number
+from .migrations import STEPS, SchemaVersionError, schema_number, stored_number
 from .monitoring import load_token
 from .pickup import pve_expired, unifi_expired, unifi_grant_deadline
 from .store import DatabaseRefusedError, check_owner, has_table, open_read_only
@@ -42,12 +43,13 @@ class StateCommandError(RuntimeError):
     """The command cannot do its work. The message is for the deployer."""
 
 
-def _open_database(path: Path) -> sqlite3.Connection:
-    """Open the database of this or an earlier release, only as its owner."""
+def _open_database(path: Path, *, newer: bool = False) -> sqlite3.Connection:
+    """Open the database of this or an earlier release, only as its owner. *newer* permits also a newer one."""
     check_owner(path, "--database")
     connection = open_read_only(path)
     try:
-        schema_number(connection)
+        if not newer:
+            schema_number(connection)
         if not has_table(connection, "broker_requests"):
             raise StateCommandError("--database is not a database of the broker")
     except BaseException:
@@ -98,6 +100,12 @@ def backup(database: Path) -> bytes:
         if [row[0] for row in copy.execute("PRAGMA integrity_check")] != ["ok"]:
             raise StateCommandError("the database is damaged: its copy does not pass the integrity check")
         return copy.serialize()
+
+
+def schema(database: Path) -> dict[str, int]:
+    """Return the schema step of the database, also of a newer release, and the last step of this release."""
+    with closing(_open_database(database, newer=True)) as connection:
+        return {"database": stored_number(connection), "release": len(STEPS)}
 
 
 def _write_output(data: bytes) -> None:
@@ -187,24 +195,34 @@ def ready(*, closed: bool, port: int | None = None) -> None:
         raise StateCommandError("the service did not give a usable reply") from None
 
 
-def main(argv: list[str] | None = None) -> int:
-    """Return 0 for success, 1 when the command cannot do its work, 3 with work in progress."""
+def main(argv: list[str] | None = None, *, check_config: Callable[[], None] | None = None) -> int:
+    """Return 0 for success, 1 when the command cannot do its work, 3 with work in progress.
+
+    *check_config* raises ``StateCommandError`` for an invalid setting.
+    """
     parser = argparse.ArgumentParser(
         prog="privilege-broker-state",
-        description="Find work in progress of the broker, copy its database and check its service.",
+        description="Find work in progress of the broker, copy its database, check its service and its settings.",
     )
     commands = parser.add_subparsers(dest="command", required=True)
     for name, text in (
         ("in-progress", "end with status 3 while a deadline is not over"),
         ("backup", "write a checked copy of the database to the standard output"),
+        ("schema", "write the schema step of the database and of this release as JSON"),
     ):
         command = commands.add_parser(name, help=text)
         command.add_argument("--database", type=Path, required=True, help="the database of the service; only read")
     command = commands.add_parser("ready", help="end with status 0 only when the running service is ready")
     command.add_argument("--closed", action="store_true", help="the service must also refuse calls as closed")
     command.add_argument("--port", type=tcp_port, help=f"port of the service; default: {_PORT_SETTING}, else 8940")
+    if check_config is not None:
+        commands.add_parser("check-config", help="check all settings of the service in the environment")
     arguments = parser.parse_args(argv)
     try:
+        if arguments.command == "check-config":
+            check_config()
+            print("the settings are valid")
+            return 0
         if arguments.command == "ready":
             ready(closed=arguments.closed, port=arguments.port)
             return 0
@@ -213,6 +231,9 @@ def main(argv: list[str] | None = None) -> int:
             if sys.stdout is None:
                 raise StateCommandError("the standard output is closed")
             _write_output(backup(arguments.database))
+            return 0
+        if arguments.command == "schema":
+            print(json.dumps(schema(arguments.database)))
             return 0
         pve, unifi = in_progress(arguments.database)
         print(f"in progress: {pve} PVE, {unifi} UniFi")
