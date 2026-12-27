@@ -91,6 +91,9 @@ class Versions:
             if found != f"{version}\n".encode():
                 raise UpdaterError(f"version: the environment in {path} does not have {version}")
             if new:
+                # venv copies its scripts with their mode on the host, and the umask does not change that.
+                # chmod -R does not follow a link that it finds below the path.
+                updater._tool("permissions", "chmod", ["-R", "go-w", "--", path], updater._COMMAND_SECONDS)
                 # The whole file system: pip syncs nothing, and the new names in the base also count.
                 updater._tool("sync", "sync", ["-f", "--", path], updater._COMMAND_SECONDS)
                 with _opened(version, self._directory) as directory:

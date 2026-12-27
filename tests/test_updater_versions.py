@@ -108,6 +108,20 @@ def test_a_version_is_built_at_its_path_without_settings_of_the_host(host, monke
         assert stat.S_IMODE(part.stat().st_mode) == 0o755
 
 
+def test_files_that_the_host_lets_others_write_are_not_writable_in_a_version(host, tmp_path) -> None:
+    outside = tmp_path / "outside"
+    outside.touch()
+    outside.chmod(0o777)
+    # As venv, which gives a script the mode of its template on the host.
+    copy = '    shutil.copy(here, target / "python")\n'
+    script = '    (target / "activate").touch()\n    (target / "activate").chmod(0o777)\n'
+    link = '    (target / "outside").symlink_to(os.environ["HOME"] + "/outside")\n'
+    host.python.write_text(PYTHON.replace(copy, copy + script + link))
+    path = host.build()
+    assert stat.S_IMODE((path / "bin/activate").stat().st_mode) == 0o755
+    assert stat.S_IMODE(outside.stat().st_mode) == 0o777  # A link is not followed.
+
+
 def test_a_complete_version_is_used_again(host) -> None:
     path = host.build()
     assert not (path / "bin/privilege-broker-mcp").exists()
@@ -147,7 +161,8 @@ def test_the_content_is_on_the_disk_before_the_version_counts(host, monkeypatch)
     monkeypatch.setattr(updater, "_tool", lambda *rest, **more: events.append(rest[0]) or run(*rest, **more))
     monkeypatch.setattr(updater_storage, "_write_file", lambda *rest: events.append(rest[1]) or write(*rest))
     host.build(mcp_server=True)
-    assert events == ["environment", "installation", "privilege-broker-mcp", "version", "sync", "complete"]
+    steps = ["environment", "installation", "privilege-broker-mcp", "version", "permissions", "sync", "complete"]
+    assert events == steps
 
 
 def test_a_failed_tool_or_a_wrong_version_is_not_a_version(host) -> None:
