@@ -216,24 +216,17 @@ way in, and the fixed wrapper.
    journal of the unit after your change. If the worker used a fixed key, try a login with
    it: the node must refuse it.
 
-   Then close the open connections. A connection that was still in authentication can
-   start the old dispatcher after your change, so do this twice, as
-   [stop all access](#stop-all-access) explains. Between the two, wait longer than the
-   `logingracetime` that `sshd -T` shows for the old daemon. If it is 0, there is no
-   limit: set one and reload the daemon before you close the old way in.
-   - If only the dispatcher uses its account, use the commands of that section, with that
-     account.
-   - If not, for example with `root`, `pkill` would close other sessions too. Find the
-     connections from the worker's address to the port of the old daemon, also those that
-     show no dispatcher:
+   Then close the open connections from the worker's address to the port of the old daemon.
+   For a daemon that serves only the dispatcher, leave out `and dst`:
 
-     ```sh
-     ss -tnp state established "sport = :22 and dst 198.51.100.88"
-     ```
+   ```sh
+   ss -tnp state established "sport = :22 and dst 198.51.100.88"
+   ```
 
-     Run `kill` for each process ID that it shows. This also closes your own session if it
-     comes from that address. After the wait, do both again. Then `ss` must show no
-     connection.
+   Run `kill` for each process ID that it shows, and repeat both until `ss` shows no
+   connection. This also closes your own session if it comes from that address. Do not look
+   only for processes of the dispatcher or its account: a connection that is still in
+   authentication has none, and could start the old dispatcher later.
 
    Make sure that nothing runs and that no process has the database open:
 
@@ -336,9 +329,8 @@ way in, and the fixed wrapper.
 database.** An older copy permits that lease again. So the old way in opens last:
 
 1. Stop new operations as in step 2. If the node has `privilege-broker-sshd.service`, also
-   run `systemctl disable --now privilege-broker-sshd.service` and
-   [stop all access](#stop-all-access) for `pve-ai-ops`. Both ways in stay closed until
-   point 5.
+   run `systemctl disable --now privilege-broker-sshd.service`, and close the connections
+   to its port in the same way. Both ways in stay closed until point 5.
 2. Restore the old programs and their settings, but not yet a file, line or daemon that
    lets the worker in. If you renamed the program directory, remove the link and give it
    its name back, as in [first use](component-updates.md#first-use).
