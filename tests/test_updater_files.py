@@ -219,7 +219,8 @@ def test_a_false_envelope_in_the_old_format_is_refused(release, case) -> None:
 
 @pytest.mark.parametrize("other", [None, list(bundle(b"", "")), {}, old_bundle(b"wheels", ZIP)])
 def test_a_statement_in_another_format_does_not_stop_the_next_one(release, other) -> None:
-    release.add(ZIP, b"wheels", [other, bundle(b"wheels", ZIP)])
+    content = zipped(WHEEL)
+    release.add(ZIP, content, [other, bundle(content, ZIP)])
     release.fetch()
     assert len(release.calls()) == 1
 
