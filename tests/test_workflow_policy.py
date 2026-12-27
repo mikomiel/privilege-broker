@@ -667,6 +667,34 @@ def test_the_release_notes_get_one_digest_block_and_keep_their_text(tmp_path) ->
     assert second["body"] == first["body"]
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "* **<!-- image-digest -->:** a change\n* another change",
+        "* **<!-- image-digest -->:** a change\n* **<!-- image-digest -->:** another change",
+        "* **<!-- image-digest -->:** a change\n* drop <!-- /image-digest -->\n* another change",
+    ],
+    ids=["once", "twice", "both markers"],
+)
+def test_the_release_notes_keep_marker_text_of_the_changelog(tmp_path, text: str) -> None:
+    reference = f"ghcr.io/mikomiel/privilege-broker:1.2.3@{IMAGE_DIGEST}"
+    block = f"<!-- image-digest -->\nContainer image:\n\n```\n{reference}\n```\n<!-- /image-digest -->"
+    release = {"draft": True, "tag_name": "v1.2.3", "body": text}
+    for _ in ("first run", "rerun"):
+        result, release = write_notes(tmp_path, release)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert release["body"] == f"{text}\n\n{block}"
+
+
+def test_a_rerun_replaces_the_block_in_notes_with_crlf(tmp_path) -> None:
+    result, first = write_notes(tmp_path, {"draft": True, "tag_name": "v1.2.3", "body": "one\ntwo"})
+    assert result.returncode == 0, result.stdout + result.stderr
+    returned = first["body"].replace("\n", "\r\n") + "\r\n"
+    result, second = write_notes(tmp_path, {**first, "body": returned})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert second["body"] == "one\r\ntwo" + first["body"].removeprefix("one\ntwo")
+
+
 def test_the_release_notes_of_a_published_release_stay(tmp_path) -> None:
     release = {"draft": False, "tag_name": "v1.2.3", "body": "edited by hand"}
     result, after = write_notes(tmp_path, release)

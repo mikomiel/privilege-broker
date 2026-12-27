@@ -135,8 +135,13 @@ jobs:
           fi
           [ "$draft" = true ] || refuse "GitHub does not say whether $GITHUB_REF_NAME is a draft"
           # The edit names the tag, because the API drops the tag of a draft otherwise.
-          jq --arg reference "$IMAGE:$VERSION@$digest" '
-            ((.body // "") | gsub("\n*<!-- image-digest -->[\\s\\S]*?<!-- /image-digest -->"; "")) as $notes
+          # A changelog entry can hold the marker text, so remove only the whole block of
+          # this step at the end of the notes. GitHub can return them with CRLF.
+          jq --arg image "$IMAGE" --arg reference "$IMAGE:$VERSION@$digest" '
+            ("(?:\\r?\\n)*<!-- image-digest -->\\r?\\nContainer image:\\r?\\n\\r?\\n```\\r?\\n"
+              + ($image | gsub("[.]"; "[.]"))
+              + ":[0-9]+[.][0-9]+[.][0-9]+@sha256:[0-9a-f]{64}\\r?\\n```\\r?\\n<!-- /image-digest -->\\s*$") as $block
+            | ((.body // "") | sub($block; "")) as $notes
             | {tag_name, body: ($notes + "\n\n<!-- image-digest -->\nContainer image:\n\n```\n\($reference)\n```\n<!-- /image-digest -->")}
           ' <<<"$release" | gh api --method PATCH --input - "$path" >/dev/null
       - uses: mikomiel/merge-guard/actions/release-finalize@e51e02e963d6ecd0d8c488b114123c46a2d9c2db  # v0.20.0
