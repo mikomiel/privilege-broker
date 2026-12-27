@@ -5,6 +5,17 @@ breaking changes, which must be identified in release notes. Version `0.0.0`
 was the source bootstrap marker and was never a supported release. The
 [upgrade page](upgrading.md) has the steps and the changes from 0.7.0 on.
 
+Each release keeps the
+[supported versions of the components](upgrading.md#supported-versions-of-the-components).
+The CI job `previous-release` checks this rule. It finds the previous release in
+`CHANGELOG.md` and the version of the source, downloads its files and verifies their
+attestation. To run it on a Linux amd64 host with `gh` 2.49 or newer:
+
+```sh
+uv run python scripts/previous_release.py /tmp/previous
+PRIVILEGE_BROKER_PREVIOUS=/tmp/previous uv run python -m pytest -q tests/test_previous_release.py
+```
+
 Release-please is the single owner of version and changelog updates. It uses
 `release-please-config.json` and `.release-please-manifest.json` to propose
 one release PR after release-relevant conventional commits. That PR bumps

@@ -19,6 +19,23 @@ the start and use the files of 0.12.0. The schema is then step 15.
 
 For an upgrade to an earlier release, use the upgrade page of that release.
 
+## Supported versions of the components
+
+Update the broker first. A broker of release X.Y works with the worker, the bridge, the
+MCP server and the dispatcher of release X.Y and of the previous minor release. For
+example, a broker of 0.12 works with components of 0.11.
+
+- Only one earlier minor release is supported. If your update of the broker skips a
+  minor release, update the components directly after the broker.
+- A newer component with an older broker is not supported, also if it works by chance.
+
+The steps below for one release can tell you more about that release.
+
+A CI test runs the published components of the previous minor release (its last patch)
+with the service of each change: one container start, from the request through the MCP
+server to the result and its report. It does not test each operation or option, and it
+does not test a UniFi executor.
+
 ## From 0.11.0 to 0.12.0
 
 1. Wait until no request is pending or approved, and the worker or the executor has a
@@ -31,7 +48,7 @@ For an upgrade to an earlier release, use the upgrade page of that release.
    schema from step 14 to step 15, which adds an index.
 5. Start the bridge, the worker and the executor. The bridge, the worker, the
    dispatcher, the node files and the MCP server did not change, so you do not need to
-   upgrade them. A mix of 0.11.0 and 0.12.0 was not run as a test.
+   upgrade them. This mix is [supported](#supported-versions-of-the-components).
 6. Do the [checks after the upgrade](#after-the-upgrade).
 
 ### Changes in 0.12.0
@@ -289,7 +306,8 @@ Upgrade the parts in this order:
    Its input and output did not change, but 0.7.0 can report an operation that it
    could not stop as refused. The new dispatcher reports it as unknown.
 
-If the versions are different for some time:
+If the versions are different for some time, this can occur. A newer component with an
+older service is [not supported](#supported-versions-of-the-components).
 
 | Mix | Effect |
 | --- | --- |
