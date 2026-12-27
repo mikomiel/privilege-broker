@@ -19,7 +19,7 @@ import shutil
 import signal
 import stat
 import tempfile
-import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
@@ -41,6 +41,7 @@ _NAMES = {
 _FILE_LIMIT = 256 << 20
 _REPLY_LIMIT = 4 << 20
 _STATEMENT_LIMIT = 10  # GitHub returns two for a release file.
+_REDIRECT_LIMIT = 5
 _DOWNLOAD_SECONDS = 900
 _REPLY_SECONDS = 60
 _SOCKET_SECONDS = 30
@@ -52,8 +53,8 @@ def fetch(version: str, architecture: str, wanted: Collection[str], parent: str)
     *wanted* has ``WHEELS``, ``MCP_SERVER`` or ``PACKAGE``. The release files keep their
     names.
 
-    The caller removes the directory. A failure removes it here; only a killed process
-    leaves a directory ``files-*`` in *parent*.
+    The caller removes the directory. After a failure, it is removed here if possible. A
+    killed process or a failed removal leaves a directory ``files-*`` in *parent*.
     """
     if re.fullmatch(updater._VERSION, version) is None:
         raise UpdaterError("files: the version is not X.Y.Z")
@@ -129,19 +130,25 @@ def _time_limit(step: str, seconds: int) -> Iterator[None]:
 
 
 def _download(url: str, path: Path, limit: int, seconds: int) -> None:
-    # HTTPS is the only transfer that this opener has, so a redirect to another one fails.
+    # Without a handler for redirects: that of urllib gives the password of the proxy to
+    # the next server and reads the complete body of a redirect.
     opener = urllib.request.OpenerDirector()
-    for handler in (
-        urllib.request.ProxyHandler, urllib.request.HTTPSHandler, urllib.request.HTTPRedirectHandler,
-        urllib.request.HTTPErrorProcessor, urllib.request.HTTPDefaultErrorHandler, urllib.request.UnknownHandler,
-    ):
-        opener.add_handler(handler())
+    opener.add_handler(urllib.request.ProxyHandler())
+    opener.add_handler(urllib.request.HTTPSHandler())
     step = f"download of {path.name}"
     try:
-        with _time_limit(step, seconds), opener.open(url, timeout=_SOCKET_SECONDS) as reply:
-            _write(step, path, reply.read, limit)
-    except urllib.error.HTTPError as exc:
-        raise UpdaterError(f"{step}: the server answered with status {exc.code}") from None
+        with _time_limit(step, seconds):
+            for _ in range(_REDIRECT_LIMIT + 1):
+                if not url.startswith("https://"):
+                    raise UpdaterError(f"{step}: a redirect does not go to an HTTPS address")
+                with opener.open(url, timeout=_SOCKET_SECONDS) as reply:
+                    if reply.status == 200:
+                        return _write(step, path, reply.read, limit)
+                    target = reply.headers["Location"]
+                    if reply.status not in (301, 302, 303, 307, 308) or not target:
+                        raise UpdaterError(f"{step}: the server answered with status {reply.status} and no file")
+                url = urllib.parse.urljoin(url, target)
+            raise UpdaterError(f"{step}: there are more than {_REDIRECT_LIMIT} redirects")
     except (OSError, http.client.HTTPException, ValueError) as exc:
         # The complete text of the error can have the URL of a proxy with its password.
         cause = exc.reason if isinstance(getattr(exc, "reason", None), Exception) else exc

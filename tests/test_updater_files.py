@@ -60,7 +60,8 @@ class Release:
         self.parent.mkdir()
         self.parent.chmod(0o755)
         self.log = path / "calls"
-        self.replies: dict[str, tuple[int, str, bytes]] = {}
+        self.requests: list[urllib.request.Request] = []
+        self.replies: dict[str, tuple[int, str, bytes | io.BytesIO]] = {}
         for name, content in ((ZIP, b"wheels"), (TAR, b"server"), (WHEEL, b"package")):
             self.add(name, content)
 
@@ -75,11 +76,9 @@ class Release:
 
     def answer(self, request: urllib.request.Request) -> urllib.response.addinfourl:
         status, headers, content = self.replies[request.full_url]
-        reply = urllib.response.addinfourl(
-            io.BytesIO(content), email.message_from_string(headers), request.full_url, status
-        )
-        reply.msg = ""
-        return reply
+        self.requests.append(request)
+        body = io.BytesIO(content) if isinstance(content, bytes) else content
+        return urllib.response.addinfourl(body, email.message_from_string(headers), request.full_url, status)
 
     def fetch(self, *wanted: str) -> Path:
         return fetch("1.2.0", "amd64", wanted or (WHEELS,), str(self.parent))
@@ -180,15 +179,43 @@ def test_an_oversize_file_or_reply_is_refused(release, monkeypatch, limit) -> No
     assert release.calls() == []
 
 
-def test_a_redirect_stays_on_https(release) -> None:
-    content = release.replies[URL][2]
-    for scheme in ("https", "http"):
-        target = f"{scheme}://files.example/file"
-        release.replies |= {URL: (302, f"Location: {target}\n\n", b""), target: (200, "", content)}
-        if scheme == "https":
-            updater_files.shutil.rmtree(release.fetch())
-        else:
-            release.refuse("the transfer over HTTPS failed: URLError")
+def test_a_redirect_is_a_new_request_without_the_password_of_the_proxy(release, monkeypatch) -> None:
+    monkeypatch.setenv("https_proxy", "http://user:synthetic-password@proxy.example:3128")
+    monkeypatch.setenv("no_proxy", "files.example")
+    target = "https://files.example/file"
+    release.replies |= {URL: (302, f"Location: {target}\n\n", b""), target: (200, "", b"wheels")}
+    release.fetch()
+    first, second = release.requests[:2]
+    assert first.host == "proxy.example:3128" and first.has_header("Proxy-authorization")
+    assert second.host == "files.example" and not second.has_header("Proxy-authorization")
+
+
+def test_the_body_of_a_redirect_is_not_read(release) -> None:
+    class Unread(io.BytesIO):
+        def read(self, *_: object) -> bytes:
+            pytest.fail("the body was read")
+
+    # The target can be relative.
+    release.replies |= {URL: (302, "Location: /file\n\n", Unread())}
+    release.replies["https://github.com/file"] = (200, "", b"wheels")
+    release.fetch()
+
+
+@pytest.mark.parametrize(
+    ("status", "headers", "reason"),
+    [
+        (302, "Location: http://files.example/file\n\n", "a redirect does not go to an HTTPS address"),
+        (302, "Location: file:///etc/hostname\n\n", "a redirect does not go to an HTTPS address"),
+        (302, "", "status 302 and no file"), (404, "Location: https://files.example/file\n\n", "status 404"),
+        (302, f"Location: {URL}\n\n", "more than 5 redirects"),
+    ],
+    ids=["http", "file", "no target", "not a redirect", "too many"],
+)
+def test_another_redirect_is_refused(release, status, headers, reason) -> None:
+    release.replies |= {URL: (status, headers, b""), "http://files.example/file": (200, "", b"wheels")}
+    release.replies["https://files.example/file"] = (200, "", b"wheels")
+    release.refuse(f"^download of {ZIP}: .*{reason}")
+    assert len(release.requests) == (6 if "more than" in reason else 1)
 
 
 def test_a_failed_transfer_does_not_show_the_proxy(release, monkeypatch) -> None:
