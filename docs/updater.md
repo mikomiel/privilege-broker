@@ -174,15 +174,15 @@ Then build the version as root. The host needs Python 3.11 to 3.14 with `venv`:
 ```sh
 umask 022
 new=/usr/local/lib/privilege-broker-updater-releases/X.Y.Z
-mkdir -p "$new"
-python3 -m venv --clear "$new"
-"$new/bin/pip" install --no-deps --no-index ./privilege_broker-X.Y.Z-py3-none-any.whl
-test "$("$new/bin/privilege-broker-updater" --version)" = X.Y.Z && sync && touch "$new/complete" && sync
-ls "$new/complete"
+mkdir -p "$new" && rm -f "$new/complete" && sync &&
+    python3 -m venv --clear "$new" &&
+    "$new/bin/pip" install --no-deps --no-index ./privilege_broker-X.Y.Z-py3-none-any.whl &&
+    test "$("$new/bin/privilege-broker-updater" --version)" = X.Y.Z &&
+    sync && touch "$new/complete" && sync && ls "$new/complete"
 ```
 
-The empty file `complete` says that the version is complete. Continue only if the last command prints
-its path. If not, remove the directory of this version, correct the cause and build it again.
+The empty file `complete` says that the version is complete. Continue only if the last line is
+its path. If not, correct the cause and run the block again.
 
 On a new host, make the link. The second command must print the version:
 
@@ -227,7 +227,15 @@ when this directory gets another name, so `self-upgrade` refuses it, and you do 
 1. Verify the wheel and build the version as in [Install the updater](#install-the-updater), but do not
    make the link. The present updater does not change. Use the same shell for the next steps.
 2. On a broker host, run [`doctor`](#check-the-host) of the present updater, if it has the command, and note
-   its failures. Then stop the timer, if the host has it, and do not run another command of the updater:
+   its failures. Then look at the timer, and write down both answers before you continue:
+
+   ```sh
+   systemctl is-enabled privilege-broker-updater.timer
+   systemctl is-active privilege-broker-updater.timer
+   ```
+
+   Now stop the timer, and do not run another command of the updater. Without the timer, the first
+   command fails, which is good:
 
    ```sh
    systemctl disable --now privilege-broker-updater.timer
@@ -236,7 +244,8 @@ when this directory gets another name, so `self-upgrade` refuses it, and you do 
    ```
 
    Continue only if the second command prints `inactive` or `failed`, and the `phase` in the file is `idle`.
-   A missing file is also good. With another phase, start `privilege-broker-updater.service` and look again.
+   A missing file is also good. With another phase, start `privilege-broker-updater.service` and read the
+   file again. If you do not continue, do step 5.
 3. Rename the old directory and make the link:
 
    ```sh
@@ -248,19 +257,27 @@ when this directory gets another name, so `self-upgrade` refuses it, and you do 
 4. The last command must print the new version. On a broker host, run `doctor` again.
    `updater timer` fails, because the timer is stopped. A failure that does not come from the new updater is
    not a reason to go back, for example one from step 2, `updater unit` on a host without the units, or
-   `update state` after a failed update. Then start the timer, if the host had it:
+   `update state` after a failed update.
+5. Give the timer the state from step 2. Only if the first answer was `enabled`:
 
    ```sh
-   systemctl enable --now privilege-broker-updater.timer
+   systemctl enable privilege-broker-updater.timer
    ```
 
-**If step 3 or 4 fails,** use the old updater again. This removes only the link:
+   Only if the second answer was `active`. This can start an approved update at once:
+
+   ```sh
+   systemctl start privilege-broker-updater.timer
+   ```
+
+   After each other answer, do nothing: the timer was paused, or the host does not have it.
+
+**If step 3 or 4 fails,** use the old updater again, and then do step 5. This removes only the link:
 
 ```sh
 rm -f /usr/local/lib/privilege-broker-updater
 mv -T /usr/local/lib/privilege-broker-updater-before /usr/local/lib/privilege-broker-updater
 /usr/local/lib/privilege-broker-updater/bin/privilege-broker-updater --help
-systemctl enable --now privilege-broker-updater.timer
 ```
 
 Do not start a program in the renamed directory. Remove it when the new updater works. After the
@@ -270,7 +287,7 @@ first use, do not run `pip` in `/usr/local/lib/privilege-broker-updater`.
 
 Use this if `--return` refuses because there is more than one other version, or if the current updater does
 not start. Only a directory with the file `complete` is an installed version. First do step 2 of the
-[first use](#first-use-of-self-upgrade), without `doctor`, and start the timer after the change. If the current
+[first use](#first-use-of-self-upgrade), without `doctor`, and its step 5 after the change. If the current
 updater does not start and the phase is not `idle`, do the [manual recovery](#manual-recovery) first.
 
 If `/usr/local/lib/privilege-broker-updater-releases/self-upgrade.json` exists, an earlier `self-upgrade`
@@ -510,8 +527,8 @@ The state file `/var/lib/privilege-broker-updater/state.json` is JSON:
 Without the state file, the updater no longer knows which digest failed. Before you
 start the timer again, write the running version or a newer good one into the
 consent file, run [`check`](#check-first), and then
-`systemctl enable --now privilege-broker-updater.timer`. If you accepted the failed
-digest, the consent file already names the running version.
+`systemctl enable --now privilege-broker-updater.timer`, unless the timer was paused
+before. If you accepted the failed digest, the consent file already names the running version.
 
 ### Return to the earlier version after an update
 
