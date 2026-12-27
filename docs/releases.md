@@ -64,7 +64,7 @@ It uses the shared release actions of
   the released wheel and the wheels of its base dependencies, at the versions in
   `uv.lock`, for CPython 3.11 to 3.14 with glibc 2.17 or newer. A host installs
   from it without a package index, as
-  [the node guide](node-installation.md#install) shows. Releases up to 0.12.0 do
+  [the node guide](node-installation.md#install) shows. Releases up to 0.13.0 do
   not have it.
 - `privilege-broker-mcp_X.Y.Z_OS_ARCH.tar.gz` holds the MCP server for `linux` or
   `darwin` on `amd64` or `arm64`, with the licenses of the code in it.
