@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.12.0](https://github.com/mikomiel/privilege-broker/compare/v0.11.0...v0.12.0) (2026-12-27)
+
+
+### Features
+
+* **unifi:** add read-only GET /v1/unifi/requests endpoint ([#323](https://github.com/mikomiel/privilege-broker/issues/323)) ([17a9b50](https://github.com/mikomiel/privilege-broker/commit/17a9b50b6a78959de4aa9f8a51386a5141773bc0))
+* **unifi:** add typed policy_batch proposal, capability gating, and batch results ([#326](https://github.com/mikomiel/privilege-broker/issues/326)) ([2788010](https://github.com/mikomiel/privilege-broker/commit/2788010291e7caa6e86f4262efa9d4371d5b58c5))
+
 ## [0.11.0](https://github.com/mikomiel/privilege-broker/compare/v0.10.0...v0.11.0) (2026-12-26)
 
 
