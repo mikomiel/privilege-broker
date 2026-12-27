@@ -89,7 +89,8 @@ The sample units expect these values. Change them in the unit if yours differ.
 `privilege-broker-state`. Releases 0.9.0 and earlier do not have it.
 
 The host needs Podman 4.8 or later, systemd and Python 3.11 or newer with `venv`. With an
-earlier Podman, the sample unit has no writable `/tmp`. SELinux is
+earlier Podman, the sample unit has no writable `/tmp`. [`doctor`](#check-the-host)
+checks most of these needs. SELinux is
 not tested. There, the containers of the updater must also have access to the
 directory of the database.
 
@@ -142,7 +143,8 @@ another way, [make a backup](database.md#upgrade) and stop it first.
 
 5. Write this running version by hand into the [consent file](#consent).
 6. [Install the updater](#install-the-updater). [`check`](#check-first) must give
-   status 0. Then [install the units](#install-the-units).
+   status 0. Then [install the units](#install-the-units). At the end,
+   [`doctor`](#check-the-host) must give status 0.
 
 ## Install the updater
 
@@ -192,6 +194,31 @@ echo $?
 | 3 | An attested update waits |
 | 1 | A failure. The message names the step |
 
+`check` also asks `api.github.com` for the newest public release of this project, so
+GitHub sees the address of the host. If that release is newer than the running and the
+approved version, one line names it, its release notes and the `approve` command. This is
+information only: it is not an attestation or a consent, and it does not change a file or
+the status. A failed lookup gives one line. `--no-release-notice` turns the lookup off.
+`apply`, `approve` and `doctor` do not do it.
+
+## Check the host
+
+`doctor` shows if this host is ready for an update. Run it as root, after the
+installation and after a change of the host. It has the options and the defaults of `approve`:
+
+```sh
+/usr/local/lib/privilege-broker-updater/bin/privilege-broker-updater doctor
+```
+
+Each check gives one line: `ok`, `FAIL` with one correction, or `not checked`
+because an earlier check failed. Status 0 means that every check passed, else the
+status is 1. An approved newer version is `ok`, but not an older version, another digest
+of the running version, or the digest of the last failed attempt. It does not check
+an attestation or the registry; [`check`](#check-first) does.
+
+It changes no file, image, tag or unit. It runs the readiness command in the running
+container, as `apply` does, so the service writes its own readiness row.
+
 ## Install the units
 
 Read [the service](../examples/updater/privilege-broker-updater.service) and
@@ -234,7 +261,10 @@ A proxy needs `Environment=HTTPS_PROXY=...` in the service.
   [approve](#approve-an-update) another version, or a person runs the command of the unit
   with `--retry`.
 - A file `closed` of a person makes each run fail. See
-  [closed state](configuration.md#closed-state).
+  [closed state](configuration.md#closed-state). A file `closed-by-updater` in the
+  phase `idle` does too, for example after the loss of the state file. Do not only
+  remove it: the running version and the database possibly do not belong together.
+  Use the [manual recovery](#manual-recovery).
 
 Show the last run with `journalctl -u privilege-broker-updater.service`.
 
