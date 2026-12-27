@@ -8,6 +8,7 @@ on:
     paths:
       - 'privilege_broker/updater*.py'
       - 'privilege_broker/core/state_command.py'
+      - 'privilege_broker/pve/state_command.py'
       - 'examples/updater/**'
       - 'scripts/updater_trial.sh'
       - '.github/workflows/updater-trial.yml'
