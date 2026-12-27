@@ -85,9 +85,8 @@ an update or a `return`. Do not copy it or put an older copy back.
 For a dispatcher that was installed another way, first
 [replace it](node-installation.md#replace-a-dispatcher-that-was-installed-another-way).
 
-For the [first use](#first-use) on a node, wait until no request is pending, and run only the second and
-the third command. Between them, each SSH session fails. Without a worker, also leave out the
-`systemctl` lines in [Change the version by hand](#change-the-version-by-hand).
+For the [first use](#first-use) on a node, wait until no request is pending. Without a worker, run only
+`mv` and `upgrade`. Between them, each SSH session fails.
 
 ## Return to the other version
 
@@ -104,7 +103,7 @@ both versions. The broker must also permit the version to which you return.
 The other version first checks the settings of the worker and of the dispatcher. If this fails, nothing changes, and the
 message has the reason: repair the setting, or [change the version by hand](#change-the-version-by-hand).
 Then the worker stops and starts as in an update. A worker that systemd starts again and again
-also stops and starts. A worker in the state `failed` is stopped: start it after the return.
+also stops and starts. A worker in the state `failed` stays stopped: if you need it, start it after the return.
 
 `return` refuses if there is no other version, or more than one. For example, an update can leave
 its version installed if the updater or the host stopped, or if a person had to act. Then change the
@@ -163,25 +162,41 @@ On the host:
 
 The guides made a real directory at the path of the link. First make sure that
 `/usr/local/lib/privilege-broker-updater/bin/privilege-broker-updater upgrade --help` gives
-status 0. Then rename the directory. The worker is stopped
-for the complete update:
+status 0.
+
+Before you start, note the output of `systemctl is-active privilege-broker-worker.service`.
+Run the `systemctl` lines only if it is `active` or `activating`. If not, the worker does not run
+or this host has none, so leave them out.
+
+Stop the worker, rename the directory and update. The worker is stopped for the complete update:
 
 ```sh
 systemctl stop privilege-broker-worker.service
 mv /usr/local/lib/privilege-broker /usr/local/lib/privilege-broker-before
 /usr/local/lib/privilege-broker-updater/bin/privilege-broker-updater upgrade X.Y.Z
+```
+
+If the worker ran before, start it:
+
+```sh
 systemctl start privilege-broker-worker.service
 ```
 
-The bridge does not work between the second and the third command. Do not start a program
+The bridge does not work between `mv` and the end of `upgrade`. Do not start a program
 in the renamed directory: its programs name the old path, so they fail or use the new version.
 
-To use the old installation again, also after a failed `upgrade`, give it its name back:
+To use the old installation again, also after a failed `upgrade`, give it its name back.
+Leave out the `stop` line if the worker does not run now:
 
 ```sh
 systemctl stop privilege-broker-worker.service
 rm -f /usr/local/lib/privilege-broker
 mv /usr/local/lib/privilege-broker-before /usr/local/lib/privilege-broker
+```
+
+If the worker ran before the first use, start it:
+
+```sh
 systemctl start privilege-broker-worker.service
 ```
 
@@ -196,7 +211,8 @@ repair the cause, for example a setting. Then run the command again: it complete
 If that is not possible, set the link to an installed version. **Only a directory with the file
 `complete` is an installed version.** Do not use another one or make this file. `ls` shows the
 complete versions, and `earlier` in `exchange.json`, if this file exists, names the one to which
-the next run goes:
+the next run goes. Leave out the `stop` line if `systemctl is-active privilege-broker-worker.service`
+does not say `active` or `activating`:
 
 ```sh
 cd /usr/local/lib/privilege-broker-releases
@@ -208,11 +224,12 @@ mv -T /usr/local/lib/privilege-broker.new /usr/local/lib/privilege-broker
 readlink /usr/local/lib/privilege-broker
 ```
 
-`readlink` must print the path of the version that you want. Only then start the worker:
+`readlink` must print the path of the version that you want. Only then start the worker, and only
+if it ran before: `is-active` said so, or `exchange.json` has `"ran": true`.
 
 ```sh
 systemctl start privilege-broker-worker.service
 ```
 
-Remove `exchange.json` last, and only when the worker runs. While it is there, the next
-`upgrade` or `return` goes back to the version that it names.
+Remove `exchange.json` last, and if you started the worker, only when it runs. While it is there,
+the next `upgrade` or `return` goes back to the version that it names.
