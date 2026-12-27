@@ -1850,14 +1850,12 @@ def _boolean_setting(name: str) -> bool:
     raise RuntimeError(f"{name} is invalid: it must be true, false, 0, no, off or empty")
 
 
-def create_broker_app_from_env() -> FastAPI:
-    """Create an approval app from explicit deployment configuration.
+def read_settings() -> tuple[Path, dict[str, Any]]:
+    """Read and check every setting. Return the database path and the other arguments of ``create_broker_app``.
 
-    Deployment must provide a persistent, private Ed25519 lease key. The mTLS
-    extractor deliberately remains rejecting until the separate TLS front-end
-    adapter is configured; this prevents an accidental plain HTTP client path.
+    It reads the files that the settings name. It opens no database, writes
+    nothing and makes no network call, so ``check-config`` uses it too.
     """
-    _show_log_lines()
     database_path = os.environ.get("PVE_BROKER_DATABASE", "")
     key_path = os.environ.get("PVE_BROKER_LEASE_KEY_PATH", "")
     rp_id = os.environ.get("PVE_BROKER_RP_ID", "")
@@ -2034,7 +2032,39 @@ def create_broker_app_from_env() -> FastAPI:
         signer = LeaseSigner.from_pem_file(key_path)
     except RuntimeError as exc:
         raise RuntimeError(f"PVE_BROKER_LEASE_KEY_PATH is invalid: {exc}") from None
-    store = BrokerStore(Path(database_path), enrollment_key)
+    return Path(database_path), {
+        "signer": signer,
+        "extractor": extractor,
+        "cert_signer": cert_signer,
+        "rp_id": rp_id,
+        "origin": origin,
+        "enrollment_key": enrollment_key,
+        "enrollment_enabled": enrollment_enabled,
+        "policy": policy,
+        "notifier": notifier,
+        "unifi_policy": unifi_policy,
+        "unifi_operator_token": unifi_operator_token,
+        "pve_labels": pve_labels,
+        "operator_session_ttl_seconds": operator_session_ttl,
+        "trust_client_address": trust_client_address,
+        "monitoring_token": monitoring_token,
+        "pve_request_retention_seconds": retentions.get("request"),
+        "audit_retention_seconds": retentions.get("audit"),
+        "admin_management_enabled": admin_management,
+        "passkey_legacy_algorithms": legacy_algorithms,
+    }
+
+
+def create_broker_app_from_env() -> FastAPI:
+    """Create an approval app from explicit deployment configuration.
+
+    Deployment must provide a persistent, private Ed25519 lease key. The mTLS
+    extractor deliberately remains rejecting until the separate TLS front-end
+    adapter is configured; this prevents an accidental plain HTTP client path.
+    """
+    _show_log_lines()
+    database, settings = read_settings()
+    store = BrokerStore(database, settings["enrollment_key"])
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -2044,29 +2074,7 @@ def create_broker_app_from_env() -> FastAPI:
             store.close()
 
     try:
-        return create_broker_app(
-            store=store,
-            signer=signer,
-            extractor=extractor,
-            cert_signer=cert_signer,
-            rp_id=rp_id,
-            origin=origin,
-            enrollment_key=enrollment_key,
-            enrollment_enabled=enrollment_enabled,
-            policy=policy,
-            notifier=notifier,
-            lifespan=lifespan,
-            unifi_policy=unifi_policy,
-            unifi_operator_token=unifi_operator_token,
-            pve_labels=pve_labels,
-            operator_session_ttl_seconds=operator_session_ttl,
-            trust_client_address=trust_client_address,
-            monitoring_token=monitoring_token,
-            pve_request_retention_seconds=retentions.get("request"),
-            audit_retention_seconds=retentions.get("audit"),
-            admin_management_enabled=admin_management,
-            passkey_legacy_algorithms=legacy_algorithms,
-        )
+        return create_broker_app(store=store, lifespan=lifespan, **settings)
     except Exception:
         store.close()
         raise
