@@ -28,6 +28,7 @@ AUTHORIZED = {"Authorization": f"Bearer {TOKEN}"}
 SOURCE = Path(privilege_broker.__file__).parent
 SAMPLE = re.compile(r'([a-z_]+)(?:\{([a-z]+)="([a-z_]+)"\})? (\d+)')
 REPLY = re.compile(r'privilege_broker_http_replies_total\{route="([^"]+)",method="(\w+)",status="(\d{3})"\} (\d+)')
+BUILD = re.compile(r'privilege_broker_build_info\{version="([0-9A-Za-z.+!_-]+)"\} 1')
 
 
 @pytest.fixture()
@@ -49,7 +50,10 @@ def _samples(text: str) -> dict[tuple[str, str | None], int]:
     """Parse every line that is not a comment, and refuse any other form."""
     found = {}
     for line in text.splitlines():
-        if not line.startswith("# ") and not REPLY.fullmatch(line):
+        if build := BUILD.fullmatch(line):
+            assert ("privilege_broker_build_info", build[1]) not in found
+            found["privilege_broker_build_info", build[1]] = 1
+        elif not line.startswith("# ") and not REPLY.fullmatch(line):
             match = SAMPLE.fullmatch(line)
             assert match, line
             assert (match[1], match[3]) not in found

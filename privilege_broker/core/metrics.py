@@ -1,7 +1,8 @@
 """Metrics in the Prometheus text format.
 
-Every label comes from a fixed list in the source. No name, reason, target,
-identity or address of a request can thus become a part of the output.
+Every label comes from a fixed list in the source, except the version of the
+installed package, which has only characters that need no escape. No name,
+reason, target, identity or address of a request can thus become a part of the output.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from .maintenance import Maintenance
 from .monitoring import NOT_REQUIRED, OK, Readiness, free_bytes
 from .replies import HttpReplies
 from .store import Store
+from .version import package_version
 
 CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8"
 #: A name that only another release writes. The name itself is not shown.
@@ -31,6 +33,12 @@ def metrics_reply(
 ) -> Response:
     """Write all metrics. Without an answer of the database, the event totals are left out."""
     lines = _metric(
+        "privilege_broker_build_info",
+        "gauge",
+        "Always 1. The label gives the version of the installed package.",
+        [({"version": package_version()}, 1)],
+    )
+    lines += _metric(
         "privilege_broker_ready",
         "gauge",
         "1 if the readiness check passes or is not required, or 0.",
@@ -90,7 +98,7 @@ def _totals(store: Store) -> dict[str, int] | None:
 def _metric(name: str, kind: str, description: str, samples: Iterable[_Sample]) -> list[str]:
     lines = [f"# HELP {name} {description}", f"# TYPE {name} {kind}"]
     for labels, value in samples:
-        # Labels from fixed lists need no escape.
+        # Labels from fixed lists and the checked version need no escape.
         text = ",".join(f'{label}="{content}"' for label, content in labels.items())
         lines.append(f"{name}{{{text}}} {value}" if text else f"{name} {value}")
     return lines
