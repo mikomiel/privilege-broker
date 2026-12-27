@@ -1,4 +1,4 @@
-# Update the bridge, the worker and the MCP server
+# Update the bridge, the worker, the dispatcher and the MCP server
 
 `privilege-broker-updater upgrade` installs a release of the components on their host.
 It verifies the files of the release, keeps the earlier version, and goes back to it if
@@ -21,7 +21,7 @@ It needs:
 - For a worker, a unit that starts a program below `/usr/local/lib/privilege-broker/`, as the
   [sample unit](../examples/worker/privilege-broker-worker.service) does.
 
-Do not use it on a node: it does not check the dispatcher yet.
+On a node, also read [Update a node](#update-a-node).
 
 ## Update
 
@@ -60,6 +60,31 @@ unit, as a start does.
 If the updater or the host stops in step 2 or 3, run the command again. It only goes back to
 the earlier version and ends with a failure. Then run it again for the update.
 
+## Update a node
+
+The commands are the same on a node with the [dispatcher](node-installation.md). The dispatcher starts
+for each SSH session, so nothing stops: a session that runs keeps its version, and the next one
+uses the new version.
+
+The updater finds the dispatcher through `/usr/local/libexec/pve-typed-dispatcher`. It reads this
+wrapper and does not change it. Before the link changes, also in a `return`, the new version checks
+the policy, the lease key and the claim database. It runs the text of the wrapper as `pve-ai-ops`, with its
+own path and `--check`. A failed check changes nothing. The check does not test the sudo rules.
+
+- The question says if this check cannot run. It needs a script of `sh` or `bash` that has the command
+  `/usr/local/lib/privilege-broker/bin/privilege-broker-dispatcher` exactly once and without quotation
+  marks, as the [sample](../examples/node/pve-typed-dispatcher) does.
+- The updater refuses a wrapper that is a link or that an account other than root can change.
+- It also refuses a wrapper that, apart from this program and comment lines, names a path in
+  `/usr/local/lib/privilege-broker` or `/usr/local/lib/privilege-broker-releases`. An update changes and
+  removes these directories, so nothing else, for example the claim database, can be there.
+
+**The claim database stays where it is.** Both versions use it, so a used lease does not run again after
+an update or a `return`. Do not copy it or put an older copy back.
+
+For the [first use](#first-use) on a node, wait until no request is pending. Without a worker, run only
+`mv` and `upgrade`. Between them, each SSH session fails.
+
 ## Return to the other version
 
 An update keeps the earlier version. To make it current again, run this as root in a terminal:
@@ -72,7 +97,7 @@ It takes `--worker-unit` as `upgrade` does. It needs no network and no broker, a
 versions stay installed, so a second `return` goes forward again. Read the question: it names
 both versions. The broker must also permit the version to which you return.
 
-The other version first checks the settings of the worker. If this fails, nothing changes, and the
+The other version first checks the settings of the worker and of the dispatcher. If this fails, nothing changes, and the
 message has the reason: repair the setting, or [change the version by hand](#change-the-version-by-hand).
 Then the worker stops and starts as in an update. A worker that systemd starts again and again
 also stops and starts. A worker in the state `failed` stays stopped: if you need it, start it after the return.

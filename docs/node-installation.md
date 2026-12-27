@@ -152,6 +152,9 @@ permission. Remove it too.
 
 ## Upgrade or go back to an earlier version
 
+[`privilege-broker-updater upgrade`](component-updates.md#update-a-node) does this with a check and an
+explicit way back. After its first use, do not run `pip` as below.
+
 Upgrade when no request is pending. Collect the wheels of the version that you
 want in an empty directory, as for the installation. Then name that version and
 make pip replace the installed files:
@@ -226,6 +229,7 @@ that:
 - sudo refuses commands outside the sample rules
 - the steps in [stop all access](#stop-all-access) close open connections, also
   those in authentication, and let a running operation end
+- only with Podman: `privilege-broker-updater return` checks the node with systemd and changes the version
 
 It does not test each directive in `sshd_config`, a real PVE node or the systemd
 unit.
