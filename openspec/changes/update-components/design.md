@@ -25,7 +25,7 @@ The path that the units, wrappers, sudo rules and SSH files name stays the same,
 
 The switch replaces the link with `rename`, which is atomic. A new process gets one version completely. The updater keeps the running and the earlier version, and removes older ones after a success.
 
-A present installation has a real directory at the link path. `upgrade` refuses it and prints the steps of the guide: stop the worker, rename the directory, run `upgrade`, and start the worker. The renamed directory is not a version to which `return` can go; the guide says how to use it again. The updater has a real directory at its path too, so its guide has the same steps for the first `self-upgrade`.
+A present installation has a real directory at the link path. `upgrade` refuses it and prints the steps of the guide: stop the worker, rename the directory, run `upgrade`, and start the worker. The renamed directory is not a version to which `return` can go; the guide says how to use it again.
 
 ### 3. Verified files
 
@@ -63,7 +63,17 @@ The new version works when the same process runs for 30 seconds after the start.
 
 A worker that was stopped before the update stays stopped. Then there is no trial, and the updater says so.
 
-Before the stop, the updater writes a small file next to the version directories: the earlier version, the new version, and that the worker ran. It removes the file after a success or a complete return. The next `upgrade` or `return` that finds this file first goes back to the earlier version and starts the worker, and does nothing else before that. So an interrupted trial never counts as a success, and a worker that the updater stopped does not stay stopped as if a person had stopped it. `upgrade` to the current version without this file changes nothing and says so.
+**The exchange record.** Each exchange has a small file next to the version directories, also on a node and for a stopped worker. It names the earlier version, the new version, the unit of the worker and whether the worker ran. The order is:
+
+1. Write the record and make it durable, as the present updater does for its state.
+2. Stop the worker, if it ran.
+3. Replace the link and make it durable.
+4. Start the worker, if it ran, and do the trial.
+5. Remove the record. Only this step accepts the new version.
+
+The next `upgrade` or `return` that finds a record does a return first, and nothing else before it. A return has the same steps in each case, after a failed trial or after an interruption: stop the worker if it runs, with the time to finish its operation, set the link to the earlier version, start the worker if the record says that it ran, check that this process stays active, and only then remove the record. The stop is necessary because a running process keeps its version when the link changes. Each step can run again, so an interrupted return starts again from its first step. If the worker does not stop, the record stays and the updater reports that a person must act.
+
+`upgrade` to the current version without a record changes nothing and says so.
 
 ### 6. The bridge and the MCP server
 
@@ -81,6 +91,8 @@ The updater never copies, moves, restores or removes the claim database, also no
 
 `self-upgrade X.Y.Z` is a separate command, with the same layout at `/usr/local/lib/privilege-broker-updater`. The installed updater verifies the new one and builds its directory. The new one must print its version before the link changes. It never runs in the same call as an update of the service or of the components, and it refuses while an update of the service is not complete or another updater runs.
 
+**First use.** The present updater has a real directory at its path, and its programs stop working when that directory gets another name. So it cannot do this step itself, and `self-upgrade` refuses it before any change. A person installs the first version with this layout by hand, as every updater until now: verify the wheel, build the environment in its version directory, and check that it prints its version, all while the present updater stays complete. Then stop the timer, make sure that no update runs or is incomplete, rename the old directory, create the link, run `doctor` and start the timer. If a step fails, remove the link and give the old directory its name again, which makes its programs work again. The guide for a new installation uses the version directory from the start.
+
 ### 9. Only forward, and an explicit return
 
 `upgrade` refuses a version older than the current one. `return` needs root and a terminal, asks, and goes to the one earlier version that is still installed, with the steps of part 5. It needs no network and no broker.
@@ -96,7 +108,7 @@ The updater never copies, moves, restores or removes the claim database, also no
 | The earlier worker does not start either | The link names the earlier version, and the updater reports that a person must act |
 | The host stops, or the updater ends in the middle, for example with its terminal | The link names one complete version. The next `upgrade` or `return` goes back to the earlier version and starts the worker |
 
-The link says which version is current, and a directory counts as installed only when it is complete. The file of part 5 exists only during an exchange. The updater ignores a hang-up of the terminal from the stop to the result, so a closed terminal does not interrupt the exchange.
+The link says which version is current, and a directory counts as installed only when it is complete. The record of part 5 exists only during an exchange. The updater ignores a hang-up of the terminal from the stop to the result, so a closed terminal does not interrupt the exchange.
 
 The manual way stays: a person can build an environment from the verified wheel and change the link, without the updater and the broker.
 

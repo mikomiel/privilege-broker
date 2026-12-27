@@ -50,7 +50,7 @@ Each version MUST have its own directory, and the path that the units and wrappe
 
 #### Scenario: Interruption
 - **WHEN** the host stops or the updater ends at any step of an update
-- **THEN** the path names one complete version, and the next `upgrade` or `return` first goes back to the earlier version and starts a worker that ran before
+- **THEN** the path names one complete version, and the next `upgrade` or `return` first goes back to the earlier version, also on a node and with a stopped worker
 
 #### Scenario: Installation without version directories
 - **WHEN** a real directory is at the path of the link
@@ -70,6 +70,14 @@ The new version MUST check the settings and files of the host before the current
 #### Scenario: Interrupted trial
 - **WHEN** the updater ended before the result of the trial, and `upgrade` runs again for the same version
 - **THEN** it does not report the interrupted trial as a success
+
+#### Scenario: New worker runs after an interruption
+- **WHEN** an interrupted exchange left a running worker of the new version
+- **THEN** the return stops that worker, sets the earlier version and starts it, and only then the exchange is complete
+
+#### Scenario: Interrupted return
+- **WHEN** the updater ends during a return
+- **THEN** the next run does the return again
 
 #### Scenario: Node without a first lease
 - **WHEN** the claim database does not exist and its directory is usable
@@ -107,6 +115,10 @@ An update or a return MUST NOT copy, restore, move or remove the claim database 
 #### Scenario: Update of the service that is not complete
 - **WHEN** the service is in a trial of a new version
 - **THEN** `self-upgrade` refuses and changes nothing
+
+#### Scenario: Updater without version directories
+- **WHEN** a real directory is at the path of the updater
+- **THEN** `self-upgrade` refuses before any change, and the installed updater continues to work
 
 #### Scenario: New updater that does not start
 - **WHEN** the new updater cannot print its version
