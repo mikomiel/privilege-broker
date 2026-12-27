@@ -101,7 +101,21 @@ package index.
    visudo -c -f sudoers && install -m 0440 sudoers /etc/sudoers.d/privilege-broker
    ```
 
-5. Start the daemon. Allow its port in the firewall only from the worker.
+5. Test the files as the account of the dispatcher:
+
+   ```sh
+   setpriv --reuid=pve-ai-ops --regid=pve-ai-ops --clear-groups \
+       /usr/local/lib/privilege-broker/bin/privilege-broker-dispatcher --check \
+       --policy /etc/privilege-broker/policy.json \
+       --lease-public-key /etc/privilege-broker/lease.pub \
+       --claim-db /var/lib/privilege-broker-dispatcher/claims.sqlite3 \
+       --lxc-conf-dir /etc/pve/lxc
+   ```
+
+   It must print `check passed`. It creates no claim database and does not test the
+   sudo rules. The wrapper has no `--check`, so an SSH client cannot use it.
+
+6. Start the daemon. Allow its port in the firewall only from the worker.
 
    ```sh
    systemctl daemon-reload

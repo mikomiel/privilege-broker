@@ -50,7 +50,7 @@ The trusted root of Sigstore decides which signatures are valid, so it is not a 
 The new version checks the host before anything changes:
 
 - `privilege-broker-worker --check` reads its settings and opens its key, certificate, CA and known-hosts files with the same code as the start. It checks that the state directory exists and is usable, but creates nothing and does not take the lock, because the current worker holds it. It contacts nobody and takes no request.
-- `privilege-broker-dispatcher --check` reads the policy and the lease key and opens the claim database read only. A missing database passes when its directory is usable, because a node without a first lease has none. The check does not create it, makes no claim and runs no container command.
+- `privilege-broker-dispatcher --check` reads the policy and the lease key and opens the claim database read only. It tests the schema in a copy in memory. SQLite can leave its `-wal` and `-shm` files, as in a start. A missing database passes when its directory is usable, because a node without a first lease has none. The check does not create it, makes no claim and runs no container command.
 - The new MCP server prints its version.
 
 The updater runs the first two as the account and with the settings that the unit or the wrapper gives. If it cannot find these out, it says that the check did not run, and does not guess. A failed check ends the update with no change of the running version.
@@ -140,4 +140,4 @@ Checked on 2026-12-27 with `cosign` 3.1.7 and the public files of 0.12.0:
 
 ## Open question
 
-**How the updater finds the account and settings of the dispatcher check.** The sample wrapper has fixed paths, but a deployer can change it. Proposal: `--check` runs through the wrapper, which passes one argument on. The first dispatcher pull request decides this, and the wrapper must still ignore each argument of an SSH client.
+**How the updater finds the account and settings of the dispatcher check.** Decided: the wrapper gets no argument, because through it the check would run the current version, and an SSH client must have no way to a new option. The updater reads the wrapper, which only root can write. It runs the same command with the path of the new version and `--check`, as the dispatcher account. If the path of the program is not in the wrapper exactly once, the check does not run, and the person sees this before the question.
