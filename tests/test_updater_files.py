@@ -8,10 +8,13 @@ import hashlib
 import io
 import json
 import os
+import re
 import stat
 import sys
+import tarfile
 import urllib.request
 import urllib.response
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -24,7 +27,9 @@ from privilege_broker.updater_files import MCP_SERVER, PACKAGE, WHEELS, UpdaterE
 
 ZIP = "privilege-broker-wheels_1.2.0_linux_amd64.zip"
 TAR = "privilege-broker-mcp_1.2.0_linux_amd64.tar.gz"
+TOP = TAR.removesuffix(".tar.gz")
 WHEEL = "privilege_broker-1.2.0-py3-none-any.whl"
+OTHER = "synthetic-1.0-cp311-abi3-manylinux2014_x86_64.whl"
 URL = f"https://github.com/mikomiel/privilege-broker/releases/download/v1.2.0/{ZIP}"
 IDENTITY = "https://github.com/mikomiel/privilege-broker/.github/workflows/release.yml@refs/tags/v"
 # As the real one, it compares the identity, the type and the hash, but not the name of the file.
@@ -68,17 +73,49 @@ def old_bundle(content: bytes, name: str) -> dict:
     return {"base64Signature": base64.b64encode(envelope).decode(), "cert": IDENTITY + "1.2.0", "rekorBundle": {}}
 
 
+def zipped(*names: str, mode: int = stat.S_IFREG | 0o644, compression: int = zipfile.ZIP_STORED) -> bytes:
+    with zipfile.ZipFile(target := io.BytesIO(), "w") as archive:
+        for name in names:
+            entry = zipfile.ZipInfo("x")
+            entry.filename, entry.create_system, entry.external_attr = name, 3, mode << 16
+            archive.writestr(entry, b"synthetic", compression)
+    return target.getvalue()
+
+
+def patched(content: bytes, offset: int, value: bytes) -> bytes:
+    """Change the first entry in the directory of a zip."""
+    start = content.index(b"PK\1\2") + offset
+    return content[:start] + value + content[start + len(value) :]
+
+
+def tarred(*entries: tuple[str, bytes]) -> bytes:
+    with tarfile.open(fileobj=(target := io.BytesIO()), mode="w:gz") as archive:
+        for name, kind in entries:
+            entry = tarfile.TarInfo(name)
+            entry.type, entry.linkname = kind, "target"
+            entry.size = 9 if kind == tarfile.REGTYPE else 0
+            archive.addfile(entry, io.BytesIO(b"synthetic"))
+    return target.getvalue()
+
+
+PROGRAM = [(TOP, tarfile.DIRTYPE), (f"{TOP}/licenses/LICENSE", tarfile.REGTYPE)]
+PROGRAM += [(f"{TOP}/privilege-broker-mcp", tarfile.REGTYPE)]
+
+
 class Release:
-    """The replies of GitHub by URL."""
+    """The replies of GitHub by URL, and the same files in a directory."""
 
     def __init__(self, path: Path) -> None:
-        self.parent = path / "parent"
-        self.parent.mkdir()
-        self.parent.chmod(0o755)
+        self.parent, self.source, self.root = path / "parent", path / "source", path / "etc/sigstore-root.json"
+        for directory in (self.parent, self.source, self.root.parent):
+            directory.mkdir()
+            directory.chmod(0o755)
+        self.root.write_text("{}")
+        self.root.chmod(0o644)
         self.log = path / "calls"
         self.requests: list[urllib.request.Request] = []
         self.replies: dict[str, tuple[int, str, bytes | io.BytesIO]] = {}
-        for name, content in ((ZIP, b"wheels"), (TAR, b"server"), (WHEEL, b"package")):
+        for name, content in ((ZIP, zipped(WHEEL, OTHER)), (TAR, tarred(*PROGRAM)), (WHEEL, b"wheel")):
             self.add(name, content)
 
     def add(self, name: str, content: bytes, bundles: list | None = None) -> None:
@@ -89,6 +126,8 @@ class Release:
         self.replies[URL.replace(ZIP, name)] = (200, "", content)
         api = "https://api.github.com/repos/mikomiel/privilege-broker/attestations/"
         self.replies[api + digest] = (200, "", reply)
+        (self.source / name).write_bytes(content)
+        (self.source / f"{digest}.jsonl").write_text("".join(json.dumps(entry) + "\n" for entry in bundles))
 
     def answer(self, request: urllib.request.Request) -> urllib.response.addinfourl:
         status, headers, content = self.replies[request.full_url]
@@ -96,12 +135,13 @@ class Release:
         body = io.BytesIO(content) if isinstance(content, bytes) else content
         return urllib.response.addinfourl(body, email.message_from_string(headers), request.full_url, status)
 
-    def fetch(self, *wanted: str) -> Path:
-        return fetch("1.2.0", "amd64", wanted or (WHEELS,), str(self.parent))
+    def fetch(self, *wanted: str, copied: bool = False) -> Path:
+        source = str(self.source) if copied else None
+        return fetch("1.2.0", "amd64", wanted or (WHEELS,), str(self.parent), source)
 
-    def refuse(self, reason: str, *wanted: str) -> None:
+    def refuse(self, reason: str, *wanted: str, copied: bool = False) -> None:
         with pytest.raises(UpdaterError, match=reason):
-            self.fetch(*wanted)
+            self.fetch(*wanted, copied=copied)
         assert list(self.parent.iterdir()) == []
 
     def calls(self) -> list[list[str]]:
@@ -114,6 +154,7 @@ def release(tmp_path, monkeypatch) -> Release:
     (tmp_path / "cosign").write_text(COSIGN)
     (tmp_path / "cosign").chmod(0o755)
     monkeypatch.setattr(updater, "_COSIGN", str(tmp_path / "cosign"))
+    monkeypatch.setattr(updater_files, "_TRUSTED_ROOT", str(fake.root))
     monkeypatch.setattr(updater_files, "_ROOT_UID", os.getuid())
     # The directories above belong to the test run and not to root.
     above = SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_uid=os.getuid())
@@ -125,20 +166,26 @@ def release(tmp_path, monkeypatch) -> Release:
     return fake
 
 
-def test_verified_files_are_returned(release) -> None:
-    directory = release.fetch(WHEELS, MCP_SERVER, PACKAGE)
-    found = {path.name: path.read_bytes() for path in directory.iterdir()}
-    assert found == {ZIP: b"wheels", TAR: b"server", WHEEL: b"package"}
+@pytest.mark.parametrize("copied", [False, True])
+def test_verified_files_are_unpacked(release, copied) -> None:
+    if copied:
+        release.replies.clear()  # So each network call fails.
+    directory = release.fetch(WHEELS, MCP_SERVER, PACKAGE, copied=copied)
+    found = {str(path.relative_to(directory)): path for path in directory.rglob("*") if path.is_file()}
+    assert set(found) == {ZIP, TAR, WHEEL, f"wheels/{WHEEL}", f"wheels/{OTHER}", "privilege-broker-mcp"}
+    assert found["privilege-broker-mcp"].read_bytes() == found[f"wheels/{OTHER}"].read_bytes() == b"synthetic"
     assert directory.parent == release.parent and stat.S_IMODE(directory.stat().st_mode) == 0o700
-    assert {stat.S_IMODE(path.stat().st_mode) for path in directory.iterdir()} == {0o600}
+    assert {stat.S_IMODE(path.stat().st_mode) for path in found.values()} == {0o600}
     assert len(release.calls()) == 6
+    root = ["--trusted-root", str(directory / "trusted-root.json")] if copied else []
     identity = ["--certificate-identity", f"{IDENTITY}1.2.0", "--certificate-oidc-issuer"]
     identity += ["https://token.actions.githubusercontent.com"]
     for call in release.calls():
-        assert call[:-3] == ["verify-blob-attestation", "--type", "slsaprovenance1", *identity]
+        assert call[:-3] == ["verify-blob-attestation", "--type", "slsaprovenance1", *identity, *root]
         assert Path(call[-1]).parent == directory
 
 
+@pytest.mark.parametrize("copied", [False, True])
 @pytest.mark.parametrize(
     ("bundles", "reason"),
     [
@@ -151,9 +198,19 @@ def test_verified_files_are_returned(release) -> None:
     ],
     ids=["identity", "changed file", "no provenance", "other file of the release", "too many", "none"],
 )
-def test_a_file_without_its_provenance_is_refused(release, bundles, reason) -> None:
-    release.add(ZIP, b"synthetic", bundles(b"synthetic"))
-    release.refuse(reason)
+def test_a_file_without_its_provenance_is_not_opened(release, monkeypatch, copied, bundles, reason) -> None:
+    monkeypatch.setattr(updater_files, "_unpack_wheels", lambda *_: pytest.fail("the archive was opened"))
+    content = zipped(WHEEL)
+    release.add(ZIP, content, bundles(content))
+    release.refuse(reason, copied=copied)
+
+
+def test_no_archive_is_opened_before_all_files_are_verified(release, monkeypatch) -> None:
+    for unpacker in ("_unpack_wheels", "_unpack_program"):
+        monkeypatch.setattr(updater_files, unpacker, lambda *_: pytest.fail("an archive was opened"))
+    release.add(WHEEL, b"wheel", [bundle(b"other", WHEEL)])
+    release.refuse("wrong digest", WHEELS, MCP_SERVER, PACKAGE)
+    assert [Path(call[-1]).name for call in release.calls()] == [ZIP, ZIP, TAR, TAR, WHEEL]
 
 
 @pytest.mark.parametrize("case", ["only the envelope", "all new keys", "other case"])
@@ -170,7 +227,8 @@ def test_a_false_envelope_in_the_old_format_is_refused(release, case) -> None:
 
 @pytest.mark.parametrize("other", [None, list(bundle(b"", "")), {}, old_bundle(b"wheels", ZIP)])
 def test_a_statement_in_another_format_does_not_stop_the_next_one(release, other) -> None:
-    release.add(ZIP, b"wheels", [other, bundle(b"wheels", ZIP)])
+    content = zipped(WHEEL)
+    release.add(ZIP, content, [other, bundle(content, ZIP)])
     release.fetch()
     assert len(release.calls()) == 1
 
@@ -207,10 +265,123 @@ def test_an_unusable_reply_is_refused(release, reply) -> None:
     release.refuse("the reply for .* cannot be read")
 
 
+@pytest.mark.parametrize(
+    "content",
+    [
+        zipped(WHEEL, f"../{OTHER}"), zipped(WHEEL, f"/{OTHER}"), zipped(WHEEL, "setup.py"),
+        zipped(WHEEL, f".{OTHER}"), zipped(WHEEL, f"{OTHER}\0.py"), zipped(WHEEL, OTHER, mode=stat.S_IFLNK | 0o777),
+        zipped(WHEEL, f"{OTHER}\n"), zipped(WHEEL, OTHER, OTHER.capitalize()), zipped(OTHER), b"PK",
+        patched(zipped(WHEEL, compression=zipfile.ZIP_DEFLATED), 24, b"\x0b"), patched(zipped(WHEEL), 8, b"\1"),
+        patched(zipped(WHEEL), 24, b"\xff"), patched(zipped(WHEEL), 20, b"\xff\0\0\0\xff"), None,
+    ],
+    ids=[
+        "parent", "absolute", "suffix", "hidden", "NUL", "link", "control character", "case", "no package", "no zip",
+        "compressed", "encrypted", "false size", "size after the end", "duplicate",
+    ],
+)
+def test_an_unexpected_wheel_archive_is_refused(release, content) -> None:
+    if content is None:
+        with pytest.warns(UserWarning, match="Duplicate"):
+            content = zipped(WHEEL, OTHER, OTHER)
+    release.add(ZIP, content)
+    release.refuse(f"^archive: {re.escape(ZIP)} (has an unexpected entry|does not have|cannot be read)")
+
+
+@pytest.mark.parametrize(
+    "entries",
+    [
+        [*PROGRAM, (f"{TOP}/../x", tarfile.REGTYPE)], [*PROGRAM, ("other/x", tarfile.REGTYPE)],
+        [*PROGRAM, (f"{TOP}/x", tarfile.SYMTYPE)], [*PROGRAM, PROGRAM[-1]], PROGRAM[:-1],
+        [(f"{TOP}/privilege-broker-mcp", tarfile.LNKTYPE)], [(f"{TOP}/privilege-broker-mcp", tarfile.DIRTYPE)],
+    ],
+    ids=["parent", "other top", "link", "duplicate", "no program", "linked program", "directory"],
+)
+def test_an_unexpected_server_archive_is_refused(release, entries) -> None:
+    release.add(TAR, tarred(*entries))
+    release.refuse(f"^archive: {re.escape(TAR)} (has an unexpected entry|does not have)", MCP_SERVER)
+
+
+@pytest.mark.parametrize(
+    ("wanted", "limit", "reason"),
+    [
+        (WHEELS, "_CONTENT_LIMIT", f"{WHEEL} is larger than"), (WHEELS, "_ENTRY_LIMIT", "more than 1 entries"),
+        # The complete tar is limited, not only the program in it.
+        (MCP_SERVER, "_CONTENT_LIMIT", "archive.tar is larger than"), (MCP_SERVER, "_ENTRY_LIMIT", "unexpected entry"),
+    ],
+)
+def test_the_unpacked_size_and_number_are_limited(release, monkeypatch, wanted, limit, reason) -> None:
+    monkeypatch.setattr(updater_files, limit, 1)
+    release.refuse(f"^archive: .*{reason}", wanted)
+
+
+def test_a_change_after_the_copy_has_no_effect(release, monkeypatch) -> None:
+    verify = updater_files._verify
+
+    def change(path: Path, *arguments: object) -> None:
+        (release.source / ZIP).write_bytes(zipped("changed.py"))
+        release.root.write_text("changed")
+        assert Path(arguments[-1][1]).read_text() == "{}"
+        verify(path, *arguments)
+        (release.source / ZIP).write_bytes(zipped("changed.py"))
+
+    monkeypatch.setattr(updater_files, "_verify", change)
+    assert {path.name for path in (release.fetch(copied=True) / "wheels").iterdir()} == {WHEEL, OTHER}
+
+
+def test_a_source_that_grows_is_refused(release, monkeypatch) -> None:
+    write = updater_files.write_all
+
+    def grow(descriptor: int, chunk: bytes) -> None:
+        write(descriptor, chunk)
+        with (release.source / WHEEL).open("ab") as file:
+            file.write(b"x" * (100 if file.tell() < 10000 else 0))
+
+    monkeypatch.setattr(updater_files, "write_all", grow)
+    monkeypatch.setattr(updater_files, "_FILE_LIMIT", 1000)
+    release.refuse("is larger than 1000 bytes", PACKAGE, copied=True)
+
+
+def test_a_source_that_is_not_a_regular_file_is_refused(release) -> None:
+    (release.source / ZIP).rename(release.source / "other")
+    (release.source / ZIP).symlink_to("other")
+    release.refuse("symbolic links", copied=True)
+    (release.source / ZIP).unlink()
+    os.mkfifo(release.source / ZIP)
+    release.refuse("not a regular file", copied=True)
+
+
+def test_a_copied_trusted_root_is_named_and_not_used(release, capsys) -> None:
+    (release.source / "trusted_root.json").write_text("{}")
+    release.fetch(copied=True)
+    assert "trusted_root.json in the copied directory is not used" in capsys.readouterr().err
+    assert not any(str(release.source) in argument for call in release.calls() for argument in call)
+    for path in release.parent.iterdir():
+        updater_files.shutil.rmtree(path)
+    release.root.unlink()
+    release.refuse("trusted root: .* cannot be read", copied=True)
+    assert "trusted_root.json in the copied directory is not used" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("change", ["file", "directory", "owner", "link"])
+def test_a_trusted_root_that_another_account_can_change_is_refused(release, monkeypatch, change) -> None:
+    if change == "link":
+        release.root.rename(release.root.with_name("other"))
+        release.root.symlink_to("other")
+    elif change == "owner":
+        status = updater_files._status
+        other = SimpleNamespace(st_mode=stat.S_IFREG | 0o644, st_uid=os.getuid() + 1)
+        monkeypatch.setattr(updater_files, "_status", lambda path: other if path == release.root else status(path))
+    else:
+        (release.root if change == "file" else release.root.parent).chmod(0o775)
+    release.refuse("^trusted root: .* " + ("is a link" if change == "link" else "must belong to root"), copied=True)
+    assert release.calls() == []
+
+
+@pytest.mark.parametrize("copied", [False, True])
 @pytest.mark.parametrize("limit", ["_FILE_LIMIT", "_REPLY_LIMIT"])
-def test_an_oversize_file_or_reply_is_refused(release, monkeypatch, limit) -> None:
-    monkeypatch.setattr(updater_files, limit, 5)
-    release.refuse("is larger than 5 bytes")
+def test_an_oversize_file_or_reply_is_refused(release, monkeypatch, copied, limit) -> None:
+    monkeypatch.setattr(updater_files, limit, 100)
+    release.refuse("is larger than 100 bytes", copied=copied)
     assert release.calls() == []
 
 
@@ -218,7 +389,7 @@ def test_a_redirect_is_a_new_request_without_the_password_of_the_proxy(release, 
     monkeypatch.setenv("https_proxy", "http://user:synthetic-password@proxy.example:3128")
     monkeypatch.setenv("no_proxy", "files.example")
     target = "https://files.example/file"
-    release.replies |= {URL: (302, f"Location: {target}\n\n", b""), target: (200, "", b"wheels")}
+    release.replies |= {URL: (302, f"Location: {target}\n\n", b""), target: release.replies[URL]}
     release.fetch()
     first, second = release.requests[:2]
     assert first.host == "proxy.example:3128" and first.has_header("Proxy-authorization")
@@ -231,8 +402,8 @@ def test_the_body_of_a_redirect_is_not_read(release) -> None:
             pytest.fail("the body was read")
 
     # The target can be relative.
-    release.replies |= {URL: (302, "Location: /file\n\n", Unread())}
-    release.replies["https://github.com/file"] = (200, "", b"wheels")
+    release.replies["https://github.com/file"] = release.replies[URL]
+    release.replies[URL] = (302, "Location: /file\n\n", Unread())
     release.fetch()
 
 

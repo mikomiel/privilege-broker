@@ -23,7 +23,7 @@ The terminal check prevents an accident. Root on the host is the trust boundary,
 
 The path that the units, wrappers, sudo rules and SSH files name stays the same, so no file of the deployer changes. Each environment is built at its final path and never moved, because its programs contain that path. A program that started before the switch therefore continues with the files of its own version.
 
-The switch replaces the link with `rename`, which is atomic. A new process gets one version completely. The updater keeps the running and the earlier version, and removes older ones after a success.
+The switch replaces the link with `rename`, which is atomic. A new process gets one version completely. The updater keeps the running and the earlier version, and removes older ones after a success. After a failure it removes the version that this run built, so that a `return` cannot find it. That version stays if it is current, if it is the only one, or if an exchange record is left.
 
 A present installation has a real directory at the link path. `upgrade` refuses it and prints the steps of the guide: stop the worker, rename the directory, run `upgrade`, and start the worker. The renamed directory is not a version to which `return` can go; the guide says how to use it again.
 
@@ -53,7 +53,9 @@ The new version checks the host before anything changes:
 - `privilege-broker-dispatcher --check` reads the policy and the lease key and opens the claim database read only. It tests the schema in a copy in memory. SQLite can leave its `-wal` and `-shm` files, as in a start. A missing database passes when its directory is usable, because a node without a first lease has none. The check does not create it, makes no claim and runs no container command.
 - The new MCP server prints its version.
 
-The updater runs the first two as the account and with the settings that the unit or the wrapper gives. If it cannot find these out, it says that the check did not run, and does not guess. A failed check ends the update with no change of the running version.
+The updater runs the first two as the account and with the settings that the unit or the wrapper gives, and requires their line `check passed`. If it cannot find these out, it says that the check did not run, and does not guess. A failed check ends the update with no change of the running version.
+
+The worker check runs in a transient unit without a terminal. It repeats the account, the groups and the environment files of the loaded unit. With an inline value, a credential or another view of the file system in the unit, the check does not run, and the person sees this before the question. For a stopped worker, the unit also repeats `StateDirectory`, because systemd makes this directory only at a start. For a running worker it does not: the directory exists, and systemd could change its owner. The working directory has no effect on the result, because the worker accepts only absolute paths.
 
 ### 5. The worker
 
@@ -62,6 +64,13 @@ A host has a worker when the unit `privilege-broker-worker.service`, or the unit
 The new version works when the same process runs for 30 seconds after the start. If not, the updater switches the link back, starts the earlier version and reports a failure. This proves that the worker starts, not that it reaches the broker. The updater says so, and the check of phase 4 closes this gap with the version that the broker shows for the worker.
 
 A worker that was stopped before the update stays stopped. Then there is no trial, and the updater says so.
+
+`upgrade` refuses these cases before a change:
+
+- A unit whose `ExecStart` does not start a program through the link. The trial would watch code that did not change.
+- A worker between "stopped" and "runs", for example between two automatic starts. As stopped, systemd could start it during the exchange. As running, the earlier version would fail its check after a return, and nobody could tell which version is at fault.
+- A running worker with `CollectMode=inactive-or-failed`. systemd forgets a failed stop of such a unit at once, so a killed worker looks like a clean stop.
+- The first version while the worker runs. There is no earlier version to go back to, so the worker must be stopped, and the first version has no record and no trial.
 
 **The exchange record.** Each exchange has a small file next to the version directories, also on a node and for a stopped worker. It names the earlier version, the new version, the unit of the worker and whether the worker ran. The order is:
 
@@ -79,7 +88,7 @@ The next `upgrade` or `return` that finds a record does a return first, and noth
 
 The bridge starts for each call, so the next call uses the new version. A running MCP server continues with its version until the MCP client starts it again. The version rule permits this mix, and the updater tells the person.
 
-The updater installs the MCP server when the current version has it or with `--with-mcp-server`. A node does not need it.
+The updater installs the MCP server when an installed version has it or with `--with-mcp-server`. A node does not need it.
 
 ### 7. The dispatcher and the used leases
 
@@ -95,7 +104,9 @@ The updater never copies, moves, restores or removes the claim database, also no
 
 ### 9. Only forward, and an explicit return
 
-`upgrade` refuses a version older than the current one. `return` needs root and a terminal, asks, and goes to the one earlier version that is still installed, with the steps of part 5. It needs no network and no broker.
+`upgrade` refuses a version older than the current one. `return` needs root and a terminal, asks, and goes to the one other version that is installed, with the steps of part 5. It needs no network and no broker. Both versions stay installed, so a second `return` goes forward again. Without another version, or with more than one, it refuses.
+
+The other version first checks the settings, as in part 4. A failed check refuses the return, because a failed trial of a return has no automatic way back. The message then names the reason and the manual way, so the check cannot lock a person in. When the check runs, a version without `--check` is refused with its own message.
 
 ## Failure and recovery
 
@@ -129,4 +140,6 @@ Checked on 2026-12-27 with `cosign` 3.1.7 and the public files of 0.12.0:
 
 ## Open question
 
-**How the updater finds the account and settings of the dispatcher check.** Decided: the wrapper gets no argument, because through it the check would run the current version, and an SSH client must have no way to a new option. The updater reads the wrapper, which only root can write. It runs the same command with the path of the new version and `--check`, as the dispatcher account. If the path of the program is not in the wrapper exactly once, the check does not run, and the person sees this before the question.
+**How the updater finds the account and settings of the dispatcher check.** Decided: the wrapper gets no argument, because through it the check would run the current version, and an SSH client must have no way to a new option. The updater reads the wrapper, which only root can write. It runs the same command with the path of the new version and `--check`, as the dispatcher account. If the path of the program is not in the wrapper exactly once, as a command of a `sh` or `bash` script, the check does not run, and the person sees this before the question.
+
+The names of the wrapper and of the account are fixed, because the certificates of the broker contain them. So the commands have no options for them. A transient unit gets the changed text as an argument of the shell that the wrapper names. A file with this text could stay after a kill. The updater refuses a wrapper that another account can change, and one that, apart from the program and comment lines, names a path in the directory of a version. An update changes and removes these directories, so nothing else, for example the claim database, can be there.

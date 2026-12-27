@@ -169,7 +169,7 @@ others continue the project.
 
 - [Architecture](docs/architecture.md), [configuration](docs/configuration.md),
   [database](docs/database.md), [upgrade](docs/upgrading.md),
-  [updater](docs/updater.md) and [releases](docs/releases.md); current
+  [updater](docs/updater.md), [component updates](docs/component-updates.md) and [releases](docs/releases.md); current
   requirements are in `openspec/specs/`.
 - [Roadmap](docs/roadmap.md), [contributing](CONTRIBUTING.md),
   [code of conduct](CODE_OF_CONDUCT.md) and

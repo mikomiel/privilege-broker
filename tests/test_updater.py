@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+from importlib.metadata import version
 from pathlib import Path
 
 import pytest
@@ -216,9 +217,17 @@ import sys
 
 sys.path.insert(0, {str(ROOT)!r})
 import privilege_broker.updater
+import privilege_broker.updater_components
 
 names = {{name.partition(".")[0] for name in sys.modules}}
 print(sorted(names - sys.stdlib_module_names - {{"__main__", "privilege_broker"}}))
 """
     result = subprocess.run([sys.executable, "-I", "-S", "-c", code], capture_output=True, text=True, timeout=30)
     assert result.stdout == "[]\n", result.stderr
+
+
+def test_the_version_is_printed_alone(capsys) -> None:
+    with pytest.raises(SystemExit) as ended:
+        updater.main(["--version"])
+    assert ended.value.code == 0
+    assert capsys.readouterr() == (f"{version('privilege-broker')}\n", "")

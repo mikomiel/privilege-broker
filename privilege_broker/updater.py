@@ -6,7 +6,9 @@ asks GitHub for the newest release, only to print a notice.
 
 ``approve`` finds the digest of a version, asks a person, writes that file and
 starts the unit that runs ``apply``. ``doctor``, in ``updater_doctor``, checks the
-host and changes nothing.
+host and changes nothing. ``upgrade`` and ``return``, in ``updater_components``, change the
+version of the bridge, the worker and the MCP server on their host. ``self-upgrade``, in
+``updater_self``, changes the version of the updater.
 
 ``apply`` replaces the image: ``prepare`` completes an earlier run, ``back_up``
 closes the service and copies its database, and ``exchange`` tries the new version
@@ -40,6 +42,7 @@ from pathlib import PurePosixPath
 
 from . import updater_storage
 from .core.redirects import RejectRedirects
+from .core.version import package_version
 from .updater_storage import State, Storage, UpdaterError, open_storage, write_all
 
 # These are not options, because an option could turn the attestation check off.
@@ -163,25 +166,33 @@ def _failure(step: str, name: str, status: int, stderr: bytes) -> UpdaterError:
     message = f"{step}: {name} failed with status {status}"
     lines = stderr.decode(errors="replace").strip().splitlines()
     if lines:
-        # A proxy URL can have a password, also with "@". The end of a long line has the cause.
-        line = re.sub(r"//[^/\s]*@", "//", lines[-1])
-        message += ": " + "".join(char if char.isprintable() else "?" for char in line[-300:])
+        message += f": {_plain(lines[-1])}"
     return UpdaterError(message)
 
 
+def _plain(line: str) -> str:
+    """Return a line of another program so that it is safe in a message on the terminal."""
+    # A proxy URL can have a password, also with "@". The end of a long line has the cause.
+    line = re.sub(r"//[^/\s]*@", "//", line)
+    return "".join(char if char.isprintable() else "?" for char in line[-300:])
+
+
 def _tool(
-    step: str, program: str, arguments: list[str], seconds: float, *, statuses=(0,), quiet=False, variables=None
+    step: str, program: str, arguments: list[str], seconds: float,
+    *, statuses=(0,), quiet=False, variables=None, inherited=(),
 ) -> subprocess.CompletedProcess:
     """Run one tool without a shell. With *quiet*, no text of the tool is in a message.
 
-    *variables* are more variables for its environment. They can be secret.
+    *variables* are more variables for its environment. They can be secret. The tool also
+    gets the open files *inherited*, so a lock stays while it runs, also after a kill of the updater.
     """
     name = os.path.basename(program)
     command, environment = _command(step, program, arguments)
     environment |= variables or {}
     try:
         result = subprocess.run(
-            command, env=environment, stdin=subprocess.DEVNULL, capture_output=True, timeout=seconds
+            command, env=environment, stdin=subprocess.DEVNULL, capture_output=True, timeout=seconds,
+            pass_fds=inherited,
         )
     except subprocess.TimeoutExpired:
         raise UpdaterError(f"{step}: {name} did not end in {seconds} seconds") from None
@@ -864,10 +875,11 @@ def _leave_to_timer(updater: str) -> None:
     if _is_active(timer):
         print("The consent stays, and the timer starts the update.")
     else:
-        print(f"The consent stays, but the timer is not active: systemctl enable --now {timer}")
+        again = f"systemctl enable --now {timer}, or later: systemctl start {updater}"
+        print(f"The consent stays, but the timer is not active, so no timer starts the update. Run: {again}")
 
 
-def _start_update(service: Service, updater: str, release: Release) -> int:
+def _start_update(pin: str, service: Service, updater: str, release: Release) -> int:
     """Start the unit of the updater, wait, and report from the running release."""
     journal = f"read journalctl -u {updater}"
     # A run that is active now can have read the earlier consent. The first start only waits for it.
@@ -876,9 +888,9 @@ def _start_update(service: Service, updater: str, release: Release) -> int:
     for _ in range(starts):
         try:
             _tool("start", "systemctl", ["start", "--", updater], _UPDATE_SECONDS)
-            waits, failure = _unit_property(updater, "ExecMainStatus") == "3", None
+            failure = None
         except UpdaterError as exc:
-            waits, failure = False, exc
+            failure = exc
         except KeyboardInterrupt:
             raise UpdaterError(f"result: not known, because the update continues; {journal}") from None
     try:
@@ -895,7 +907,11 @@ def _start_update(service: Service, updater: str, release: Release) -> int:
         _require_ready(service, version, image)
         print(f"Updated: {version} runs.")
         return 0
-    if not waits:
+    # A start without a failure ended with status 0 or 3, and 0 means that the consent of the run is installed.
+    # Do not ask systemd for the status: it unloads a unit that nothing needs, and the status then reads 0.
+    if failure is None and approved_release(pin) != release:
+        raise UpdaterError(f"result: the consent changed during the run, and {version} runs; {journal}")
+    if failure is not None:
         following = "the consent stays, and the next run, for example of the timer, tries again"
         if state.failed == release.digest:
             following = "no run tries this digest again without --retry; or approve another version"
@@ -926,12 +942,33 @@ def _require_unchanged(storage: Storage, seen: tuple, pin: str, service: Service
         raise UpdaterError(f"approve: {what} changed while the command ran, so nothing was written; approve again")
 
 
+def _require_person(command: str) -> None:
+    if os.geteuid() != _PIN_OWNER:
+        raise UpdaterError(f"{command}: it must run as root")
+    if not (os.isatty(0) and os.isatty(1)):  # Against an accident. Root can make a terminal.
+        raise UpdaterError(f"{command}: a person must run it in a terminal")
+
+
+def _confirm(question: str) -> bool:
+    answer = ""
+    with suppress(EOFError, KeyboardInterrupt, UnicodeDecodeError):
+        answer = input(f"{question} [y/N] ")
+    return answer.strip().lower() in ("y", "yes")
+
+
+def _report(text: str, *, error: bool = False) -> None:
+    """Print a line. A closed terminal does not change the status, also not when Python ends and writes the rest."""
+    stream = sys.stderr if error else sys.stdout
+    try:
+        print(text, file=stream, flush=True)
+    except OSError:
+        with open(os.devnull, "wb") as nothing:
+            os.dup2(nothing.fileno(), stream.fileno())
+
+
 def approve(pin: str, service: Service, updater: str, version: str, digest: str | None, later: bool) -> int:
     """Ask a person for the consent to *version*, write it and start the update. Return 0, or 3 when it waits."""
-    if os.geteuid() != _PIN_OWNER:
-        raise UpdaterError("approve: it must run as root")
-    if not (os.isatty(0) and os.isatty(1)):  # Against an accident. Root can make a terminal.
-        raise UpdaterError("approve: a person must run it in a terminal")
+    _require_person("approve")
     if not re.fullmatch(_VERSION, version) or not (digest is None or re.fullmatch(_DIGEST, digest)):
         raise UpdaterError("approve: it needs a version X.Y.Z, and --digest needs sha256: with 64 hexadecimal digits")
     if not re.fullmatch(_UNIT, updater):
@@ -973,10 +1010,7 @@ def approve(pin: str, service: Service, updater: str, version: str, digest: str 
         schema = _schema_change(service, image)
     print(f"\nRunning version: {running}\nNew version:     {version}\nRelease notes:   {_NOTES}{version}")
     print(f"Digest:          {found}\nDatabase schema: {schema}.\n")
-    answer = ""
-    with suppress(EOFError, KeyboardInterrupt, UnicodeDecodeError):
-        answer = input(f"Approve {version}? It gets the keys of the broker. [y/N] ")
-    if answer.strip().lower() not in ("y", "yes"):
+    if not _confirm(f"Approve {version}? It gets the keys of the broker."):
         raise UpdaterError("approve: no consent, so nothing was changed")
     # No run can start between this comparison and the write. The unit needs the lock after it.
     with open_storage(service.database) as storage:
@@ -988,12 +1022,13 @@ def approve(pin: str, service: Service, updater: str, version: str, digest: str 
     if later:
         _leave_to_timer(updater)
         return 0
-    return _start_update(service, updater, release)
+    return _start_update(pin, service, updater, release)
 
 
 def main(argv: list[str] | None = None) -> int:
     """Return the status of the command; 1 for a failed step."""
     parser = argparse.ArgumentParser(prog="privilege-broker-updater", description="Update the broker service.")
+    parser.add_argument("--version", action="version", version=package_version())
     commands = parser.add_subparsers(dest="command", required=True)
     for name, text in (
         ("check", "report an approved newer release and change nothing"),
@@ -1016,8 +1051,32 @@ def main(argv: list[str] | None = None) -> int:
     for option, value in _DEFAULTS.items():
         for each in (command, doctor):
             each.add_argument(option, default=value, help="default: %(default)s")
+    command = commands.add_parser("upgrade", help="install a version of the components on this host, after a question")
+    command.add_argument("version", metavar="X.Y.Z", help="the version to install")
+    command.add_argument("--with-mcp-server", action="store_true", help="also install the MCP server")
+    command.add_argument("--from", dest="source", metavar="DIRECTORY", help="use the copied files of a release")
+    back = commands.add_parser("return", help="go to the other installed version of the components, after a question")
+    for each in (command, back):
+        each.add_argument("--worker-unit", metavar="UNIT", help="default: privilege-broker-worker.service")
+    command = commands.add_parser("self-upgrade", help="install a version of this updater, after a question")
+    target = command.add_mutually_exclusive_group(required=True)
+    target.add_argument("version", nargs="?", metavar="X.Y.Z", help="the version to install")
+    target.add_argument("--return", dest="back", action="store_true", help="go to the other installed version")
+    command.add_argument("--from", dest="source", metavar="DIRECTORY", help="use the copied files of a release")
     arguments = parser.parse_args(argv)
     try:
+        if arguments.command == "upgrade":
+            from .updater_components import upgrade  # It imports this module.
+
+            return upgrade(arguments.version, arguments.source, arguments.worker_unit, arguments.with_mcp_server)
+        if arguments.command == "return":
+            from .updater_components import return_to_other
+
+            return return_to_other(arguments.worker_unit)
+        if arguments.command == "self-upgrade":
+            from .updater_self import self_upgrade
+
+            return self_upgrade(None if arguments.back else arguments.version, arguments.source)
         if arguments.command == "check":
             return check(arguments.pin, arguments.container, arguments.notice)
         service = Service(arguments.service, arguments.container, arguments.database)
@@ -1030,7 +1089,7 @@ def main(argv: list[str] | None = None) -> int:
             return diagnose(arguments.pin, service, arguments.updater)
         return apply(arguments.pin, service, retry=arguments.retry)
     except UpdaterError as exc:
-        print(f"privilege-broker-updater: {exc}", file=sys.stderr)
+        _report(f"privilege-broker-updater: {exc}", error=True)
         return 3 if isinstance(exc, WorkInProgress) else 1
 
 

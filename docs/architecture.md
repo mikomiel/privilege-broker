@@ -28,8 +28,12 @@ console import their shared parts from `privilege_broker.core`.
 - `privilege_broker.pve._ssh_capture` and `privilege_broker.pve._state`: internal helpers for bounded SSH output capture and private atomic JSON publication.
 - `privilege_broker.unifi`: optional UniFi firewall provider with its models, policy, SQLite state, HTTP routes and execution grants. It has no executor.
 - `privilege_broker.updater`: the `privilege-broker-updater` command; `check` reads the approved image, compares it with the running release and verifies the attestation of a newer one. Unless `--no-release-notice` is given, `check` also asks GitHub for the newest release and only prints a notice. `apply` does the same checks, and then replaces the image: it closes the service, makes a backup of the database and tries the new version while the service is closed. It accepts the version, or returns to the earlier image and database. A later run completes an interrupted one. It imports only the standard library.
-- `privilege_broker.updater_storage`: the files of an update: the state, the lock, `closed-by-updater` and the backup. Only the steps in `updater` use it. It imports only the standard library.
-- `privilege_broker.updater_files`: gets the files of a release from GitHub and verifies them with `cosign`, for a later update of the components. No command uses it yet. It imports only the standard library.
+- `privilege_broker.updater_storage`: the files of an update: the state, the lock, `closed-by-updater` and the backup. The steps in `updater` use it, and `self-upgrade` only its lock and phase. It imports only the standard library.
+- `privilege_broker.updater_files`: gets the files of a release from GitHub or from a copied directory, verifies them with `cosign` and unpacks them, for an update of the components or of the updater. It imports only the standard library.
+- `privilege_broker.updater_versions`: builds one complete Python environment for each version from those files at its final path, lists the installed versions, names the current one from the link and removes the others. It does not change the link. It imports only the standard library.
+- `privilege_broker.updater_exchange`: changes the link to another installed version. It stops the worker, starts it again and tries it for 30 seconds, and goes back after a failure or an interruption. A record next to the version directories says that an exchange is not complete. It also has the record of a new version for the two modules below: it says that the removal of older versions is not complete, and the next run first completes or undoes the change. It imports only the standard library.
+- `privilege_broker.updater_components`: the command `upgrade`. It asks a person, uses the three modules above, and lets the new worker check its settings in a transient unit before something stops. It keeps the record of the new version from before the build until older versions are removed. The first installation has no record. It imports only the standard library.
+- `privilege_broker.updater_self`: the command `self-upgrade`. It asks a person and changes the version of the updater with the same modules and another base. It removes older versions only after the change. It keeps the same kind of record. It refuses while another run is active or an update of the service is not complete. It imports only the standard library.
 
 A module in `core` imports only other `core` modules, and a test checks this rule.
 Providers call `core` with normal function calls. There is no provider registry and
@@ -190,6 +194,8 @@ the client and the other `privilege-broker-state` commands need only the base pa
 | Policy and lease helpers | `privilege_broker.pve.common`, `privilege_broker.pve.authorization` | Version 2 policy, canonical payloads, lease signing and verification, certificate argv |
 | Notifications | `privilege_broker.notifications` | Server-owned Discord or ntfy delivery with credential-safe errors |
 | Updater command | `privilege-broker-updater check` or `apply` | Report an approved and attested newer release (`check` also names a newer public release) and change nothing, or install it with a backup, a closed trial and a return; `apply` runs as root |
+| Component update | `privilege-broker-updater upgrade X.Y.Z` | Install a release of the bridge, the worker and the MCP server on their host after a question, with a trial of the worker and a return; runs as root in a terminal |
+| Update of the updater | `privilege-broker-updater self-upgrade X.Y.Z` or `--return` | Install a verified release of the updater after a question, or go to the other installed one; runs as root in a terminal |
 
 Install and inspect the command from a clean environment:
 

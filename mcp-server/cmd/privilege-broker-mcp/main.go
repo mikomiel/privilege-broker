@@ -45,8 +45,12 @@ func loadConfiguration(getenv func(string) string) (*bridge, error) {
 func main() {
 	log.SetFlags(0)
 	log.SetPrefix("privilege-broker-mcp: ")
+	if len(os.Args) == 2 && os.Args[1] == "--version" {
+		fmt.Println(version)
+		return
+	}
 	if len(os.Args) > 1 {
-		fmt.Fprintln(os.Stderr, "usage: privilege-broker-mcp\n\n"+
+		fmt.Fprintln(os.Stderr, "usage: privilege-broker-mcp [--version]\n\n"+
 			"Serve the approval bridge over MCP on stdio. Configuration comes from the environment only.")
 		os.Exit(2)
 	}
