@@ -194,6 +194,15 @@ echo $?
 | 3 | An attested update waits |
 | 1 | A failure. The message names the step |
 
+`check` also asks `api.github.com` for the newest public release of this project, so
+GitHub sees the address of the host. If that release is newer than the running and the
+approved version, one line names it, its release notes and the `approve` command, with the
+path of the program that runs. The command repeats a `--pin` or `--container` of `check`
+that is not the default; then add the other [options](#check-the-host) of this host. This is
+information only: it is not an attestation or a consent, and it does not change a file or
+the status. A failed lookup gives one line. `--no-release-notice` turns the lookup off.
+`apply`, `approve` and `doctor` do not do it.
+
 ## Check the host
 
 `doctor` shows if this host is ready for an update. Run it as root, after the
