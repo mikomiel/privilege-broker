@@ -1,21 +1,24 @@
 # Upgrade
 
-This page is for a person who runs release 0.7.0, 0.8.0, 0.9.0, 0.10.0 or 0.11.0.
-Releases 0.7.0 to 0.9.0 do not have `privilege-broker-state`, so make the backup with
-[`sqlite3`](database.md#upgrade). With 0.10.0 or 0.11.0, you can use its
+This page is for a person who runs release 0.7.0, 0.8.0, 0.9.0, 0.10.0, 0.11.0
+or 0.12.0. Releases 0.7.0 to 0.9.0 do not have `privilege-broker-state`, so make the
+backup with [`sqlite3`](database.md#upgrade). With 0.10.0 or later, you can use its
 [`backup` command](database.md#check-for-work-and-make-a-backup).
 
-You do not need to install the releases between your release and 0.12.0, because the
+You do not need to install the releases between your release and 0.13.0, because the
 first start runs all missing database steps. In each row, correct the settings before
-the start and use the files of 0.12.0. The schema is then step 15.
+the start and use the files of 0.13.0. The schema is then step 15. From 0.11.0 or
+earlier, you skip a minor release: upgrade the components directly after the broker,
+also if a section says that you can do it later.
 
-| Upgrade to 0.12.0 from | Read |
+| Upgrade to 0.13.0 from | Read |
 | --- | --- |
-| 0.11.0 | [From 0.11.0 to 0.12.0](#from-0110-to-0120) |
-| 0.10.0 | The changes in [0.11.0](#changes-in-0110) and [0.12.0](#changes-in-0120). Then [From 0.10.0 to 0.11.0](#from-0100-to-0110). The schema changes from step 14. |
-| 0.9.0 | The changes in [0.11.0](#changes-in-0110) and [0.12.0](#changes-in-0120). Then [From 0.9.0 to 0.10.0](#from-090-to-0100). The schema changes from step 8. |
-| 0.8.0 | The changes in [0.10.0](#changes-in-0100), [0.11.0](#changes-in-0110) and [0.12.0](#changes-in-0120). Then [From 0.8.0 to 0.9.0](#from-080-to-090). The schema changes from step 7. |
-| 0.7.0 | The changes in [0.9.0](#changes-in-090), [0.10.0](#changes-in-0100), [0.11.0](#changes-in-0110) and [0.12.0](#changes-in-0120). Then [From 0.7.0 to 0.8.0](#from-070-to-080). |
+| 0.12.0 | [From 0.12.0 to 0.13.0](#from-0120-to-0130). The schema does not change. |
+| 0.11.0 | The changes in [0.12.0](#changes-in-0120) and [0.13.0](#changes-in-0130). Then [From 0.11.0 to 0.12.0](#from-0110-to-0120). The schema changes from step 14. |
+| 0.10.0 | The changes in [0.11.0](#changes-in-0110), [0.12.0](#changes-in-0120) and [0.13.0](#changes-in-0130). Then [From 0.10.0 to 0.11.0](#from-0100-to-0110). The schema changes from step 14. |
+| 0.9.0 | The changes in [0.11.0](#changes-in-0110), [0.12.0](#changes-in-0120) and [0.13.0](#changes-in-0130). Then [From 0.9.0 to 0.10.0](#from-090-to-0100). The schema changes from step 8. |
+| 0.8.0 | The changes in [0.10.0](#changes-in-0100), [0.11.0](#changes-in-0110), [0.12.0](#changes-in-0120) and [0.13.0](#changes-in-0130). Then [From 0.8.0 to 0.9.0](#from-080-to-090). The schema changes from step 7. |
+| 0.7.0 | The changes in [0.9.0](#changes-in-090), [0.10.0](#changes-in-0100), [0.11.0](#changes-in-0110), [0.12.0](#changes-in-0120) and [0.13.0](#changes-in-0130). Then [From 0.7.0 to 0.8.0](#from-070-to-080). |
 
 For an upgrade to an earlier release, use the upgrade page of that release.
 
@@ -23,7 +26,7 @@ For an upgrade to an earlier release, use the upgrade page of that release.
 
 Update the broker first. A broker of release X.Y works with the worker, the bridge, the
 MCP server and the dispatcher of release X.Y and of the previous minor release. For
-example, a broker of 0.12 works with components of 0.11.
+example, a broker of 0.13 works with components of 0.12.
 
 - Only one earlier minor release is supported. If your update of the broker skips a
   minor release, update the components directly after the broker.
@@ -37,6 +40,111 @@ server to the result and its report. "Previous" is relative to the version in th
 so the components of the newest release are tested first in the pull request of the next
 minor release. It does not test each operation or option, and it does not test a UniFi
 executor.
+
+## From 0.12.0 to 0.13.0
+
+1. Read the [changes in 0.13.0](#changes-in-0130). No setting changed, and 0.13.0
+   refuses no value that 0.12.0 accepts.
+2. If your TLS frontend passes only listed headers, permit the
+   [two new headers](#changes-in-0130) on the agent port. You can do this before the
+   upgrade, because 0.12.0 ignores them.
+3. Upgrade the service in one of these ways:
+   - With the [updater](updater.md): [upgrade the updater first](#upgrade-the-updater-first).
+     Then run its command [`approve 0.13.0`](updater.md#approve-an-update). It makes the
+     backup. Continue only when it ends with status 0. With status 3, work
+     is in progress and 0.12.0 still runs: the timer tries again. To see the result, run
+     `approve 0.13.0` again later.
+   - By hand: wait until no request is pending or approved, and the worker or the
+     executor has a result for each request. This is a precaution. Stop the bridge, the
+     worker and your UniFi executor. Then stop the service and make a
+     [backup of the database](database.md#check-for-work-and-make-a-backup). The schema
+     stays at step 15, so this is also a precaution. Start the new service with the same
+     settings, and then the bridge, the worker and the executor.
+4. Upgrade the bridge, the worker and the MCP server only when 0.13.0 of the service runs.
+   After an upgrade by hand, steps 1 and 2 of the [checks after the
+   upgrade](#after-the-upgrade) show this; without a monitoring token, use step 1 and the
+   container's image. You can upgrade them now or later, because an older component is
+   [supported](#supported-versions-of-the-components). They need the new release to report
+   their version. The behavior of the dispatcher and the node files did not change.
+5. Do the [checks after the upgrade](#after-the-upgrade). The console then shows
+   `Version 0.13.0` to a signed-in admin.
+
+### Upgrade the updater first
+
+The updater does not upgrade itself. Only the updater of 0.13.0 has `approve`, and only it
+checks the settings of the new version before it closes the service, if it
+[can repeat the options](updater.md#install-the-units) of your container. The version of the
+updater does not depend on the version of the service. On a host with an updater of an
+earlier release:
+
+1. [Stop the timer and wait for its run](updater.md#stop-the-updates).
+2. [Verify the wheel of 0.13.0 and copy it to the host](updater.md#install-the-updater).
+   There, compare the sum and run the `pip install` command of that section. It replaces
+   the earlier version in the same environment, so do not make a new one.
+3. Make sure that this command ends with status 0. An earlier updater refuses it:
+
+   ```sh
+   /usr/local/lib/privilege-broker-updater/bin/privilege-broker-updater approve --help
+   ```
+
+4. Run `systemctl enable --now privilege-broker-updater.timer`. You do not need to
+   install the units again: only a comment changed.
+5. Run [`doctor`](updater.md#check-the-host). It shows what an update still needs on this
+   host and changes nothing.
+
+If your units, files or container have other names than the sample units, give them to
+`approve` as options. `approve --help` shows the options and their defaults.
+
+### Changes in 0.13.0
+
+| Change | Action |
+| --- | --- |
+| The worker and the bridge send the header `Component-Version`, and the bridge also `Mcp-Server-Version` for the MCP server. The console shows a signed-in admin these [versions of the components](configuration.md#versions-of-the-components) and the version of the service. | If your TLS frontend passes only listed headers, also if you copied an earlier example, add all lines for both headers from the [nginx example](../examples/frontend/nginx.conf) or the [Caddy example](../examples/frontend/Caddyfile). Without them, all calls work, but the components are `unknown`. |
+| Components of 0.12.0 do not send these headers. The console shows them as `unknown`. | None. |
+| The MCP server gives its version to the [bridge command](configuration.md#bridge-command) with each create call. A bridge command of 0.12.0 refuses this, and the server then [starts it once more without the version](configuration.md#mcp-server). | None with the bridge command of this project. If `PVE_MCP_COMMAND` starts your own program, accept the optional member `mcp_server_version` in the frame. |
+| `GET /metrics` has a new [metric](configuration.md#metrics), `privilege_broker_build_info`, with the version of the service in a label. | None. |
+| The updater runs [`check-config`](database.md#check-the-settings) of the new version before it closes the service. If a setting is invalid, [the run fails and the service continues](updater.md#install-the-units). It skips this check, says so and continues, if the container has an option that it cannot repeat, for example `--user`, `--mount` or a volume with `:Z`. | Correct the setting that the message names. The next run tries again. If the check is skipped, [run it by hand](database.md#check-the-settings) before you approve. |
+| A run of the updater also fails if the approved version runs already but is not ready within a minute. An earlier updater reported a success without this check. | Before you start the timer again, make sure that the service is [ready](database.md#check-that-the-service-is-ready). |
+| There is now a rule for the [supported versions of the components](#supported-versions-of-the-components): the same and the previous minor release, and the broker first. | If a component is older than 0.12.0, upgrade it directly after the service. |
+
+New and optional:
+
+- [`privilege-broker-updater approve`](updater.md#approve-an-update) finds the digest of a
+  version, asks you and starts the update. You can still write the
+  [consent file](updater.md#consent) by hand.
+- [`privilege-broker-updater doctor`](updater.md#check-the-host) checks if a host is ready
+  for an update.
+- [`privilege-broker-state check-config`](database.md#check-the-settings) checks the
+  settings without a start. Before an upgrade by hand, run it with the new release.
+- [`privilege-broker-state schema`](database.md#check-for-work-and-make-a-backup) shows the
+  schema step of a database and of the release.
+- [`privilege-broker-worker --check`](configuration.md#worker-command) tests a start of the
+  worker without doing it.
+- [`privilege-broker-dispatcher --check`](node-installation.md) tests the files of a node,
+  also the claim database, without a request.
+- The notes of the GitHub Release [name the digest of the image](releases.md).
+- The [first installation](first-installation.md) uses a systemd unit, as the updater
+  needs. A service that you started with `podman run` continues to work. To use the updater,
+  [move it to the unit](first-installation.md#move-an-existing-podman-run-installation).
+
+### Return to 0.12.0
+
+The database schema is step 15 in both releases, so 0.12.0 starts with the database of
+0.13.0. You do not need the backup, and there is no setting to undo. The TLS frontend can
+keep the lines for the two headers.
+
+1. Stop the bridge, the worker and the executor. If you upgraded the bridge, the worker or
+   the MCP server, install 0.12.0 of them again, because a newer component with an older
+   service is [not supported](#supported-versions-of-the-components).
+2. Start 0.12.0 of the service. The updater refuses a version that is older than the running
+   one. If it made the upgrade, use the steps in
+   [Return to the earlier version after an update](updater.md#return-to-the-earlier-version-after-an-update)
+   and keep the database. The updater itself can stay at 0.13.0.
+3. Start the bridge, the worker and the executor.
+
+A return to 0.11.0 needs the backup from before 0.12.0. See
+[Return to 0.11.0](#return-to-0110). A start of 0.12.0 after 0.13.0 was tested with an empty
+database. A return with real data or with the updater was not tested.
 
 ## From 0.11.0 to 0.12.0
 
@@ -360,7 +468,7 @@ older service is [not supported](#supported-versions-of-the-components).
 
 Stop the bridge and the worker first. Then follow
 [Return to an earlier release](database.md#return-to-an-earlier-release). Release
-0.7.0 starts with the database of 0.8.0 to 0.12.0, so you do not need the backup. After
+0.7.0 starts with the database of 0.8.0 to 0.13.0, so you do not need the backup. After
 the return:
 
 - `execution_state` is always `not_executed` again, and the reports are not visible.
