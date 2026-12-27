@@ -7,10 +7,12 @@ from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as installed_version
 
 import pytest
-from test_operator_ui import ORIGIN, _make_app, _sign_in
+from starlette.datastructures import Headers
+from test_operator_ui import ORIGIN, PVE_REQ, UNIFI_REQ, _make_app, _sign_in, _ssh_pubkey
 
 from privilege_broker.core import version
 from privilege_broker.core.closed import CLOSED_FILES
+from privilege_broker.ui.operator import _component_list
 
 #: No static text of a page can contain this by chance.
 MARKER = "987.654.321+marker"
@@ -107,3 +109,101 @@ def test_no_reply_without_authentication_has_the_version(metadata, tmp_path, wit
             check(method, path, {})
     finally:
         store.close()
+
+
+COMPONENT, SERVER = version.COMPONENT_HEADER, version.MCP_SERVER_HEADER
+#: No header, a normal one, and values that a wrong or hostile client can send.
+REPORTS = {
+    "none": [],
+    "normal": [(COMPONENT, f"worker/{MARKER}"), (SERVER, MARKER)],
+    "markup": [(COMPONENT, "worker/<b>hostile</b>"), (SERVER, '"><script>hostile')],
+    "long": [(COMPONENT, "bridge/" + "hostile" * 1000), (SERVER, "hostile" * 1000)],
+    "component": [(COMPONENT, "hostile/1.2.3")],
+    "empty": [(COMPONENT, ""), (SERVER, "")],
+    "bytes": [(COMPONENT, b"worker/hostile\xff\xfe"), (SERVER, b"hostile\xe2\x80\xae")],
+    "repeated": [(COMPONENT, "worker/1hostile"), (COMPONENT, "worker/2hostile")],
+}
+
+
+def _decisions(client, extra) -> list[tuple[int, str | None]]:
+    """Return what the service decided about allowed and refused calls that have these headers."""
+    body = {"action": "ct.reboot", "ct_id": 9001, "reason": "x", "requester": "demo", "ssh_public_key": _ssh_pubkey()}
+    agent = [*PVE_REQ.items(), *extra]
+    replies = [client.post("/v1/broker/requests", headers=agent, json=body)]
+    path = f"/v1/broker/requests/{replies[0].json()['request_id']}"
+    replies += [
+        client.post("/v1/broker/requests", headers=agent, json={**body, "ct_id": 9002}),
+        client.get(path, headers=agent),
+        client.get(f"{path}/lease", headers=agent),
+        client.get(path, headers=extra),
+        client.get(path, headers=[*UNIFI_REQ.items(), *extra]),
+        client.get(f"{path}/status", headers=agent),
+        client.get("/v1/operator/requests", headers=extra),
+        client.get("/v1/unifi/requests", headers=[*UNIFI_REQ.items(), *extra]),
+    ]
+    assert not [reply for reply in replies if MARKER in f"{reply.text}{reply.headers}" or "hostile" in reply.text]
+    return [(reply.status_code, reply.json().get("code")) for reply in replies]
+
+
+@pytest.mark.parametrize("name", REPORTS)
+def test_a_reported_version_changes_no_decision_and_is_not_stored(tmp_path, name) -> None:
+    results = []
+    for folder, extra in (("without", []), ("with", REPORTS[name])):
+        (tmp_path / folder).mkdir()
+        store, client = _make_app(tmp_path / folder)
+        try:
+            results.append(_decisions(client, extra))
+            stored = "\n".join(store.connection.iterdump())
+            assert "INSERT INTO" in stored
+            assert MARKER not in stored and "hostile" not in stored
+            _sign_in(client)
+            page = client.get("/").text
+        finally:
+            store.close()
+    assert results[0] == results[1]
+    assert [status for status, _ in results[0]] == [201, 409, 200, 409, 403, 403, 403, 401, 200]
+    assert "hostile" not in page
+    if name == "normal":
+        assert f"<li>pve-agent: worker {MARKER}, last call 20" in page
+        assert f"<li>unifi-req: MCP server {MARKER}, last call 20" in page
+    else:
+        assert re.search(r"<li>pve-agent: (unknown|worker|bridge) unknown, last call 20", page)
+
+
+def test_only_an_admin_sees_the_reported_versions_and_only_a_known_identity_makes_an_entry(tmp_path) -> None:
+    store, client = _make_app(tmp_path, monitoring_token=TOKEN)
+    try:
+        for headers in ({}, {"x-pve-broker-mtls-identity": "stranger", "x-pve-broker-mtls-source-ip": "192.0.2.20"}):
+            for path in ("/", "/health", "/v1/broker/lease-public-key"):
+                client.get(path, headers=headers | {COMPONENT: "worker/6.6.6", SERVER: "6.6.6"})
+        _sign_in(client)
+        page = client.get("/").text
+        assert "No call since the start of the service" in page and "6.6.6" not in page
+        client.post("/v1/operator/logout", headers={"origin": ORIGIN})
+
+        client.get("/v1/broker/lease-public-key", headers=PVE_REQ | {COMPONENT: f"bridge/{MARKER}"})
+        for path in ("/", "/health", "/openapi.json", "/v1/operator/requests", "/metrics"):
+            reply = client.get(path, headers=MONITORING)
+            assert MARKER not in reply.text and "pve-agent" not in reply.text, path
+        _sign_in(client)
+        assert f"<li>pve-agent: bridge {MARKER}, last call 20" in client.get("/").text
+    finally:
+        store.close()
+
+
+def test_entries_are_limited_and_escaped(monkeypatch) -> None:
+    versions = version.ComponentVersions()
+    now = iter(range(10_000))
+    monkeypatch.setattr(version.time, "time", lambda: next(now))
+    versions.note("CN=first", Headers({COMPONENT: "worker/1"}))
+    for number in range(versions.MAX_ENTRIES):
+        versions.note("CN=first", Headers({COMPONENT: "worker/2"}))
+        versions.note(f"CN={number}", Headers({COMPONENT: "worker/1"}))
+    entries = {(identity, reported) for identity, _, reported, _ in versions.entries()}
+    assert len(versions.entries()) == versions.MAX_ENTRIES
+    # The entry with the oldest call goes first, not the one that was made first.
+    assert ("CN=first", "2") in entries and ("CN=0", "1") not in entries
+
+    versions.note('CN=<b>"&', Headers({COMPONENT: "bridge/1.2.3"}))
+    text = _component_list(versions)
+    assert "<li>CN=&lt;b&gt;&quot;&amp;: bridge 1.2.3, last call 1970-01-01" in text and "<b>" not in text

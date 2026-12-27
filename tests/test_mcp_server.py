@@ -23,6 +23,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
 from cryptography.x509.oid import NameOID
 
+from privilege_broker.core.version import package_version
 from privilege_broker.pve.authorization import _public_key_fingerprint
 from privilege_broker.pve.client import BrokerClient, BrokerClientConfig
 from privilege_broker.pve.worker import WorkerConfig, process_pending_once
@@ -100,6 +101,7 @@ class Broker(http.server.ThreadingHTTPServer):
         self.answer: tuple[int, dict] | None = None
         self.posts: list[dict] = []
         self.keys: list[str] = []
+        self.versions: list[tuple] = []
 
 
 class _Handler(http.server.BaseHTTPRequestHandler):
@@ -112,6 +114,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         self.server.keys.append(self.headers["Idempotency-Key"])
+        self.server.versions.append((self.headers["Component-Version"], self.headers["Mcp-Server-Version"]))
         self.server.posts.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
         if self.server.answer:
             status, document = self.server.answer
@@ -197,6 +200,9 @@ def test_a_request_is_created_and_its_status_follows_the_worker(setup: Setup) ->
     (sent,) = setup.broker.posts
     assert (sent["action"], sent["ct_id"], sent["reason"]) == tuple(CREATE.values())
     assert sent["requester"] == "example-agent"
+    ((bridge, server),) = setup.broker.versions
+    assert bridge == f"bridge/{package_version()}"
+    assert server and server != "unknown"
 
     status = ("pve_mutation_status", {"request_id": REQUEST_ID})
     assert json.loads(setup.call(*status)[1]) == {"status": "pending"}

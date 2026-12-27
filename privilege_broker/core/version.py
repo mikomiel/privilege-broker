@@ -6,13 +6,29 @@ This module needs only the standard library, so the worker and the bridge can us
 from __future__ import annotations
 
 import re
+import time
 from functools import cache
 from importlib.metadata import version
+from threading import Lock
+from typing import Any
 
 #: Shown when the package metadata gives no usable version.
 UNKNOWN_VERSION = "unknown"
 #: Such a text needs no escape in HTML, in a label of the metrics or in a header.
 _PLAIN = re.compile(r"[0-9A-Za-z.+!_-]{1,64}")
+
+#: Sent by a component with each call, for example ``worker/1.2.3``.
+COMPONENT_HEADER = "Component-Version"
+#: Sent by the bridge for the MCP server that started it: only the version.
+MCP_SERVER_HEADER = "Mcp-Server-Version"
+#: The components that name themselves in ``COMPONENT_HEADER``.
+COMPONENTS = frozenset({"bridge", "worker"})
+_MCP_SERVER = "MCP server"
+
+
+def plain_version(value: object) -> str:
+    """Return *value* if it is a plain version text, else the fixed text for an unknown one."""
+    return value if isinstance(value, str) and _PLAIN.fullmatch(value) else UNKNOWN_VERSION
 
 
 @cache
@@ -25,4 +41,54 @@ def package_version() -> str:
         found = version("privilege-broker")
     except Exception:  # Missing or damaged metadata must not stop a start.
         return UNKNOWN_VERSION
-    return found if isinstance(found, str) and _PLAIN.fullmatch(found) else UNKNOWN_VERSION
+    return plain_version(found)
+
+
+def version_headers(component: str, mcp_server_version: str | None = None) -> dict[str, str]:
+    """Return the headers with which a component reports its version."""
+    headers = {COMPONENT_HEADER: f"{component}/{package_version()}"}
+    if mcp_server_version is not None:
+        headers[MCP_SERVER_HEADER] = plain_version(mcp_server_version)
+    return headers
+
+
+class ComponentVersions:
+    """The version that each component of a verified identity reported last.
+
+    It is only in memory. A version is a claim of the client: show it to an
+    admin, and never use it for a decision. A bad value never raises an error.
+    """
+
+    #: One identity has at most four entries.
+    MAX_ENTRIES = 200
+
+    def __init__(self) -> None:
+        self._seen: dict[tuple[str, str], tuple[str, int]] = {}
+        self._lock = Lock()
+
+    def note(self, identity: str, headers: Any) -> None:
+        """Record one call with the headers of its request. The caller must have verified *identity*."""
+        component, _, reported = _single(headers.getlist(COMPONENT_HEADER)).partition("/")
+        if component not in COMPONENTS:
+            component = reported = UNKNOWN_VERSION
+        found = {component: plain_version(reported)}
+        if servers := headers.getlist(MCP_SERVER_HEADER):
+            found[_MCP_SERVER] = plain_version(_single(servers))
+        now = int(time.time())
+        with self._lock:
+            for name, reported in found.items():
+                # Delete first, so that the order of the entries is the order of the last call.
+                self._seen.pop((identity, name), None)
+                self._seen[identity, name] = (reported, now)
+            while len(self._seen) > self.MAX_ENTRIES:
+                del self._seen[next(iter(self._seen))]
+
+    def entries(self) -> list[tuple[str, str, str, int]]:
+        """Return identity, component, version and time of the last call, sorted."""
+        with self._lock:
+            return sorted((*key, *value) for key, value in self._seen.items())
+
+
+def _single(values: list[str]) -> str:
+    """Return the value of a header. A repeated header has no usable value."""
+    return values[0] if len(values) == 1 else ""

@@ -10,11 +10,13 @@ import sys
 import urllib.error
 import urllib.request
 import urllib.response
+from dataclasses import replace
 from email.message import Message
 
 import pytest
 
 from privilege_broker.core.codes import Code
+from privilege_broker.core.version import package_version
 from privilege_broker.pve.client import BrokerClient, BrokerClientConfig, BrokerHTTPError, BrokerUnavailable
 
 CONFIG = BrokerClientConfig(
@@ -423,3 +425,22 @@ def test_chunked_framing_takes_precedence_over_content_length() -> None:
     )
     assert _client(_FakeOpener([response])).request("GET", "/x") == {"status": "pending"}
     assert response.isclosed()
+
+
+def test_the_client_reports_a_version_only_for_a_named_component() -> None:
+    names = ("Component-version", "Mcp-server-version")
+    seen = []
+    for options in (
+        {},
+        {"component": "worker"},
+        {"component": "bridge", "mcp_server_version": "1.2.3"},
+        {"component": "bridge", "mcp_server_version": "1\r\nX-Forged: 1"},
+    ):
+        opener = _FakeOpener([_FakeResponse(b"{}")])
+        config = replace(CONFIG, **options)
+        BrokerClient(config, ssl_context=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT), opener=opener).request("GET", "/x")
+        seen.append(tuple(opener.requests[0].get_header(name) for name in names))
+    own = package_version()
+    assert seen == [(None, None), (f"worker/{own}", None), (f"bridge/{own}", "1.2.3"), (f"bridge/{own}", "unknown")]
+    with pytest.raises(ValueError, match="component"):
+        replace(CONFIG, component="other\r\n")

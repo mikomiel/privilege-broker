@@ -37,6 +37,8 @@ func decide(document string) string {
 	}
 	operation, _ := frame["operation"].(string)
 	arguments, _ := frame["arguments"].(map[string]any)
+	// Optional and information only: the bridge command accepts each value.
+	delete(frame, "mcp_server_version")
 	if !hasExactly(frame, "version", "id", "operation", "arguments") ||
 		frame["version"] != json.Number(frameVersion) || checkArguments(operation, arguments) != nil {
 		return "refuse"
