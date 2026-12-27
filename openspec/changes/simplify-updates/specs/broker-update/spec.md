@@ -86,6 +86,10 @@ Before it closes the service, the updater MUST run `check-config` of the new ima
 - **WHEN** the check fails
 - **THEN** the updater does not close or stop the service, reports a failure and does not count an attempt of the digest
 
+#### Scenario: Unit change that no container has yet
+- **WHEN** the settings source of the check cannot include a change of the unit that is not yet applied
+- **THEN** the documentation says so, and the closed trial still returns to the earlier version
+
 #### Scenario: Image without the check
 - **WHEN** the new image does not have `check-config`
 - **THEN** the updater says that the check did not run, and continues to the closed trial
@@ -113,11 +117,11 @@ Before it closes the service, the updater MUST run `check-config` of the new ima
 - **THEN** the command ends with status 0
 
 ### Requirement: First installation has the layout of the updater
-The first installation guide MUST use the sample systemd unit and the local image tag, and MUST tell how to move an existing `podman run` installation.
+The first installation guide MUST use the sample systemd unit and the local image tag, MUST set the monitoring token that `/ready` needs, and MUST tell how to move an existing `podman run` installation.
 
 #### Scenario: New installation
 - **WHEN** a person followed the first installation guide and installed the updater
-- **THEN** `apply` needs no later change of the service definition
+- **THEN** `apply` needs no later change of the service definition or its settings
 
 #### Scenario: Existing installation
 - **WHEN** a person moves a `podman run` installation with the guide
