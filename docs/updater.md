@@ -11,9 +11,37 @@ release workflow of this project attested it.
 > were not tried. Keep your own [backup](database.md#upgrade), and read the
 > [manual recovery](#manual-recovery) before the first update.
 
+## Approve an update
+
+To install a version, run this command as root in a terminal of the broker host:
+
+```sh
+/usr/local/lib/privilege-broker-updater/bin/privilege-broker-updater approve X.Y.Z
+```
+
+It takes the digest from the statement that the release workflow signed for exactly
+this version. It pulls the image, and shows both versions, the release notes, the digest
+and the change of the database schema, which the new image reads without write access.
+After your `y`, it writes the [consent file](#consent), starts
+`privilege-broker-updater.service`, waits, and reports the version that runs then.
+Status 0 means that the version runs, status 3 that work is in progress and the timer
+tries again, and status 1 a refusal, no consent or a failed update.
+
+- `--later` only writes the consent, and the timer starts the update.
+- `--digest sha256:...` compares with a second source, for example the job summary of
+  the [release workflow](releases.md). The command asks for it if the signed statements
+  do not name exactly one digest.
+- **Read the line about the schema.** If the schema changes, or if the change is not
+  known, a return to the running version after the update needs the
+  [backup](database.md#the-backup-of-the-updater).
+
+The command needs a terminal. This only prevents an accident, for example a call from a
+timer. It does not stop a process of root, which can open a terminal or write the file.
+
 ## Consent
 
-The consent file names the one image that may run:
+`approve` writes this file. You can also write it by hand and wait for the timer, or
+start `privilege-broker-updater.service`. The file names the one image that may run:
 
 ```text
 ghcr.io/mikomiel/privilege-broker:X.Y.Z@sha256:DIGEST
@@ -102,7 +130,7 @@ Do these steps in this order. For a service that already runs in another way,
    podman exec privilege-broker privilege-broker-state ready
    ```
 
-5. Write this running version into the [consent file](#consent).
+5. Write this running version by hand into the [consent file](#consent).
 6. [Install the updater](#install-the-updater). [`check`](#check-first) must give
    status 0. Then [install the units](#install-the-units).
 
@@ -189,8 +217,8 @@ A proxy needs `Environment=HTTPS_PROXY=...` in the service.
   reason. If the new version does not have the command, or if the container has an
   option that the check cannot repeat, for example `--user`, `--mount` or a volume
   with `Z`, the run says `settings: not checked` and continues.
-- Each digest gets one attempt. After a failed one, each run fails until the
-  consent file names another digest, or a person runs the command of the unit
+- Each digest gets one attempt. After a failed one, each run fails until you
+  [approve](#approve-an-update) another version, or a person runs the command of the unit
   with `--retry`.
 - A file `closed` of a person makes each run fail. See
   [closed state](configuration.md#closed-state).

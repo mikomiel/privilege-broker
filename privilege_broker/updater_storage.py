@@ -138,13 +138,13 @@ def _sha256(descriptor: int) -> str:
     return digest.hexdigest()
 
 
-def _write_file(directory: int, name: str, fill: Callable[[int], None]) -> int:
-    """Write a new file with the mode 0600 under a temporary name, sync and rename it. Return its inode."""
+def _write_file(directory: int, name: str, fill: Callable[[int], None], mode: int = 0o600) -> int:
+    """Write a new file with *mode* under a temporary name, sync and rename it. Return its inode."""
     temporary = name + _TEMPORARY
     _remove(directory, temporary)
     descriptor = os.open(temporary, _NEW, 0o600, dir_fd=directory)
     try:
-        os.fchmod(descriptor, 0o600)  # The umask does not count.
+        os.fchmod(descriptor, mode)  # The umask does not count.
         fill(descriptor)
         os.fsync(descriptor)
         inode = os.fstat(descriptor).st_ino
@@ -161,6 +161,26 @@ def _write_file(directory: int, name: str, fill: Callable[[int], None]) -> int:
     finally:
         os.close(descriptor)
     return inode
+
+
+def write_consent(path: str, line: str) -> None:
+    """Replace the consent file atomically. A reader finds the complete earlier or the complete new line."""
+    parent, name = os.path.split(path)
+
+    def fill(descriptor: int) -> None:
+        write_all(descriptor, line.encode())
+        os.fchown(descriptor, os.geteuid(), os.getegid())  # The directory can give another group.
+
+    with _step("consent"):
+        directory = _open_directory(parent)
+        try:
+            status = os.fstat(directory)
+            if status.st_uid != os.geteuid() or status.st_mode & 0o022:
+                raise UpdaterError("consent: its directory must belong to root, without group or other write access")
+            fcntl.flock(directory, fcntl.LOCK_EX)  # Two approvals would use the same temporary name.
+            _write_file(directory, name, fill, 0o644)
+        finally:
+            os.close(directory)
 
 
 class Storage:
