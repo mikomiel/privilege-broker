@@ -1,4 +1,4 @@
-"""One directory for each installed version, for the components or for the updater.
+"""One directory for each installed version of the components.
 
 ::
 
@@ -66,6 +66,7 @@ class Versions:
         """Install *version* from the directory of ``updater_files.fetch`` and return its path.
 
         A complete version is used again, and gets only an MCP server that it does not have.
+        A new one is private while it is built, so no other account can open one of its files.
         After a failure, the incomplete directory stays until the next call for any version.
         """
         if re.fullmatch(updater._VERSION, version) is None:
@@ -80,7 +81,7 @@ class Versions:
             if new:
                 python = _interpreter()
                 self._require_space(files)
-                os.mkdir(version, 0o755, dir_fd=self._directory)
+                os.mkdir(version, 0o700, dir_fd=self._directory)
                 self._run("environment", python, "-m", "venv", path)
                 pip = ["-m", "pip", "--isolated", "install", "--no-index", "--find-links", str(files / "wheels")]
                 pip += ["--only-binary=:all:", "--no-cache-dir", f"privilege-broker=={version}"]
@@ -91,9 +92,13 @@ class Versions:
             if mcp_server:
                 self._require_version(f"{path}/bin/{updater_files._PROGRAM}", version)
             if new:
-                # The whole file system: pip syncs nothing, and the new names in the base also count.
-                updater._tool("sync", "sync", ["-f", "--", path], updater._COMMAND_SECONDS)
+                # venv copies its scripts with their mode on the host, and the umask does not change that.
+                # chmod -R does not follow a link that it finds below the path.
+                updater._tool("permissions", "chmod", ["-R", "go-w", "--", path], updater._COMMAND_SECONDS)
                 with _opened(version, self._directory) as directory:
+                    os.fchmod(directory, 0o755)  # Only now can other accounts reach the files.
+                    # The whole file system: pip syncs nothing, and the new names in the base also count.
+                    updater._tool("sync", "sync", ["-f", "--", path], updater._COMMAND_SECONDS)
                     updater_storage._write_file(directory, _COMPLETE, lambda descriptor: None)
         return path
 
