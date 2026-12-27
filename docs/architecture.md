@@ -211,8 +211,8 @@ Python with explicit configuration: no private path, host name, credential or
 service is required to install it or to read the dispatcher help.
 
 The dispatcher CLI takes `--policy`, `--lease-public-key`, `--claim-db` and
-`--lxc-conf-dir`, with optional `--sudo-path`, `--pct-path` and
-`--command-timeout`. The worker command reads the environment variables in
+`--lxc-conf-dir`, with optional `--sudo-path`, `--pct-path`, `--command-timeout`
+and `--check`. The worker command reads the environment variables in
 [Configuration](configuration.md#worker-command). Every other interface is a
 library call whose configuration is explicit constructor input.
 
