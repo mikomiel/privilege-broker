@@ -19,7 +19,7 @@ UNIT, TIMER = "broker-updater.service", "broker-updater.timer"
 SECRET = "synthetic-secret"
 CHECKS = [
     "root", "Podman", "cosign", "service unit", "container", "running image", "current tag",
-    "image of the container", "database", "database of the container", "readiness", "free space",
+    "image of the container", "database", "closed file", "database of the container", "readiness", "free space",
     "consent file", "consent directory", "updater unit", "updater timer", "update state",
 ]  # fmt: skip
 
@@ -35,7 +35,7 @@ class Doctor(Host):
             for name in ("broker.service", UNIT, TIMER)
             for key, value in (("LoadState", "loaded"), ("ActiveState", "active"), ("UnitFileState", "enabled"))
         }
-        self.version, self.ran, real = "5.4.2", [], updater._tool
+        self.version, self.ran, real = "4.8.0", [], updater._tool
 
         def tool(step, program, arguments, *args, **options):
             self.ran.append(arguments)
@@ -126,18 +126,23 @@ def no_digest(host: Doctor) -> None:
 
 # The change, the check that fails, and a part of its correction.
 FAILURES = [
-    (lambda host: setattr(host, "version", "4.5.1"), "Podman", "install Podman 4.6 or later"),
-    (lambda host: setattr(host, "version", None), "Podman", "install Podman 4.6 or later"),
+    (lambda host: setattr(host, "version", "4.7.2"), "Podman", "install Podman 4.8 or later"),
+    (lambda host: setattr(host, "version", None), "Podman", "install Podman 4.8 or later"),
     (lambda host: (host.tools / "cosign").chmod(0o644), "cosign", "install -o root -g root -m 0755 cosign "),
     (world(fail={"cosign": "fail"}), "cosign", "Install cosign"),
     (unit("broker.service", "LoadState", "not-found"), "service unit", "/etc/containers/systemd/broker.container"),
     (unit("broker.service", "ActiveState", "failed"), "service unit", "systemctl start broker.service"),
     (world(running=False), "container", "set ContainerName=broker"),
-    (world(images={OLD: ["latest", OLD_DIGEST]}), "running image", f"podman tag {IMAGE}@sha256:DIGEST {CURRENT}"),
+    (
+        world(images={OLD: ["latest", OLD_DIGEST]}),
+        "running image",
+        f"tag {IMAGE}@sha256:DIGEST {CURRENT} && systemctl restart broker.service",
+    ),
     (no_digest, "running image", f"podman pull {IMAGE}@sha256:DIGEST"),
     (world(tags={CURRENT: NEW}), "current tag", f"podman tag {OLD} {CURRENT}"),
     (world(create=["podman", "run", "other"]), "image of the container", f"set Image={CURRENT}"),
     (lambda host: host.files.database.unlink(), "database", "give --database the path"),
+    (lambda host: (host.files.data / "closed").touch(), "closed file", '/data/closed, see "Closed state"'),
     (world(mounts={}), "database of the container", "give --database the host file"),
     (world(unready=OLD), "readiness", "podman exec broker privilege-broker-state ready"),
     (lambda host: host.patch.setattr(updater, "_MARGIN", 1 << 62), "free space", "free space on the file systems"),

@@ -17,7 +17,7 @@ from pathlib import PurePosixPath
 from . import updater, updater_storage
 from .updater_storage import UpdaterError
 
-_PODMAN_MINIMUM = (4, 6)  # The sample Quadlet file uses Pull=, which is new in Podman 4.6.
+_PODMAN_MINIMUM = (4, 8)  # With an earlier Podman, the sample Quadlet file has no writable /tmp.
 _QUADLETS = "/etc/containers/systemd"
 _UNITS = "/etc/systemd/system"
 
@@ -120,7 +120,8 @@ def diagnose(pin: str, service: updater.Service, unit: str) -> int:
         create = (entry.get("Config") or {}).get("CreateCommand") or []
 
     def running_image() -> None:
-        with _corrects(f"podman tag {image}@sha256:DIGEST {current}", "the image has no usable version label"):
+        correction = f"podman tag {image}@sha256:DIGEST {current} && systemctl restart {service.unit}"
+        with _corrects(correction, "the image has no usable version label"):
             _, digests, _ = updater.running_release(service.container)
         released = any(str(digest).startswith(f"{image}@") for digest in digests)
         _require(released, "the image has no registry digest of a release", f"podman pull {image}@sha256:DIGEST")
@@ -137,6 +138,14 @@ def diagnose(pin: str, service: updater.Service, unit: str) -> int:
         correction = "give --database the path of the database on this host"
         with _corrects(correction), updater_storage.read_storage(service.database) as storage:
             storage.database_status()
+
+    def closed_file() -> None:
+        with _corrects("give --database the path of the database on this host"):
+            with updater_storage.read_storage(service.database) as storage:
+                found = updater_storage._PERSON_CLOSED in storage.closed_files()
+        file = os.path.join(os.path.dirname(service.database), updater_storage._PERSON_CLOSED)
+        correction = f'a person must decide whether to remove {file}, see "Closed state" in docs/configuration.md'
+        _require(not found, "a person closed the service, and each apply fails", correction)
 
     def database_in_use() -> None:
         inside = PurePosixPath("/state") / os.path.basename(service.database)
@@ -193,6 +202,7 @@ def diagnose(pin: str, service: updater.Service, unit: str) -> int:
     check("current tag", current_tag, "container")
     check("image of the container", container_tag, "container")
     check("database", database, "root")
+    check("closed file", closed_file, "database")
     check("database of the container", database_in_use, "database", "container")
     check("readiness", readiness, "container")
     check("free space", free_space, "database")
