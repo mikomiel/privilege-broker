@@ -5,7 +5,9 @@ and builds the new version. ``return`` uses the other one that is installed. Tha
 checks the settings of the worker and of the dispatcher, and only then ``updater_exchange``
 stops something. The dispatcher starts for each SSH session, so it needs no stop. A run
 that finds an exchange that is not complete goes back, does nothing else and fails, so the
-person decides again.
+person decides again. The record ``upgrade.json`` exists from before the build until the older
+versions are removed. A run that finds it, and no open exchange, first puts the versions in order,
+so ``return`` finds the version that was the way back, and never one that was not current.
 
 It imports only the standard library.
 """
@@ -28,6 +30,7 @@ from .updater_versions import NoVersionDirectories, Versions, open_versions
 
 _BASE = "/usr/local/lib/privilege-broker-releases"
 _LINK = "/usr/local/lib/privilege-broker"
+_RECORD = "upgrade.json"
 _UNIT = "privilege-broker-worker.service"
 _WORKER = "privilege-broker-worker"
 _DISPATCHER = "privilege-broker-dispatcher"
@@ -50,7 +53,8 @@ _REPEATED_IF_STOPPED = ("StateDirectory", "StateDirectoryMode")
 _NO_CHECK = "error: unrecognized arguments: --check"
 # systemd-run gives this and the text of an error number, and then no program ran.
 _NO_BUS = re.compile(r"Failed to connect to [a-z ]*bus[a-z ]*: (.+)\n?")
-_BY_HAND = 'to go back without this check, read "Change the version by hand" in docs/component-updates.md'
+_GUIDE = '"Change the version by hand" in docs/component-updates.md'
+_BY_HAND = f"to go back without this check, read {_GUIDE}"
 _BROKER_RULE = "it works with components of its own minor release and of the previous one.\n"
 _BROKER_RULE += "This command cannot see the version of the broker.\n"
 
@@ -105,6 +109,9 @@ def upgrade(version: str, source: str | None, unit: str | None, with_mcp_server:
     with _open_again("upgrade", host, unit, again) as versions, _removes_failed(versions, version):
         updater._report(f"Files and check of {version}. Nothing stops before they pass.")
         with updater_exchange._names_current(versions, "nothing was stopped"):
+            if current is not None:
+                change = updater_exchange.Change(current, version, version in host.others)
+                updater_exchange._write_record(versions, change, _RECORD)
             _build(versions, version, [updater_files.WHEELS, updater_files.MCP_SERVER][: 1 + mcp_server], source)
             _check(versions, version, name, host)
             _check_dispatcher(versions, version, host)
@@ -116,6 +123,7 @@ def upgrade(version: str, source: str | None, unit: str | None, with_mcp_server:
             raise UpdaterError(f"the update to {version} failed: {exc}") from exc
         try:
             versions.keep_only([version, current] if current else [version])
+            updater_exchange._remove_record(versions, _RECORD)
         except (UpdaterError, KeyboardInterrupt) as exc:  # The new version is accepted already.
             result += f".\nOlder versions were not removed: {str(exc) or 'interrupted'}"
     return _done(result, version, mcp_server, host)
@@ -130,7 +138,7 @@ def return_to_other(unit: str | None) -> int:
     with _open(unit) as versions:
         host = _look(versions, unit, returns=True)
     current, name = host.current, unit or _UNIT
-    version = _only_other("return", current, host.others, '"Change the version by hand" in docs/component-updates.md')
+    version = _only_other("return", current, host.others, _GUIDE)
     mcp_server = os.path.lexists(f"{_BASE}/{version}/bin/{updater_files._PROGRAM}")
     lost = f"no, but {current} has it, so its clients cannot start it" if host.mcp_server else "no"
     trial = f"it must run for {updater._STABLE_SECONDS} seconds. If not, a person must act"
@@ -224,6 +232,8 @@ def _removes_failed(versions: Versions, version: str) -> Iterator[None]:
             unused = versions.current() != version and updater_exchange._read_record(versions) is None
             if others and unused and version in installed and version not in before:
                 versions.keep_only(others)
+            if unused:
+                updater_exchange._remove_record(versions, _RECORD)
         except (UpdaterError, KeyboardInterrupt) as second:
             if (reason := str(second) or "interrupted") not in text:
                 raise UpdaterError(f"{text}.\n{version} was not removed: {reason}") from failure
@@ -231,14 +241,20 @@ def _removes_failed(versions: Versions, version: str) -> Iterator[None]:
 
 
 def _look(versions: Versions, unit: str | None, *, returns: bool = False) -> _Host:
-    """Look at the host. If an earlier exchange is not complete, go back and fail."""
+    """Look at the host. If an earlier exchange is not complete, go back and fail.
+
+    If only the removal after an earlier update is not complete, complete it and continue.
+    """
     if (result := updater_exchange.go_back(versions)) is not None:
         reason = f"an earlier run did not complete its exchange, so this run only went back: {result}"
-        # A return can be done now, and another one would go to the version that failed.
+        # A return can be done now, and another one would leave the version that is current.
         advice = "To continue, run the command again"
         if returns:
             advice = "Run return again only if you want the other version"
         raise UpdaterError(f"exchange: {reason}. {advice}")
+    with updater_exchange._names_current(versions, f"an earlier update is not complete; read {_GUIDE}"):
+        if updater_exchange.reconcile(versions, _RECORD):
+            updater._report("An earlier update did not complete. This run first put the versions in order.")
     options, unchecked = (), f"this host has no {_UNIT}"
     with updater_exchange._names_current(versions, "nothing was changed"):
         current = versions.current()
