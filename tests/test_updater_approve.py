@@ -237,20 +237,22 @@ def test_a_run_with_the_earlier_consent_gets_one_further_start(host, capsys) -> 
 
 
 @pytest.mark.parametrize(("end", "message"), [
-    ("failed", f"the update failed, and 0.9.0 runs; read journalctl -u {UNIT}"),
+    ("failed", "the update failed, and 0.9.0 runs; no run tries this digest again without --retry"),
+    ("invalid setting", "the update failed, and 0.9.0 runs; the consent stays, and the next run"),
     ("unfinished", "the update is not complete"),
     ("stopped", "result: not known"),
 ])  # fmt: skip
 def test_only_a_complete_update_is_a_success(host, monkeypatch, capsys, end, message) -> None:
     def start() -> None:
-        if end != "failed":  # The unit reports a success, but the host shows something else.
+        if end in ("unfinished", "stopped"):  # The unit reports a success, but the host shows something else.
             host.set(container=NEW, running=end == "unfinished")
             with host.files.open() as storage:
                 storage.save_state(State("open", image=NEW) if end == "unfinished" else State())
             monkeypatch.setattr(updater, "apply", lambda *_, **__: 0)
 
-    host.set(unready=NEW)
+    host.set(unready=NEW, check={"check-config": [1, "synthetic"]} if end == "invalid setting" else {})
     host.on_start = start
     assert host.approve() == 1
     output = capsys.readouterr()
     assert message in output.err and "Updated" not in output.out
+    assert f"read journalctl -u {UNIT}" in output.err

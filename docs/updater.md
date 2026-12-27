@@ -211,7 +211,8 @@ A proxy needs `Environment=HTTPS_PROXY=...` in the service.
 - Before it closes the service, `apply` runs
   [`check-config`](database.md#check-the-settings) of the new version. If a setting is
   invalid, the run fails, the service continues without a break, and the digest keeps
-  its attempt. The check uses the present environment files, and the other options
+  its attempt. The consent stays, so the next run tries again.
+  The check uses the present environment files, and the other options
   with which the running container was made: after a change of the unit, restart the
   service first. The message names only the setting; run the command by hand for the
   reason. If the new version does not have the command, or if the container has an

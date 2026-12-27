@@ -771,17 +771,20 @@ def _start_update(service: Service, updater: str, release: Release) -> int:
             raise UpdaterError(f"result: not known, because the update continues; {journal}") from None
     try:
         with open_storage(service.database) as storage:
-            complete = storage.load_state().phase == "idle"
+            state = storage.load_state()
             version, digests, _ = running_release(service.container)
     except UpdaterError as exc:
         raise UpdaterError(f"result: not known: {exc}; {journal}") from exc
-    if not complete:
+    if state.phase != "idle":
         raise UpdaterError(f"result: the update is not complete, and the next run continues it; {journal}")
     if version == release.version and f"{_IMAGE}@{release.digest}" in digests:
         print(f"Updated: {version} runs.")
         return 0
     if not waits:
-        raise UpdaterError(f"result: the update failed, and {version} runs; {journal}")
+        following = "the consent stays, and the next run, for example of the timer, tries again"
+        if state.failed == release.digest:
+            following = "no run tries this digest again without --retry; or approve another version"
+        raise UpdaterError(f"result: the update failed, and {version} runs; {following}; {journal}")
     print(f"Work is in progress, so {version} still runs.")
     _leave_to_timer(updater)
     return 3
