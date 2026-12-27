@@ -40,6 +40,7 @@ _NAMES = {
 }
 _FILE_LIMIT = 256 << 20
 _REPLY_LIMIT = 4 << 20
+_BUNDLE_KEYS = {"mediaType", "verificationMaterial", "dsseEnvelope"}
 _STATEMENT_LIMIT = 10  # GitHub returns two for a release file.
 _REDIRECT_LIMIT = 5
 _DOWNLOAD_SECONDS = 900
@@ -174,6 +175,11 @@ def _verify(path: Path, version: str) -> None:
         raise UpdaterError(f"attestation: {path.name} has more than {_STATEMENT_LIMIT} statements")
     failures = []
     for bundle in bundles:
+        # In its old format, cosign checks other fields and ignores a false dsseEnvelope. With
+        # only these keys, only the new format can pass. It refuses unknown fields at each level.
+        if not isinstance(bundle, dict) or set(bundle) != _BUNDLE_KEYS:
+            failures.append("attestation: the statement does not have the expected format")
+            continue
         candidate.write_text(json.dumps(bundle), encoding="utf-8")
         arguments = ["verify-blob-attestation", "--type", "slsaprovenance1", *updater._identity(version)]
         arguments += ["--bundle", str(candidate), str(path)]

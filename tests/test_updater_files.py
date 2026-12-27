@@ -28,6 +28,7 @@ WHEEL = "privilege_broker-1.2.0-py3-none-any.whl"
 URL = f"https://github.com/mikomiel/privilege-broker/releases/download/v1.2.0/{ZIP}"
 IDENTITY = "https://github.com/mikomiel/privilege-broker/.github/workflows/release.yml@refs/tags/v"
 # As the real one, it compares the identity, the type and the hash, but not the name of the file.
+# It also accepts the old format, ignores unknown fields there and compares names without case.
 COSIGN = f"""#!{sys.executable} -I
 import base64, hashlib, json, pathlib, sys
 
@@ -35,9 +36,14 @@ with open(pathlib.Path(__file__).with_name("calls"), "a") as log:
     log.write(json.dumps(sys.argv[1:]) + "\\n")
 options = dict(zip(sys.argv[2:-1:2], sys.argv[3:-1:2]))
 bundle = json.loads(pathlib.Path(options["--bundle"]).read_text())
-statement = json.loads(base64.b64decode(bundle["dsseEnvelope"]["payload"]))
+old = {{key.lower(): value for key, value in bundle.items()}}
+if "base64signature" in old:
+    envelope, identity = json.loads(base64.b64decode(old["base64signature"])), old["cert"]
+else:
+    envelope, identity = bundle["dsseEnvelope"], bundle["verificationMaterial"]["certificate"]["rawBytes"]
+statement = json.loads(base64.b64decode(envelope["payload"]))
 digest = hashlib.sha256(pathlib.Path(sys.argv[-1]).read_bytes()).hexdigest()
-if bundle["identity"] != options["--certificate-identity"]:
+if identity != options["--certificate-identity"]:
     sys.exit("wrong identity")
 if statement["predicateType"] != "https://slsa.dev/provenance/v1" or options["--type"] != "slsaprovenance1":
     sys.exit("wrong type")
@@ -49,7 +55,17 @@ if digest not in [subject["digest"]["sha256"] for subject in statement["subject"
 def bundle(content: bytes, name: str, version="1.2.0", predicate="https://slsa.dev/provenance/v1") -> dict:
     subject = [{"name": name, "digest": {"sha256": hashlib.sha256(content).hexdigest()}}]
     payload = base64.b64encode(json.dumps({"predicateType": predicate, "subject": subject}).encode()).decode()
-    return {"identity": IDENTITY + version, "dsseEnvelope": {"payload": payload}}
+    return {
+        "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
+        "verificationMaterial": {"certificate": {"rawBytes": IDENTITY + version}, "tlogEntries": []},
+        "dsseEnvelope": {"payload": payload, "payloadType": "application/vnd.in-toto+json", "signatures": []},
+    }
+
+
+def old_bundle(content: bytes, name: str) -> dict:
+    """The old format of cosign, with the signed statement for *name*."""
+    envelope = json.dumps(bundle(content, name)["dsseEnvelope"]).encode()
+    return {"base64Signature": base64.b64encode(envelope).decode(), "cert": IDENTITY + "1.2.0", "rekorBundle": {}}
 
 
 class Release:
@@ -138,6 +154,25 @@ def test_verified_files_are_returned(release) -> None:
 def test_a_file_without_its_provenance_is_refused(release, bundles, reason) -> None:
     release.add(ZIP, b"synthetic", bundles(b"synthetic"))
     release.refuse(reason)
+
+
+@pytest.mark.parametrize("case", ["only the envelope", "all new keys", "other case"])
+def test_a_false_envelope_in_the_old_format_is_refused(release, case) -> None:
+    signed, false = old_bundle(b"synthetic", TAR), bundle(b"synthetic", ZIP)
+    if case == "only the envelope":
+        false = {"dsseEnvelope": false["dsseEnvelope"]}
+    elif case == "other case":
+        signed = {key.upper(): value for key, value in signed.items()}
+    release.add(ZIP, b"synthetic", [signed | false])
+    release.refuse("does not have the expected format")
+    assert release.calls() == []
+
+
+@pytest.mark.parametrize("other", [None, list(bundle(b"", "")), {}, old_bundle(b"wheels", ZIP)])
+def test_a_statement_in_another_format_does_not_stop_the_next_one(release, other) -> None:
+    release.add(ZIP, b"wheels", [other, bundle(b"wheels", ZIP)])
+    release.fetch()
+    assert len(release.calls()) == 1
 
 
 @pytest.mark.parametrize(
