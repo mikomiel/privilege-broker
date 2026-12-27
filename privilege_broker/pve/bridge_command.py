@@ -16,10 +16,12 @@ import os
 import re
 import sys
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from ..core.canonical import unique_names
+from ..core.version import plain_version
 from .bridge import ApprovalBridge, BridgeConfig, validate_mutation, validate_request_id
 from .client import BrokerClient, BrokerClientConfig, BrokerHTTPError, BrokerUnavailable
 from .dispatcher import read_request
@@ -51,8 +53,8 @@ def _no_constant(name: str) -> None:
     raise ValueError(f"{name} is not JSON")
 
 
-def parse_frame(document: str) -> tuple[str, str, dict[str, Any]]:
-    """Return the ID, the operation and the checked arguments of one frame."""
+def parse_frame(document: str) -> tuple[str, str, dict[str, Any], str | None]:
+    """Return the ID, the operation, the checked arguments and the version of the MCP server."""
     try:
         frame = json.loads(document, object_pairs_hook=unique_names, parse_constant=_no_constant)
         # An escaped lone surrogate is valid JSON but not valid text.
@@ -62,6 +64,8 @@ def parse_frame(document: str) -> tuple[str, str, dict[str, Any]]:
     frame_id = frame.get("id") if isinstance(frame, dict) else None
     if not isinstance(frame_id, str) or not _ID_RE.fullmatch(frame_id):
         raise FrameError("the frame has no valid id")
+    # Information only: a bad value becomes "unknown" and refuses nothing.
+    server = plain_version(frame.pop("mcp_server_version")) if "mcp_server_version" in frame else None
     if frame.keys() != {"version", "id", "operation", "arguments"}:
         raise FrameError("the frame members are not valid", frame_id)
     if type(frame["version"]) is not int or frame["version"] != FRAME_VERSION:
@@ -76,7 +80,7 @@ def parse_frame(document: str) -> tuple[str, str, dict[str, Any]]:
         check(**arguments)
     except ValueError as exc:
         raise FrameError(str(exc), frame_id) from None
-    return frame_id, operation, arguments
+    return frame_id, operation, arguments, server
 
 
 def _requester(value: str) -> str:
@@ -88,7 +92,7 @@ def _requester(value: str) -> str:
 def load_configuration(environ: Mapping[str, str]) -> tuple[BridgeConfig, BrokerClientConfig]:
     """Map the environment to the two library configurations, or refuse to start."""
     env = Environment(environ)
-    build_client = client_config(env)
+    build_client = client_config(env, "bridge")
     bridge = {
         "state_dir": env.read("PVE_BROKER_STATE_DIR", absolute_path, "an absolute path"),
         "public_url": env.read("PVE_BROKER_PUBLIC_URL", https_url, "an https:// URL"),
@@ -159,7 +163,7 @@ def main(argv: list[str] | None = None, *, stdin: Any = None, stdout: Any = None
     )
     parser.parse_args(argv)
     try:
-        frame_id, operation, arguments = parse_frame(
+        frame_id, operation, arguments, server = parse_frame(
             read_request(sys.stdin if stdin is None else stdin, errors="strict")
         )
     except ValueError as exc:
@@ -169,7 +173,12 @@ def main(argv: list[str] | None = None, *, stdin: Any = None, stdout: Any = None
             return 1
         outcome = _refused(str(exc))
     else:
-        outcome = answer(operation, arguments, os.environ)
+        outcome = answer(
+            operation,
+            arguments,
+            os.environ,
+            lambda config: BrokerClient(replace(config, mcp_server_version=server)),
+        )
     out = sys.stdout if stdout is None else stdout
     out.write(json.dumps({"version": FRAME_VERSION, "id": frame_id, **outcome}) + "\n")
     out.flush()

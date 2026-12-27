@@ -236,3 +236,30 @@ def test_the_examples_agree() -> None:
     assert os.access(examples / "privilege-broker-bridge", os.X_OK) == os.access(
         ROOT / "examples/node/pve-typed-dispatcher", os.X_OK
     )
+
+
+@pytest.mark.parametrize(
+    ("member", "sent"),
+    [
+        ({}, None),
+        ({"mcp_server_version": "1.2.3"}, "1.2.3"),
+        ({"mcp_server_version": "1\r\nX: <b>"}, "unknown"),
+        ({"mcp_server_version": ["1"] * 100}, "unknown"),
+    ],
+    ids=["absent", "plain", "text", "list"],
+)
+def test_the_version_of_the_mcp_server_refuses_nothing(environ, monkeypatch, member, sent) -> None:
+    configs = []
+
+    def connect(config: object) -> FakeBroker:
+        configs.append(config)
+        return FakeBroker()
+
+    monkeypatch.setattr(bridge_command, "BrokerClient", connect)
+    monkeypatch.setattr(os, "environ", environ)
+    out = io.StringIO()
+    frame = json.dumps(json.loads(FRAMES["create request"]) | member)
+    assert main([], stdin=io.StringIO(frame), stdout=out) == 0
+    assert json.loads(out.getvalue())["outcome"] == "ok"
+    ((config),) = configs
+    assert (config.component, config.mcp_server_version) == ("bridge", sent)

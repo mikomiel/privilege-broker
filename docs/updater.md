@@ -24,8 +24,11 @@ this version. It pulls the image, and shows both versions, the release notes, th
 and the change of the database schema, which the new image reads without write access.
 After your `y`, it writes the [consent file](#consent), starts
 `privilege-broker-updater.service`, waits, and reports the version that runs then.
-Status 0 means that the version runs, status 3 that work is in progress and the timer
-tries again, and status 1 a refusal, no consent or a failed update.
+If the running version, the consent or the last attempt changed during the question, or
+if a run of the updater is active, it writes nothing, and you run it again.
+Status 0 means that the version runs and is ready, status 3 that work is in progress and
+the timer tries again, and status 1 a refusal, no consent or a failed update. An update
+can also fail after the new version started; the message names the version that runs.
 
 - `--later` only writes the consent, and the timer starts the update.
 - `--digest sha256:...` compares with a second source, for example the job summary of
@@ -231,8 +234,10 @@ A proxy needs `Environment=HTTPS_PROXY=...` in the service.
 - A failed unit is the only alarm. Connect your alert to it. A run that systemd
   does not start, for example without the disk, does not make the unit failed.
   Watch also the time of the last successful run.
-- `apply` returns 0 when the approved version runs, and 3 when work is in
-  progress. The unit counts both as success.
+- `apply` returns 0 when the approved version runs and is ready, and 3 when work is in
+  progress. The unit counts both as success. If the approved version runs but is not
+  ready within a minute, each run fails until it is ready: read
+  `journalctl -u privilege-broker.service` and [Readiness](configuration.md#readiness).
 - Before it closes the service, `apply` runs
   [`check-config`](database.md#check-the-settings) of the new version. If a setting is
   invalid, the run fails, the service continues without a break, and the digest keeps
