@@ -7,13 +7,16 @@ from __future__ import annotations
 
 import configparser
 import json
+import os
 import signal
+import socket
 import subprocess
 import sys
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from shutil import which
 
 import pytest
 
@@ -184,6 +187,157 @@ def test_the_example_unit_lets_an_operation_end_on_a_stop() -> None:
     unit.read(EXAMPLES / "privilege-broker-worker.service", encoding="utf-8")
     assert unit["Service"]["KillMode"] == "mixed"
     assert int(unit["Service"]["TimeoutStopSec"]) > WorkerConfig.ssh_timeout
+
+
+_MODES = pytest.mark.parametrize("options", [[], ["--check"]], ids=["start", "check"])
+
+
+@pytest.fixture(scope="module")
+def pair(tmp_path_factory) -> tuple[str, str]:
+    """A real certificate and key, so that a check can pass."""
+    if which("openssl") is None:
+        pytest.skip("openssl is not installed")
+    directory = tmp_path_factory.mktemp("tls")
+    cert, key = str(directory / "cert.pem"), str(directory / "key.pem")
+    command = ["openssl", "req", "-x509", "-newkey", "ed25519", "-nodes", "-subj", "/CN=synthetic"]
+    subprocess.run([*command, "-keyout", key, "-out", cert], check=True, capture_output=True, timeout=60)
+    return cert, key
+
+
+def _configure(tmp_path: Path, monkeypatch, pair: tuple[str, str], changed: dict[str, str]) -> None:
+    (tmp_path / "known_hosts").touch()
+    environment = {
+        **_example_environment(),
+        "PVE_BROKER_MTLS_CERT_PATH": pair[0],
+        "PVE_BROKER_MTLS_KEY_PATH": pair[1],
+        "PVE_BROKER_TLS_CA_PATH": pair[0],
+        "PVE_BROKER_STATE_DIR": str(tmp_path / "state"),
+        "PVE_WORKER_KNOWN_HOSTS": str(tmp_path / "known_hosts"),
+    }
+    # "{}" stands for the temporary directory.
+    environment.update({name: value.replace("{}", str(tmp_path)) for name, value in changed.items()})
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(worker_command, "run", lambda client, config, stopping: None)
+
+
+def _snapshot(root: Path) -> dict[str, tuple[int, int, int]]:
+    found = {str(path): path.lstat() for path in (root, *root.rglob("*"))}
+    return {name: (entry.st_mode, entry.st_size, entry.st_mtime_ns) for name, entry in found.items()}
+
+
+def _state(tmp_path: Path, *parts: str) -> None:
+    """Make a state directory: "name/" is a directory, "name>" a link to nowhere, else a file."""
+    for part in parts:
+        path = tmp_path / part.rstrip("/>")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if part.endswith("/"):
+            path.mkdir(exist_ok=True)
+        elif part.endswith(">"):
+            path.symlink_to(tmp_path / "nowhere" / "target")
+        else:
+            path.write_text("synthetic-content")
+
+
+@_MODES
+@pytest.mark.parametrize(
+    ("changed", "parts", "status", "named"),
+    [
+        ({"PVE_BROKER_URL": "http://synthetic-value"}, (), 2, "PVE_BROKER_URL must be"),
+        ({"PVE_BROKER_STATE_DIR": "synthetic-value"}, (), 2, "PVE_BROKER_STATE_DIR must be"),
+        ({"PVE_WORKER_SSH_TARGETS": "-synthetic-value"}, (), 2, "PVE_WORKER_SSH_TARGETS must be"),
+        ({"PVE_WORKER_SSH_PORT": "synthetic-value"}, (), 2, "PVE_WORKER_SSH_PORT must be"),
+        ({"PVE_WORKER_KNOWN_HOSTS": ""}, (), 2, "PVE_WORKER_KNOWN_HOSTS is not set"),
+        ({"PVE_BROKER_TLS_CA_PATH": "{}/known_hosts"}, (), 1, "PVE_BROKER_TLS_CA_PATH cannot"),
+        ({"PVE_BROKER_MTLS_CERT_PATH": "{}/synthetic-value"}, (), 1, "PVE_BROKER_MTLS_CERT_PATH cannot"),
+        ({"PVE_BROKER_MTLS_KEY_PATH": "{}/synthetic-value"}, (), 1, "PVE_BROKER_MTLS_KEY_PATH cannot"),
+        ({"PVE_BROKER_MTLS_KEY_PATH": "{}/known_hosts"}, (), 1, "PVE_BROKER_MTLS_CERT_PATH or"),
+        ({"PVE_WORKER_KNOWN_HOSTS": "{}/synthetic-value"}, (), 1, "PVE_WORKER_KNOWN_HOSTS cannot"),
+        ({}, ("state",), 1, "PVE_BROKER_STATE_DIR cannot"),
+        ({}, ("state>",), 1, "PVE_BROKER_STATE_DIR cannot"),
+        ({"PVE_BROKER_STATE_DIR": "{}/known_hosts/state"}, (), 1, "PVE_BROKER_STATE_DIR cannot"),
+        ({}, ("state/worker.lock/",), 1, "PVE_BROKER_STATE_DIR cannot"),
+        ({}, ("state/worker.lock>",), 1, "PVE_BROKER_STATE_DIR cannot"),
+        ({}, ("state/input",), 1, "input in PVE_BROKER_STATE_DIR cannot"),
+        ({}, ("state/reports>",), 1, "reports in PVE_BROKER_STATE_DIR cannot"),
+    ],
+)
+def test_the_start_and_the_check_refuse_the_same(
+    options, changed, parts, status, named, pair, tmp_path: Path, monkeypatch, capsys
+) -> None:
+    _state(tmp_path, *parts)
+    _configure(tmp_path, monkeypatch, pair, changed)
+    assert main(options) == status
+    output = capsys.readouterr()
+    assert output.err.startswith(f"privilege-broker-worker: {named}")
+    assert output.err.count("\n") == 1
+    assert output.out == ""
+    assert "synthetic" not in output.err
+    assert str(tmp_path) not in output.err
+
+
+def _denies_access(tmp_path: Path) -> bool:
+    (tmp_path / "probe").mkdir(mode=0o500)
+    return not os.access(tmp_path / "probe", os.W_OK)
+
+
+@_MODES
+@pytest.mark.parametrize(
+    ("parts", "path", "mode", "status"),
+    [
+        (("closed/",), "closed", 0o500, 1),
+        (("state/",), "state", 0o500, 1),
+        (("state/worker.lock",), "state/worker.lock", 0o400, 1),
+        (("state/worker.lock",), "state", 0o500, 1),
+        # Complete, so the start creates nothing and a read-only directory is enough.
+        (("state/worker.lock", "state/input/", "state/results/", "state/keys/", "state/reports/"), "state", 0o500, 0),
+    ],
+)
+def test_the_start_and_the_check_need_the_same_permissions(
+    options, parts, path, mode, status, pair, tmp_path: Path, monkeypatch
+) -> None:
+    if not _denies_access(tmp_path):
+        pytest.skip("this account ignores file permissions")
+    _state(tmp_path, *parts)
+    changed = {"PVE_BROKER_STATE_DIR": "{}/closed/state"} if path == "closed" else {}
+    _configure(tmp_path, monkeypatch, pair, changed)
+    (tmp_path / path).chmod(mode)
+    try:
+        assert main(options) == status
+    finally:
+        (tmp_path / path).chmod(0o700)
+
+
+@pytest.mark.parametrize(
+    "parts",
+    [(), ("state/",), ("state/worker.lock", "state/input/")],
+    ids=["no-directory", "empty-directory", "partial"],
+)
+def test_the_check_creates_nothing_and_contacts_nobody(parts, pair, tmp_path: Path, monkeypatch, capsys) -> None:
+    _state(tmp_path, *parts)
+    _configure(tmp_path, monkeypatch, pair, {"PVE_BROKER_STATE_DIR": "{}/state"})
+
+    def contact(*args: object, **kwargs: object) -> None:
+        pytest.fail("the check contacted something or took the lock")
+
+    for owner, name in ((socket, "socket"), (socket, "getaddrinfo"), (subprocess, "Popen"), (os, "system")):
+        monkeypatch.setattr(owner, name, contact)
+    monkeypatch.setattr(worker_command.fcntl, "flock", contact)
+    monkeypatch.setattr(worker_command, "run", contact)
+    before = _snapshot(tmp_path)
+
+    assert main(["--check"]) == 0
+
+    assert _snapshot(tmp_path) == before
+    assert capsys.readouterr() == ("privilege-broker-worker: check passed\n", "")
+
+
+def test_the_check_passes_while_a_worker_holds_the_state(pair, tmp_path: Path, monkeypatch) -> None:
+    _configure(tmp_path, monkeypatch, pair, {})
+    with exclusive_state(tmp_path / "state"):
+        before = _snapshot(tmp_path)
+        assert main(["--check"]) == 0
+        assert _snapshot(tmp_path) == before
 
 
 # The real command and its real ssh runner, with a broker that approves every request.
