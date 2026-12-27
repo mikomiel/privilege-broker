@@ -152,34 +152,38 @@ class Setup:
         }
 
     def call(self, tool: str, arguments: dict) -> tuple[bool, str]:
-        """Start one server, make one tool call and end the server."""
-        messages = [
-            {
-                "id": 1,
-                "method": "initialize",
-                "params": {
-                    "protocolVersion": "2025-06-18",
-                    "capabilities": {},
-                    "clientInfo": {"name": "synthetic-client", "version": "1"},
-                },
+        return call_tool(SERVER, self.environ, tool, arguments)
+
+
+def call_tool(program: str, environ: dict, tool: str, arguments: dict) -> tuple[bool, str]:
+    """Start one server, make one tool call and end the server."""
+    messages = [
+        {
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "synthetic-client", "version": "1"},
             },
-            {"method": "notifications/initialized"},
-            {"id": 2, "method": "tools/call", "params": {"name": tool, "arguments": arguments}},
-        ]
-        with subprocess.Popen(
-            [SERVER], env=self.environ, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
-        ) as server:
-            timer = threading.Timer(60, server.kill)
-            timer.start()
-            for message in messages:
-                server.stdin.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
-                server.stdin.flush()
-            replies = [json.loads(server.stdout.readline()) for _ in range(2)]
-            server.stdin.close()
-            assert server.wait() == 0
-            timer.cancel()
-        result = replies[1]["result"]
-        return result.get("isError", False), result["content"][0]["text"]
+        },
+        {"method": "notifications/initialized"},
+        {"id": 2, "method": "tools/call", "params": {"name": tool, "arguments": arguments}},
+    ]
+    with subprocess.Popen(
+        [program], env=environ, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+    ) as server:
+        timer = threading.Timer(60, server.kill)
+        timer.start()
+        for message in messages:
+            server.stdin.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
+            server.stdin.flush()
+        replies = [json.loads(server.stdout.readline()) for _ in range(2)]
+        server.stdin.close()
+        assert server.wait() == 0
+        timer.cancel()
+    result = replies[1]["result"]
+    return result.get("isError", False), result["content"][0]["text"]
 
 
 @pytest.fixture
