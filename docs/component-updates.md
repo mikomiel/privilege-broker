@@ -161,6 +161,10 @@ The guides made a real directory at the path of the link. First make sure that
 `/usr/local/lib/privilege-broker-updater/bin/privilege-broker-updater upgrade --help` gives
 status 0.
 
+Add the same options to `upgrade` below as for an [update](#update): `--from DIRECTORY` for a host
+without internet access, and `--with-mcp-server` to add the MCP server at the first use, because no
+installed version has it yet.
+
 Before you start, note the output of `systemctl is-active privilege-broker-worker.service`.
 Run the `systemctl` lines only if it is `active` or `activating`. If not, the worker does not run
 or this host has none, so leave them out.
