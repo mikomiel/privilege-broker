@@ -37,11 +37,19 @@ database. A second node does not know that the lease was used.
 
 ## Install
 
+Work on another machine, in a new clone of the release tag, because the clone has
+the sample files of that version. The commands replace its directory `wheels`.
+
+```sh
+git clone --branch vX.Y.Z --depth 1 https://github.com/mikomiel/privilege-broker.git
+cd privilege-broker
+```
+
 First get the wheels. A release after 0.12.0 has one archive for each processor
 architecture, `amd64` or `arm64`, with all wheels for Python 3.11 to 3.14 and
-glibc 2.17 or newer. On a machine with the GitHub CLI, download the archive for
-the node's architecture, verify it as [releases](releases.md) describes, and
-unpack it into an empty directory only when the check passes:
+glibc 2.17 or newer. With the GitHub CLI, download the archive for the node's
+architecture, verify it as [releases](releases.md) describes, and unpack it only
+when the check passes:
 
 ```sh
 file=privilege-broker-wheels_X.Y.Z_linux_amd64.zip
@@ -52,10 +60,10 @@ gh attestation verify "$file" --repo mikomiel/privilege-broker \
     rm -rf wheels && python3 -m zipfile -e "$file" wheels
 ```
 
-Releases up to 0.12.0 have no archive. For them, collect the wheels on a build
-machine with the node's architecture and a glibc that is not newer than the
-node's, in a clone of the release tag. If the node's Python is not 3.11, change
-the version in the `pip download` command.
+Releases up to 0.12.0 have no archive. For them, this machine must have the node's
+architecture and a glibc that is not newer than the node's. Collect the wheels
+there. If the node's Python is not 3.11, change the version in the `pip download`
+command.
 
 ```sh
 rm -rf wheels
