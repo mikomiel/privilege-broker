@@ -29,7 +29,7 @@ console import their shared parts from `privilege_broker.core`.
 - `privilege_broker.unifi`: optional UniFi firewall provider with its models, policy, SQLite state, HTTP routes and execution grants. It has no executor.
 - `privilege_broker.updater`: the `privilege-broker-updater` command; `check` reads the approved image, compares it with the running release and verifies the attestation of a newer one. Unless `--no-release-notice` is given, `check` also asks GitHub for the newest release and only prints a notice. `apply` does the same checks, and then replaces the image: it closes the service, makes a backup of the database and tries the new version while the service is closed. It accepts the version, or returns to the earlier image and database. A later run completes an interrupted one. It imports only the standard library.
 - `privilege_broker.updater_storage`: the files of an update: the state, the lock, `closed-by-updater` and the backup. Only the steps in `updater` use it. It imports only the standard library.
-- `privilege_broker.updater_files`: gets the files of a release from GitHub and verifies them with `cosign`, for a later update of the components. No command uses it yet. It imports only the standard library.
+- `privilege_broker.updater_files`: gets the files of a release from GitHub or from a copied directory, verifies them with `cosign` and unpacks them, for a later update of the components. No command uses it yet. It imports only the standard library.
 
 A module in `core` imports only other `core` modules, and a test checks this rule.
 Providers call `core` with normal function calls. There is no provider registry and
