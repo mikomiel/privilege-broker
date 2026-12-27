@@ -114,7 +114,10 @@ def upgrade(version: str, source: str | None, unit: str | None, with_mcp_server:
             )
         except UpdaterError as exc:
             raise UpdaterError(f"the update to {version} failed: {exc}") from exc
-        result += _remove_older(versions, [version, current] if current else [version])
+        try:
+            versions.keep_only([version, current] if current else [version])
+        except (UpdaterError, KeyboardInterrupt) as exc:  # The new version is accepted already.
+            result += f".\nOlder versions were not removed: {str(exc) or 'interrupted'}"
     return _done(result, version, mcp_server, host)
 
 
@@ -160,15 +163,6 @@ def _only_other(command: str, current: str | None, others: tuple[str, ...], guid
             reason = f"there is more than one other installed version: {', '.join(others)}; to use one, read {guide}"
         raise UpdaterError(f"{command}: {reason}; {current or 'no version'} is current, and nothing was changed")
     return others[0]
-
-
-def _remove_older(versions: Versions, keep: list[str]) -> str:
-    """Remove the other versions. The new one is accepted already, so a failure is only a text for the result."""
-    try:
-        versions.keep_only(keep)
-    except (UpdaterError, KeyboardInterrupt) as exc:
-        return f".\nOlder versions were not removed: {str(exc) or 'interrupted'}"
-    return ""
 
 
 def _announce_stop(unit: str) -> None:

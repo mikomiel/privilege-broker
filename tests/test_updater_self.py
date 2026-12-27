@@ -15,7 +15,7 @@ from test_updater_files import WHEEL, bundle  # noqa: E402
 from test_updater_files import release as fake_release  # noqa: E402, F401
 from test_updater_versions import host as versions_host  # noqa: E402, F401
 
-from privilege_broker import updater, updater_components, updater_exchange, updater_self  # noqa: E402
+from privilege_broker import updater, updater_components, updater_exchange, updater_self, updater_versions  # noqa: E402
 from privilege_broker import updater_storage as storage  # noqa: E402
 
 OLD, NEW = "1.1.0", "1.2.0"
@@ -224,6 +224,7 @@ def test_the_next_run_continues_after_an_interruption(person, capsys, monkeypatc
         rename(source, target, **options)
 
     rename = os.rename
+    person.host.build("1.0.0")  # It is removed before the link changes.
     with monkeypatch.context() as patch:
         patch.setattr(os, "rename", interrupted)
         if failure is Killed:
@@ -236,6 +237,20 @@ def test_the_next_run_continues_after_an_interruption(person, capsys, monkeypatc
     assert person.host.installed() == ([OLD, NEW] if after or failure is Killed else [OLD])
     assert person.run() == 0
     assert (person.current(), person.host.installed()) == (NEW, [OLD, NEW])
+    assert person.run("--return") == 0 and person.current() == OLD
+
+
+def test_a_failed_removal_leaves_the_current_version(person, capsys, monkeypatch) -> None:
+    def fail(versions, keep):
+        if NEW in keep:  # Not the removal of the new version after the failure.
+            raise storage.UpdaterError("removal: broken")
+        keep_only(versions, keep)
+
+    keep_only = updater_versions.Versions.keep_only
+    monkeypatch.setattr(updater_versions.Versions, "keep_only", fail)
+    person.host.build("1.0.0")
+    reason = f"removal: broken; {OLD} is current; the service and the components were not changed"
+    person.refused(capsys, reason, asked=True)
 
 
 def test_a_return_goes_to_the_other_version_and_back(person, capsys) -> None:

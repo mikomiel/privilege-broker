@@ -1,8 +1,9 @@
 """The command ``self-upgrade``: another version of the updater itself.
 
 The layout is that of the components, below another base. The installed updater verifies
-and builds the new version, which must print its version. Only then the link changes, in one
-atomic step, so an interruption needs no record: the link always names a complete version.
+and builds the new version, which must print its version. Only then the older versions are
+removed, and after that the link changes in one atomic step. So an interruption needs no record:
+the link always names a complete version, and a new one has only the earlier one beside it.
 The units start the program through the link, and a program that runs keeps its own files.
 
 It imports only the standard library.
@@ -69,10 +70,11 @@ def self_upgrade(version: str | None, source: str | None) -> int:
                 updater_components._build(versions, version, [updater_files.PACKAGE], source)
             # Not before the download: a run of the timer would fail.
             with _no_other_run():
+                if not returns:  # Before the link changes: after an interruption, --return must find one version.
+                    versions.keep_only([version, current])
                 if unsynced := updater_exchange._set_link(versions, version):
                     raise UpdaterError(unsynced)
-                rest = "" if returns else updater_components._remove_older(versions, [version, current])
-    updater._report(f"{version} of the updater is current. The next run uses it, also that of the timer{rest or '.'}")
+    updater._report(f"{version} of the updater is current. The next run uses it, also that of the timer.")
     return 0
 
 
