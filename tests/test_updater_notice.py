@@ -62,16 +62,22 @@ def test_a_newer_release_is_named_with_its_command(host, capsys, monkeypatch, ap
     before = host.pin.read_bytes()
     assert checked(host, capsys, status) == (
         "Newer release: 0.20.1. Notes: https://github.com/mikomiel/privilege-broker/releases/tag/v0.20.1 "
-        "Approve it with: privilege-broker-updater approve 0.20.1\n"
+        "Add the other options of this host. "
+        "Approve it with: privilege-broker-updater approve 0.20.1 "
+        f"--pin {shlex.quote(str(host.pin))} --container broker\n"
     )
     assert host.pin.read_bytes() == before
+
+
+PIN = "/etc/privilege-broker/approved-image"
+CONTAINER = "privilege-broker"
 
 
 def named_command(capsys, monkeypatch, program: str) -> str:
     """Return the command of the notice when argv[0] is *program*."""
     monkeypatch.setattr("sys.argv", [program])
     answer(monkeypatch, release("v0.20.1"))
-    updater._release_notice("0.8.0")
+    updater._release_notice("0.8.0", PIN, CONTAINER)
     return capsys.readouterr().out.removesuffix("\n").partition("Approve it with: ")[2]
 
 
@@ -106,6 +112,24 @@ def test_the_command_keeps_the_bare_name_without_a_program_path(tmp_path, capsys
         (tmp_path / name).touch()
     command = named_command(capsys, monkeypatch, str(tmp_path / name))
     assert command == "privilege-broker-updater approve 0.20.1"
+
+
+@pytest.mark.parametrize(("pin", "container", "options"), [
+    ("/srv/other place/image", "other broker", ["--pin", "/srv/other place/image", "--container", "other broker"]),
+    ("/srv/other place/image", CONTAINER, ["--pin", "/srv/other place/image"]),
+    (PIN, "other broker", ["--container", "other broker"]),
+    ("pin file", CONTAINER, ["--pin", "{}/pin file"]),
+    (PIN, CONTAINER, []),
+])
+def test_the_command_keeps_the_options_of_check(tmp_path, capsys, monkeypatch, pin, container, options) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("sys.argv", ["pytest"])
+    answer(monkeypatch, release("v0.20.1"))
+    updater._release_notice("0.8.0", pin, container)
+    before, _, command = capsys.readouterr().out.removesuffix("\n").partition(" Approve it with: ")
+    expected = [option.format(tmp_path) for option in options]
+    assert shlex.split(command) == ["privilege-broker-updater", "approve", "0.20.1", *expected]
+    assert before.endswith(" Add the other options of this host.") == bool(options)
 
 
 @pytest.mark.parametrize(("approved", "status", "tag"), [
