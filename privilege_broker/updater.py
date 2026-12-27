@@ -170,18 +170,21 @@ def _failure(step: str, name: str, status: int, stderr: bytes) -> UpdaterError:
 
 
 def _tool(
-    step: str, program: str, arguments: list[str], seconds: float, *, statuses=(0,), quiet=False, variables=None
+    step: str, program: str, arguments: list[str], seconds: float,
+    *, statuses=(0,), quiet=False, variables=None, inherited=(),
 ) -> subprocess.CompletedProcess:
     """Run one tool without a shell. With *quiet*, no text of the tool is in a message.
 
-    *variables* are more variables for its environment. They can be secret.
+    *variables* are more variables for its environment. They can be secret. The tool also
+    gets the open files *inherited*, so a lock stays while it runs, also after a kill of the updater.
     """
     name = os.path.basename(program)
     command, environment = _command(step, program, arguments)
     environment |= variables or {}
     try:
         result = subprocess.run(
-            command, env=environment, stdin=subprocess.DEVNULL, capture_output=True, timeout=seconds
+            command, env=environment, stdin=subprocess.DEVNULL, capture_output=True, timeout=seconds,
+            pass_fds=inherited,
         )
     except subprocess.TimeoutExpired:
         raise UpdaterError(f"{step}: {name} did not end in {seconds} seconds") from None
