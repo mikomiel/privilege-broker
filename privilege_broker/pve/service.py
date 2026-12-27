@@ -109,6 +109,7 @@ from ..core.registrations import (
 )
 from ..core.replies import HttpReplies, ReplyCounterLayer
 from ..core.request_body import InputError, JsonObject, install_request_body_rules
+from ..core.version import ComponentVersions
 from ..identity_notices import IdentityNotices
 from ..notifications import (
     DiscordNotifier,
@@ -1336,15 +1337,18 @@ def create_broker_app(
 
     refuse = refusal(limiter)
     agent_extractors = [extractor]
+    component_versions = ComponentVersions()
 
     @app.middleware("http")
     async def attach_mtls_identity(request: Request, call_next: Any) -> Any:
         """Expose the verified identity of an agent, of any provider, to the checks and limits."""
         for known in agent_extractors:
             try:
-                bind_identity(request, known.extract(request))
+                client = known.extract(request)
             except PermissionError:
                 continue
+            bind_identity(request, client)
+            component_versions.note(client.identity, request.headers)
             break
         return await call_next(request)
 
@@ -1765,6 +1769,7 @@ def create_broker_app(
         unifi_request_ttl_seconds=UNIFI_REQUEST_TTL,
         unifi_grant_ttl_seconds=UNIFI_GRANT_TTL,
         security_page=admin_management_enabled,
+        component_versions=component_versions,
     )
     if admin_management_enabled:
         install_admin_ui(

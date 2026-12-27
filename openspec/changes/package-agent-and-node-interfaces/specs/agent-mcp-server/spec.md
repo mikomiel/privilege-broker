@@ -37,7 +37,7 @@ The server MUST start only the argument list from its configuration, with an abs
 - **THEN** only the bridge command starts, and it refuses input that is not a valid frame
 
 ### Requirement: Both sides check the frame
-The server and the bridge command MUST accept only one JSON object with the known version and exactly the known members and types. They MUST refuse duplicate names, names with different letter case, trailing data and data over the size limit. The bridge command MUST validate the frame and its arguments before it reads a credential or contacts the broker. Both implementations MUST pass the same test vectors.
+The server and the bridge command MUST accept only one JSON object with the known version and exactly the known members and types. A request frame MAY also have the optional member `mcp_server_version`. They MUST refuse duplicate names, names with different letter case, trailing data and data over the size limit. The bridge command MUST validate the frame and its arguments before it reads a credential or contacts the broker. Both implementations MUST pass the same test vectors.
 
 #### Scenario: Untrusted sender
 - **WHEN** a frame over SSH has an unknown argument, a wrong type or a requester name
@@ -50,6 +50,20 @@ The server and the bridge command MUST accept only one JSON object with the know
 #### Scenario: Reply names another approval page
 - **WHEN** the approval URL in a create reply is not the configured public URL with the path for the request ID
 - **THEN** the server does not return that URL, and it reports an unknown outcome
+
+### Requirement: The version of the server is information only
+The server MUST send `mcp_server_version` only with a create call. The bridge command MUST take a bad value as `unknown`, MUST NOT refuse a frame because of this value and MUST NOT use it for a decision.
+
+#### Scenario: Version of the server is not usable
+- **WHEN** a request frame is valid except that `mcp_server_version` has a bad value
+- **THEN** the command handles the request and takes the version as `unknown`
+
+### Requirement: An older bridge command gets one further start
+An older bridge command refuses `mcp_server_version` with exactly `the frame members are not valid`, before it reads a credential or contacts the broker, so no request exists. Only after this refusal of a frame with the member, the server MUST start the command once more without it. It MUST NOT send the member again until it restarts. This start is not a repeat of a create call.
+
+#### Scenario: Older bridge command refuses the version
+- **WHEN** the command refuses a create frame with `mcp_server_version` with exactly `the frame members are not valid`
+- **THEN** the server starts the command once more without the member and returns the result of that start
 
 ### Requirement: Text from the command is visible data
 The server MUST replace each control or invisible character in text from the command with its code point before the text reaches the client. It MUST show a refusal message as one line with a label that names it as the reason from the broker side. In the `stdout` and `stderr` members of a status result, the line feed and the tab MUST stay unchanged.

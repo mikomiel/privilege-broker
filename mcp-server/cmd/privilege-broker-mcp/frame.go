@@ -155,15 +155,27 @@ func checkArguments(operation string, arguments map[string]any) error {
 
 // newFrame returns one checked request frame and its random ID.
 func newFrame(operation string, arguments map[string]any) (frame []byte, id string, err error) {
+	return newFrameFrom("", operation, arguments)
+}
+
+// newFrameFrom also gives the version of this server, unless it is empty. It is
+// information for the operator, and the bridge command decides nothing with it.
+func newFrameFrom(
+	serverVersion, operation string, arguments map[string]any,
+) (frame []byte, id string, err error) {
 	if err := checkArguments(operation, arguments); err != nil {
 		return nil, "", err
 	}
 	random := make([]byte, 16)
 	rand.Read(random) // It never returns an error; see crypto/rand.
 	id = hex.EncodeToString(random)
-	frame, err = json.Marshal(map[string]any{
+	members := map[string]any{
 		"version": json.Number(frameVersion), "id": id, "operation": operation, "arguments": arguments,
-	})
+	}
+	if serverVersion != "" {
+		members["mcp_server_version"] = serverVersion
+	}
+	frame, err = json.Marshal(members)
 	return frame, id, err
 }
 
