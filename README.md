@@ -73,7 +73,7 @@ The operations that exist today:
 | For | Operations |
 | --- | --- |
 | Proxmox VE containers (LXC) | `ct.start`, `ct.stop`, `ct.shutdown`, `ct.reboot`, `ct.snapshot`, `ct.snapshot_prune` (deletes old snapshots that the broker made) |
-| UniFi firewall policies | `create`, `update`, `delete`, `reorder` |
+| UniFi firewall policies | `create`, `update`, `delete`, `reorder`, `policy_batch` |
 | UniFi traffic matching lists | `traffic_list_create`, `traffic_list_update`, `traffic_list_delete` |
 
 For UniFi, this project has the approval part only: you need your own program

@@ -1043,9 +1043,10 @@ fields.
   UUIDs for firewall policy (`create`, `update`, `delete`) proposals.
   Configure only intended data zone pairs.
 - `allow_reorder` (optional boolean, default `false`) explicitly opts in to
-  zone-pair policy ordering (`reorder`) proposals for the zone pairs in
-  `targets`. Leaving it omitted or `false` restricts `targets` to the legacy
-  `create`, `update`, and `delete` operations. Setting `allow_reorder` to
+  zone-pair policy ordering (`reorder`) proposals and `policy_batch` proposals
+  with non-null `after_order` for the zone pairs in `targets`. Leaving it
+  omitted or `false` restricts `targets` to `create`, `update`, `delete`, and
+  `policy_batch` proposals with `after_order: null`. Setting `allow_reorder` to
   `true` requires non-empty `targets`.
 - `traffic_list_sites` (optional, default `[]`) lists site UUIDs where
   site-scoped traffic-matching-list proposals (`traffic_list_create`,
@@ -1084,23 +1085,36 @@ non-secret summary fields (`request_id`, `operation`, `status`,
 It accepts optional `status` (`pending`, `approved`, `denied`, or `expired`,
 matched against effective status including unclaimed expiry) and `limit`
 (`1` to `100`, default `20`, applied after effective-status filtering);
-invalid query values fail with `422`. `GET /v1/unifi/requests/{id}` reads one
-request for the same requester and source. An executor can list approved
-IDs at `/v1/unifi/work`, then claim a request once through
+invalid query values fail with `422`. `GET /v1/unifi/requests/{id}` reads one request for the same requester and
+source, including full `result.batch` details (`created_policy_ids`,
+`updated_policy_ids`, `deleted_policy_ids`, and `steps`) for `policy_batch`
+requests. `GET /v1/unifi/requests` returns compact `result.batch` counts only
+(`reorder_status`, `steps_total`, `steps_attempted`, `steps_verified`, and
+`failed_step_index`) and omits `steps` and per-policy ID lists so list
+responses stay under 64 KiB even at `limit=100`. An executor can list approved IDs
+at `/v1/unifi/work`, then claim a request once through
 `/v1/unifi/requests/{id}/claim`. On `/v1/unifi/work`, `/claim`, and
 `/recovery`, an executor declares its supported operation classes in the
 `X-UniFi-Executor-Capabilities` header as a comma-separated subset of `policy`,
-`reorder`, and `traffic_list`. Omitting the header defaults to `policy`
-(`create`, `update`, `delete`) so an unupgraded executor cannot discover or
-consume a `reorder` or `traffic_list_*` approval during a mixed-version
-rollout; sending an empty, unknown, or repeated capability header fails closed
-with `400`. The
-claim response contains the proposal, its signed Ed25519 grant, and a
+`reorder`, `traffic_list`, and `policy_batch`. Omitting the header defaults to
+`policy` (`create`, `update`, `delete`) so an unupgraded executor cannot
+discover or consume a `reorder`, `traffic_list_*`, or `policy_batch` approval
+during a mixed-version rollout; sending an empty, unknown, or repeated
+capability header fails closed with `400`. Internally, `policy_batch` uses two
+scope keys (`batch:{site}:{src}:{dst}` when `after_order` is `null` and
+`batch_reorder:{site}:{src}:{dst}` when `after_order` is non-null) so disabling
+`allow_reorder` gates batch reordering fail-closed across submission, work,
+claim, and recovery. The claim response contains the proposal, its signed
+Ed25519 grant (`unifi-firewall-approval.v1`, TTL up to 90 seconds), and a
 base64url signature. An approved request can be claimed for 90 seconds after
-approval, and the grant expires 90 seconds after the claim. The claimed executor reports an outcome at
-`/v1/unifi/requests/{id}/result`; repeating the same outcome is idempotent. A
-claimed request with an expired grant and no result reports uncertainty to its
-original requester. The executor can retrieve such a proposal through the
+approval, and the grant expires 90 seconds after the claim. The claimed
+executor reports an outcome at `/v1/unifi/requests/{id}/result`; repeating the
+same outcome is idempotent. For `policy_batch`, `result.batch` is mutually
+exclusive with `observed_policy_id` and `observed_list_id`, is required on
+`succeeded` and `uncertain` results (optional on `refused` and `failed`), bounds all arrays
+to at most 20 items, and accepts `UNIFI_BATCH_PARTIAL_UNCERTAIN` while opening
+an unknown-outcome case on `uncertain`. A claimed request with an expired grant
+and no result reports uncertainty to its original requester. The executor can retrieve such a proposal through the
 read-back-only recovery route. The recovery route returns the proposal without
 an execution grant.
 

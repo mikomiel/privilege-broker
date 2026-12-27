@@ -136,6 +136,12 @@ h1 { font-size: 1.25rem; color: #f8fafc; font-weight: 700; }
 }
 .order-item.highlight { background: rgba(29,78,216,.28); border: 1px solid var(--info-bd); color: #fff; font-weight: 700; }
 .order-item.moved { background: rgba(180,83,9,.22); border: 1px solid var(--warn-bd); }
+.order-item.deleted { background: rgba(127,29,29,.28); border: 1px solid var(--err-bd); color: var(--err-fg); text-decoration: line-through; }
+.order-item.created { background: rgba(23,37,84,.55); border: 1px solid var(--info-bd); color: var(--info-fg); }
+.order-compare { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+.batch-step-header { display: flex; align-items: center; justify-content: space-between; gap: .6rem; flex-wrap: wrap; margin-bottom: .6rem; }
+.batch-step-title { font-size: .95rem; font-weight: 600; color: var(--text); word-break: break-word; }
+.batch-step-sub { font-size: .78rem; color: var(--muted); font-family: var(--mono); word-break: break-word; margin-bottom: .65rem; }
 .order-idx { color: var(--dim); min-width: 2.2rem; text-align: right; }
 .move-list { display: flex; flex-direction: column; gap: .4rem; }
 .move-row {
@@ -194,6 +200,7 @@ pre.json-view {
   .diff-table td { display: block; border: none; padding: .15rem 0; }
   .decision-inner { flex-direction: column; align-items: stretch; }
   .buttons button { flex: 1; }
+  .order-compare { grid-template-columns: 1fr; }
 }
 </style>
 </head>
@@ -254,7 +261,7 @@ const view = JSON.parse(document.body.dataset.view);
 const expiresAt = JSON.parse(document.body.dataset.expiresAt);
 const bytes = value => Uint8Array.from(atob(value.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
 const b64 = value => btoa(String.fromCharCode(...new Uint8Array(value))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-const labels = {action: 'Action', ct_id: 'CT', reason: 'Reason (claimed)', requester: 'Requester (claimed)', self_reported_hostname: 'Hostname (claimed)', mtls_identity: 'mTLS identity (verified)', observed_source_ip: 'Source IP', ssh_fingerprint: 'SSH public key fingerprint', digest: 'Request digest', expires_at: 'Expires', effect: 'Effect', target: 'Site and zones', policy_id: 'Policy ID', site_id: 'Site ID', list_id: 'Traffic list ID', before: 'Before', after: 'After', ordering: 'Current ordering', after_ordering: 'Proposed ordering'};
+const labels = {action: 'Action', ct_id: 'CT', reason: 'Reason (claimed)', requester: 'Requester (claimed)', self_reported_hostname: 'Hostname (claimed)', mtls_identity: 'mTLS identity (verified)', observed_source_ip: 'Source IP', ssh_fingerprint: 'SSH public key fingerprint', digest: 'Request digest', expires_at: 'Expires', effect: 'Effect', target: 'Site and zones', policy_id: 'Policy ID', site_id: 'Site ID', list_id: 'Traffic list ID', before: 'Before', after: 'After', ordering: 'Current ordering', after_ordering: 'Proposed ordering', steps_total: 'Steps', steps: 'Batch steps', before_order: 'Current ordering', after_order: 'Proposed ordering'};
 
 const el = (tag, cls, text) => {
   const node = document.createElement(tag);
@@ -318,7 +325,7 @@ const calloutsEl = document.getElementById('callouts');
   calloutsEl.append(box);
 });
 
-const renderOrderList = (title, items, highlightId, showMoves) => {
+const renderOrderList = (title, items, highlightId, showMoves, showBatchFlags) => {
   const wrap = el('div', '', '');
   wrap.style.marginBottom = '.75rem';
   wrap.append(el('div', 'raw-header', `${title} (${items.length})`));
@@ -330,17 +337,115 @@ const renderOrderList = (title, items, highlightId, showMoves) => {
   items.forEach(entry => {
     const pid = typeof entry === 'string' ? entry : entry.policy_id;
     const isHi = highlightId && pid === highlightId;
+    const isDeleted = showBatchFlags && typeof entry === 'object' && entry.deleted;
+    const isCreated = showBatchFlags && typeof entry === 'object' && entry.created;
     const isMoved = showMoves && typeof entry === 'object' && entry.moved;
-    const li = el('li', 'order-item' + (isHi ? ' highlight' : (isMoved ? ' moved' : '')));
+    const cls = isHi ? ' highlight' : (isDeleted ? ' deleted' : (isCreated ? ' created' : (isMoved ? ' moved' : '')));
+    const li = el('li', 'order-item' + cls);
     const idx = typeof entry === 'object' && entry.index ? entry.index : (ul.children.length + 1);
     li.append(el('span', 'order-idx', '#' + idx));
     li.append(el('span', '', pid));
     if (isHi) li.append(el('span', 'pill info', 'this rule'));
+    if (isDeleted) li.append(el('span', 'pill danger', 'deleted'));
+    if (isCreated) li.append(el('span', 'pill info', 'new'));
     if (isMoved) li.append(el('span', 'pill warn', 'moved'));
     ul.append(li);
   });
   wrap.append(ul);
   return wrap;
+};
+
+const renderDiffTable = (container, diff) => {
+  const safeDiff = diff || {changed: [], unchanged_count: 0, omitted_readonly: []};
+  if (!safeDiff.changed.length) {
+    container.append(el('p', 'diff-note', 'No write-field differences detected after normalization.'));
+  } else {
+    const table = el('table', 'diff-table');
+    const thead = el('thead');
+    const hr = el('tr');
+    ['Field', 'Before', 'After'].forEach(h => hr.append(el('th', '', h)));
+    thead.append(hr);
+    table.append(thead);
+    const tbody = el('tbody');
+    safeDiff.changed.forEach(row => {
+      const tr = el('tr');
+      const tdField = el('td', 'diff-field');
+      tdField.append(document.createTextNode(row.label));
+      if (row.is_activation) {
+        tdField.append(document.createTextNode(' '));
+        tdField.append(el('span', 'pill warn', 'ACTIVATES'));
+      }
+      if (row.is_extra) {
+        tdField.append(document.createTextNode(' '));
+        tdField.append(el('span', 'pill danger', 'EXTRA'));
+      }
+      const tdBefore = el('td');
+      tdBefore.append(el('span', 'diff-before', row.before_text));
+      const tdAfter = el('td');
+      tdAfter.append(el('span', 'diff-after' + (row.is_activation || row.is_extra ? ' warn' : ''), row.after_text));
+      tr.append(tdField, tdBefore, tdAfter);
+      tbody.append(tr);
+    });
+    table.append(tbody);
+    container.append(table);
+  }
+  const notes = [];
+  if (safeDiff.unchanged_count > 0) notes.push(`${safeDiff.unchanged_count} unchanged write ${safeDiff.unchanged_count === 1 ? 'field' : 'fields'}`);
+  if (safeDiff.omitted_readonly && safeDiff.omitted_readonly.length) notes.push(`read-only metadata omitted from diff (${safeDiff.omitted_readonly.join(', ')})`);
+  if (notes.length) container.append(el('div', 'diff-note', notes.join(' · ')));
+};
+
+const renderRuleSummary = (container, rule, srcDisplay, dstDisplay, pos) => {
+  const dl = el('dl', 'kv');
+  const flow = el('span', 'flow-box');
+  flow.append(el('span', '', srcDisplay), el('span', 'arrow', '→'), el('span', '', dstDisplay));
+  addKvRow(dl, 'Flow', flow);
+  const act = el('span', 'chips');
+  const aType = rule.action.type;
+  act.append(el('span', 'pill exact ' + (aType === 'ALLOW' ? 'ok' : 'danger'), rule.action.summary));
+  act.append(el('span', 'pill ' + (rule.enabled ? 'warn' : 'neutral'), rule.enabled ? 'ENABLED' : (rule.enabled === false ? 'DISABLED' : 'ENABLED STATE UNKNOWN')));
+  addKvRow(dl, 'Action', act);
+  const protoNode = el('span', 'copy-row');
+  protoNode.append(el('span', '', rule.protocol_text));
+  if (rule.protocol_negated) protoNode.append(el('span', 'pill warn', 'EXCEPT'));
+  addKvRow(dl, 'Protocol', protoNode);
+
+  const renderSide = (label, side) => {
+    const box = el('span', 'copy-row');
+    box.append(el('span', 'mono', side.target_text));
+    if (side.port_text && side.port_text !== 'Any') box.append(el('span', 'chip', 'Port: ' + side.port_text));
+    else box.append(el('span', 'chip', 'Port: Any'));
+    if (side.negated) box.append(el('span', 'pill warn', 'EXCEPT'));
+    addKvRow(dl, label, box);
+  };
+  renderSide('Source', rule.source);
+  renderSide('Destination', rule.destination);
+
+  if (pos && pos.found) {
+    addKvRow(dl, 'Position', `#${pos.index} of ${pos.total_in_section} in ${pos.section} (${pos.before_count} before / ${pos.after_count} after)`);
+  } else if (pos) {
+    addKvRow(dl, 'Ordering', `${pos.before_count} before / ${pos.after_count} after system-defined`);
+  }
+  const opts = el('span', 'chips');
+  opts.append(el('span', 'chip', 'Logging: ' + (rule.logging_enabled ? 'ON' : (rule.logging_enabled === false ? 'OFF' : '—'))));
+  opts.append(el('span', 'chip', 'Flow report: ' + (rule.report_flow_enabled ? 'ON' : (rule.report_flow_enabled === false ? 'OFF' : '—'))));
+  opts.append(el('span', 'chip', 'Schedule: ' + rule.schedule_text));
+  if (rule.connection_states) opts.append(el('span', 'chip', 'States: ' + rule.connection_states));
+  if (rule.ipsec_filter) opts.append(el('span', 'chip', 'IPsec: ' + rule.ipsec_filter));
+  addKvRow(dl, 'Options', opts);
+  if (rule.description) addKvRow(dl, 'Description', rule.description);
+  else if (rule.description_note) addKvRow(dl, 'Description', el('span', 'chip', rule.description_note));
+  container.append(dl);
+
+  const extras = rule.extra_fields || {};
+  const extraKeys = Object.keys(extras);
+  if (extraKeys.length) {
+    const exTitle = el('div', 'card-title', 'Other fields (raw values that the summary does not decode)');
+    exTitle.style.marginTop = '1rem';
+    const exDl = el('dl', 'kv raw-keys');
+    extraKeys.forEach(k => addKvRow(exDl, k, el('span', 'mono', extras[k])));
+    container.append(exTitle, exDl);
+  }
 };
 
 const primary = document.getElementById('primary-sections');
@@ -350,42 +455,7 @@ if (view.kind === 'unifi_policy') {
   if (view.operation === 'update') {
     const diffCard = el('section', 'card');
     diffCard.append(el('div', 'card-title', `Changes (${diff.changed.length} ${diff.changed.length === 1 ? 'field' : 'fields'} modified)`));
-    if (!diff.changed.length) {
-      diffCard.append(el('p', 'diff-note', 'No write-field differences detected after normalization.'));
-    } else {
-      const table = el('table', 'diff-table');
-      const thead = el('thead');
-      const hr = el('tr');
-      ['Field', 'Before', 'After'].forEach(h => hr.append(el('th', '', h)));
-      thead.append(hr);
-      table.append(thead);
-      const tbody = el('tbody');
-      diff.changed.forEach(row => {
-        const tr = el('tr');
-        const tdField = el('td', 'diff-field');
-        tdField.append(document.createTextNode(row.label));
-        if (row.is_activation) {
-          tdField.append(document.createTextNode(' '));
-          tdField.append(el('span', 'pill warn', 'ACTIVATES'));
-        }
-        if (row.is_extra) {
-          tdField.append(document.createTextNode(' '));
-          tdField.append(el('span', 'pill danger', 'EXTRA'));
-        }
-        const tdBefore = el('td');
-        tdBefore.append(el('span', 'diff-before', row.before_text));
-        const tdAfter = el('td');
-        tdAfter.append(el('span', 'diff-after' + (row.is_activation || row.is_extra ? ' warn' : ''), row.after_text));
-        tr.append(tdField, tdBefore, tdAfter);
-        tbody.append(tr);
-      });
-      table.append(tbody);
-      diffCard.append(table);
-    }
-    const notes = [];
-    if (diff.unchanged_count > 0) notes.push(`${diff.unchanged_count} unchanged write ${diff.unchanged_count === 1 ? 'field' : 'fields'}`);
-    if (diff.omitted_readonly && diff.omitted_readonly.length) notes.push(`read-only metadata omitted from diff (${diff.omitted_readonly.join(', ')})`);
-    if (notes.length) diffCard.append(el('div', 'diff-note', notes.join(' · ')));
+    renderDiffTable(diffCard, diff);
     primary.append(diffCard);
   }
 
@@ -393,57 +463,7 @@ if (view.kind === 'unifi_policy') {
   if (rule) {
     const ruleCard = el('section', 'card');
     ruleCard.append(el('div', 'card-title', view.operation === 'delete' ? 'Rule being deleted' : 'Effective rule (after approval)'));
-    const dl = el('dl', 'kv');
-    const flow = el('span', 'flow-box');
-    flow.append(el('span', '', view.verification.source_zone.display), el('span', 'arrow', '→'), el('span', '', view.verification.destination_zone.display));
-    addKvRow(dl, 'Flow', flow);
-    const act = el('span', 'chips');
-    const aType = rule.action.type;
-    act.append(el('span', 'pill exact ' + (aType === 'ALLOW' ? 'ok' : 'danger'), rule.action.summary));
-    act.append(el('span', 'pill ' + (rule.enabled ? 'warn' : 'neutral'), rule.enabled ? 'ENABLED' : (rule.enabled === false ? 'DISABLED' : 'ENABLED STATE UNKNOWN')));
-    addKvRow(dl, 'Action', act);
-    const protoNode = el('span', 'copy-row');
-    protoNode.append(el('span', '', rule.protocol_text));
-    if (rule.protocol_negated) protoNode.append(el('span', 'pill warn', 'EXCEPT'));
-    addKvRow(dl, 'Protocol', protoNode);
-
-    const renderSide = (label, side) => {
-      const box = el('span', 'copy-row');
-      box.append(el('span', 'mono', side.target_text));
-      if (side.port_text && side.port_text !== 'Any') box.append(el('span', 'chip', 'Port: ' + side.port_text));
-      else box.append(el('span', 'chip', 'Port: Any'));
-      if (side.negated) box.append(el('span', 'pill warn', 'EXCEPT'));
-      addKvRow(dl, label, box);
-    };
-    renderSide('Source', rule.source);
-    renderSide('Destination', rule.destination);
-
-    const pos = view.position;
-    if (pos && pos.found) {
-      addKvRow(dl, 'Position', `#${pos.index} of ${pos.total_in_section} in ${pos.section} (${pos.before_count} before / ${pos.after_count} after)`);
-    } else if (pos) {
-      addKvRow(dl, 'Ordering', `${pos.before_count} before / ${pos.after_count} after system-defined`);
-    }
-    const opts = el('span', 'chips');
-    opts.append(el('span', 'chip', 'Logging: ' + (rule.logging_enabled ? 'ON' : (rule.logging_enabled === false ? 'OFF' : '—'))));
-    opts.append(el('span', 'chip', 'Flow report: ' + (rule.report_flow_enabled ? 'ON' : (rule.report_flow_enabled === false ? 'OFF' : '—'))));
-    opts.append(el('span', 'chip', 'Schedule: ' + rule.schedule_text));
-    if (rule.connection_states) opts.append(el('span', 'chip', 'States: ' + rule.connection_states));
-    if (rule.ipsec_filter) opts.append(el('span', 'chip', 'IPsec: ' + rule.ipsec_filter));
-    addKvRow(dl, 'Options', opts);
-    if (rule.description) addKvRow(dl, 'Description', rule.description);
-    else if (rule.description_note) addKvRow(dl, 'Description', el('span', 'chip', rule.description_note));
-    ruleCard.append(dl);
-
-    const extras = rule.extra_fields || {};
-    const extraKeys = Object.keys(extras);
-    if (extraKeys.length) {
-      const exTitle = el('div', 'card-title', 'Other fields (raw values that the summary does not decode)');
-      exTitle.style.marginTop = '1rem';
-      const exDl = el('dl', 'kv raw-keys');
-      extraKeys.forEach(k => addKvRow(exDl, k, el('span', 'mono', extras[k])));
-      ruleCard.append(exTitle, exDl);
-    }
+    renderRuleSummary(ruleCard, rule, view.verification.source_zone.display, view.verification.destination_zone.display, view.position);
     primary.append(ruleCard);
   }
 
@@ -453,8 +473,75 @@ if (view.kind === 'unifi_policy') {
     drawer.classList.remove('hidden');
     document.getElementById('ordering-summary').textContent = `Ordering context (${ord.before_count} before / ${ord.after_count} after system-defined)`;
     const content = document.getElementById('ordering-content');
-    content.append(renderOrderList('beforeSystemDefined', ord.before_system_defined, ord.highlight_id, false));
-    content.append(renderOrderList('afterSystemDefined', ord.after_system_defined, ord.highlight_id, false));
+    content.append(renderOrderList('beforeSystemDefined', ord.before_system_defined, ord.highlight_id, false, false));
+    content.append(renderOrderList('afterSystemDefined', ord.after_system_defined, ord.highlight_id, false, false));
+  }
+} else if (view.kind === 'unifi_policy_batch') {
+  const batch = view.batch;
+  const summaryCard = el('section', 'card');
+  summaryCard.append(el('div', 'card-title', `Batch overview (${batch.steps_total} ${batch.steps_total === 1 ? 'step' : 'steps'})`));
+  const sDl = el('dl', 'kv');
+  const flow = el('span', 'flow-box');
+  flow.append(el('span', '', view.verification.source_zone.display), el('span', 'arrow', '→'), el('span', '', view.verification.destination_zone.display));
+  addKvRow(sDl, 'Flow', flow);
+  const breakdown = el('span', 'chips');
+  if (batch.creates) breakdown.append(el('span', 'chip add', `${batch.creates} create`));
+  if (batch.updates) breakdown.append(el('span', 'chip', `${batch.updates} update`));
+  if (batch.deletes) breakdown.append(el('span', 'chip rem', `${batch.deletes} delete`));
+  breakdown.append(el('span', 'pill ' + (batch.has_after_order ? 'warn' : 'neutral'), batch.has_after_order ? 'Reorder included' : 'No reorder'));
+  addKvRow(sDl, 'Operations', breakdown);
+  addKvRow(sDl, 'Proposal digest', copyable(batch.proposal_digest || view.digest));
+  summaryCard.append(sDl);
+  primary.append(summaryCard);
+
+  (batch.steps || []).forEach(step => {
+    const card = el('section', 'card');
+    const hdr = el('div', 'batch-step-header');
+    const opBadgeCls = step.op === 'delete' ? 'danger' : (step.op === 'update' ? 'warn' : 'info');
+    hdr.append(el('div', 'card-title', `Step ${step.index + 1} of ${batch.steps_total}`));
+    const badges = el('span', 'chips');
+    badges.append(el('span', 'pill ' + opBadgeCls, step.op));
+    if (step.client_ref) badges.append(el('span', 'chip', step.client_ref));
+    if (step.policy_id) badges.append(copyable(step.policy_id));
+    hdr.append(badges);
+    card.append(hdr);
+    card.append(el('div', 'batch-step-title', step.title || ''));
+    if (step.subtitle) card.append(el('div', 'batch-step-sub', step.subtitle));
+    if (step.op === 'update') {
+      renderDiffTable(card, step.diff);
+      if (step.rule) {
+        const ruleTitle = el('div', 'card-title', 'Effective rule (after approval)');
+        ruleTitle.style.marginTop = '1rem';
+        card.append(ruleTitle);
+        renderRuleSummary(card, step.rule, view.verification.source_zone.display, view.verification.destination_zone.display, null);
+      }
+    } else if (step.rule) {
+      renderRuleSummary(card, step.rule, view.verification.source_zone.display, view.verification.destination_zone.display, null);
+    }
+    primary.append(card);
+  });
+
+  const ord = batch.ordering;
+  if (ord && ord.has_after_order) {
+    const ordCard = el('section', 'card');
+    ordCard.append(el('div', 'card-title', `Ordering preview (${ord.moved_count} surviving ${ord.moved_count === 1 ? 'policy' : 'policies'} moved)`));
+    const grid = el('div', 'order-compare');
+    const beforeCol = el('div');
+    beforeCol.append(renderOrderList('beforeSystemDefined (before)', ord.before_system_defined_before, null, true, true));
+    beforeCol.append(renderOrderList('afterSystemDefined (before)', ord.after_system_defined_before, null, true, true));
+    const afterCol = el('div');
+    afterCol.append(renderOrderList('beforeSystemDefined (after)', ord.before_system_defined_after, null, true, true));
+    afterCol.append(renderOrderList('afterSystemDefined (after)', ord.after_system_defined_after, null, true, true));
+    grid.append(beforeCol, afterCol);
+    ordCard.append(grid);
+    primary.append(ordCard);
+  } else if (ord && (ord.before_system_defined_before.length || ord.after_system_defined_before.length)) {
+    const drawer = document.getElementById('ordering-drawer');
+    drawer.classList.remove('hidden');
+    document.getElementById('ordering-summary').textContent = `Ordering context (${ord.before_count} before / ${ord.after_count} after system-defined)`;
+    const content = document.getElementById('ordering-content');
+    content.append(renderOrderList('beforeSystemDefined', ord.before_system_defined_before, null, false, true));
+    content.append(renderOrderList('afterSystemDefined', ord.after_system_defined_before, null, false, true));
   }
 } else if (view.kind === 'unifi_reorder') {
   const r = view.reorder;

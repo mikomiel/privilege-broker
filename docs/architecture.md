@@ -229,11 +229,14 @@ library call whose configuration is explicit constructor input.
 The optional provider uses the shared credential store and audit journal.
 It binds a browser passkey challenge to one immutable proposal for a
 user-defined firewall policy (`create`, `update`, `delete`), zone-pair policy
-ordering (`reorder`), or an opted-in site traffic-matching list
+ordering (`reorder`), a single-zone-pair policy batch (`policy_batch`, up to 20
+steps with optional final ordering), or an opted-in site traffic-matching list
 (`traffic_list_create`, `traffic_list_update`, `traffic_list_delete`). The
 configured UniFi executor atomically claims an approved request and receives a
 signed grant for that proposal. A result is accepted from that executor and
-shown to the original requester. The requester can also list its own requests
+shown to the original requester (`policy_batch` reports bounded `result.batch`
+details, omitted from list summaries to keep responses compact). The requester
+can also list its own requests
 through `GET /v1/unifi/requests` with non-secret summary fields only, optional
 effective-status filtering, and a bounded limit. The maintenance task
 [stores the expiry](configuration.md#stored-expiry) of the requests of both providers. It also prunes expired, denied,
