@@ -202,6 +202,7 @@ needs the same token as `/ready`, and hides itself in the same way.
 
 | Metric | Type | Meaning |
 | --- | --- | --- |
+| `privilege_broker_build_info` | Gauge | Always 1. The label `version` gives the version of the installed package, or `unknown` |
 | `privilege_broker_ready` | Gauge | 1 for each readiness `check` that passes or is not required, or 0 |
 | `privilege_broker_database_free_bytes` | Gauge | Free bytes on the file system of the database |
 | `privilege_broker_http_replies_total` | Counter | HTTP replies for each `route`, `method` and `status` |
@@ -791,7 +792,9 @@ clears the cookie. The session ends when its passkey or its admin is not active.
 The session gives access to the history and can mark an
 [unknown outcome](#unknown-outcomes) as checked, with `POST` to
 `/v1/operator/requests/{request_id}/checked` and the matching `Origin` header. It
-can do nothing else without a passkey. Approving any request
+can do nothing else without a passkey. The console shows a signed-in admin the
+version of the service that runs. No reply without authentication contains the
+version. Approving any request
 still requires a fresh per-request, digest-bound passkey assertion, and direct
 approval URLs remain reachable without signing in first. A PVE row shows the
 state and the code that the worker reported, with the words `reported by the
