@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import shutil
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -64,7 +65,12 @@ def upgrade(version: str, source: str | None, unit: str | None, with_mcp_server:
     updater._require_person("upgrade")
     if re.fullmatch(updater._VERSION, version) is None:
         raise UpdaterError("upgrade: it needs a version X.Y.Z")
-    with _open(unit) as versions:
+    source = source if source is None else os.path.abspath(source)
+    if source is not None and not source.isprintable():  # The messages show it, also in a command to copy.
+        raise UpdaterError("upgrade: the path of --from has a character that a terminal cannot show")
+    words = [version, *([] if source is None else ["--from", source])]
+    again = shlex.join(words + ["--with-mcp-server"] * with_mcp_server)  # For the steps of a first use.
+    with _open(unit, again) as versions:
         host = _look(versions, unit)
     current, name = host.current, unit or _UNIT
     if current is not None and updater._order(version) < updater._order(current):
@@ -78,13 +84,12 @@ def upgrade(version: str, source: str | None, unit: str | None, with_mcp_server:
     if current is None and host.ran:
         raise UpdaterError(f"worker: stop {name} first, because there is no version to go back to")
     mcp_server = with_mcp_server or host.keeps_mcp_server
-    source = source if source is None else os.path.abspath(source)
     trial = f"it must run for {updater._STABLE_SECONDS} seconds, or {current} comes back"
     origin = "GitHub" if source is None else f"the directory {source!r}, without a network"
     print(f"\nCurrent version: {current or 'none'}\nNew version:     {version}\nFiles from:      {origin}")
     print(f"Release notes:   {updater._NOTES}{version}\nMCP server:      {'yes' if mcp_server else 'no'}")
     _ask("upgrade", host, name, trial, f"Update the broker first: {_BROKER_RULE}", f"Install {version}?")
-    with _open_again("upgrade", host, unit) as versions, _removes_failed(versions, version):
+    with _open_again("upgrade", host, unit, again) as versions, _removes_failed(versions, version):
         updater._report(f"Files and check of {version}. Nothing stops before they pass.")
         with updater_exchange._names_current(versions, "nothing was stopped"):
             _build(versions, version, mcp_server, source)
@@ -153,25 +158,26 @@ def _done(result: str, version: str, mcp_server: bool) -> int:
 
 
 @contextmanager
-def _open(unit: str | None) -> Iterator[Versions]:
+def _open(unit: str | None, again: str = "X.Y.Z") -> Iterator[Versions]:
+    """Open the versions. For a first use, show the steps with *again*, the words after ``upgrade``."""
     try:
         with open_versions(_BASE, _LINK) as versions:
             yield versions
     except NoVersionDirectories as exc:
-        name, option = unit or _UNIT, "" if unit is None else f" --worker-unit {unit}"
+        name, option = unit or _UNIT, "" if unit is None else f" --worker-unit {shlex.quote(unit)}"
         condition = f'only if "systemctl is-active {name}" says "active" or "activating" before them'
         raise UpdaterError(
             f"{exc}. Nothing was changed. For the first use, read docs/component-updates.md, and then\n"
             f"(run the systemctl lines {condition}):\n"
             f"  systemctl stop {name}\n  mv {_LINK} {_LINK}-before\n"
-            f"  run upgrade X.Y.Z{option}\n  systemctl start {name}"
+            f"  run upgrade {again}{option}\n  systemctl start {name}"
         ) from None
 
 
 @contextmanager
-def _open_again(command: str, host: _Host, unit: str | None) -> Iterator[Versions]:
+def _open_again(command: str, host: _Host, unit: str | None, again: str = "X.Y.Z") -> Iterator[Versions]:
     """Open the versions after the question, and fail if the host is not the one of the question."""
-    with _open(unit) as versions:
+    with _open(unit, again) as versions:
         if _look(versions, unit, returns=command == "return") != host:
             raise UpdaterError(f"{command}: the version or the worker changed during the question; run it again")
         yield versions
