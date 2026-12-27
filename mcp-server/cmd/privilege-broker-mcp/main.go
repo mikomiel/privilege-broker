@@ -39,7 +39,7 @@ func loadConfiguration(getenv func(string) string) (*bridge, error) {
 	if len(problems) > 0 {
 		return nil, errors.Join(problems...)
 	}
-	return &bridge{command: newCommand(argv, callTimeout), publicURL: publicURL}, nil
+	return &bridge{command: newCommand(argv, callTimeout), publicURL: publicURL, version: version}, nil
 }
 
 func main() {

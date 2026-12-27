@@ -117,6 +117,9 @@ The [nginx example](../examples/frontend/nginx.conf) and the
 [First installation](first-installation.md) uses nginx and says how to
 [use Caddy](first-installation.md#use-caddy-in-place-of-nginx).
 
+Both examples remove each header that they do not name, so also the optional
+[versions of the components](#versions-of-the-components). The calls work without them.
+
 Keep the backend inaccessible to agents and untrusted local processes. Loopback
 alone does not authenticate a local caller. Disable Uvicorn proxy-header
 rewriting as shown above so the peer remains the actual local frontend, not an
@@ -793,8 +796,9 @@ The session gives access to the history and can mark an
 [unknown outcome](#unknown-outcomes) as checked, with `POST` to
 `/v1/operator/requests/{request_id}/checked` and the matching `Origin` header. It
 can do nothing else without a passkey. The console shows a signed-in admin the
-version of the service that runs. No reply without authentication contains the
-version. Approving any request
+version of the service that runs and the
+[versions of the components](#versions-of-the-components). No reply without
+authentication contains a version. Approving any request
 still requires a fresh per-request, digest-bound passkey assertion, and direct
 approval URLs remain reachable without signing in first. A PVE row shows the
 state and the code that the worker reported, with the words `reported by the
@@ -817,6 +821,49 @@ the bootstrap enrollment on a new installation, or the
 `{"version": 1, "containers": {"9001": "app-example"}}`. Unreadable files,
 extra keys, non-integer versions, non-positive or non-decimal container keys,
 and empty or overlong labels fail closed at startup.
+
+### Versions of the components
+
+The worker, the bridge and the MCP server report their version when they contact the
+broker. A signed-in admin sees them in the console under `Components`: for each agent
+identity, the last version of each component and the time of its last call.
+
+| Header | Sent by | Value |
+| --- | --- | --- |
+| `Component-Version` | Worker and bridge command, with each call | `worker/` or `bridge/` and the version, for example `worker/1.2.3` |
+| `Mcp-Server-Version` | Bridge command, when an MCP server started it and gave its version | The version, for example `1.2.3` |
+
+- A version is a claim of the component. The broker does not verify it, and it has no
+  effect on a permission, a limit or a reply. It is not in the audit log or the metrics.
+- `unknown` means that the header was missing or its value was not usable. A usable
+  version has 1 to 64 letters, digits or characters of `.+!_-`. An older component and a
+  client that is not from this project, for example a UniFi executor, are `unknown`.
+- Only a verified agent identity makes an entry. The service keeps the last 200 entries
+  in memory. After a restart, a component is missing until its next call. A worker
+  without a request does not contact the broker.
+
+The TLS frontend must pass both headers. If all components are `unknown`, it probably
+removes them. For the [examples](#frontend-trust-boundary), add these lines to the block
+for the agents. nginx:
+
+```nginx
+proxy_set_header Component-Version  $http_component_version;
+proxy_set_header Mcp-Server-Version $http_mcp_server_version;
+```
+
+Caddy, the first four lines before `reverse_proxy` and the others at its end:
+
+```caddyfile
+@no_component not header_regexp Component-Version .
+vars @no_component no_component Component-Version
+@no_server not header_regexp Mcp-Server-Version .
+vars @no_server no_server Mcp-Server-Version
+
+header_up Component-Version {header.Component-Version}
+header_up Mcp-Server-Version {header.Mcp-Server-Version}
+header_up -{vars.no_component}
+header_up -{vars.no_server}
+```
 
 ### Security page (`/security`)
 
@@ -1174,6 +1221,9 @@ worker_config = WorkerConfig(
 )
 ```
 
+With `component="worker"` or `component="bridge"` in `BrokerClientConfig`, the client
+reports its [version](#versions-of-the-components). The two commands set it.
+
 The client connects directly to the configured HTTPS endpoint with environment
 proxies disabled. It rejects every redirect, including same-origin redirects,
 rather than forwarding the mTLS context or accepting a downgrade to HTTP.
@@ -1401,7 +1451,9 @@ It reads one JSON frame from stdin, at most 64 KiB in 10 seconds:
 ```
 
 `id` is a new random value of 32 lowercase hex digits. The operation `status`
-has the one argument `request_id`. The command refuses every other member,
+has the one argument `request_id`. The optional member `mcp_server_version` has the
+[version of the MCP server](#versions-of-the-components); a bad value is `unknown` and
+refuses nothing. The command refuses every other member,
 duplicate names and trailing data before it reads a credential or contacts the
 broker. The reply is one line with the same `version` and `id`, and an `outcome`:
 
@@ -1482,6 +1534,10 @@ The server runs one command at a time and stops it after 30 seconds or 1 MiB of
 output. It cannot stop a process of another account, for example after `sudo`.
 Then the call returns after about 34 seconds. The next call waits at most 30
 seconds for that process, and then reports that another call still runs.
+
+A create call gives the version of the server to the bridge command. A command of release
+0.12.0 or earlier refuses this before it contacts the broker. The server then starts it
+once more without the version, and does not send the version again until it restarts.
 
 A create call without a valid reply is reported as unknown, and the server never
 repeats it. Only the bridge can repeat a call to the broker, as described for the

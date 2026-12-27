@@ -45,6 +45,12 @@ func helper(mode, file string) {
 	switch mode {
 	case "created":
 		created(testURL)
+	case "old-bridge":
+		if !hasExactly(frame, "version", "id", "operation", "arguments") {
+			reply(`"outcome": "refused", "message": "the frame members are not valid"`)
+			return
+		}
+		created(testURL)
 	case "slow":
 		time.Sleep(300 * time.Millisecond)
 		created(testURL)
@@ -237,6 +243,49 @@ func TestACreatedRequestAndItsFrame(t *testing.T) {
 	arguments := frame["arguments"].(map[string]any)
 	if arguments["reason"] != createArguments["reason"] || !hasExactly(arguments, "action", "ct_id", "reason") {
 		t.Errorf("frame %v", frame)
+	}
+}
+
+// The version goes only into a create call. An old bridge command refuses the
+// frame before it contacts the broker, so exactly one more start is safe.
+func TestTheVersionOfTheServerInTheFrame(t *testing.T) {
+	program, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const create, status = "pve_mutation_request", "pve_mutation_status"
+	for _, row := range []struct {
+		mode  string
+		tools []string
+		want  []any
+	}{
+		{"created", []string{create, create}, []any{"1.2.3", "1.2.3"}},
+		{"succeeded", []string{status}, []any{nil}},
+		{"old-bridge", []string{create, create}, []any{"1.2.3", nil, nil}},
+	} {
+		file := filepath.Join(t.TempDir(), "starts")
+		c := newCommand([]string{program, "helper", row.mode, file}, callTimeout)
+		f := serve(t, &bridge{command: c, publicURL: testURL, version: "1.2.3"})
+		for _, tool := range row.tools {
+			arguments := createArguments
+			if tool == status {
+				arguments = statusArguments
+			}
+			if text, failed := f.call(t.Context(), t, tool, arguments); failed {
+				t.Errorf("%s: got %q", row.mode, text)
+			}
+		}
+		var got []any
+		for _, line := range (fixture{file: file}).starts() {
+			frame, err := decodeObject([]byte(line))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, frame["mcp_server_version"])
+		}
+		if fmt.Sprint(got) != fmt.Sprint(row.want) {
+			t.Errorf("%s: got %v, want %v", row.mode, got, row.want)
+		}
 	}
 }
 
