@@ -15,4 +15,4 @@ def _no_release_lookup(monkeypatch) -> None:
             raise OSError("a test must not use the network")
 
         monkeypatch.setattr(updater, "_open_release", refuse)
-        monkeypatch.setattr(updater, "_release_notice", lambda known: None)
+        monkeypatch.setattr(updater, "_release_notice", lambda known, pin, container: None)
