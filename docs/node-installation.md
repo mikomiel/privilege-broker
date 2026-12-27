@@ -241,12 +241,13 @@ way in, and the fixed wrapper.
    procedure, or if this node never accepted a lease for the lease key in
    `lease.pub`.
 
-4. **Keep the database.** The new dispatcher runs as `pve-ai-ops`. Choose one way.
+4. **Keep the database.** The new dispatcher runs as `pve-ai-ops`. If this account does not
+   exist, create it now ([step 2 of the installation](#install)). Skip the rest of this step
+   if step 3 permits an empty database. If not, choose one way.
    - **The same file.** Keep it if it is not below `/usr/local/lib/privilege-broker`
      or `/usr/local/lib/privilege-broker-releases`, and its directory is only
-     for the claim database. Create the account first
-     ([step 2 of the installation](#install)) if it does not exist. Then give the
-     directory and the files to it, and name the path in the wrapper in step 6:
+     for the claim database. Give the directory and the files to the new account,
+     and name the path in the wrapper in step 6:
 
      ```sh
      chown pve-ai-ops:pve-ai-ops "$(dirname "$db")" "$db"*
@@ -291,27 +292,44 @@ way in, and the fixed wrapper.
    the database at its old path, change `--claim-db` in the new wrapper.
 
 7. **Check.** Run `ls -l` on the `--claim-db` path of the wrapper: the database
-   must be there. Then run [step 5 of the installation](#install) with that path.
+   must be there. Only if step 3 permits an empty database, no file may be there yet,
+   and the first operation creates it. Then run [step 5 of the installation](#install)
+   with that path.
 
 8. **Permit operations again.** Make sure that the old way in stays removed: two
    ways in can use two databases. Start the daemon
    ([step 6](#install)), set the worker's target and known-hosts file as that
    section says, and start the worker. Make one real request for a granted
    container and approve it. It must succeed, and the command of step 3 must show
-   one claim more. This proves that the dispatcher uses this database.
+   one claim more, or exactly one if you started without a database. This proves that
+   the dispatcher uses this database.
 
 ### Go back
 
-Stop new operations as in step 2. Restore the saved files, the old programs and
-the old way in. If you renamed the program directory, remove the link and give it
-its name back, as in [first use](component-updates.md#first-use).
-
 **After the new dispatcher used a lease, the old one must use the same current
-database.** An older copy permits that lease again. Set the old dispatcher to the
-current path, and give the files to its account. If it cannot use another path,
-first move the old database files at its path away. Then copy the current database
-and its `-wal` file there, as in step 4, with its account as the owner. Before
-step 8, the new dispatcher used no lease, so the old database is still current.
+database.** An older copy permits that lease again. So the old way in opens last:
+
+1. Stop new operations as in step 2. If the node has `privilege-broker-sshd.service`, also
+   run `systemctl disable --now privilege-broker-sshd.service`. Both ways in stay closed
+   until point 5.
+2. Restore the old programs and their settings, but not yet a file, line or daemon that
+   lets the worker in. If you renamed the program directory, remove the link and give it
+   its name back, as in [first use](component-updates.md#first-use).
+3. Run the command of step 3 for the current database, the one in the new wrapper, as
+   `pve-ai-ops`. Write both values down. Then give this database to the old dispatcher:
+   - If it can use the current path, set it to that path. Give the directory and the
+     files to its account, with the commands for the same file in step 4 and the old
+     account in place of `pve-ai-ops`.
+   - If not, move the old database files at its path away, also `-wal` and `-shm`. Copy
+     the current database and its `-wal` file there with the `install` commands of step 4
+     and the old account as the owner. This account must also own the directory.
+4. Run the command of step 3 as the old account, for the path that the old dispatcher
+   uses. It must print the same two values. If not, stop here.
+5. Restore the old way in, and start the worker with its old target.
+
+If you go back before step 6, the old database is still the current one: in point 3, only
+give its directory and files back to the old account. If you started without a database
+and no operation ran, there is still none, so leave out points 3 and 4.
 
 Releases 0.2.0 to 0.13.0 have the same claim table. A later release may only add
 to the database, and the dispatcher of the previous minor release must work with
