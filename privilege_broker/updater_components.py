@@ -64,7 +64,7 @@ def upgrade(version: str, unit: str | None, with_mcp_server: bool) -> int:
         raise UpdaterError(f"worker: stop {name} first, because there is no version to go back to")
     mcp_server = with_mcp_server or host.mcp_server
     _ask(host, version, name, mcp_server)
-    with _open(unit) as versions:
+    with _open(unit) as versions, _removes_failed(versions, version):
         if _look(versions, unit) != host:
             raise UpdaterError("upgrade: the version or the worker changed during the question; run the command again")
         updater._report(f"Download and check of {version}. Nothing stops before they pass.")
@@ -72,10 +72,11 @@ def upgrade(version: str, unit: str | None, with_mcp_server: bool) -> int:
             _build(versions, version, mcp_server)
             if host.unchecked is None:
                 _check(versions, version, name, host.options)
-        if host.ran:
-            updater._report(f"{name} stops now. It first completes its operation, so this can take minutes.")
+        stops = f"{name} stops now. It first completes its operation, so this can take minutes."
         try:
-            result = updater_exchange.exchange(versions, version, name)
+            result = updater_exchange.exchange(
+                versions, version, name, current=current, ran=host.ran, before_stop=lambda: updater._report(stops)
+            )
         except UpdaterError as exc:
             raise UpdaterError(f"the update to {version} failed: {exc}") from exc
         try:
@@ -99,6 +100,29 @@ def _open(unit: str | None) -> Iterator[Versions]:
             f"  systemctl stop {unit or _UNIT}\n  mv {_LINK} {_LINK}-before\n"
             f"  run this command again\n  systemctl start {unit or _UNIT}"
         ) from None
+
+
+@contextmanager
+def _removes_failed(versions: Versions, version: str) -> Iterator[None]:
+    """After a failure, remove *version* if this run built it: a return must not find it.
+
+    It stays while it is current, while an exchange is not complete, and as the only version.
+    """
+    before = versions.installed()
+    try:
+        yield
+    except (UpdaterError, KeyboardInterrupt) as failure:
+        text = str(failure) or "interrupted"
+        try:
+            installed = versions.installed()
+            others = [name for name in installed if name != version]
+            unused = versions.current() != version and updater_exchange._read_record(versions) is None
+            if others and unused and version in installed and version not in before:
+                versions.keep_only(others)
+        except (UpdaterError, KeyboardInterrupt) as second:
+            if (reason := str(second) or "interrupted") not in text:
+                raise UpdaterError(f"{text}.\n{version} was not removed: {reason}") from failure
+        raise
 
 
 def _look(versions: Versions, unit: str | None) -> _Host:

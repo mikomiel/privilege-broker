@@ -38,7 +38,9 @@ The command shows both versions and asks. After your `y`, it does these steps:
    process must run for 30 seconds. If not, the earlier version comes back.
 
 Status 0 means that the new version is current. Each other status is a failure, and the
-message names the current version. **The trial does not prove that the worker reaches the
+message names the current version. After a failure, the command removes the version that it
+built, and the next try builds it again. It stays if it is current, if it is the only one, or if a
+person must act. **The trial does not prove that the worker reaches the
 broker.** Read `journalctl -u privilege-broker-worker.service` after the update.
 
 The question says if the check cannot run, for example because the unit has
