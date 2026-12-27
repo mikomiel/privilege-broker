@@ -1,7 +1,8 @@
 """Command that installs an approved and attested newer release of the service.
 
 ``check`` reads the approved image from a file, reads the running release from
-Podman and verifies the attestation of a newer release. It changes nothing.
+Podman and verifies the attestation of a newer release. It changes nothing. It also
+asks GitHub for the newest release, only to print a notice.
 
 ``approve`` finds the digest of a version, asks a person, writes that file and
 starts the unit that runs ``apply``. ``doctor``, in ``updater_doctor``, checks the
@@ -19,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import http.client
 import json
 import os
 import re
@@ -30,12 +32,14 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
 from . import updater_storage
+from .core.redirects import RejectRedirects
 from .updater_storage import State, Storage, UpdaterError, open_storage, write_all
 
 # These are not options, because an option could turn the attestation check off.
@@ -43,6 +47,9 @@ _IMAGE = "ghcr.io/mikomiel/privilege-broker"
 _IDENTITY = "https://github.com/mikomiel/privilege-broker/.github/workflows/release.yml@refs/tags/v"
 _NOTES = "https://github.com/mikomiel/privilege-broker/releases/tag/v"
 _ISSUER = "https://token.actions.githubusercontent.com"
+_LATEST = "https://api.github.com/repos/mikomiel/privilege-broker/releases/latest"
+_LATEST_SECONDS = 5
+_LATEST_LIMIT = 1024 * 1024
 _COSIGN = "/usr/local/bin/cosign"
 _PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 # No other variable reaches a tool: cosign has variables that change its trust root.
@@ -307,14 +314,42 @@ def find_update(pin: str, container: str) -> tuple[str, str, Release | None]:
     return version, image, release
 
 
-def check(pin: str, container: str) -> int:
+def _open_release() -> http.client.HTTPResponse:
+    # A redirect is refused, so the request cannot leave this host name or HTTPS.
+    request = urllib.request.Request(_LATEST, headers={"User-Agent": "privilege-broker-updater"})
+    return urllib.request.build_opener(RejectRedirects).open(request, timeout=_LATEST_SECONDS)
+
+
+def _release_notice(known: str) -> None:
+    """Print one line if GitHub names a release after *known*. The reply is untrusted and changes nothing."""
+    # The timeout of urllib is for each read, so a slow reply also needs a deadline.
+    deadline = time.monotonic() + _LATEST_SECONDS
+    try:
+        body = bytearray()
+        with _open_release() as reply:
+            while chunk := reply.read1(65536):
+                body += chunk
+                if len(body) > _LATEST_LIMIT or time.monotonic() > deadline:
+                    raise ValueError("the reply is too large or too slow")
+        latest = re.fullmatch(f"v({_VERSION})", json.loads(body)["tag_name"])[1]
+    except Exception:  # The text of an error can have the URL of a proxy with its password.
+        print("The lookup of a newer release failed.")
+        return
+    if _order(latest) > _order(known):
+        approve = f"privilege-broker-updater approve {latest}"
+        print(f"Newer release: {latest}. Notes: {_NOTES}{latest} Approve it with: {approve}")
+
+
+def check(pin: str, container: str, notice: bool) -> int:
     """Return 0 when the approved version runs and 3 when an attested update waits."""
     version, _, release = find_update(pin, container)
     if release is None:
         print(f"The approved version {version} runs.")
-        return 0
-    print(f"Approved update: {version} -> {release.version} {release.digest}")
-    return 3
+    else:
+        print(f"Approved update: {version} -> {release.version} {release.digest}")
+    if notice:
+        _release_notice(release.version if release else version)  # The newest that has consent.
+    return 0 if release is None else 3
 
 
 def _helper(image: str, command: list[str], database: str | None = None, options: Iterable[str] = ()) -> list[str]:
@@ -884,6 +919,9 @@ def main(argv: list[str] | None = None) -> int:
         command = commands.add_parser(name, help=text)
         command.add_argument("--pin", required=True, metavar="FILE", help="file with the approved image")
         command.add_argument("--container", required=True, metavar="NAME", help="container of the service")
+        if name == "check":
+            option = "do not ask GitHub for a newer release"
+            command.add_argument("--no-release-notice", dest="notice", action="store_false", help=option)
     command.add_argument("--service", required=True, metavar="UNIT", help="systemd unit of the service")
     command.add_argument("--database", required=True, metavar="FILE", help="database of the service on this host")
     command.add_argument("--retry", action="store_true", help="try a digest again that had its attempt")
@@ -904,7 +942,7 @@ def main(argv: list[str] | None = None) -> int:
     arguments = parser.parse_args(argv)
     try:
         if arguments.command == "check":
-            return check(arguments.pin, arguments.container)
+            return check(arguments.pin, arguments.container, arguments.notice)
         service = Service(arguments.service, arguments.container, arguments.database)
         if arguments.command == "approve":
             consent = arguments.version, arguments.digest, arguments.later
