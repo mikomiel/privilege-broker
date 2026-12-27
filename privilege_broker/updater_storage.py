@@ -88,6 +88,16 @@ def _open_directory(path: str) -> int:
     return current
 
 
+def _require_private(directory: int, message: str) -> None:
+    """Refuse a directory that another account can change."""
+    status = os.fstat(directory)
+    if status.st_uid != os.geteuid() or status.st_mode & 0o022:
+        raise UpdaterError(message)
+
+
+_STATE_NOT_PRIVATE = "lock: the state directory must belong to root, without group or other write access"
+
+
 def _open_state_directory() -> int:
     """Open the state directory and create it first if it is missing."""
     path, name = os.path.split(_STATE_DIRECTORY)
@@ -99,11 +109,25 @@ def _open_state_directory() -> int:
         directory = os.open(name, _DIRECTORY, dir_fd=parent)
     finally:
         os.close(parent)
-    status = os.fstat(directory)
-    if status.st_uid != os.geteuid() or status.st_mode & 0o022:
+    try:
+        _require_private(directory, _STATE_NOT_PRIVATE)
+    except UpdaterError:
         os.close(directory)
-        raise UpdaterError("lock: the state directory must belong to root, without group or other write access")
+        raise
     return directory
+
+
+def check_state_directory() -> bool:
+    """Return False before the first run. Refuse a directory that a run would refuse, and change nothing."""
+    if not os.path.lexists(_STATE_DIRECTORY):
+        return False
+    with _step("lock"):
+        directory = _open_directory(_STATE_DIRECTORY)
+    try:
+        _require_private(directory, _STATE_NOT_PRIVATE)
+    finally:
+        os.close(directory)
+    return True
 
 
 def _lstat(directory: int, name: str) -> os.stat_result | None:
@@ -138,13 +162,13 @@ def _sha256(descriptor: int) -> str:
     return digest.hexdigest()
 
 
-def _write_file(directory: int, name: str, fill: Callable[[int], None]) -> int:
-    """Write a new file with the mode 0600 under a temporary name, sync and rename it. Return its inode."""
+def _write_file(directory: int, name: str, fill: Callable[[int], None], mode: int = 0o600) -> int:
+    """Write a new file with *mode* under a temporary name, sync and rename it. Return its inode."""
     temporary = name + _TEMPORARY
     _remove(directory, temporary)
     descriptor = os.open(temporary, _NEW, 0o600, dir_fd=directory)
     try:
-        os.fchmod(descriptor, 0o600)  # The umask does not count.
+        os.fchmod(descriptor, mode)  # The umask does not count.
         fill(descriptor)
         os.fsync(descriptor)
         inode = os.fstat(descriptor).st_ino
@@ -161,6 +185,37 @@ def _write_file(directory: int, name: str, fill: Callable[[int], None]) -> int:
     finally:
         os.close(descriptor)
     return inode
+
+
+def open_consent_directory(parent: str) -> int:
+    """Open the directory of the consent file, which only root may change."""
+    with _step("consent"):
+        directory = _open_directory(parent)
+    try:
+        _require_private(directory, "consent: its directory must belong to root, without group or other write access")
+    except UpdaterError:
+        os.close(directory)
+        raise
+    return directory
+
+
+def write_consent(path: str, line: str) -> None:
+    """Replace the consent file atomically. A reader finds the complete earlier or the complete new line.
+
+    The caller holds the lock of the updater, because two approvals would use the same temporary name.
+    """
+    parent, name = os.path.split(path)
+
+    def fill(descriptor: int) -> None:
+        write_all(descriptor, line.encode())
+        os.fchown(descriptor, os.geteuid(), os.getegid())  # The directory can give another group.
+
+    with _step("consent"):
+        directory = open_consent_directory(parent)
+        try:
+            _write_file(directory, name, fill, 0o644)
+        finally:
+            os.close(directory)
 
 
 class Storage:
@@ -341,13 +396,39 @@ class Storage:
                 os.close(descriptor)
 
 
+def _require_usable_name(name: str) -> None:
+    # Another name of the updater must not be the name of the database.
+    if name in ("", ".", "..", _PERSON_CLOSED) or name.startswith((_BACKUP, _CLOSED)):
+        raise UpdaterError(f"database: {name!r} is not a usable file name")
+
+
+@contextmanager
+def read_storage(database: str) -> Iterator[Storage]:
+    """Open the directories for checks that only read: without the lock, and nothing is created.
+
+    Before the first run, the parent of the state directory stands for it, which has the same free space.
+    """
+    directory, name = os.path.split(database)
+    _require_usable_name(name)
+    state = _STATE_DIRECTORY
+    if not os.path.isdir(state) or os.path.islink(state):
+        state = os.path.dirname(state)
+    descriptors: list[int] = []
+    try:
+        with _step("database"):
+            descriptors.append(_open_directory(state))
+            descriptors.append(_open_directory(directory))
+        yield Storage(*descriptors, database)
+    finally:
+        for descriptor in descriptors:
+            os.close(descriptor)
+
+
 @contextmanager
 def open_storage(database: str) -> Iterator[Storage]:
     """Take the lock of the updater and open the directory of *database*."""
     directory, name = os.path.split(database)
-    # Another name of the updater must not be the name of the database.
-    if name in ("", ".", "..", _PERSON_CLOSED) or name.startswith((_BACKUP, _CLOSED)):
-        raise UpdaterError(f"database: {name!r} is not a usable file name")
+    _require_usable_name(name)
     descriptors: list[int] = []
     try:
         with _step("lock"):

@@ -1,0 +1,162 @@
+"""The notice of ``check`` about a newer public release. No test uses the network."""
+
+from __future__ import annotations
+
+import io
+import json
+import threading
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+pytest.importorskip("fcntl")
+
+from test_updater import host  # noqa: E402, F401
+from test_updater_apply import apply, prepare_host  # noqa: E402
+from test_updater_steps import Host  # noqa: E402
+
+from privilege_broker import updater  # noqa: E402
+
+# Before the fixture of conftest replaces them.
+OPEN, NOTICE = updater._open_release, updater._release_notice
+FAILED = "The lookup of a newer release failed.\n"
+
+
+def release(tag: object) -> bytes:
+    return json.dumps({"tag_name": tag, "body": "text of the reply"}).encode()
+
+
+@pytest.fixture(autouse=True)
+def notice(_no_release_lookup, monkeypatch) -> None:
+    monkeypatch.setattr(updater, "_release_notice", NOTICE)
+
+
+def answer(monkeypatch, body: bytes | Exception) -> list:
+    calls = []
+
+    def open_release():
+        calls.append(1)
+        if isinstance(body, Exception):
+            raise body
+        return io.BytesIO(body)
+
+    monkeypatch.setattr(updater, "_open_release", open_release)
+    return calls
+
+
+def checked(host, capsys, status: int) -> str:  # noqa: F811
+    """Run ``check`` and return what follows its own line."""
+    assert host.check() == status
+    output = capsys.readouterr()
+    assert output.err == ""
+    return output.out.split("\n", 1)[1]
+
+
+@pytest.mark.parametrize(("approved", "status"), [("0.7.0", 0), ("0.8.0", 3)])
+def test_a_newer_release_is_named_with_its_command(host, capsys, monkeypatch, approved, status) -> None:  # noqa: F811
+    host.approve(host.pin.read_text().replace("0.8.0", approved))
+    answer(monkeypatch, release("v0.20.1"))
+    before = host.pin.read_bytes()
+    assert checked(host, capsys, status) == (
+        "Newer release: 0.20.1. Notes: https://github.com/mikomiel/privilege-broker/releases/tag/v0.20.1 "
+        "Approve it with: privilege-broker-updater approve 0.20.1\n"
+    )
+    assert host.pin.read_bytes() == before
+
+
+@pytest.mark.parametrize(("approved", "status", "tag"), [
+    ("0.7.0", 0, "v0.7.0"),  # Equal to the running version.
+    ("0.7.0", 0, "v0.6.9"),
+    ("0.8.0", 3, "v0.8.0"),  # Approved already.
+    ("0.9.0", 3, "v0.8.0"),  # Older than the approved one.
+])  # fmt: skip
+def test_no_release_after_the_consent_adds_nothing(host, capsys, monkeypatch, approved, status, tag) -> None:  # noqa: F811
+    host.approve(host.pin.read_text().replace("0.8.0", approved))
+    answer(monkeypatch, release(tag))
+    assert checked(host, capsys, status) == ""
+
+
+@pytest.mark.parametrize("body", [
+    release("0.9.0"), release("v0.9"), release("v0.9.0-rc.1"), release("v0.9.0\n"), release("v00.9.0"),
+    release(None), b"[]", b"{}", b"not json", b"[" * 100_000,
+    release("v0.9.0") + b" " * updater._LATEST_LIMIT,
+    OSError("proxy http://user:secret@192.0.2.1 failed"),
+])  # fmt: skip
+def test_a_reply_that_cannot_be_used_is_one_fixed_line(host, capsys, monkeypatch, body) -> None:  # noqa: F811
+    answer(monkeypatch, body)
+    assert checked(host, capsys, 3) == FAILED
+
+
+def test_a_slow_reply_ends_at_the_deadline(host, capsys, monkeypatch) -> None:  # noqa: F811
+    answer(monkeypatch, release("v0.9.0"))
+    monkeypatch.setattr(updater, "_LATEST_SECONDS", -1)
+    assert checked(host, capsys, 3) == FAILED
+
+
+def test_the_option_turns_the_lookup_off(host, capsys, monkeypatch) -> None:  # noqa: F811
+    calls = answer(monkeypatch, release("v0.9.0"))
+    command = ["check", "--pin", str(host.pin), "--container", "broker", "--no-release-notice"]
+    assert updater.main(command) == 3
+    assert capsys.readouterr().out.count("\n") == 1 and calls == []
+
+
+def test_a_failed_check_stays_as_it_is(host, capsys, monkeypatch) -> None:  # noqa: F811
+    calls = answer(monkeypatch, release("v0.9.0"))
+    host.container(running=False)
+    assert host.check() == 1
+    assert capsys.readouterr().out == "" and calls == []
+
+
+def test_apply_makes_no_lookup(tmp_path, monkeypatch) -> None:
+    calls = answer(monkeypatch, release("v99.0.0"))
+    world = Host(tmp_path.resolve(), monkeypatch)
+    prepare_host(world, monkeypatch)
+    assert apply(world) == 0
+    assert calls == []
+
+
+@pytest.fixture
+def server(monkeypatch):
+    """A local server in place of GitHub: it records each request and redirects ``/moved`` to another host name."""
+    requests = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            requests.append((self.path, dict(self.headers)))
+            if self.path == "/moved":
+                self.send_response(302)
+                self.send_header("Location", f"http://localhost:{self.server.server_port}/latest")
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(release("v0.9.0"))
+
+        def log_message(self, *_):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as served:
+        thread = threading.Thread(target=served.serve_forever, daemon=True)
+        thread.start()
+        monkeypatch.setattr(urllib.request, "getproxies", dict)
+        monkeypatch.setattr(updater, "_open_release", OPEN)
+        yield f"http://127.0.0.1:{served.server_port}", requests
+        served.shutdown()
+
+
+def test_the_request_has_no_host_data(host, capsys, monkeypatch, server) -> None:  # noqa: F811
+    url, requests = server
+    assert updater._LATEST == "https://api.github.com/repos/mikomiel/privilege-broker/releases/latest"
+    monkeypatch.setattr(updater, "_LATEST", f"{url}/latest")
+    assert checked(host, capsys, 3).startswith("Newer release: 0.9.0.")
+    ((_, headers),) = requests
+    assert headers["User-Agent"] == "privilege-broker-updater"
+    assert not {"Authorization", "Cookie"} & headers.keys()
+
+
+def test_a_redirect_is_not_followed(host, capsys, monkeypatch, server) -> None:  # noqa: F811
+    url, requests = server
+    monkeypatch.setattr(updater, "_LATEST", f"{url}/moved")
+    assert checked(host, capsys, 3) == FAILED
+    assert [path for path, _ in requests] == ["/moved"]
