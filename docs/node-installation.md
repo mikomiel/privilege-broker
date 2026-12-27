@@ -202,10 +202,22 @@ way in, and the fixed wrapper.
 
 2. **Stop new operations.** Wait until no request is pending or approved. Stop
    each worker that uses this node, with `systemctl stop` of its unit. It first
-   completes its operation. Then, on the node, stop the SSH daemon if it serves
-   only the dispatcher, or remove the lines that let the worker in. Keep a copy
-   of each file that you change. If only the dispatcher uses its account, close
-   open connections as in [stop all access](#stop-all-access), with that account.
+   completes its operation. Then close the old way in on the node. Keep a copy of
+   each file that you change:
+   - If the SSH daemon serves only the dispatcher, stop and disable its unit, and its
+     socket unit if it has one.
+   - If not, remove the lines that let the worker in. sshd reads `authorized_keys` and
+     principals files for each login, but its own configuration only at the start or a
+     reload. So after a change of `sshd_config` or a file that it includes, run
+     `sshd -t -f <its configuration file>` and then `systemctl reload` of its unit.
+
+   Make sure that it is closed. `sshd -T` as in step 1 must no longer show the removed
+   settings. It reads the file, so also look for `Received SIGHUP; restarting` in the
+   journal of the unit after your change. If the worker used a fixed key, try a login with
+   it: the node must refuse it.
+
+   If only the dispatcher uses its account, close open connections as in
+   [stop all access](#stop-all-access), with that account.
    If not, for example with `root`, do not use those `pkill` commands, because
    they close other sessions too: end each session of the dispatcher by its
    process ID. Then make sure that nothing runs and that no process has the
@@ -325,7 +337,8 @@ database.** An older copy permits that lease again. So the old way in opens last
      and the old account as the owner. This account must also own the directory.
 4. Run the command of step 3 as the old account, for the path that the old dispatcher
    uses. It must print the same two values. If not, stop here.
-5. Restore the old way in, and start the worker with its old target.
+5. Restore the old way in. For `sshd_config`, also run `sshd -t` and reload the daemon, as
+   in step 2. Then start the worker with its old target.
 
 If you go back before step 6, the old database is still the current one: in point 3, only
 give its directory and files back to the old account. If you started without a database
