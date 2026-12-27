@@ -81,7 +81,7 @@ elif key == "container inspect":
     # With "restarts", each look finds another start of the same container.
     state = {{"Running": world["running"], "StartedAt": time.time_ns() if world["restarts"] else 1}}
     mounts = [{{"Source": source, "Destination": inside}} for inside, source in world["mounts"].items()]
-    config = {{"Env": ["A=b=c", *world["env"]]}}
+    config = {{"Env": ["A=b=c", *world["env"]], "CreateCommand": world["create"]}}
     entry = {{"Id": "d" * 64, "State": state, "Image": container, "Config": config, "Mounts": mounts}}
     print(json.dumps([entry]))
 elif key == "container exists":
@@ -94,6 +94,10 @@ elif args[0] == "exec" and (container in (None, world["unready"]) or (args[-1] =
     sys.exit(1)
 elif key == "run in-progress":
     sys.exit(world["in_progress"])
+elif key == "run check-config":
+    status, text = world["check"].get(args[-1], [0, ""])
+    sys.stderr.write(text)
+    sys.exit(status)
 elif key == "run backup":
     sys.stdout.write(world["copy"][0] * world["copy"][1])
 elif key == "info":
@@ -126,7 +130,8 @@ class Host:
             "images": {OLD: ["0.9.0", OLD_DIGEST], NEW: ["0.10.0", DIGEST]}, "copy": [COPY, 1],
             "in_progress": 0, "sticky": False, "running": True, "fail": {}, "touch": {},
             "unready": None, "restarts": False, "env": ["PVE_BROKER_DATABASE=/state/broker.sqlite3"],
-            "mounts": {"/": "/nothing", "/state": str(self.files.data)},
+            "mounts": {"/": "/nothing", "/state": str(self.files.data)}, "check": {},
+            "create": ["podman", "run", "-v", f"{self.files.data}:/state", "--env-file", "/env", CURRENT],
         }
         self.set()
 
@@ -186,7 +191,8 @@ def test_the_steps_stop_the_closed_service_and_keep_a_backup(host) -> None:
     assert host.files.files() == ["broker.sqlite3", "closed-by-updater", "update-backup"]
     assert host.calls() == [
         "rm", "container inspect", "image inspect", "cosign", "image inspect", "pull", "image inspect",
-        "run ready", "run ready", "exec ready", "run in-progress", "exec ready --closed", "stop",
+        "run ready", "run ready", "exec ready", "container inspect", "run check-config", "run check-config",
+        "run in-progress", "exec ready --closed", "stop",
         "container exists", "run backup",
     ]  # fmt: skip
     arguments = {}
@@ -212,6 +218,7 @@ COMMANDS = [
     ("pull", "pull: podman", "untouched"),
     ("run ready", "state command: podman", "untouched"),
     ("exec ready", "ready: podman", "untouched"),
+    ("run check-config", "settings: podman", "untouched"),
     ("run in-progress", "in-progress: podman", "untouched"),
     ("exec ready --closed", "ready --closed: podman", "reopened"),
     ("stop", "stop: systemctl", "reopened"),
@@ -248,7 +255,7 @@ def test_a_failed_command_leaves_a_safe_host(host, monkeypatch, key, message, af
         host.update()
     assert (mode == "hang") == ("did not end in 2 seconds" in str(refusal.value))
     # The program uses only the status of a command of the service.
-    if key.startswith(("exec", "run ready", "run in-progress")):
+    if key.startswith(("exec", "run ready", "run check-config", "run in-progress")):
         assert "synthetic" not in str(refusal.value)
     if key.startswith("run "):  # A container can stay after the time limit.
         assert host.calls().count("rm") == 2
@@ -486,3 +493,92 @@ def test_the_size_of_the_database_counts_its_wal_file(host) -> None:
         (host.files.data / "broker.sqlite3-wal").write_bytes(b"x" * 1000)
         assert (alone, storage.database_bytes()) == (host.files.database.stat().st_size, alone + 1000)
         assert all(free > 0 for free in storage.free_bytes())
+
+
+SECRET = "synthetic-secret"
+#: The command of Podman 5.4.2 for the sample Quadlet file, with a secret of a person in the unit.
+QUADLET = f"""/usr/bin/podman run --name privilege-broker --cidfile=/run/privilege-broker.cid --replace --rm
+--cgroups=split --pull never --network host --sdnotify=conmon -d --security-opt=no-new-privileges --cap-drop all
+--read-only -v /var/lib/privilege-broker:/state -v /etc/privilege-broker/service:/config:ro
+--env PVE_BROKER_DATABASE=/state/db --env PVE_BROKER_ENROLLMENT_KEY={SECRET} --env TZ=UTC
+--env-file /etc/privilege-broker/broker.env {CURRENT}""".split()
+SETTINGS = ["--env-file=/etc/privilege-broker/broker.env", "--volume=/var/lib/privilege-broker:/state:ro"]
+SETTINGS += ["--volume=/etc/privilege-broker/service:/config:ro"]
+
+
+def _made_by(*options: str) -> dict:
+    return {"create": ["podman", "run", *options, CURRENT, "-v", "/not/an:/option"]}
+
+
+def test_the_check_gets_the_settings_of_the_service_without_a_value_in_an_argument(host, monkeypatch) -> None:
+    seen, real = {}, updater.subprocess.run
+
+    def run(command: list[str], **more):
+        seen[command[-1]] = (command, more)
+        return real(command, **more)
+
+    monkeypatch.setattr(updater.subprocess, "run", run)
+    host.set(create=QUADLET, in_progress=3)
+    with pytest.raises(WorkInProgress):
+        host.update()
+    command, more = seen["check-config"]
+    options = [*SETTINGS, "--env=PVE_BROKER_DATABASE", "--env=PVE_BROKER_ENROLLMENT_KEY"]
+    assert command[1:] == updater._helper(NEW, ["check-config"], options=options)
+    assert more["env"]["PVE_BROKER_ENROLLMENT_KEY"] == SECRET and "TZ" not in more["env"]
+    assert SECRET not in (host.tools / "calls").read_text()
+
+
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        (["-dit", "-ePVE_BROKER_A=x y", "--env=PVE_BROKER_B=-c=d"], ["--env=PVE_BROKER_A", "--env=PVE_BROKER_B"]),
+        (["--env-file=/a b", "-dv", "/c:/d:ro,z"], ["--env-file=/a b", "--volume=/c:/d:ro"]),
+        (["--volume=state:/state", "--secret", "key,type=env"], ["--secret=key,type=env", "--volume=state:/state:ro"]),
+    ],
+)
+def test_each_form_of_an_option_is_read(options, expected) -> None:
+    found, variables = updater._service_options(_made_by(*options)["create"])
+    assert found == expected
+    assert variables in ({}, {"PVE_BROKER_A": "x y", "PVE_BROKER_B": "-c=d"})
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"create": None},
+        {"create": ["podman", "run", "another-image"]},
+        *(
+            _made_by(*options)
+            for options in (
+                ["-u", "0"], ["--user=0"], ["--userns", "auto"], ["--env-host"], ["--mount=type=bind,src=/a,dst=/b"],
+                ["-e", "PVE_BROKER_ORIGIN"], ["--env-file", "relative"], ["-v", "/a:/b:Z"], ["-v", "/a:/b:ro,U"],
+                ["-v", "./a:/b"], ["-v", "/a"], ["--security-opt", "label=disable"], ["-v"],
+            )
+        ),
+        {"check": {"--help": [2, "invalid choice"], "check-config": [1, ""]}},
+    ],
+    ids=str,
+)  # fmt: skip
+def test_settings_that_cannot_be_checked_do_not_stop_the_update(host, capsys, change) -> None:
+    host.set(**change)
+    assert host.update().image == NEW
+    assert capsys.readouterr().out.startswith("settings: not checked, because ")
+
+
+@pytest.mark.parametrize(
+    ("status", "text", "message"),
+    [
+        (1, f"PVE_BROKER_ORIGIN is invalid: {SECRET}", "settings: the new version refuses PVE_BROKER_ORIGIN;"),
+        (1, SECRET, "settings: the new version refuses them; the service still runs"),
+        (125, SECRET, "settings: podman cannot use an environment file"),
+        (137, SECRET, "settings: podman failed with status 137"),
+    ],
+)
+def test_an_invalid_setting_leaves_the_service_and_the_attempt(host, capsys, status, text, message) -> None:
+    host.set(check={"check-config": [status, text]})
+    with pytest.raises(UpdaterError, match=message) as refusal:
+        host.update()
+    assert SECRET not in str(refusal.value) + "".join(capsys.readouterr())
+    host.assert_old_runs(failed=None)
+    host.set(check={})
+    assert host.update().image == NEW  # Without --retry.
