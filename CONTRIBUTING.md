@@ -11,7 +11,7 @@ For each other change:
    open one. Say in the issue that you work on it. Report a vulnerability through
    the private route in [SECURITY.md](SECURITY.md), not in an issue.
 2. Set up. You need Git, uv, Python 3.11 or newer, the OpenSSH client tools
-   (`ssh-keygen`) and `openssl`. Fork the repository, clone your fork, make a branch and run:
+   (`ssh-keygen`), `openssl` and, for the tests, `jq`. Fork the repository, clone your fork, make a branch and run:
 
    ```sh
    uv sync --frozen
@@ -122,7 +122,7 @@ Ruff configuration has one owner, `ruff.toml`. The locked toolchain follows
 the other public Python projects: uv, Ruff, pytest and a wheel build.
 Tests use temporary state, synthetic identities and no private services.
 Install the OpenSSH client tools (`ssh-keygen`) for the real local certificate
-tests. WebAuthn tests use generated software-authenticator keys and the real
+tests, and `jq` for the tests of the release notes step. WebAuthn tests use generated software-authenticator keys and the real
 verification library; they do not prove physical user presence or browser
 compatibility. For a change of a page, also run the flows `scripts/browser_*_flow.py`
 in Chromium; the start of each file has the command, and CI runs them too.
