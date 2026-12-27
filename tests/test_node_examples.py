@@ -3,11 +3,13 @@
 import io
 import re
 import shlex
+import subprocess
+import sys
 from pathlib import Path
 
 from privilege_broker.pve.authorization import POLICY_DISPATCHER, POLICY_PRINCIPAL
 from privilege_broker.pve.common import load_policy
-from privilege_broker.pve.dispatcher import main
+from privilege_broker.pve.dispatcher import ClaimStore, main
 
 NODE = Path(__file__).parents[1] / "examples/node"
 SNAPSHOT = "broker-[0-9a-f]{12}"
@@ -72,3 +74,19 @@ def test_guide_waits_longer_than_the_login_grace_time() -> None:
     assert int(waits[0]) > int(grace[0]) > 0
     # The container check must prove the wait that the guide gives.
     assert checked == waits
+
+
+def test_guide_command_reads_the_claim_database(tmp_path: Path) -> None:
+    guide = (NODE.parents[1] / "docs/node-installation.md").read_text()
+    (script,) = re.findall(r"python3 -I -c '\n(.*?)\n +' \"\$db\"", guide, re.DOTALL)
+    script = "\n".join(line.strip() for line in script.splitlines())
+    path = tmp_path / "claims.sqlite3"
+    # The store stays open, so the claims can be only in the "-wal" file.
+    with ClaimStore(path) as store:
+        store.claim("a-lease", "ct.start", 7001, 1_000_000)
+        store.claim("a-lease", "ct.start", 7001, 1_000_001)
+        store.claim("b-lease", "ct.start", 7001, 1_000_002)
+        result = subprocess.run(
+            [sys.executable, "-I", "-c", script, str(path)], capture_output=True, text=True, check=True
+        )
+    assert result.stdout == "(2, 1000002)\n"
