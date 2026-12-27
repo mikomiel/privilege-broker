@@ -10,7 +10,11 @@ the new worker does not start. For the broker service, use [`approve`](updater.m
 It needs:
 
 - [The updater](updater.md#install-the-updater) and [cosign](updater.md#install-cosign)
-  on this host, Python 3.11 to 3.14 with `venv`, and HTTPS access to GitHub.
+  on this host, and Python 3.11 to 3.14 with `venv`. An older updater does not have the command.
+  Before the first use, `privilege-broker-updater upgrade --help` must give status 0. If not,
+  [replace the updater](updater.md#install-the-updater).
+- HTTPS access to `github.com`, `api.github.com`, `release-assets.githubusercontent.com` and
+  `tuf-repo-cdn.sigstore.dev`. From the last one, `cosign` gets the keys for its check.
 - A release that has the file `privilege-broker-wheels_X.Y.Z_linux_ARCH.zip`.
 - For a worker, a unit that starts a program below `/usr/local/lib/privilege-broker/`, as the
   [sample unit](../examples/worker/privilege-broker-worker.service) does.
@@ -26,7 +30,8 @@ Run this as root in a terminal. The first time, do the steps of [First use](#fir
 ```
 
 - `--worker-unit UNIT` names a worker unit other than `privilege-broker-worker.service`.
-- `--with-mcp-server` also installs `bin/privilege-broker-mcp`. A later update keeps it.
+- `--with-mcp-server` also installs `bin/privilege-broker-mcp`. An update keeps it if an installed
+  version has it.
 
 The command shows both versions and asks. After your `y`, it does these steps:
 
@@ -38,9 +43,10 @@ The command shows both versions and asks. After your `y`, it does these steps:
    process must run for 30 seconds. If not, the earlier version comes back.
 
 Status 0 means that the new version is current. Each other status is a failure, and the
-message names the current version. After a failure, the command removes the version that it
+message names the current version. After a failure, the command removes the complete version that it
 built, and the next try builds it again. It stays if it is current, if it is the only one, or if a
-person must act. **The trial does not prove that the worker reaches the
+person must act. If the build itself failed, an incomplete directory stays until the next build.
+**The trial does not prove that the worker reaches the
 broker.** Read `journalctl -u privilege-broker-worker.service` after the update.
 
 The question says if the check cannot run, for example because the unit has
@@ -52,7 +58,9 @@ the earlier version and ends with a failure. Then run it again for the update.
 
 ## First use
 
-The guides made a real directory at the path of the link. Rename it. The worker is stopped
+The guides made a real directory at the path of the link. First make sure that
+`/usr/local/lib/privilege-broker-updater/bin/privilege-broker-updater upgrade --help` gives
+status 0. Then rename the directory. The worker is stopped
 for the complete update:
 
 ```sh
@@ -82,16 +90,23 @@ Use this to return to the earlier version, or if the message says that a person 
 the next run does not help. If the earlier worker does not start, first read its journal and
 repair the cause, for example a setting. Then run `upgrade` again: it completes the return.
 
-If that is not possible, set the link to an installed version. `ls` shows the versions, and
-`earlier` in `exchange.json` names the one from before the update:
+If that is not possible, set the link to an installed version. **Only a directory with the file
+`complete` is an installed version.** Do not use another one or make this file. `ls` shows the
+complete versions, and `earlier` in `exchange.json` names the one from before the update:
 
 ```sh
 cd /usr/local/lib/privilege-broker-releases
-ls
+ls -d */complete
 cat exchange.json
 systemctl stop privilege-broker-worker.service
-ln -s /usr/local/lib/privilege-broker-releases/X.Y.Z /usr/local/lib/privilege-broker.new
+ln -sfn /usr/local/lib/privilege-broker-releases/X.Y.Z /usr/local/lib/privilege-broker.new
 mv -T /usr/local/lib/privilege-broker.new /usr/local/lib/privilege-broker
+readlink /usr/local/lib/privilege-broker
+```
+
+`readlink` must print the path of the version that you want. Only then start the worker:
+
+```sh
 systemctl start privilege-broker-worker.service
 ```
 

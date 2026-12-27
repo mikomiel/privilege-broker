@@ -158,10 +158,15 @@ def _failure(step: str, name: str, status: int, stderr: bytes) -> UpdaterError:
     message = f"{step}: {name} failed with status {status}"
     lines = stderr.decode(errors="replace").strip().splitlines()
     if lines:
-        # A proxy URL can have a password, also with "@". The end of a long line has the cause.
-        line = re.sub(r"//[^/\s]*@", "//", lines[-1])
-        message += ": " + "".join(char if char.isprintable() else "?" for char in line[-300:])
+        message += f": {_plain(lines[-1])}"
     return UpdaterError(message)
+
+
+def _plain(line: str) -> str:
+    """Return a line of another program so that it is safe in a message on the terminal."""
+    # A proxy URL can have a password, also with "@". The end of a long line has the cause.
+    line = re.sub(r"//[^/\s]*@", "//", line)
+    return "".join(char if char.isprintable() else "?" for char in line[-300:])
 
 
 def _tool(

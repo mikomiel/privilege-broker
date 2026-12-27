@@ -88,7 +88,7 @@ The next `upgrade` or `return` that finds a record does a return first, and noth
 
 The bridge starts for each call, so the next call uses the new version. A running MCP server continues with its version until the MCP client starts it again. The version rule permits this mix, and the updater tells the person.
 
-The updater installs the MCP server when the current version has it or with `--with-mcp-server`. A node does not need it.
+The updater installs the MCP server when an installed version has it or with `--with-mcp-server`. A node does not need it.
 
 ### 7. The dispatcher and the used leases
 

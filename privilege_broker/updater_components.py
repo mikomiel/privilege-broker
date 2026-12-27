@@ -40,6 +40,7 @@ class _Host:
 
     current: str | None
     mcp_server: bool  # The current version has it.
+    keeps_mcp_server: bool  # An installed version has it, for example the one before a return.
     ran: bool | None  # None without a worker.
     options: tuple[str, ...]  # They give the check the account and the settings of the worker.
     unchecked: str | None  # Why no check runs.
@@ -62,7 +63,7 @@ def upgrade(version: str, unit: str | None, with_mcp_server: bool) -> int:
         return 0
     if current is None and host.ran:
         raise UpdaterError(f"worker: stop {name} first, because there is no version to go back to")
-    mcp_server = with_mcp_server or host.mcp_server
+    mcp_server = with_mcp_server or host.keeps_mcp_server
     _ask(host, version, name, mcp_server)
     with _open(unit) as versions, _removes_failed(versions, version):
         if _look(versions, unit) != host:
@@ -138,8 +139,9 @@ def _look(versions: Versions, unit: str | None) -> _Host:
             options, unchecked = _check_options(versions, unit or _UNIT)
         elif unit is not None:  # After a wrong name, the worker would continue with its version.
             raise UpdaterError(f"worker: there is no unit {unit}")
-    mcp_server = current is not None and os.path.lexists(f"{_BASE}/{current}/bin/{updater_files._PROGRAM}")
-    return _Host(current, mcp_server, ran, options, unchecked)
+        program = f"bin/{updater_files._PROGRAM}"
+        having = [name for name in versions.installed() if os.path.lexists(f"{_BASE}/{name}/{program}")]
+    return _Host(current, current in having, bool(having), ran, options, unchecked)
 
 
 def _check_options(versions: Versions, unit: str) -> tuple[tuple[str, ...], str | None]:
@@ -172,7 +174,8 @@ def _check_options(versions: Versions, unit: str) -> tuple[tuple[str, ...], str 
 
 def _ask(host: _Host, version: str, unit: str, mcp_server: bool) -> None:
     current = host.current or "none"
-    states = {None: "none", True: f"{unit} runs, and stops for the change", False: f"{unit} is stopped and stays so"}
+    states = {True: f"{unit} runs, and stops for the change", False: f"{unit} is stopped and stays so"}
+    states[None] = f"there is no unit {unit}"
     trial = f"it must run for {updater._STABLE_SECONDS} seconds, or {current} comes back" if host.ran else "none"
     check = f"does NOT run, because {host.unchecked}" if host.unchecked else "settings and files, before a stop"
     print(f"\nCurrent version: {current}\nNew version:     {version}\nRelease notes:   {updater._NOTES}{version}")
@@ -213,6 +216,6 @@ def _check(versions: Versions, version: str, unit: str, options: tuple[str, ...]
     if result.returncode != 0:
         # Only its own messages, which name a setting without the value. Another text could have one.
         lines = result.stderr.decode(errors="replace").splitlines()
-        reasons = [line.partition(": ")[2] for line in lines if line.startswith(f"{_WORKER}: ")]
+        reasons = [updater._plain(line.partition(": ")[2]) for line in lines if line.startswith(f"{_WORKER}: ")]
         reason = "; ".join(reasons) or f"status {result.returncode}, without a reason that can be shown"
         raise UpdaterError(f"check: {version} does not start with the settings of {unit}: {reason}")

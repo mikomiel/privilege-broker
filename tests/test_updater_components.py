@@ -124,6 +124,15 @@ def test_a_person_updates_the_components(person, capsys, monkeypatch) -> None:
     assert person.upgrade("1.3.0") == 0 and person.wanted[-1][2] == ["wheels", "mcp-server"]  # It has one now.
 
 
+@pytest.mark.parametrize("version", [NEW, "1.3.0"])
+def test_an_update_keeps_the_mcp_server_of_the_other_version(person, capsys, version) -> None:
+    person.versions.build(NEW, mcp_server=True)  # As after a return to the earlier version.
+    assert person.upgrade(version) == 0
+    assert "MCP server:      yes\n" in capsys.readouterr().out
+    assert person.wanted[-1][2] == ["wheels", "mcp-server"]
+    assert (person.versions.base / version / "bin/privilege-broker-mcp").exists()
+
+
 @pytest.mark.parametrize(("change", "arguments", "reason"), [
     ({"_PIN_OWNER": -1}, (), "upgrade: it must run as root"),
     ({"terminal": 0}, (), "a person must run it in a terminal"),
@@ -160,6 +169,7 @@ def test_a_change_during_the_question_is_refused(person, capsys, change) -> None
 @pytest.mark.parametrize(("reply", "reason"), [
     ([2, f"Traceback {SECRET}\nprivilege-broker-worker: A is not set"], f"settings of {UNIT}: A is not set; {OLD}"),
     ([1, SECRET], "status 1, without a reason that can be shown"),
+    ([2, f"privilege-broker-worker: {'a' * 400}\x1b[2J\x9b8m\u202e"], f"of {UNIT}: {'a' * 292}?[2J?8m?; {OLD}"),
 ])  # fmt: skip
 def test_a_failed_check_stops_nothing(person, capsys, reply, reason) -> None:
     person.reset(check=reply)
@@ -221,6 +231,7 @@ def test_a_host_without_a_worker_has_no_check(person, capsys) -> None:
     person.reset(**STOPPED | {"LoadState": "not-found"})
     assert person.upgrade() == 0
     output = capsys.readouterr().out
+    assert f"Worker:          there is no unit {UNIT}\n" in output
     assert f"does NOT run, because this host has no {UNIT}" in output and "this host has no worker" in output
     assert person.host.current() == NEW and not (person.bin / "check").exists()
 
