@@ -221,3 +221,18 @@ def test_full_disk_is_a_failure(path) -> None:
 def test_closed_standard_output_is_a_failure(path) -> None:
     result = _run(path, "sh", "-c", 'exec "$@" >&-', "sh")
     assert (result.returncode, result.stderr) == (1, "privilege-broker-state: the standard output is closed\n")
+
+
+@pytest.mark.parametrize("number", [0, LAST - 1, LAST, LAST + 1])
+def test_schema_shows_both_numbers_also_of_a_newer_release(path, capfd, number) -> None:
+    with closing(sqlite3.connect(path)) as connection:
+        connection.execute(f"PRAGMA user_version = {number}")
+    before = _dump(path)
+    assert main(["schema", "--database", str(path)]) == 0
+    assert capfd.readouterr() == (f'{{"database": {number}, "release": {LAST}}}\n', "")
+    assert _dump(path) == before
+
+
+def test_schema_refuses_a_file_that_is_no_database_of_the_broker(tmp_path, capfdbinary) -> None:
+    (tmp_path / "broker.sqlite3").touch()
+    assert "not a database of the broker" in _refused(tmp_path / "broker.sqlite3", capfdbinary, "schema")
