@@ -33,8 +33,10 @@ The steps below for one release can tell you more about that release.
 
 A CI test runs the published components of the previous minor release (its last patch)
 with the service of each change: one container start, from the request through the MCP
-server to the result and its report. It does not test each operation or option, and it
-does not test a UniFi executor.
+server to the result and its report. "Previous" is relative to the version in the source,
+so the components of the newest release are tested first in the pull request of the next
+minor release. It does not test each operation or option, and it does not test a UniFi
+executor.
 
 ## From 0.11.0 to 0.12.0
 

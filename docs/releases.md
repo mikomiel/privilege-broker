@@ -9,7 +9,7 @@ Each release keeps the
 [supported versions of the components](upgrading.md#supported-versions-of-the-components).
 The CI job `previous-release` checks this rule. It finds the previous release in
 `CHANGELOG.md` and the version of the source, downloads its files and verifies their
-attestation. To run it on a Linux amd64 host with `gh` 2.49 or newer:
+attestation. To run it on a Linux amd64 host with `gh` 2.68 or newer:
 
 ```sh
 uv run python scripts/previous_release.py /tmp/previous
