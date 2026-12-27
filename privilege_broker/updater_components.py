@@ -2,7 +2,8 @@
 
 A person confirms the change. Then the updater looks at the host again, and ``upgrade`` gets
 and builds the new version. ``return`` uses the other one that is installed. That version
-checks the settings of the worker, and only then ``updater_exchange`` stops something. A run
+checks the settings of the worker and of the dispatcher, and only then ``updater_exchange``
+stops something. The dispatcher starts for each SSH session, so it needs no stop. A run
 that finds an exchange that is not complete goes back, does nothing else and fails, so the
 person decides again.
 
@@ -14,11 +15,12 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import stat
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 
-from . import updater, updater_exchange, updater_files
+from . import updater, updater_exchange, updater_files, updater_storage
 from .updater_storage import UpdaterError
 from .updater_versions import NoVersionDirectories, Versions, open_versions
 
@@ -26,6 +28,12 @@ _BASE = "/usr/local/lib/privilege-broker-releases"
 _LINK = "/usr/local/lib/privilege-broker"
 _UNIT = "privilege-broker-worker.service"
 _WORKER = "privilege-broker-worker"
+_DISPATCHER = "privilege-broker-dispatcher"
+# The certificates of the broker have these two names, so no node can have others.
+_WRAPPER = "/usr/local/libexec/pve-typed-dispatcher"
+_ACCOUNT = "pve-ai-ops"
+_WRAPPER_LIMIT = 16384
+_SHELL = re.compile(r"#! ?((?:/usr)?/bin/(?:ba|da)?sh)\n")
 _ARCHITECTURES = {"x86_64": "amd64", "aarch64": "arm64"}
 _CHECK_SECONDS = 60
 # The check repeats the account and the environment files of the unit. With one of the others, its result
@@ -52,7 +60,9 @@ class _Host:
     mcp_server: bool  # The current version has it.
     ran: bool | None  # None without a worker.
     options: tuple[str, ...]  # They give the check the account and the settings of the worker.
-    unchecked: str | None  # Why no check runs.
+    unchecked: str | None  # Why no check of the worker runs.
+    wrapper: str | None  # The text that starts the dispatcher. None without a dispatcher.
+    dispatcher_unchecked: str | None
 
 
 def upgrade(version: str, source: str | None, unit: str | None, with_mcp_server: bool) -> int:
@@ -88,6 +98,7 @@ def upgrade(version: str, source: str | None, unit: str | None, with_mcp_server:
         with updater_exchange._names_current(versions, "nothing was stopped"):
             _build(versions, version, mcp_server, source)
             _check(versions, version, name, host)
+            _check_dispatcher(versions, version, host)
         try:
             result = updater_exchange.exchange(
                 versions, version, name, current=current, ran=host.ran, before_stop=lambda: _announce_stop(name)
@@ -98,7 +109,7 @@ def upgrade(version: str, source: str | None, unit: str | None, with_mcp_server:
             versions.keep_only([version, current] if current else [version])
         except (UpdaterError, KeyboardInterrupt) as exc:  # The new version is accepted already.
             result += f".\nOlder versions were not removed: {str(exc) or 'interrupted'}"
-    return _done(result, version, mcp_server)
+    return _done(result, version, mcp_server, host)
 
 
 def return_to_other(unit: str | None) -> int:
@@ -129,6 +140,7 @@ def return_to_other(unit: str | None) -> int:
         with updater_exchange._names_current(versions, "nothing was stopped"):
             try:
                 _check(versions, version, name, host)
+                _check_dispatcher(versions, version, host)
             except UpdaterError as exc:
                 raise UpdaterError(f"{exc}; {_BY_HAND}") from exc
         try:
@@ -137,17 +149,21 @@ def return_to_other(unit: str | None) -> int:
             )
         except UpdaterError as exc:
             raise UpdaterError(f"the return to {version} failed: {exc}") from exc
-    return _done(result, version, mcp_server or host.mcp_server)
+    return _done(result, version, mcp_server or host.mcp_server, host)
 
 
 def _announce_stop(unit: str) -> None:
     updater._report(f"{unit} stops now. It first completes its operation, so this can take minutes.")
 
 
-def _done(result: str, version: str, mcp_server: bool) -> int:
+def _done(result: str, version: str, mcp_server: bool, host: _Host) -> int:
     updater._report(f"{result}.\nThe bridge uses {version} from its next call.")
     if mcp_server:
         updater._report("A running MCP server keeps its version until its client starts it again.")
+    if host.dispatcher_unchecked:
+        updater._report(f"The dispatcher was not checked. Read {_WRAPPER} to see which program it starts.")
+    elif host.wrapper is not None:
+        updater._report(f"The next SSH session uses the dispatcher of {version}. One that runs keeps its version.")
     return 0
 
 
@@ -158,7 +174,8 @@ def _open(unit: str | None) -> Iterator[Versions]:
             yield versions
     except NoVersionDirectories as exc:
         raise UpdaterError(
-            f"{exc}. Nothing was changed. For the first use, read docs/component-updates.md, and then:\n"
+            f"{exc}. Nothing was changed. For the first use, read docs/component-updates.md, and then "
+            "(without a worker, only the second and the third line):\n"
             f"  systemctl stop {unit or _UNIT}\n  mv {_LINK} {_LINK}-before\n"
             f"  run upgrade X.Y.Z\n  systemctl start {unit or _UNIT}"
         ) from None
@@ -169,7 +186,8 @@ def _open_again(command: str, host: _Host, unit: str | None) -> Iterator[Version
     """Open the versions after the question, and fail if the host is not the one of the question."""
     with _open(unit) as versions:
         if _look(versions, unit, returns=command == "return") != host:
-            raise UpdaterError(f"{command}: the version or the worker changed during the question; run it again")
+            changed = "the version or the worker changed during the question, or the wrapper of the dispatcher"
+            raise UpdaterError(f"{command}: {changed}; run it again")
         yield versions
 
 
@@ -214,8 +232,9 @@ def _look(versions: Versions, unit: str | None, *, returns: bool = False) -> _Ho
         elif unit is not None:  # After a wrong name, the worker would continue with its version.
             raise UpdaterError(f"worker: there is no unit {unit}")
         others = tuple(name for name in versions.installed() if name != current)
+        wrapper, dispatcher_unchecked = _read_wrapper()
     mcp_server = current is not None and os.path.lexists(f"{_BASE}/{current}/bin/{updater_files._PROGRAM}")
-    return _Host(current, others, mcp_server, ran, options, unchecked)
+    return _Host(current, others, mcp_server, ran, options, unchecked, wrapper, dispatcher_unchecked)
 
 
 def _check_options(versions: Versions, unit: str, ran: bool) -> tuple[tuple[str, ...], str | None]:
@@ -247,11 +266,41 @@ def _check_options(versions: Versions, unit: str, ran: bool) -> tuple[tuple[str,
     return tuple(options), None
 
 
+def _dispatcher_command() -> str:
+    """Return the pattern of the program as one word of a command, not quoted and not in a comment."""
+    return rf"(?m)^((?:[^#\n]*\s)?){re.escape(f'{_LINK}/bin/{_DISPATCHER}')}(?=\s)"
+
+
+def _read_wrapper() -> tuple[str | None, str | None]:
+    """Return the text of the wrapper, or None without a dispatcher, and why its check cannot run."""
+    if not os.path.lexists(_WRAPPER):
+        return None, None
+    # The text becomes a command. Only root can change it, and nothing of an SSH client is in it.
+    updater_files._require_only_root("dispatcher", _WRAPPER, stat.S_ISREG)
+    with updater_storage._step("dispatcher"), open(_WRAPPER, "rb") as file:
+        content = file.read(_WRAPPER_LIMIT + 1)
+    if len(content) > _WRAPPER_LIMIT:
+        raise UpdaterError(f"dispatcher: {_WRAPPER} is larger than {_WRAPPER_LIMIT} bytes")
+    text = content.decode(errors="replace")
+    # There, each version would have its own record of used leases, and its removal would remove the record.
+    if re.search(rf"--claim-db[=\s\\\"']+({re.escape(_LINK)}|{re.escape(_BASE)})/", text):
+        raise UpdaterError(f"dispatcher: {_WRAPPER} has the claim database in the directory of a version")
+    if _SHELL.match(text) is None or "\0" in text or "\ufffd" in text:
+        return text, f"{_WRAPPER} is not a script of sh or bash"
+    program = f"{_LINK}/bin/{_DISPATCHER}"
+    if text.count(program) != 1 or re.search(_dispatcher_command(), text) is None:
+        return text, f"{_WRAPPER} does not have the command {program} exactly once"
+    return text, None
+
+
 def _ask(command: str, host: _Host, unit: str, trial: str, rule: str, question: str) -> None:
     states = {None: "none", True: f"{unit} runs, and stops for the change", False: f"{unit} is stopped and stays so"}
     check = f"does NOT run, because {host.unchecked}" if host.unchecked else "settings and files, before a stop"
-    print(f"Worker:          {states[host.ran]}\nCheck:           {check}")
-    print(f"Trial:           {trial if host.ran else 'none'}\n\n{rule}")
+    dispatcher = "none" if host.wrapper is None else "no stop; its policy, lease key and claim database are checked"
+    if host.dispatcher_unchecked:
+        dispatcher = f"its check does NOT run, because {host.dispatcher_unchecked}"
+    print(f"Worker:          {states[host.ran]}\nWorker check:    {check}")
+    print(f"Trial:           {trial if host.ran else 'none'}\nDispatcher:      {dispatcher}\n\n{rule}")
     if not updater._confirm(question):
         current = host.current or "none"
         raise UpdaterError(f"{command}: no consent, so nothing was changed; the current version is {current}")
@@ -272,24 +321,50 @@ def _build(versions: Versions, version: str, mcp_server: bool, source: str | Non
 
 
 def _check(versions: Versions, version: str, unit: str, host: _Host) -> None:
-    """Let the worker of *version* check its settings and files, in a transient unit, if this is possible.
+    """Let the worker of *version* check its settings and files, if this is possible.
 
-    It has no terminal, so a key with a passphrase is a failure. systemd reads the environment
-    files, so no value reaches the updater.
+    systemd reads the environment files, so no value reaches the updater.
     """
-    if host.unchecked is not None:
+    if host.unchecked is None:
+        _run_check(versions, version, _WORKER, unit, host.options, [f"{_BASE}/{version}/bin/{_WORKER}", "--check"])
+
+
+def _check_dispatcher(versions: Versions, version: str, host: _Host) -> None:
+    """Let the dispatcher of *version* check its policy, lease key and claim database, if this is possible.
+
+    The shell gets the text of the wrapper, with the path of *version* and ``--check``, as an
+    argument. A file with this text could stay after a kill, and somebody could start it.
+    """
+    if host.wrapper is None or host.dispatcher_unchecked is not None:
         return
+    program = f"{_BASE}/{version}/bin/{_DISPATCHER} --check"
+    text = re.sub(_dispatcher_command(), lambda found: found[1] + program, host.wrapper)
+    # systemd replaces variables in an argument, and "$$" gives "$". The last argument is "$0" of the shell.
+    command = [_SHELL.match(text)[1], "-c", text.replace("$", "$$"), _WRAPPER]
+    # Without a description, the journal gets the complete text.
+    options = (f"--property=User={_ACCOUNT}", f"--description=Check of {_DISPATCHER} {version}")
+    _run_check(versions, version, _DISPATCHER, _WRAPPER, options, command)
+
+
+def _run_check(
+    versions: Versions, version: str, program: str, owner: str, options: tuple[str, ...], command: list[str]
+) -> None:
+    """Run *command* in a transient unit, and fail unless *program* says that its check passed.
+
+    It has no terminal, so a key with a passphrase is a failure. *owner* is what has the settings.
+    """
     arguments = ["--wait", "--pipe", "--collect", "--quiet", f"--property=RuntimeMaxSec={_CHECK_SECONDS}"]
-    arguments += [*host.options, "--", f"{_BASE}/{version}/bin/{_WORKER}", "--check"]
+    arguments += [*options, "--", *command]
     seconds, lock = updater._COMMAND_SECONDS, (versions._directory,)
     result = updater._tool(
         "check", "systemd-run", arguments, seconds, statuses=range(256), quiet=True, inherited=lock
     )
-    if result.returncode != 0:
+    # The status is not sufficient: a wrapper can end with 0 and not start the program.
+    if result.returncode != 0 or f"{program}: check passed".encode() not in result.stdout.splitlines():
         # Only its own messages, which name a setting without the value. Another text could have one.
         lines = result.stderr.decode(errors="replace").splitlines()
-        reasons = [line.partition(": ")[2] for line in lines if line.startswith(f"{_WORKER}: ")]
+        reasons = [line.partition(": ")[2] for line in lines if line.startswith(f"{program}: ")]
         if result.returncode == 2 and reasons == [_NO_CHECK]:
             raise UpdaterError(f"check: {version} is too old to have --check, so nothing is known about its settings")
         reason = "; ".join(reasons) or f"status {result.returncode}, without a reason that can be shown"
-        raise UpdaterError(f"check: {version} does not start with the settings of {unit}: {reason}")
+        raise UpdaterError(f"check: {version} does not start with the settings of {owner}: {reason}")

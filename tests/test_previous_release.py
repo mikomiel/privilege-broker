@@ -2,7 +2,7 @@
 
 docs/upgrading.md "Supported versions of the components" has the rule. Set
 PRIVILEGE_BROKER_PREVIOUS to a directory that scripts/previous_release.py filled;
-without the variable the end-to-end test is skipped. With it, missing files fail.
+without the variable the tests with its programs are skipped. With it, missing files fail.
 
 Published parts: the MCP server, the bridge command, the worker command and the
 dispatcher. From this tree: the service, over mTLS through a small forwarder.
@@ -17,14 +17,17 @@ import json
 import os
 import shlex
 import subprocess
+import sys
 import threading
 import time
+import uuid
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 from test_e2e_lifecycle import CT_ID, _approve, _pct_calls, _result, _status, environment  # noqa: F401
 from test_mcp_server import Broker, call_tool
+from test_pve_dispatcher import _request_json, config, private_key  # noqa: F401
 
 ROOT = Path(__file__).resolve().parents[1]
 PREVIOUS = os.environ.get("PRIVILEGE_BROKER_PREVIOUS")
@@ -177,3 +180,57 @@ def test_the_components_of_the_previous_release_work_with_this_service(
     components, servers = zip(*frontend.versions, strict=True)
     assert set(components) <= {None, f"bridge/{release}", f"worker/{release}"}
     assert set(servers) <= {None, release}
+
+
+@pytest.mark.skipif(PREVIOUS is None, reason="PRIVILEGE_BROKER_PREVIOUS names no downloaded previous release")
+@pytest.mark.parametrize("back", [False, True])
+def test_both_dispatchers_use_one_claim_database(config, private_key, tmp_path: Path, back: bool) -> None:  # noqa: F811
+    """An operation runs while the link changes. Then each version gets a lease that the other one used."""
+    versions = [Path(PREVIOUS).resolve() / "venv/bin", Path(sys.executable).parent]
+    first, second = reversed(versions) if back else versions
+    link, log, go = tmp_path / "current", tmp_path / "log", tmp_path / "go"
+    pct = tmp_path / "pct"
+    pct.write_text(f"echo ran >> {log}\nwhile [ ! -e {go} ]; do sleep 0.1; done\n", encoding="utf-8")
+
+    def switch(target: Path) -> None:
+        (tmp_path / "new").symlink_to(target)
+        (tmp_path / "new").rename(link)
+
+    def start(request: str) -> subprocess.Popen:
+        options = {
+            "--policy": config.policy_path, "--lease-public-key": config.lease_public_key_path, "--pct-path": pct,
+            "--claim-db": config.claim_db_path, "--lxc-conf-dir": config.lxc_conf_dir, "--sudo-path": "/bin/sh",
+        }  # fmt: skip
+        command = [link / "privilege-broker-dispatcher", *(str(word) for pair in options.items() for word in pair)]
+        process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env={})
+        process.stdin.write(request)
+        process.stdin.close()
+        process.stdin = None  # For communicate().
+        return process
+
+    def answer(process: subprocess.Popen) -> dict:
+        return json.loads(process.communicate(timeout=60)[0])
+
+    def ran() -> int:
+        return len(log.read_text(encoding="utf-8").splitlines()) if log.exists() else 0
+
+    now = int(time.time())
+    leases = [_request_json(private_key, lease_id=str(uuid.uuid4()), issued_at=now, expires_at=now + 120)
+              for _ in range(2)]
+    switch(first)
+    running = start(leases[0])
+    deadline = time.monotonic() + 60
+    while not ran():
+        assert running.poll() is None and time.monotonic() < deadline
+        time.sleep(0.1)
+    switch(second)
+    during = answer(start(leases[0]))
+    assert running.poll() is None and during["outcome"] == "unknown", during
+    go.touch()
+    result = answer(running)
+    assert result["exit_code"] == 0 and "replayed" not in result, result
+    assert answer(start(leases[0])) == result | {"replayed": True}
+    assert answer(start(leases[1]))["exit_code"] == 0
+    switch(first)
+    assert answer(start(leases[1]))["replayed"] is True
+    assert ran() == 2

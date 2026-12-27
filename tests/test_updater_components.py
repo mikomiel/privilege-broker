@@ -31,6 +31,8 @@ if not any(name.endswith("/releases") for name in opened) or sys.stdin.read():
     sys.exit("the lock is not inherited, or there is an input")
 (here / "check").write_text(json.dumps([sys.argv[1:], world["ActiveState"]]))
 print(world["check"][1], file=sys.stderr)
+if world["check"][0] == 0:
+    print("privilege-broker-worker: check passed")
 sys.exit(world["check"][0])
 """
 

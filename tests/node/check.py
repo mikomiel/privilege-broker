@@ -235,5 +235,32 @@ def check_stop(daemon: subprocess.Popen, log: Path) -> None:
     check("the next lease is refused", refused("late"))
 
 
+def check_return() -> None:
+    """Change the version with the real command, in a container with systemd."""
+    prepare()
+    run("systemctl", "is-system-running", "--wait")
+    link = Path("/usr/local/lib/privilege-broker")
+    wrapper = Path("/usr/local/libexec/pve-typed-dispatcher")
+    # systemd must not replace a variable of the shell: an empty limit is an error.
+    text = replace_line(wrapper.read_text(), "\nexec ", "\nLIMIT=30\nexec ")
+    wrapper.write_text(replace_line(text, " /etc/pve/lxc\n", ' /etc/pve/lxc --command-timeout "${LIMIT}"\n'))
+
+    def go(version: str) -> subprocess.CompletedProcess[str]:
+        command = f"{link}-releases/{version}/bin/privilege-broker-updater return"
+        return run("script", "-qec", command, "/dev/null", input="y\n")
+
+    result = go("1.0.0")
+    print(result.stdout)
+    done = "The next SSH session uses the dispatcher of 2.0.0" in result.stdout and link.resolve().name == "2.0.0"
+    check("the other dispatcher checks the node and is current", result.returncode == 0 and done, result)
+    check("the check made no claim database", not list(Path("/var/lib/privilege-broker-dispatcher").iterdir()))
+    (ETC / "policy.json").chmod(0o600)  # Root can still read it, so the check must run as the account.
+    result = go("2.0.0")
+    reason = f"1.0.0 does not start with the settings of {wrapper}: policy file"
+    refused = result.returncode == 1 and reason in result.stdout
+    check("a policy that the account cannot read is refused", refused, result)
+    check("the version did not change", link.resolve().name == "2.0.0")
+
+
 if __name__ == "__main__":
-    main()
+    check_return() if sys.argv[1:] == ["return"] else main()

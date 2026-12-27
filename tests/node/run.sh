@@ -14,4 +14,13 @@ mkdir "$context/examples" "$context/tests"
 cp -r examples/node "$context/examples/node"
 cp -r tests/node "$context/tests/node"
 "$engine" build --quiet --tag privilege-broker-node-check --file "$context/tests/node/Containerfile" "$context"
-"$engine" run --rm --network none privilege-broker-node-check
+if [[ "$(basename "$engine")" != podman ]]; then
+    "$engine" run --rm --network none privilege-broker-node-check
+    echo "NOT RUN: the change of the version, which needs Podman for systemd in the container"
+    exit
+fi
+run=("$engine" run --rm --network none --http-proxy=false)
+"${run[@]}" privilege-broker-node-check
+box="$("${run[@]}" --detach privilege-broker-node-check /lib/systemd/systemd)"
+trap '"$engine" stop --time 0 "$box" >/dev/null; rm -rf "$context"' EXIT
+"$engine" exec "$box" /usr/local/lib/privilege-broker/bin/python -I /check.py return

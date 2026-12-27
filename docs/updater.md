@@ -3,7 +3,7 @@
 `privilege-broker-updater` installs a newer release of the broker service on its
 host. It installs only the release that a person approved, and only if the
 release workflow of this project attested it. Its command `upgrade`
-[updates the bridge, the worker and the MCP server](component-updates.md) on their host.
+[updates the bridge, the worker, the dispatcher and the MCP server](component-updates.md) on their host.
 
 > **It needs release 0.10.0 or later on both sides of an update.** The
 > [trial](#trial-on-a-disposable-host) passed with Podman 4.9 and systemd 255 on
