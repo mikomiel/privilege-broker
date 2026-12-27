@@ -111,6 +111,17 @@ def test_a_failed_check_changes_nothing(node, capsys, command, break_it, reason)
     assert reason in refused(node, capsys, "check: ", asked=True, command=command)
 
 
+@BOTH
+def test_the_account_must_be_able_to_execute_the_wrapper(node, capsys, monkeypatch, command) -> None:
+    # Root can execute each file with one execute bit, so the test removes all of them before the check.
+    check = updater_components._check_dispatcher
+    monkeypatch.setattr(
+        updater_components, "_check_dispatcher", lambda *rest: node.wrapper.chmod(0o644) or check(*rest)
+    )
+    reason = f"pve-ai-ops cannot read and execute {node.wrapper}; correct the mode"
+    refused(node, capsys, reason, asked=True, command=command)
+
+
 def test_a_worker_and_a_dispatcher_are_both_checked(node, capsys) -> None:
     node.reset()
     worker = node.versions.base / NEW / "bin/privilege-broker-worker"
@@ -125,6 +136,8 @@ def test_a_worker_and_a_dispatcher_are_both_checked(node, capsys) -> None:
 @pytest.mark.parametrize(("break_it", "reason"), [
     (lambda node: node.wrapper.chmod(0o775), "without group or other write access"),
     (lambda node: node.wrapper.chmod(0o757), "without group or other write access"),
+    (lambda node: node.wrapper.chmod(0o644), "no account can execute"),
+    (lambda node: change(node, "#!/bin/sh", "#!/usr/bin/python3") or node.wrapper.chmod(0o644), "use chmod 0755"),
     (lambda node: node.wrapper.rename(node.wrapper.with_name("other")) and node.wrapper.symlink_to("other"), "link"),
     (lambda node: node.wrapper.unlink() or node.wrapper.mkdir(), "has the wrong type"),
     (lambda node: change(node, "#!", "#!" + "x" * 16384), "is larger than 16384 bytes"),

@@ -12,14 +12,15 @@ It needs:
 
 - [The updater](updater.md#install-the-updater) and [cosign](updater.md#install-cosign)
   on this host, and Python 3.11 to 3.14 with `venv`. An older updater does not have the command.
-  Before the first use, `privilege-broker-updater upgrade --help` must give status 0. If not,
-  [update the updater](updater.md#first-use-of-self-upgrade).
+  Before the first use, `/usr/local/lib/privilege-broker-updater/bin/privilege-broker-updater upgrade --help`
+  must give status 0. If not, [update the updater](updater.md#first-use-of-self-upgrade).
 - HTTPS access to `github.com`, `api.github.com`, `release-assets.githubusercontent.com` and
   `tuf-repo-cdn.sigstore.dev`. From the last one, `cosign` gets the keys for its check.
   A host without this access uses [copied files](#a-host-without-internet-access).
 - A release that has the file `privilege-broker-wheels_X.Y.Z_linux_ARCH.zip`.
 - For a worker, a unit that starts a program below `/usr/local/lib/privilege-broker/`, as the
-  [sample unit](../examples/worker/privilege-broker-worker.service) does.
+  [sample unit](../examples/worker/privilege-broker-worker.service) does. Its `CollectMode` must be
+  `inactive`, the default of systemd. With another value, systemd forgets a failed stop.
 
 On a node, also read [Update a node](#update-a-node).
 
@@ -64,6 +65,8 @@ If they stop before step 2 or after step 3, the next `upgrade` or `return` first
 in order. It removes the new version if that was never current and this update installed it. If the
 new version is current, it removes the older versions, but not the one from before the update.
 
+The first installation has no earlier version, so there is no way back with `return`: run `upgrade` again.
+
 ## Update a node
 
 The commands are the same on a node with the [dispatcher](node-installation.md). The dispatcher starts
@@ -78,7 +81,8 @@ own path and `--check`. A failed check changes nothing. The check does not test 
 - The question says if this check cannot run. It needs a script of `sh` or `bash` that has the command
   `/usr/local/lib/privilege-broker/bin/privilege-broker-dispatcher` exactly once and without quotation
   marks, as the [sample](../examples/node/pve-typed-dispatcher) does.
-- The updater refuses a wrapper that is a link or that an account other than root can change.
+- The updater refuses a wrapper that is a link, that an account other than root can change, or that no
+  account can execute. The check also fails if `pve-ai-ops` cannot read and execute the wrapper.
 - It also refuses a wrapper that, apart from this program and comment lines, names a path in
   `/usr/local/lib/privilege-broker` or `/usr/local/lib/privilege-broker-releases`. An update changes and
   removes these directories, so nothing else, for example the claim database, can be there.

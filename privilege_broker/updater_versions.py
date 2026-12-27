@@ -66,7 +66,8 @@ class Versions:
         """Install *version* from the directory of ``updater_files.fetch`` and return its path.
 
         With *only_package*, it installs the single wheel without dependencies: the updater has none.
-        A complete version is used again, and gets only an MCP server that it does not have.
+        A complete version is used again, and gets only an MCP server that it does not have. This one
+        must pass its check before, because the version counts as installed all the time.
         A new one is private while it is built, so no other account can open one of its files.
         After a failure, the incomplete directory stays until the next call for any version.
         """
@@ -89,11 +90,21 @@ class Versions:
                 pip += ["--no-deps"] if only_package else []
                 pip += ["--only-binary=:all:", "--no-cache-dir", f"privilege-broker=={version}"]
                 self._run("installation", f"{path}/bin/python", *pip)
-            if mcp_server:
-                _add_mcp_server(f"{path}/bin", files / updater_files._PROGRAM)
+            program = f"{path}/bin/{updater_files._PROGRAM}"
+            if mcp_server and new:
+                _add_mcp_server(program, files)
             self._require_version(f"{path}/bin/privilege-broker-updater", version)
-            if mcp_server:
-                self._require_version(f"{path}/bin/{updater_files._PROGRAM}", version)
+            if mcp_server and not os.path.lexists(program):
+                unchecked = f"{program}.unchecked"  # A run that is killed can leave it, and nothing starts it.
+                try:
+                    _add_mcp_server(unchecked, files)
+                    self._require_version(unchecked, version)
+                    os.rename(unchecked, program)
+                    updater._tool("sync", "sync", ["-f", "--", path], updater._COMMAND_SECONDS)
+                finally:
+                    Path(unchecked).unlink(missing_ok=True)
+            elif mcp_server:
+                self._require_version(program, version)
             if new:
                 # venv copies its scripts with their mode on the host, and the umask does not change that.
                 # chmod -R does not follow a link that it finds below the path.
@@ -230,15 +241,15 @@ def _require_public(step: str, path: str, expected: Callable[[int], bool]) -> No
             raise UpdaterError(f"{step}: other accounts cannot use {part}")
 
 
-def _add_mcp_server(directory: str, source: Path) -> None:
+def _add_mcp_server(program: str, files: Path) -> None:
     def fill(descriptor: int) -> None:
-        write_all(descriptor, source.read_bytes())
+        write_all(descriptor, (files / updater_files._PROGRAM).read_bytes())
         os.fchmod(descriptor, 0o755)
 
+    directory, name = os.path.split(program)
     descriptor = updater_storage._open_directory(directory)
     try:
-        if updater_storage._lstat(descriptor, source.name) is None:
-            updater_storage._write_file(descriptor, source.name, fill)
+        updater_storage._write_file(descriptor, name, fill)
     finally:
         os.close(descriptor)
 

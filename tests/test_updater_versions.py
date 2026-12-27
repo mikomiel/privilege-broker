@@ -156,6 +156,17 @@ def test_a_complete_version_is_used_again(host) -> None:
         host.build()
 
 
+def test_a_complete_version_does_not_get_a_server_that_fails_its_check(host) -> None:
+    path, names = host.build(), host.files / "names"
+    # It notes the names next to it: a run that is killed during the check must also not leave the server.
+    note = f"import os\nopen('{names}', 'w').write(' '.join(os.listdir('{path}/bin')))\nprint('1.1.0')\n"
+    (host.files / "privilege-broker-mcp").write_text(f"#!{sys.executable} -I\n{note}")
+    with pytest.raises(UpdaterError, match="^version: .*privilege-broker-mcp.* does not answer --version with 1.2.0"):
+        host.build(mcp_server=True)
+    assert "python" in names.read_text().split() and "privilege-broker-mcp" not in names.read_text().split()
+    assert host.installed() == ["1.2.0"] and not list((path / "bin").glob("privilege-broker-mcp*"))
+
+
 @pytest.mark.parametrize("program", ["privilege-broker-updater", "privilege-broker-mcp"])
 @pytest.mark.parametrize(
     ("answer", "reason"),
