@@ -252,7 +252,7 @@ LINES
     start_registry
     set_up
     approve 90.0.1
-    "$LIB/bin/privilege-broker-updater" check --pin "$PIN" --container privilege-broker
+    "$LIB/bin/privilege-broker-updater" check --pin "$PIN" --container privilege-broker --no-release-notice
 
     step "A good update with one command"
     if "$LIB/bin/privilege-broker-updater" approve 90.0.2 </dev/null; then fail "no terminal was necessary"; fi
