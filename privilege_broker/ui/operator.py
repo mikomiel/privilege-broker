@@ -19,6 +19,7 @@ from ..core.outcomes import close_case
 from ..core.pickup import UNIFI_EFFECTIVE_STATUS_SQL, pickup_view
 from ..core.refusals import Refusal
 from ..core.request_body import JsonObject
+from ..core.version import package_version
 from .labels import PveDisplayLabels, UniFiDisplayLabels
 from .pages import html_page
 from .session import NO_STORE_HEADERS, OperatorSessions, hash_token, passkey_options
@@ -381,8 +382,11 @@ def install_operator_ui(
                 ),
             }
         link = '<a class="ghost-btn" href="/security">Security</a>' if security_page and session else ""
+        # Only a signed-in admin sees which version runs.
+        running = f'<div class="refresh-note">Version {package_version()}</div>' if session else ""
         return html_page(
-            _INDEX_HTML_TEMPLATE, {"__SESSION__": html_json_attribute(payload), "__SECURITY_LINK__": link}
+            _INDEX_HTML_TEMPLATE,
+            {"__SESSION__": html_json_attribute(payload), "__SECURITY_LINK__": link, "__VERSION__": running},
         )
 
     @app.post("/v1/operator/session/options")

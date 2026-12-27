@@ -20,6 +20,7 @@ from fastapi.testclient import TestClient
 
 from privilege_broker.core.identity import TrustedProxyMtlsExtractor
 from privilege_broker.core.limits import CLIENT_ADDRESS_HEADER
+from privilege_broker.core.monitoring import load_token
 from privilege_broker.pve.common import load_policy
 from privilege_broker.pve.service import create_broker_app_from_env
 
@@ -27,6 +28,9 @@ ROOT = Path(__file__).parents[1]
 NGINX = (ROOT / "examples/frontend/nginx.conf").read_text()
 GUIDE = (ROOT / "docs/first-installation.md").read_text()
 PRODUCT = ROOT / "privilege_broker"
+UNIT_FILE = ROOT / "examples/updater/privilege-broker.container"
+UNIT = UNIT_FILE.read_text()
+MOVE = "Move an existing podman run installation"
 
 IDENTITY = TrustedProxyMtlsExtractor._IDENTITY_HEADER
 SOURCE = TrustedProxyMtlsExtractor._SOURCE_HEADER
@@ -187,9 +191,18 @@ def _ports(path: str) -> set[str]:
     return found
 
 
-def _guide_blocks(section: int) -> list[str]:
-    [text] = re.findall(rf"^## {section}\. .*?(?=^## )", GUIDE, re.MULTILINE | re.DOTALL)
+def _blocks(heading: str) -> list[str]:
+    [text] = re.findall(rf"^## {heading}.*?(?=^## )", GUIDE, re.MULTILINE | re.DOTALL)
     return re.findall(r"^```sh\n(.*?)^```", text, re.MULTILINE | re.DOTALL)
+
+
+def _guide_blocks(section: int) -> list[str]:
+    return _blocks(rf"{section}\. ")
+
+
+def _unit(key: str) -> list[str]:
+    """Return the values of *key* in the sample unit of the service."""
+    return re.findall(rf"^{key}=(.*)$", UNIT, re.MULTILINE)
 
 
 @pytest.fixture
@@ -201,21 +214,26 @@ def host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     script = re.sub(r"/(etc|var/lib|root)/(?=privilege-broker)", rf"{shlex.quote(str(tmp_path))}/\1/", script)
     # An account that is not root cannot give files to the user of the container.
     script, owners = re.subn(r" -o 10001 -g 10001|^chown 10001:10001 .*$", "", script, flags=re.MULTILINE)
-    assert owners == 2
+    assert owners == 3
     subprocess.run(["bash", "-euc", "umask 077\n" + script], check=True, capture_output=True, timeout=60)
 
-    folders = {"/config/": tmp_path / "etc/privilege-broker/service", "/state/": tmp_path / "var/lib/privilege-broker"}
-    for line in (tmp_path / "etc/privilege-broker/broker.env").read_text().splitlines():
+    # The settings and the volumes of the sample unit, which step 5 installs.
+    volumes = [volume.split(":") for volume in _unit("Volume")]
+    folders = {f"{inside}/": f"{tmp_path}{outside}/" for outside, inside, *_ in volumes}
+    [env_file] = _unit("EnvironmentFile")
+    lines = (tmp_path / env_file.lstrip("/")).read_text().splitlines()
+    for line in _unit("Environment") + lines:
         name, value = line.split("=", 1)
         for mount, folder in folders.items():
-            value = value.replace(mount, f"{folder}/")
+            value = value.replace(mount, folder)
         monkeypatch.setenv(name, value)
     return tmp_path
 
 
 def test_the_service_starts_with_the_files_of_the_guide(host: Path) -> None:
     service = host / "etc/privilege-broker/service"
-    for secret in (service / "lease.pem", service / "user_ca", host / "etc/privilege-broker/broker.env"):
+    secrets = ("lease.pem", "user_ca", "monitoring-token")
+    for secret in (*(service / name for name in secrets), host / "etc/privilege-broker/broker.env"):
         assert secret.stat().st_mode & 0o077 == 0
     clients = json.loads(os.environ["PVE_BROKER_MTLS_CLIENTS_JSON"])
     [(identity, address)] = clients.items()
@@ -227,6 +245,9 @@ def test_the_service_starts_with_the_files_of_the_guide(host: Path) -> None:
 
     app = create_broker_app_from_env()
     with TestClient(app, client=("127.0.0.1", 40000)) as client:
+        # The check of "privilege-broker-state ready", with the token of the guide.
+        token = load_token(Path(os.environ["PVE_BROKER_MONITORING_TOKEN_FILE"]))
+        assert client.get("/ready", headers={"Authorization": f"Bearer {token}"}).status_code == 200
         assert client.post("/v1/broker/requests", json=body, headers=agent).status_code == 201
         enrollment = client.post(
             "/v1/broker/enrollments",
@@ -295,3 +316,50 @@ def test_each_route_has_exactly_one_port(host: Path, monkeypatch: pytest.MonkeyP
     assert {path for path, found in ports.items() if found == {"8443"}} == agents | {"/v1/broker/lease-public-key"}
     for path in ("/ready", "/metrics", "/v1/unifi/work", "/v1/unifi/requests/0f0e/approval"):
         assert _ports(path) == set()
+
+
+def test_the_guide_and_the_move_install_the_sample_unit_with_its_names() -> None:
+    [image], [name] = _unit("Image"), _unit("ContainerName")
+    service = f"{UNIT_FILE.stem}.service"
+    install = f"/root/privilege-broker/{UNIT_FILE.relative_to(ROOT)} \\\n    -t /etc/containers/systemd/"
+    for blocks in (_guide_blocks(5), _blocks(MOVE)):
+        script = "".join(blocks)
+        assert install in script
+        assert f"systemctl daemon-reload\nsystemctl start {service}\n" in script
+        assert f"podman exec {name} privilege-broker-state ready\n" in script
+    assert f" {image}\n" in "".join(_guide_blocks(1))
+    assert f" {image}\n" in "".join(_blocks(MOVE))
+    assert set(re.findall(r"systemctl (?:start|restart) (\S+)", "".join(_guide_blocks(6)))) == {service}
+
+
+def test_the_guide_and_the_sample_unit_name_the_same_directories() -> None:
+    hosts = [volume.split(":")[0] for volume in _unit("Volume")]
+    [database] = _unit("RequiresMountsFor")
+    assert database in hosts
+    setup = "".join(_guide_blocks(2))
+    for folder in hosts:
+        assert re.search(rf"^install -d .* {folder}$", setup, re.MULTILINE)
+
+
+def test_each_setting_has_one_owner() -> None:
+    """A second value in the environment file could differ from the unit without a message."""
+    names = [line.split("=", 1)[0] for line in _unit("Environment")]
+    assert "PVE_BROKER_DATABASE" in names
+    for name in names:
+        assert not re.search(rf"^{name}=", GUIDE, re.MULTILINE)
+    assert f"sed -i '/^{names[0]}=/d' /etc/privilege-broker/broker.env" in "".join(_blocks(MOVE))
+
+
+def test_the_move_sets_the_token_of_a_new_installation() -> None:
+    [setting] = re.findall(r"^PVE_BROKER_MONITORING_TOKEN_FILE=\S+$", GUIDE, re.MULTILINE)
+    move = "".join(_blocks(MOVE))
+    assert f"printf '\\n{setting}\\n' >> /etc/privilege-broker/broker.env" in move
+    for line in "".join(_guide_blocks(2)).splitlines():
+        if line.endswith("/monitoring-token"):
+            assert line in move
+
+
+def test_the_guide_starts_only_the_proxy_with_podman_run() -> None:
+    commands = re.findall(r"^podman run (?:.*\\\n)*.*$", GUIDE, re.MULTILINE)
+    assert len(commands) == 2  # nginx, and Caddy in its place
+    assert all("--name privilege-broker-proxy " in command for command in commands)

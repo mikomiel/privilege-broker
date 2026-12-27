@@ -86,7 +86,8 @@ The MCP tools cover Proxmox VE only.
 You need Linux or macOS, Git, [uv](https://docs.astral.sh/uv/), Python 3.11 or
 newer, `ssh-keygen` (OpenSSH client) and a browser on the same computer that can
 make a passkey (fingerprint, PIN or security key). If the demo runs on a computer
-that you reach over SSH, use `ssh -L 8765:localhost:8765`.
+that you reach over SSH, use `ssh -L 8765:localhost:8765`. The tests also need
+`jq`; the demo does not.
 
 ```sh
 git clone https://github.com/mikomiel/privilege-broker.git
