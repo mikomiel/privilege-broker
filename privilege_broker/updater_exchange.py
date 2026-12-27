@@ -115,7 +115,8 @@ def return_to(
         with _names_current(versions, "nothing was stopped"):
             record = Record(earlier, current, None if ran is None else unit, bool(ran))
             _write_record(versions, record)
-        return _return(versions, record, before_stop)
+        result = _return(versions, record, before_stop)
+    return _result(earlier, unit, None) if ran is None else result  # The record has no name for a missing unit.
 
 
 def go_back(versions: Versions) -> str | None:
@@ -131,10 +132,17 @@ def go_back(versions: Versions) -> str | None:
 def _return(versions: Versions, record: Record, before_stop: _Message = None) -> str:
     unit = record.unit
     advice = "a person must act, and the next run tries the return again"
+    stopped = []
+
+    def announce() -> None:
+        stopped.append(unit)
+        if before_stop is not None:
+            before_stop()
+
     with _ignores_hang_up(), _names_current(versions, advice):
         _require_installed(versions, record.earlier)
         # A process that ended itself with an error is accepted: a failed version can do this at any time.
-        if unit is not None and _stop(versions, unit, before_stop) in _KILLED:
+        if unit is not None and _stop(versions, unit, announce) in _KILLED:
             raise UpdaterError(f"return: {unit} did not stop in time, and systemd killed it; {_journal(unit)}")
         unsynced = _switch(versions, record.earlier, unit)
         if record.ran:
@@ -144,12 +152,17 @@ def _return(versions: Versions, record: Record, before_stop: _Message = None) ->
         if unsynced:
             raise UpdaterError(unsynced)
         _remove_record(versions)
-    return _result(record.earlier, unit, None if unit is None else record.ran)
+    return _result(record.earlier, unit, None if unit is None else record.ran, stopped=bool(stopped))
 
 
-def _result(version: str, unit: str | None, ran: bool | None) -> str:
+def _result(version: str, unit: str | None, ran: bool | None, *, stopped: bool = False) -> str:
+    """Say what is current. *stopped* means that this run stopped the worker."""
     if ran is None:
-        return f"{version} is current, and this host has no worker"
+        return f"{version} is current, and " + (f"there is no unit {unit}" if unit else "the exchange had no worker")
+    if not ran and stopped:
+        # Only a worker that ran before the exchange starts again, so the person must know about this one.
+        later = f"{unit} was stopped before the exchange, but something started it later"
+        return f"{version} is current; {later}. This run stopped it: use \"systemctl start {unit}\" if you need it"
     if not ran:
         return f"{version} is current; {unit} was stopped before and stays stopped, so there was no trial"
     proof = f"ran for {updater._STABLE_SECONDS} seconds; this does not prove that it reaches the broker"
