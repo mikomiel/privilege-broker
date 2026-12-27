@@ -287,24 +287,44 @@ def test_a_run_with_the_earlier_consent_gets_one_further_start(host, capsys) -> 
     assert host.starts == 2
 
 
-@pytest.mark.parametrize("unit", ["inactive", "activating"])
-def test_a_new_version_that_is_not_ready_after_the_opening_is_no_success(host, monkeypatch, capsys, unit) -> None:
-    """With an active run, the second start finds the approved version, so the unit reports a success."""
-    ready = updater._ready
+NOT_READY = "result: 0.10.0 runs, but it is not ready: ready: synthetic failure; read journalctl -u broker.service"
+
+
+@pytest.mark.parametrize(("unit", "second", "message"), [
+    ("inactive", None, "0.10.0 runs, but without a proven success: start: synthetic failure; read"),
+    ("activating", None, "0.10.0 runs, but without a proven success: start: synthetic failure; read"),
+    ("activating", 0, NOT_READY),
+], ids=["one run", "two runs", "the unit reports a success"])  # fmt: skip
+def test_a_new_version_that_is_not_ready_after_the_opening_is_no_success(
+    host, monkeypatch, capsys, unit, second, message
+) -> None:
+    ready, healthy = updater._ready, []
 
     def not_ready_when_open(container: str, *, closed: bool = False) -> None:
-        if not closed and host.now()["container"] == NEW:
+        if not closed and not healthy and host.now()["container"] == NEW:
             raise updater.UpdaterError("ready: synthetic failure")
         ready(container, closed=closed)
 
+    def start() -> None:
+        if host.starts == 2 and second is not None:
+            patch.setattr(updater, "apply", lambda *_, **__: second)
+
     monkeypatch.setattr(updater, "_ready", not_ready_when_open)
-    host.unit = unit
-    assert host.approve() == 1
+    host.unit, host.on_start = unit, start
+    with monkeypatch.context() as patch:
+        assert host.approve() == 1
     output = capsys.readouterr()
-    cause = "start" if unit == "inactive" else "ready"
-    assert f"result: 0.10.0 runs, but without a proven success: {cause}: synthetic failure; read" in output.err
-    assert "Updated: " not in output.out
-    assert (host.now()["container"], host.state(), host.status) == (NEW, State(), 1 if unit == "inactive" else 0)
+    assert message in output.err and "Updated: " not in output.out
+    assert (host.now()["container"], host.state()) == (NEW, State())
+    starts = host.starts
+    for options in ((), ("--later",)):  # The person repeats the approval.
+        assert host.approve("0.10.0", *options) == 1
+        output = capsys.readouterr()
+        assert NOT_READY in output.err and "runs already" not in output.out
+    healthy.append(True)
+    assert host.approve() == 0
+    assert "0.10.0 runs already" in capsys.readouterr().out
+    assert (len(host.asked), host.starts, host.pin.read_text()) == (1, starts, NEW_LINE)
 
 
 @pytest.mark.parametrize(("end", "message"), [

@@ -216,8 +216,10 @@ A proxy needs `Environment=HTTPS_PROXY=...` in the service.
 - A failed unit is the only alarm. Connect your alert to it. A run that systemd
   does not start, for example without the disk, does not make the unit failed.
   Watch also the time of the last successful run.
-- `apply` returns 0 when the approved version runs, and 3 when work is in
-  progress. The unit counts both as success.
+- `apply` returns 0 when the approved version runs and is ready, and 3 when work is in
+  progress. The unit counts both as success. If the approved version runs but is not
+  ready within a minute, each run fails until it is ready: read
+  `journalctl -u privilege-broker.service` and [Readiness](configuration.md#readiness).
 - Before it closes the service, `apply` runs
   [`check-config`](database.md#check-the-settings) of the new version. If a setting is
   invalid, the run fails, the service continues without a break, and the digest keeps

@@ -379,6 +379,15 @@ def _wait(attempt: Callable[[], None]) -> None:
         time.sleep(_RETRY_SECONDS)
 
 
+def _require_ready(service: Service, version: str) -> None:
+    """Refuse a success for the running *version* while it is not ready. A start gets the time of ``_wait``."""
+    try:
+        _wait(lambda: _ready(service.container))
+    except UpdaterError as exc:
+        journal = f"read journalctl -u {service.unit}"
+        raise UpdaterError(f"result: {version} runs, but it is not ready: {exc}; {journal}") from exc
+
+
 def _set_tag(image: str, name: str) -> None:
     """Move a local tag, and sync the image storage. Podman does not promise this for a tag."""
     _tool("tag", "podman", ["tag", image, name], _PODMAN_SECONDS)
@@ -556,15 +565,16 @@ def _check_work(storage: Storage, service: Service, running: str) -> int:
 def back_up(storage: Storage, service: Service, pin: str, *, retry: bool = False) -> Exchange | None:
     """Steps 2 to 7: from the consent to the backup of the closed and stopped service.
 
-    Call ``prepare`` first. Return None when the approved version runs. After a
-    success, the service is stopped and closed in the phase "open". After a
+    Call ``prepare`` first. Return None when the approved version runs and is ready.
+    After a success, the service is stopped and closed in the phase "open". After a
     failure from step 6 on, the earlier version is opened again.
     """
     state = storage.load_state()
     if state.phase != "idle":
         raise UpdaterError("state: an earlier update is not complete")
-    _, running, release = find_update(pin, service.container)
+    version, running, release = find_update(pin, service.container)
     if release is None:
+        _require_ready(service, version)  # An earlier run can have failed there, after the opening.
         return None
     if release.digest == state.failed and not retry:
         raise UpdaterError(f"attempt: {release.digest} had its attempt; approve another digest or use --retry")
@@ -778,13 +788,9 @@ def _start_update(service: Service, updater: str, release: Release) -> int:
     if state.phase != "idle":
         raise UpdaterError(f"result: the update is not complete, and the next run continues it; {journal}")
     if version == release.version and f"{_IMAGE}@{release.digest}" in digests:
-        try:
-            if failure is not None:
-                raise failure
-            # A run that finds the approved version does not check it, and an earlier run can have failed there.
-            _wait(lambda: _ready(service.container))
-        except UpdaterError as exc:
-            raise UpdaterError(f"result: {version} runs, but without a proven success: {exc}; {journal}") from exc
+        if failure is not None:
+            raise UpdaterError(f"result: {version} runs, but without a proven success: {failure}; {journal}")
+        _require_ready(service, version)
         print(f"Updated: {version} runs.")
         return 0
     if not waits:
@@ -842,6 +848,7 @@ def approve(pin: str, service: Service, updater: str, version: str, digest: str 
     if version == running:
         if f"{_IMAGE}@{found}" not in digests:
             raise UpdaterError(f"version: the running {running} does not have the digest {found}")
+        _require_ready(service, version)
         print(f"{version} runs already with this digest. The consent file was not changed.")
         return 0
     if found == state.failed:
