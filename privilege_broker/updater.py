@@ -6,7 +6,7 @@ asks GitHub for the newest release, only to print a notice.
 
 ``approve`` finds the digest of a version, asks a person, writes that file and
 starts the unit that runs ``apply``. ``doctor``, in ``updater_doctor``, checks the
-host and changes nothing. ``upgrade``, in ``updater_components``, changes the
+host and changes nothing. ``upgrade`` and ``return``, in ``updater_components``, change the
 version of the bridge, the worker and the MCP server on their host.
 
 ``apply`` replaces the image: ``prepare`` completes an earlier run, ``back_up``
@@ -1015,13 +1015,20 @@ def main(argv: list[str] | None = None) -> int:
     command = commands.add_parser("upgrade", help="install a version of the components on this host, after a question")
     command.add_argument("version", metavar="X.Y.Z", help="the version to install")
     command.add_argument("--with-mcp-server", action="store_true", help="also install the MCP server")
-    command.add_argument("--worker-unit", metavar="UNIT", help="default: privilege-broker-worker.service")
+    command.add_argument("--from", dest="source", metavar="DIRECTORY", help="use the copied files of a release")
+    back = commands.add_parser("return", help="go to the other installed version of the components, after a question")
+    for each in (command, back):
+        each.add_argument("--worker-unit", metavar="UNIT", help="default: privilege-broker-worker.service")
     arguments = parser.parse_args(argv)
     try:
         if arguments.command == "upgrade":
             from .updater_components import upgrade  # It imports this module.
 
-            return upgrade(arguments.version, arguments.worker_unit, arguments.with_mcp_server)
+            return upgrade(arguments.version, arguments.source, arguments.worker_unit, arguments.with_mcp_server)
+        if arguments.command == "return":
+            from .updater_components import return_to_other
+
+            return return_to_other(arguments.worker_unit)
         if arguments.command == "check":
             return check(arguments.pin, arguments.container, arguments.notice)
         service = Service(arguments.service, arguments.container, arguments.database)
