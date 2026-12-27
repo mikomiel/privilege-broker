@@ -567,7 +567,7 @@ def test_release_starts_only_from_a_version_tag_or_a_manual_run() -> None:
 
 def test_release_uses_only_the_shared_actions_at_one_commit() -> None:
     names = ("verify", "image", "python", "finalize")
-    assert set(workflow("release.yml")["jobs"]) == {*names, "mcp-server"}
+    assert set(workflow("release.yml")["jobs"]) == {*names, "wheels", "mcp-server"}
     used = [release_step(job)["uses"] for job in names]
     assert all(PINNED_ACTION.match(uses) for uses in used)
     assert [uses.split("@")[0] for uses in used] == [RELEASE_ACTION + name for name in names]
@@ -588,7 +588,7 @@ def test_release_publishes_the_github_release_last_and_uses_no_package_index() -
     assert jobs["python"]["needs"] == "verify"
     assert release_step("python")["with"] == {"command": "privilege-broker-worker --help"}
     assert jobs["mcp-server"]["needs"] == "verify"
-    assert jobs["finalize"]["needs"] == ["verify", "image", "python", "mcp-server"]
+    assert jobs["finalize"]["needs"] == ["verify", "image", "python", "wheels", "mcp-server"]
     assert release_step("finalize")["with"] == {"files": "true"}
 
 
@@ -599,12 +599,13 @@ def test_release_jobs_hold_only_their_grant_and_own_code_runs_without_one() -> N
         "verify": {"contents": "read"},
         "image": {"contents": "read", "packages": "write", "id-token": "write", "attestations": "write"},
         "python": {"contents": "read"},
+        "wheels": {"contents": "read"},
         "mcp-server": {"contents": "read"},
         "finalize": {"contents": "write", "id-token": "write", "attestations": "write"},
     }
     for name, job in document["jobs"].items():
         assert "secrets" not in job
-        assert name in ("mcp-server", "finalize") or all("run" not in step for step in job["steps"])
+        assert name in ("wheels", "mcp-server", "finalize") or all("run" not in step for step in job["steps"])
     # The one inline script with a write grant. It runs no checkout, so no code of the repository.
     notes, publish = document["jobs"]["finalize"]["steps"]
     assert set(notes) == {"name", "shell", "env", "run"}
@@ -857,6 +858,37 @@ def test_ci_and_the_release_build_the_mcp_server_in_the_same_way() -> None:
     # The finalize action attaches and attests each artifact with this prefix.
     assert upload["with"]["name"].startswith("release-")
     assert upload["with"]["if-no-files-found"] == "error"
+
+
+def test_the_wheel_archives_hold_the_released_wheel_and_go_into_the_release() -> None:
+    jobs = workflow("release.yml")["jobs"]
+    assert jobs["wheels"]["needs"] == ["verify", "python"]
+    checkout, _, _, download, build, upload = jobs["wheels"]["steps"]
+    assert checkout["with"] == {"persist-credentials": False, "ref": "${{ github.sha }}"}
+    # The name of the artifact of the shared python action. A build here would give a second wheel.
+    assert download["with"] == {"name": "release-python", "path": "${{ runner.temp }}/package"}
+    assert "scripts/build_wheel_archives.py" in build["run"] and '"$RUNNER_TEMP"/package/*.whl' in build["run"]
+    assert not any("uv build" in step.get("run", "") for step in jobs["wheels"]["steps"])
+    # The finalize action attaches and attests each artifact with this prefix.
+    assert upload["with"]["name"].startswith("release-")
+    assert upload["with"]["path"] == "${{ runner.temp }}/wheels/*.zip"
+    assert upload["with"]["if-no-files-found"] == "error"
+
+
+def test_ci_installs_the_wheel_archive_without_an_index_on_every_supported_python() -> None:
+    job = workflow("ci.yml")["jobs"]["wheel-archive"]
+    assert job["strategy"]["matrix"] == {"runner": [DEFAULT_RUNNER, "ubuntu-24.04-arm"]}
+    assert "if" not in job
+    setup = next(step for step in job["steps"] if step.get("uses", "").startswith("actions/setup-python@"))
+    build, install = [step["run"] for step in job["steps"] if "run" in step][1:]
+    versions = re.search(r"for python in ([0-9. ]+);", install).group(1).split()
+    script = (ROOT / "scripts" / "build_wheel_archives.py").read_text(encoding="utf-8")
+    supported = re.findall(r'"(3\.\d+)"', re.search(r"^PYTHONS = (.*)$", script, re.MULTILINE).group(1))
+    assert versions == supported == sorted(setup["with"]["python-version"].split())
+    assert "scripts/build_wheel_archives.py" in build
+    assert "--no-index --find-links wheels" in install
+    for command in ("privilege-broker-worker", "privilege-broker-dispatcher"):
+        assert f'"venv-$python/bin/{command}" --help' in install
 
 
 def test_dependabot_covers_every_package_ecosystem() -> None:

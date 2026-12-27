@@ -37,12 +37,25 @@ database. A second node does not know that the lease was used.
 
 ## Install
 
-First collect the wheels on a build machine, in a clone of this repository.
-Start with an empty `wheels` directory, because pip can select an old wheel. Pip
-selects wheels for the system on which it runs, so the build machine must be a
-Linux system with glibc and the node's processor architecture. Its glibc must not
-be newer than the node's. If the node's Python is not 3.11, change the version in
-the `pip download` command. Pip checks each dependency against the hash in `uv.lock`.
+First get the wheels. A release after 0.12.0 has one archive for each processor
+architecture, `amd64` or `arm64`, with all wheels for Python 3.11 to 3.14 and
+glibc 2.17 or newer. On a machine with the GitHub CLI, download the archive for
+the node's architecture, verify it as [releases](releases.md) describes, and
+unpack it into an empty directory only when the check passes:
+
+```sh
+file=privilege-broker-wheels_X.Y.Z_linux_amd64.zip
+gh release download vX.Y.Z --repo mikomiel/privilege-broker --pattern "$file"
+gh attestation verify "$file" --repo mikomiel/privilege-broker \
+    --signer-workflow mikomiel/privilege-broker/.github/workflows/release.yml \
+    --source-ref refs/tags/vX.Y.Z &&
+    rm -rf wheels && python3 -m zipfile -e "$file" wheels
+```
+
+Releases up to 0.12.0 have no archive. For them, collect the wheels on a build
+machine with the node's architecture and a glibc that is not newer than the
+node's, in a clone of the release tag. If the node's Python is not 3.11, change
+the version in the `pip download` command.
 
 ```sh
 rm -rf wheels
@@ -138,8 +151,8 @@ permission. Remove it too.
 
 ## Upgrade or go back to an earlier version
 
-Upgrade when no request is pending. Collect the wheels of the version that you
-want in an empty directory, as for the installation. Then name that version and
+Upgrade when no request is pending. Get the wheels of the version that you want
+in an empty directory, as for the installation. Then name that version and
 make pip replace the installed files:
 
 ```sh

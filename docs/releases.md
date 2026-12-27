@@ -46,9 +46,15 @@ It uses the shared release actions of
   digest from the version tag, verifies that the attestation names this tag and
   commit, and writes it into the draft before publication. Compare it with a
   second source, for example the attestation check below.
-- The GitHub Release is published last. It holds the wheel, the sdist, the MCP
-  server and `SHA256SUMS`, all with a provenance attestation. The project does
+- The GitHub Release is published last. It holds the wheel, the sdist, the wheel
+  archives, the MCP server and `SHA256SUMS`, all with a provenance attestation. The project does
   not publish to a package index.
+- `privilege-broker-wheels_X.Y.Z_linux_ARCH.zip`, for `amd64` and `arm64`, holds
+  the released wheel and the wheels of its base dependencies, at the versions in
+  `uv.lock`, for CPython 3.11 to 3.14 with glibc 2.17 or newer. A host installs
+  from it without a package index, as
+  [the node guide](node-installation.md#install) shows. Releases up to 0.12.0 do
+  not have it.
 - `privilege-broker-mcp_X.Y.Z_OS_ARCH.tar.gz` holds the MCP server for `linux` or
   `darwin` on `amd64` or `arm64`, with the licenses of the code in it.
 
