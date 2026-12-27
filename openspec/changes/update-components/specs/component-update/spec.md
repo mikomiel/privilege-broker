@@ -16,7 +16,7 @@
 - **THEN** the updater refuses it and names `return`
 
 ### Requirement: Release files are verified before use
-The updater MUST verify each release file with the identity of the release workflow for exactly the requested version before it opens the file or runs code from it. It MUST require a valid provenance statement and MUST NOT trust the reply that delivers it. This MUST also apply to files that a person copied to the host: the updater MUST verify and use its own copy, which no other account can change. It MUST read the trusted root of the signatures only from a fixed file of root that no other account can change, never from the copied files. No option may turn the check off.
+The updater MUST verify each release file with the identity of the release workflow for exactly the requested version before it opens the file or runs code from it. It MUST require a valid provenance statement and MUST NOT trust the reply that delivers it. No option may turn the check off.
 
 #### Scenario: Attestation of another release
 - **WHEN** a file has a valid attestation of a different version
@@ -25,6 +25,13 @@ The updater MUST verify each release file with the identity of the release workf
 #### Scenario: Changed file
 - **WHEN** the content of a file is not the content that the statement names
 - **THEN** the updater refuses it and does not open it
+
+#### Scenario: Unexpected archive member
+- **WHEN** a verified archive contains a path, a link or a name that is not expected
+- **THEN** the updater refuses the archive and installs nothing
+
+### Requirement: Copied files get the same verification
+For files that a person copied to the host, the updater MUST do the same checks. It MUST verify and use its own copy, which no other account can change. It MUST read the trusted root of the signatures only from a fixed file of root that no other account can change, never from the copied files.
 
 #### Scenario: Host without internet access
 - **WHEN** the files and their attestations are in the directory that `--from` names, and the trusted root is in its fixed file
@@ -37,10 +44,6 @@ The updater MUST verify each release file with the identity of the release workf
 #### Scenario: Source that another account can write
 - **WHEN** another account changes a file in the source directory after the updater copied it
 - **THEN** the change has no effect on what the updater verifies and installs
-
-#### Scenario: Unexpected archive member
-- **WHEN** a verified archive contains a path, a link or a name that is not expected
-- **THEN** the updater refuses the archive and installs nothing
 
 ### Requirement: The switch between versions is atomic
 Each version MUST have its own directory, and the path that the units and wrappers use MUST name exactly one complete version at any time. A program that started before the switch MUST NOT load files of the new version. The updater MUST keep the earlier version after a success.
