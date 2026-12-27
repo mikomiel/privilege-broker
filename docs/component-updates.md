@@ -74,8 +74,10 @@ own path and `--check`. A failed check changes nothing. The check does not test 
 - The question says if this check cannot run. It needs a script of `sh` or `bash` that has the command
   `/usr/local/lib/privilege-broker/bin/privilege-broker-dispatcher` exactly once and without quotation
   marks, as the [sample](../examples/node/pve-typed-dispatcher) does.
-- The updater refuses a wrapper that is a link, that an account other than root can change, or that has
-  the claim database in the directory of a version.
+- The updater refuses a wrapper that is a link or that an account other than root can change.
+- It also refuses a wrapper that, apart from this program and comment lines, names a path in
+  `/usr/local/lib/privilege-broker` or `/usr/local/lib/privilege-broker-releases`. An update changes and
+  removes these directories, so nothing else, for example the claim database, can be there.
 
 **The claim database stays where it is.** Both versions use it, so a used lease does not run again after
 an update or a `return`. Do not copy it or put an older copy back.

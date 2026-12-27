@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -127,10 +129,31 @@ def test_a_worker_and_a_dispatcher_are_both_checked(node, capsys) -> None:
     (lambda node: node.wrapper.unlink() or node.wrapper.mkdir(), "has the wrong type"),
     (lambda node: change(node, "#!", "#!" + "x" * 16384), "is larger than 16384 bytes"),
     (lambda node: change(node, str(node.config.claim_db_path), f"{node.versions.link}/claims"), "of a version"),
+    (lambda node: change(node, "exec ", f"STATE={node.versions.link}/state\nexec "), "of a version"),
+    (lambda node: change(node, f"--claim-db {node.config.claim_db_path}", f"--claim {node.versions.link}/c"),
+     "of a version"),
+    (lambda node: change(node, "exec ", f'cd "{node.versions.base}"\nexec '), "of a version"),
 ])  # fmt: skip
 def test_an_unsafe_wrapper_is_refused_before_the_question(node, capsys, command, break_it, reason) -> None:
     break_it(node)
     assert refused(node, capsys, reason, command=command).startswith("privilege-broker-updater: dispatcher: ")
+
+
+def test_a_comment_and_a_name_that_only_starts_the_same_are_permitted(node, capsys) -> None:
+    link, base = node.versions.link, node.versions.base
+    change(node, "exec ", f"  # not {link}/state or {base}\nSTATE={link}-dispatcher-state\nexec ")
+    assert node.upgrade() == 0
+    assert "claim database are checked\n" in capsys.readouterr().out and node.host.current() == NEW
+
+
+@BOTH
+def test_a_name_in_the_claim_database_cannot_control_the_terminal(node, capsys, command) -> None:
+    with contextlib.closing(sqlite3.connect(node.config.claim_db_path)) as database, database:
+        database.execute("PRAGMA writable_schema=ON")
+        row = ("table", "\x1b[2J\x1b[8m", "claims", 0, "CREATE nonsense")
+        database.execute("INSERT INTO sqlite_schema VALUES (?, ?, ?, ?, ?)", row)
+    error = refused(node, capsys, "malformed database schema (?[2J?[8m)", asked=True, command=command)
+    assert all(character.isprintable() for character in error.replace("\n", ""))
 
 
 @pytest.mark.parametrize(("old", "new", "reason"), [

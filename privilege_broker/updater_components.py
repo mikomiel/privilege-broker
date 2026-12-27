@@ -286,12 +286,15 @@ def _read_wrapper() -> tuple[str | None, str | None]:
     if len(content) > _WRAPPER_LIMIT:
         raise UpdaterError(f"dispatcher: {_WRAPPER} is larger than {_WRAPPER_LIMIT} bytes")
     text = content.decode(errors="replace")
-    # There, each version would have its own record of used leases, and its removal would remove the record.
-    if re.search(rf"--claim-db[=\s\\\"']+({re.escape(_LINK)}|{re.escape(_BASE)})/", text):
-        raise UpdaterError(f"dispatcher: {_WRAPPER} has the claim database in the directory of a version")
+    program = f"{_LINK}/bin/{_DISPATCHER}"
+    # Without the program and the comment lines. All forms of it go: the reasons below are about them.
+    rest = re.sub(r"(?m)^[^\S\n]*#.*", "", text).replace(program, "")
+    if re.search(rf"(?:{re.escape(_LINK)}|{re.escape(_BASE)})(?![\w.-])", rest):
+        reason = f"{_WRAPPER} names a path in the directory of a version. Nothing else of the wrapper than the program"
+        reason += " can be there, for example the claim database: an update changes and removes these directories"
+        raise UpdaterError(f"dispatcher: {reason}")
     if _SHELL.match(text) is None or "\0" in text or "\ufffd" in text:
         return text, f"{_WRAPPER} is not a script of sh or bash"
-    program = f"{_LINK}/bin/{_DISPATCHER}"
     if text.count(program) != 1 or re.search(_dispatcher_command(), text) is None:
         return text, f"{_WRAPPER} does not have the command {program} exactly once"
     return text, None
