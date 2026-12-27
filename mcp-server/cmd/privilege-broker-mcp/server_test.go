@@ -22,13 +22,39 @@ const testURL = "https://broker.example.test"
 
 // The test program is also the configured command: "helper MODE FILE". It adds
 // one line to FILE for each start, so a test can count the starts.
+// With "main ARGUMENT..." it is the server program itself.
 func TestMain(m *testing.M) {
 	if len(os.Args) == 4 && os.Args[1] == "helper" {
 		helper(os.Args[2], os.Args[3])
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "main" {
+		os.Args = append(os.Args[:1], os.Args[2:]...)
+		main()
+		return
+	}
 	log.SetOutput(io.Discard)
 	os.Exit(m.Run())
+}
+
+func TestTheArgumentsOfTheProgram(t *testing.T) {
+	for _, row := range []struct {
+		arguments []string
+		output    string
+		status    int
+	}{
+		{[]string{"--version"}, version + "\n", 0},
+		{[]string{"--version", "--version"}, "", 2},
+		{[]string{"-version"}, "", 2},
+		{[]string{"--help"}, "", 2},
+	} {
+		command := exec.Command(os.Args[0], append([]string{"main"}, row.arguments...)...)
+		command.Env = []string{} // No setting, so the server itself would not start.
+		output, _ := command.Output()
+		if status := command.ProcessState.ExitCode(); status != row.status || string(output) != row.output {
+			t.Errorf("%q: status %d, output %q", row.arguments, status, output)
+		}
+	}
 }
 
 func helper(mode, file string) {

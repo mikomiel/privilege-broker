@@ -33,6 +33,7 @@ if "venv" in sys.argv:
     shutil.copy(here, target / "python")
 elif "pip" in sys.argv:
     here.with_name("installed").write_text(sys.argv[-1].partition("==")[2])
+    shutil.copy(here, here.with_name("privilege-broker-updater"))
 else:
     print(here.with_name("installed").read_text())
 """
@@ -46,7 +47,7 @@ class Host:
         self.python.chmod(0o755)
         (self.files / "wheels").mkdir(parents=True)
         (self.files / "wheels/synthetic.whl").write_bytes(b"wheel")
-        (self.files / "privilege-broker-mcp").write_bytes(b"server")
+        (self.files / "privilege-broker-mcp").write_text(PYTHON)  # It also answers --version.
 
     def open(self):
         return open_versions(str(self.base), str(self.link))
@@ -91,19 +92,19 @@ def test_a_version_is_built_at_its_path_without_settings_of_the_host(host, monke
     finally:
         assert os.umask(previous) == 0o077
     assert path == host.base / "1.2.0"
-    environment, installation, check = host.calls()
+    environment, installation, *checks = host.calls()
     assert environment[0] == ["-I", "-m", "venv", str(path)]
     assert installation[0][:4] == ["-I", "-m", "pip", "--isolated"]
     assert installation[0][4:] == [
         "install", "--no-index", "--find-links", str(host.files / "wheels"), "--only-binary=:all:", "--no-cache-dir",
         "privilege-broker==1.2.0",
     ]
-    assert check[0][:2] == ["-I", "-c"]
+    assert [call[0] for call in checks] == [["--version"], ["--version"]]
     for _, variables, opened in host.calls():
         assert variables["PIP_CONFIG_FILE"] == os.devnull
         assert not {name for name in variables if name.startswith(("PIP_", "PYTHON"))} - {"PIP_CONFIG_FILE"}
         assert str(host.base) in opened  # So the lock stays while the program runs.
-    assert (path / "bin/privilege-broker-mcp").read_bytes() == b"server"
+    assert (path / "bin/privilege-broker-mcp").read_text() == PYTHON
     for part in (host.base, path, path / "bin", path / "bin/python", path / "bin/privilege-broker-mcp"):
         assert stat.S_IMODE(part.stat().st_mode) == 0o755
 
@@ -148,11 +149,40 @@ def test_a_complete_version_is_used_again(host) -> None:
     assert not (path / "bin/privilege-broker-mcp").exists()
     inode, calls = path.stat().st_ino, len(host.calls())
     host.build(mcp_server=True)
-    assert path.stat().st_ino == inode and len(host.calls()) == calls + 1  # Only the check of the version.
+    assert path.stat().st_ino == inode and len(host.calls()) == calls + 2  # Only the checks of the versions.
     assert stat.S_IMODE((path / "bin/privilege-broker-mcp").stat().st_mode) == 0o755
     (path / "bin/installed").write_text("1.1.0")
-    with pytest.raises(UpdaterError, match="^version: .* does not have 1.2.0"):
+    with pytest.raises(UpdaterError, match="^version: .*/privilege-broker-updater does not answer .* 1.2.0"):
         host.build()
+
+
+@pytest.mark.parametrize("program", ["privilege-broker-updater", "privilege-broker-mcp"])
+@pytest.mark.parametrize(
+    ("answer", "reason"),
+    [
+        ("print('1.1.0')", "does not answer --version"),
+        ("print('1.2.0 ')", "does not answer --version"),
+        ("sys.exit(2)", "does not answer --version .* too old to have --version"),
+        ("print('1.2.0'); sys.exit(2)", "does not answer --version"),
+        ("sys.exit('broken')", "failed with status 1: broken"),
+        (None, "is not installed"),
+    ],
+)
+def test_a_program_without_the_version_is_not_a_version(host, monkeypatch, program, answer, reason) -> None:
+    run = updater._tool
+
+    def replaced(step, path, *arguments, **options):
+        if step == "version" and path.endswith(f"/{program}"):
+            if answer is None:
+                os.unlink(path)
+            else:
+                Path(path).write_text(f"#!{sys.executable} -I\nimport sys\n{answer}\n")
+        return run(step, path, *arguments, **options)
+
+    monkeypatch.setattr(updater, "_tool", replaced)
+    with pytest.raises(UpdaterError, match=f"^version: .*{program} {reason}"):
+        host.build(mcp_server=True)
+    assert host.installed() == []
 
 
 @pytest.mark.parametrize("following", ["1.2.0", "1.3.0"])
@@ -182,7 +212,8 @@ def test_the_content_is_on_the_disk_before_the_version_counts(host, monkeypatch)
     monkeypatch.setattr(updater, "_tool", lambda *rest, **more: events.append(rest[0]) or run(*rest, **more))
     monkeypatch.setattr(updater_storage, "_write_file", lambda *rest: events.append(rest[1]) or write(*rest))
     host.build(mcp_server=True)
-    steps = ["environment", "installation", "privilege-broker-mcp", "version", "permissions", "sync", "complete"]
+    checks = ["version", "version"]  # Of the updater and of the MCP server.
+    steps = ["environment", "installation", "privilege-broker-mcp", *checks, "permissions", "sync", "complete"]
     assert events == steps
 
 
@@ -192,7 +223,7 @@ def test_a_failed_tool_or_a_wrong_version_is_not_a_version(host) -> None:
     with pytest.raises(UpdaterError, match="^installation: python failed with status 1: no wheel"):
         host.build()
     host.python.write_text(script.replace('partition("==")[2]', 'partition("==")[0]'))
-    with pytest.raises(UpdaterError, match="^version: .* does not have 1.2.0"):
+    with pytest.raises(UpdaterError, match="^version: .* does not answer --version with 1.2.0"):
         host.build()
     assert host.installed() == []
 
@@ -311,19 +342,27 @@ def test_a_real_environment_is_built_without_a_network(host, monkeypatch) -> Non
     monkeypatch.setenv("HOME", str(host.files / "home"))
     information = "privilege_broker-1.2.0.dist-info"
     with zipfile.ZipFile(host.files / "wheels/privilege_broker-1.2.0-py3-none-any.whl", "w") as wheel:
-        wheel.writestr("privilege_broker/__init__.py", "def main():\n    print('synthetic')\n")
+        wheel.writestr("privilege_broker/__init__.py", "def main():\n    print('1.2.0')\n")
         wheel.writestr(f"{information}/METADATA", "Metadata-Version: 2.1\nName: privilege-broker\nVersion: 1.2.0\n")
         wheel.writestr(f"{information}/WHEEL", "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
-        wheel.writestr(f"{information}/entry_points.txt", "[console_scripts]\nsynthetic = privilege_broker:main\n")
+        scripts = "[console_scripts]\nprivilege-broker-updater = privilege_broker:main\n"
+        wheel.writestr(f"{information}/entry_points.txt", scripts)
         wheel.writestr(f"{information}/RECORD", "")
+    # The entry script runs without -I, so a PYTHON* setting of the host must not reach it.
+    other = host.files / "other/privilege_broker"
+    other.mkdir(parents=True)
+    (other / "__init__.py").write_text("def main():\n    print('of the host')\n")
+    monkeypatch.setenv("PYTHONPATH", str(other.parent))
     modes = modes_after_steps(host, monkeypatch)
     path = host.build()
+    monkeypatch.delenv("PYTHONPATH")
     # The real venv and pip do not change the mode of the existing directory.
     assert [modes[step] for step in ("environment", "installation", "version")] == [0o700] * 3
     assert stat.S_IMODE(path.stat().st_mode) == 0o755
     assert host.installed() == ["1.2.0"]
     host.link.symlink_to(path)
-    result = subprocess.run([host.link / "bin/synthetic"], capture_output=True, text=True, timeout=60, check=True)
-    assert result.stdout == "synthetic\n"
+    program = host.link / "bin/privilege-broker-updater"
+    result = subprocess.run([program, "--version"], capture_output=True, text=True, timeout=60, check=True)
+    assert result.stdout == "1.2.0\n"
     (path / "complete").unlink()  # Only for the updater.
     assert {part.lstat().st_mode & 0o027 for part in path.rglob("*") if not part.is_symlink()} == {0o004, 0o005}

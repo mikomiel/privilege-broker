@@ -1494,6 +1494,7 @@ the tools `pve_mutation_request` and `pve_mutation_status` over stdio. It has no
 network listener and reads no credential. For each call it starts the configured
 command once, sends one frame through stdin and reads one reply.
 [The release process](releases.md) describes the files with the program.
+Its only argument is `--version`, which prints the version and ends; it needs no setting.
 
 | Environment variable | Requirement |
 | --- | --- |
