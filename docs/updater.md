@@ -29,8 +29,8 @@ automatic merge or an agent can change it, use only `check`.
 - It belongs to root. Group and others cannot write to it. Its directory also
   belongs to root.
 - The version is the running one or a newer one. The digest is the digest of the
-  release, not of one platform. The job summary of the
-  [release workflow](releases.md) has it.
+  release, not of one platform. The notes of the GitHub Release and the job
+  summary of the [release workflow](releases.md) have it.
 
 ```sh
 install -d -o root -g root -m 0755 /etc/privilege-broker

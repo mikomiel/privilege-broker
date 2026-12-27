@@ -41,6 +41,11 @@ It uses the shared release actions of
   to the highest release of `main`.
 - The image gets its tag only after it is attested and both platforms can be
   pulled without an account.
+- The notes of the GitHub Release end with the image reference and its digest,
+  `ghcr.io/mikomiel/privilege-broker:X.Y.Z@sha256:...`. The workflow reads the
+  digest from the version tag, verifies that the attestation names this tag and
+  commit, and writes it into the draft before publication. Compare it with a
+  second source, for example the attestation check below.
 - The GitHub Release is published last. It holds the wheel, the sdist, the MCP
   server and `SHA256SUMS`, all with a provenance attestation. The project does
   not publish to a package index.
