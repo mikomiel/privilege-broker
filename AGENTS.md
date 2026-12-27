@@ -20,7 +20,7 @@ uv run python scripts/check_estate_identifiers.py
 git diff --check
 ```
 
-- Prerequisites: Python 3.11 or newer, uv, and the OpenSSH client tools
+- Prerequisites: Python 3.11 or newer, uv, `openssl` and `jq`, and the OpenSSH client tools
   (`ssh-keygen`) for the local certificate tests.
 - Run these commands without asking. The tests use temporary state and
   synthetic identities. No test contacts PVE or a notification provider.
