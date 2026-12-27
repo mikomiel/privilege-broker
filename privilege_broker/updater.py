@@ -875,10 +875,11 @@ def _leave_to_timer(updater: str) -> None:
     if _is_active(timer):
         print("The consent stays, and the timer starts the update.")
     else:
-        print(f"The consent stays, but the timer is not active: systemctl enable --now {timer}")
+        again = f"systemctl enable --now {timer}, or later: systemctl start {updater}"
+        print(f"The consent stays, but the timer is not active, so no timer starts the update. Run: {again}")
 
 
-def _start_update(service: Service, updater: str, release: Release) -> int:
+def _start_update(pin: str, service: Service, updater: str, release: Release) -> int:
     """Start the unit of the updater, wait, and report from the running release."""
     journal = f"read journalctl -u {updater}"
     # A run that is active now can have read the earlier consent. The first start only waits for it.
@@ -887,9 +888,9 @@ def _start_update(service: Service, updater: str, release: Release) -> int:
     for _ in range(starts):
         try:
             _tool("start", "systemctl", ["start", "--", updater], _UPDATE_SECONDS)
-            waits, failure = _unit_property(updater, "ExecMainStatus") == "3", None
+            failure = None
         except UpdaterError as exc:
-            waits, failure = False, exc
+            failure = exc
         except KeyboardInterrupt:
             raise UpdaterError(f"result: not known, because the update continues; {journal}") from None
     try:
@@ -906,7 +907,11 @@ def _start_update(service: Service, updater: str, release: Release) -> int:
         _require_ready(service, version, image)
         print(f"Updated: {version} runs.")
         return 0
-    if not waits:
+    # A start without a failure ended with status 0 or 3, and 0 means that the consent of the run is installed.
+    # Do not ask systemd for the status: it unloads a unit that nothing needs, and the status then reads 0.
+    if failure is None and approved_release(pin) != release:
+        raise UpdaterError(f"result: the consent changed during the run, and {version} runs; {journal}")
+    if failure is not None:
         following = "the consent stays, and the next run, for example of the timer, tries again"
         if state.failed == release.digest:
             following = "no run tries this digest again without --retry; or approve another version"
@@ -1017,7 +1022,7 @@ def approve(pin: str, service: Service, updater: str, version: str, digest: str 
     if later:
         _leave_to_timer(updater)
         return 0
-    return _start_update(service, updater, release)
+    return _start_update(pin, service, updater, release)
 
 
 def main(argv: list[str] | None = None) -> int:

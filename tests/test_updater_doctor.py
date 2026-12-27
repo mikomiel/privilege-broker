@@ -19,7 +19,8 @@ UNIT, TIMER = "broker-updater.service", "broker-updater.timer"
 SECRET = "synthetic-secret"
 CHECKS = [
     "root", "Podman", "cosign", "service unit", "container", "running image", "current tag",
-    "image of the container", "database", "closed file", "database of the container", "readiness", "free space",
+    "image of the container", "settings check before an update", "database", "closed file",
+    "database of the container", "readiness", "free space",
     "consent file", "approved release", "consent directory", "updater unit", "updater timer", "update state",
 ]  # fmt: skip
 
@@ -91,6 +92,16 @@ def test_a_healthy_host_passes_and_nothing_changes(host, capsys, ran) -> None:
     assert (snapshot(host), host.now()) == (before, world)
     assert set(host.calls()) == {"cosign", "container inspect", "image inspect", "exec ready"}
     assert {arguments[0] for arguments in host.ran} == {"version", "show", "container", "image", "exec"}
+
+
+@pytest.mark.parametrize("options", [["--user", SECRET], ["-v", f"/{SECRET}:/b:Z"]], ids=["user", "volume"])
+def test_options_that_turn_off_the_settings_check_are_named_without_a_failure(host, capsys, options) -> None:
+    host.set(create=["podman", "run", *options, *host.now()["create"][2:]])
+    status, lines = host.run(capsys)
+    name = "settings check before an update"
+    assert (status, not_ok(lines, "ok: ")) == (0, [check for check in CHECKS if check != name])
+    reason = "the options of the service container cannot be repeated, so only the closed trial protects an update"
+    assert lines[name] == f"not checked: {name} ({reason})"
 
 
 def world(**changes):

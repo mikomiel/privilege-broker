@@ -27,9 +27,11 @@ After your `y`, it writes the [consent file](#consent), starts
 `privilege-broker-updater.service`, waits, and reports the version that runs then.
 If the running version, the consent or the last attempt changed during the question, or
 if a run of the updater is active, it writes nothing, and you run it again.
-Status 0 means that the version runs and is ready, status 3 that work is in progress and
-the timer tries again, and status 1 a refusal, no consent or a failed update. An update
-can also fail after the new version started; the message names the version that runs.
+Status 0 means that the version runs and is ready, status 3 that work is in progress, and
+status 1 a refusal, no consent, a failed update or a consent that changed during the run.
+An update can also fail after the new version started; the message names the version that runs.
+After status 3 the timer tries again. If the timer is not active, nothing does: the message
+says to start the timer, or to start `privilege-broker-updater.service` again later.
 
 - `--later` only writes the consent, and the timer starts the update.
 - `--digest sha256:...` compares with a second source, for example the job summary of
@@ -226,11 +228,16 @@ installation and after a change of the host. It has the options and the defaults
 /usr/local/lib/privilege-broker-updater/bin/privilege-broker-updater doctor
 ```
 
-Each check gives one line: `ok`, `FAIL` with one correction, or `not checked`
-because an earlier check failed. Status 0 means that every check passed, else the
-status is 1. An approved newer version is `ok`, but not an older version, another digest
-of the running version, or the digest of the last failed attempt. It does not check
-an attestation or the registry; [`check`](#check-first) does.
+Each check gives one line: `ok`, `FAIL` with one correction, or `not checked` with
+the reason. Status 0 means that no check failed, else the status is 1. An approved
+newer version is `ok`, but not an older version, another digest of the running version,
+or the digest of the last failed attempt. It does not check an attestation or the
+registry; [`check`](#check-first) does.
+
+`not checked: settings check before an update` means that the updater cannot repeat
+the options of the service container, for example `User=` or a volume with `:Z`. An update
+then does not check the settings while the service runs. Only the closed trial protects
+it. This line does not change the status.
 
 It changes no file, image, tag or unit. It runs the readiness command in the running
 container, as `apply` does, so the service writes its own readiness row.
