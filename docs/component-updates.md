@@ -41,7 +41,9 @@ The command shows both versions and asks. After your `y`, it does these steps:
    process must run for 30 seconds. If not, the earlier version comes back.
 
 Status 0 means that the new version is current. Each other status is a failure, and the
-message names the current version. **The trial does not prove that the worker reaches the
+message names the current version. After a failure, the command removes the version that it
+built, and the next try builds it again. It stays if it is current, if it is the only one, or if a
+person must act. **The trial does not prove that the worker reaches the
 broker.** Read `journalctl -u privilege-broker-worker.service` after the update.
 
 The question says if the check cannot run, for example because the unit has
@@ -69,8 +71,9 @@ message has the reason: repair the setting, or [change the version by hand](#cha
 Then the worker stops and starts as in an update. A worker that systemd starts again and again
 also stops and starts. A worker in the state `failed` is stopped: start it after the return.
 
-`return` refuses if there is no other version, or more than one. For example, an update that failed
-leaves its version installed. Then change the version by hand.
+`return` refuses if there is no other version, or more than one. For example, an update can leave
+its version installed if the updater or the host stopped, or if a person had to act. Then change the
+version by hand.
 
 If the worker does not run for 30 seconds after a `return`, no automatic way back exists: a person
 must act.

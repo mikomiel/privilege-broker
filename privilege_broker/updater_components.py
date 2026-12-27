@@ -83,14 +83,15 @@ def upgrade(version: str, source: str | None, unit: str | None, with_mcp_server:
     print(f"\nCurrent version: {current or 'none'}\nNew version:     {version}\nFiles from:      {origin}")
     print(f"Release notes:   {updater._NOTES}{version}\nMCP server:      {'yes' if mcp_server else 'no'}")
     _ask("upgrade", host, name, trial, f"Update the broker first: {_BROKER_RULE}", f"Install {version}?")
-    with _open_again("upgrade", host, unit) as versions:
+    with _open_again("upgrade", host, unit) as versions, _removes_failed(versions, version):
         updater._report(f"Files and check of {version}. Nothing stops before they pass.")
         with updater_exchange._names_current(versions, "nothing was stopped"):
             _build(versions, version, mcp_server, source)
             _check(versions, version, name, host)
-        _announce_stop(host, name)
         try:
-            result = updater_exchange.exchange(versions, version, name)
+            result = updater_exchange.exchange(
+                versions, version, name, current=current, ran=host.ran, before_stop=lambda: _announce_stop(name)
+            )
         except UpdaterError as exc:
             raise UpdaterError(f"the update to {version} failed: {exc}") from exc
         try:
@@ -130,17 +131,17 @@ def return_to_other(unit: str | None) -> int:
                 _check(versions, version, name, host)
             except UpdaterError as exc:
                 raise UpdaterError(f"{exc}; {_BY_HAND}") from exc
-        _announce_stop(host, name)
         try:
-            result = updater_exchange.return_to(versions, version, name)
+            result = updater_exchange.return_to(
+                versions, version, name, current=current, ran=host.ran, before_stop=lambda: _announce_stop(name)
+            )
         except UpdaterError as exc:
             raise UpdaterError(f"the return to {version} failed: {exc}") from exc
     return _done(result, version, mcp_server or host.mcp_server)
 
 
-def _announce_stop(host: _Host, unit: str) -> None:
-    if host.ran:
-        updater._report(f"{unit} stops now. It first completes its operation, so this can take minutes.")
+def _announce_stop(unit: str) -> None:
+    updater._report(f"{unit} stops now. It first completes its operation, so this can take minutes.")
 
 
 def _done(result: str, version: str, mcp_server: bool) -> int:
@@ -170,6 +171,29 @@ def _open_again(command: str, host: _Host, unit: str | None) -> Iterator[Version
         if _look(versions, unit, returns=command == "return") != host:
             raise UpdaterError(f"{command}: the version or the worker changed during the question; run it again")
         yield versions
+
+
+@contextmanager
+def _removes_failed(versions: Versions, version: str) -> Iterator[None]:
+    """After a failure, remove *version* if this run built it: a return must not find it.
+
+    It stays while it is current, while an exchange is not complete, and as the only version.
+    """
+    before = versions.installed()
+    try:
+        yield
+    except (UpdaterError, KeyboardInterrupt) as failure:
+        text = str(failure) or "interrupted"
+        try:
+            installed = versions.installed()
+            others = [name for name in installed if name != version]
+            unused = versions.current() != version and updater_exchange._read_record(versions) is None
+            if others and unused and version in installed and version not in before:
+                versions.keep_only(others)
+        except (UpdaterError, KeyboardInterrupt) as second:
+            if (reason := str(second) or "interrupted") not in text:
+                raise UpdaterError(f"{text}.\n{version} was not removed: {reason}") from failure
+        raise
 
 
 def _look(versions: Versions, unit: str | None, *, returns: bool = False) -> _Host:

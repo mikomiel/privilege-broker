@@ -17,7 +17,7 @@ from test_updater_exchange import FAKE, NEW, OLD, RECORD, RESTARTING, STOPPED, U
 from test_updater_exchange import host as exchange_host  # noqa: E402, F401
 from test_updater_versions import host as versions_host  # noqa: E402, F401
 
-from privilege_broker import updater, updater_components, updater_files, updater_versions  # noqa: E402
+from privilege_broker import updater, updater_components, updater_exchange, updater_files, updater_versions  # noqa: E402
 
 SECRET = "synthetic-secret"
 TOO_OLD = "error: unrecognized arguments: --check"
@@ -39,6 +39,7 @@ class Person:
     def __init__(self, host: Host, monkeypatch) -> None:
         self.host, self.versions, self.bin = host, host.versions, host.file.parent
         self.asked, self.answer, self.on_question, self.wanted = [], "y", lambda: None, []
+        self.on_fetch = lambda: None
         show = 'elif verb == "show":'
         script = FAKE.replace(show, f'elif verb == "cat":\n    print(world["text"])\n{show}')
         self.write("systemctl", script)
@@ -76,6 +77,7 @@ class Person:
         assert not list(self.versions.base.glob("files-*")) and os.environ["HOME"] == parent
         self.wanted.append((version, architecture, wanted))
         self.source = source
+        self.on_fetch()
         return Path(shutil.copytree(self.versions.files, f"{parent}/files-new"))
 
     def calls(self) -> list[str]:
@@ -123,6 +125,7 @@ def test_a_person_updates_the_components(person, capsys, monkeypatch) -> None:
         assert text in output
     assert "Files from:      GitHub\n" in output and person.source is None
     assert person.wanted == [(NEW, "amd64", ["wheels", "mcp-server"])] and person.asked == [f"Install {NEW}? [y/N] "]
+    assert output.count(f"{UNIT} stops now") == 1
     person.host.assert_done(NEW, True)
     assert person.host.versions.installed() == [OLD, NEW]
     assert not list(person.versions.base.glob("files-*"))
@@ -177,6 +180,36 @@ def test_a_failed_check_stops_nothing(person, capsys, reply, reason) -> None:
     person.reset(check=reply)
     error = refused(person, capsys, reason, asked=True)
     assert error.endswith(f"{OLD} is current; nothing was stopped\n")
+    assert person.versions.installed() == [OLD]
+
+
+@pytest.mark.parametrize(("before", "during"), [
+    (STOPPED, {"ActiveState": "active", "MainPID": "8", "version": OLD}), ({}, STOPPED),
+])  # fmt: skip
+def test_a_worker_that_changes_during_the_download_is_not_stopped(person, capsys, before, during) -> None:
+    person.reset(**before)
+    person.on_fetch = lambda: person.host.set(**during)
+    assert person.upgrade() == 1
+    output = capsys.readouterr()
+    reason = "exchange: the version or the worker changed; run the command again"
+    assert output.err.endswith(f"failed: {reason}; {OLD} is current; nothing was stopped\n")
+    assert "stops now" not in output.out and person.calls() == []
+    person.host.assert_done(OLD, bool(before))
+    assert person.versions.installed() == [OLD]
+
+
+def test_a_current_version_that_changes_during_the_download_stays(person, capsys) -> None:
+    def change() -> None:
+        person.versions.link.unlink()
+        person.versions.link.symlink_to(person.versions.base / "1.1.5")
+
+    person.versions.build("1.1.5")
+    person.on_fetch = change
+    assert person.upgrade() == 1
+    output = capsys.readouterr()
+    assert output.err.endswith("worker changed; run the command again; 1.1.5 is current; nothing was stopped\n")
+    assert "stops now" not in output.out and person.calls() == [] and person.host.current() == "1.1.5"
+    assert person.versions.installed() == [OLD, "1.1.5"]
 
 
 @pytest.mark.parametrize(("reply", "reason"), [
@@ -240,6 +273,49 @@ def test_a_failed_trial_is_a_failure(person, capsys) -> None:
     assert f"the update to {NEW} failed: worker: " in output.err and f"; {OLD} is current, and" in output.err
     assert "The bridge uses" not in output.out
     person.host.assert_done(OLD, True)
+    assert person.versions.installed() == [OLD]
+
+
+@pytest.mark.parametrize("change", [{"check": [2, ""]}, {"broken": [NEW]}])
+def test_a_failure_keeps_each_version_from_before(person, change) -> None:
+    person.versions.build("1.0.0")
+    person.reset(**change)
+    assert person.upgrade() == 1 and person.versions.installed() == ["1.0.0", OLD]
+    person.versions.build(NEW)
+    person.reset(**change)
+    assert person.upgrade() == 1 and person.versions.installed() == ["1.0.0", OLD, NEW]
+
+
+def test_a_failure_that_needs_a_person_keeps_all_versions(person, capsys) -> None:
+    person.reset(broken=[OLD, NEW])
+    assert person.upgrade() == 1
+    assert "a person must act" in capsys.readouterr().err
+    assert person.host.record.exists() and person.versions.installed() == [OLD, NEW]
+
+
+def test_a_new_version_that_is_current_stays_after_a_failure(person, capsys, monkeypatch) -> None:
+    remove = updater_exchange._remove_record
+
+    def fail(versions) -> None:
+        remove(versions)
+        raise updater.UpdaterError("record: synthetic")
+
+    monkeypatch.setattr(updater_exchange, "_remove_record", fail)
+    assert person.upgrade() == 1
+    error = capsys.readouterr().err
+    assert f"record: synthetic; {NEW} is current" in error and "not removed" not in error
+    person.host.assert_done(NEW, True)
+    assert person.versions.installed() == [OLD, NEW]
+
+
+def test_a_failed_removal_does_not_hide_the_first_failure(person, capsys, monkeypatch) -> None:
+    def fail(*_):
+        raise updater.UpdaterError("removal: synthetic")
+
+    monkeypatch.setattr(updater_versions.Versions, "keep_only", fail)
+    person.reset(check=[2, "privilege-broker-worker: A is not set"])
+    error = refused(person, capsys, "A is not set", asked=True)
+    assert error.endswith(f"nothing was stopped.\n{NEW} was not removed: removal: synthetic\n")
 
 
 def test_a_failed_removal_does_not_hide_the_success(person, capsys, monkeypatch) -> None:
@@ -263,7 +339,11 @@ def test_a_first_version_needs_the_link_path_and_a_stopped_worker(person, capsys
     assert person.upgrade() == 1
     assert "there is no version to go back to" in capsys.readouterr().err
     assert person.asked == [] and not link.is_symlink()
-    person.host.set(**STOPPED)
+    shutil.rmtree(person.versions.base / OLD)
+    person.host.set(**STOPPED, check=[2, ""])
+    assert person.upgrade() == 1  # It is the only version, so it stays for the next try.
+    assert "not removed" not in capsys.readouterr().err and person.host.versions.installed() == [NEW]
+    person.host.set(check=[0, ""])
     assert person.upgrade() == 0
     assert person.host.versions.installed() == [NEW]
 
@@ -352,6 +432,32 @@ def test_a_change_during_the_question_of_a_return_is_refused(two, capsys, change
     other = {"worker": lambda: two.host.set(**STOPPED), "versions": lambda: two.versions.build("1.3.0")}
     two.on_question = other[change]
     refused(two, capsys, "return: the version or the worker changed", asked=True, command=Person.go_to_other)
+
+
+@pytest.mark.parametrize(("before", "during"), [
+    (STOPPED, {"ActiveState": "active", "MainPID": "8", "version": OLD}), ({}, STOPPED), (RESTARTING, STOPPED),
+    ({}, "1.1.5"),  # Another version is current.
+])  # fmt: skip
+def test_a_change_during_the_check_of_a_return_stops_nothing(two, capsys, monkeypatch, before, during) -> None:
+    check, current = updater_components._check, during if isinstance(during, str) else OLD
+
+    def change(*arguments) -> None:
+        check(*arguments)
+        if current == OLD:
+            return two.host.set(**during)
+        arguments[0].build(current, two.versions.files, mcp_server=False)  # With the lock of this run.
+        two.versions.link.unlink()
+        two.versions.link.symlink_to(two.versions.base / current)
+
+    two.reset(**before)
+    monkeypatch.setattr(updater_components, "_check", change)
+    assert two.go_to_other() == 1
+    output = capsys.readouterr()
+    reason = "exchange: the version or the worker changed; run the command again"
+    end = f"the return to {NEW} failed: {reason}; {current} is current; nothing was stopped\n"
+    assert output.err.endswith(end) and "stops now" not in output.out
+    assert two.calls() == [] and two.host.current() == current and not two.host.record.exists()
+    assert two.versions.installed() == sorted({OLD, NEW, current})
 
 
 def test_a_return_first_completes_an_earlier_exchange(two, capsys) -> None:

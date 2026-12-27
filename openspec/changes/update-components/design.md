@@ -23,7 +23,7 @@ The terminal check prevents an accident. Root on the host is the trust boundary,
 
 The path that the units, wrappers, sudo rules and SSH files name stays the same, so no file of the deployer changes. Each environment is built at its final path and never moved, because its programs contain that path. A program that started before the switch therefore continues with the files of its own version.
 
-The switch replaces the link with `rename`, which is atomic. A new process gets one version completely. The updater keeps the running and the earlier version, and removes older ones after a success.
+The switch replaces the link with `rename`, which is atomic. A new process gets one version completely. The updater keeps the running and the earlier version, and removes older ones after a success. After a failure it removes the version that this run built, so that a `return` cannot find it. That version stays if it is current, if it is the only one, or if an exchange record is left.
 
 A present installation has a real directory at the link path. `upgrade` refuses it and prints the steps of the guide: stop the worker, rename the directory, run `upgrade`, and start the worker. The renamed directory is not a version to which `return` can go; the guide says how to use it again.
 
