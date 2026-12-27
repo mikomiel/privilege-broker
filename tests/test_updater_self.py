@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -18,7 +20,7 @@ from test_updater_versions import host as versions_host  # noqa: E402, F401
 from privilege_broker import updater, updater_components, updater_exchange, updater_self, updater_versions  # noqa: E402
 from privilege_broker import updater_storage as storage  # noqa: E402
 
-OLD, NEW = "1.1.0", "1.2.0"
+OLDEST, OLD, NEW = "1.0.0", "1.1.0", "1.2.0"
 IDLE = {name: None for name in storage.State.__dataclass_fields__} | {"phase": "idle", "database": "/x"}
 OPEN = IDLE | {"phase": "open", "image": "a" * 64}
 
@@ -31,6 +33,7 @@ class Person:
     def __init__(self, host, release, path: Path, monkeypatch) -> None:
         self.host, self.release, self.asked, self.answer = host, release, [], "y"
         self.on_question = lambda: None
+        self.record = host.base / "self-upgrade.json"
         host.build(OLD)
         host.link.symlink_to(host.base / OLD)
         self.state, self.components = path / "state", path / "components"
@@ -213,44 +216,146 @@ def test_a_version_that_does_not_start_does_not_become_current(person, capsys, m
     person.refused(capsys, reason, *(["--return"] if returns else []), asked=True)
 
 
-@pytest.mark.parametrize("failure", [KeyboardInterrupt, Killed])
-@pytest.mark.parametrize("after", [False, True])
-def test_the_next_run_continues_after_an_interruption(person, capsys, monkeypatch, failure, after) -> None:
-    def interrupted(source, target, **options):
-        if target == person.host.link.name:
-            if after:
-                rename(source, target, **options)
-            raise failure
-        rename(source, target, **options)
+# Where a run ends: the function, its argument that decides, and if the function first does its work.
+BEFORE_LINK = {
+    "record": (os, "rename", 1, "self-upgrade.json", True), "build": (updater, "_tool", 0, "installation", False),
+    "built": (os, "rename", 1, "current", False),
+}  # fmt: skip
+AFTER_LINK = {
+    "link": (os, "rename", 1, "current", True), "removal": (updater_versions.Versions, "_remove", 1, OLDEST, False),
+    "files": (shutil, "rmtree", 0, OLDEST, False), "removed": (shutil, "rmtree", 0, OLDEST, True),
+}  # fmt: skip
 
-    rename = os.rename
-    person.host.build("1.0.0")  # It is removed before the link changes.
+
+@contextmanager
+def ends(monkeypatch, point: str, failure):
+    owner, name, position, value, works = (BEFORE_LINK | AFTER_LINK)[point]
+    function = getattr(owner, name)
+
+    def ended(*arguments, **options):
+        found = arguments[position] == value
+        result = function(*arguments, **options) if works or not found else None
+        if found:
+            raise failure
+        return result
+
     with monkeypatch.context() as patch:
-        patch.setattr(os, "rename", interrupted)
+        patch.setattr(owner, name, ended)
+        yield
+
+
+def end(person, monkeypatch, point: str, failure=Killed) -> None:
+    """Run the update until *point*. Only a kill leaves no result."""
+    with ends(monkeypatch, point, failure):
         if failure is Killed:
             with pytest.raises(Killed):
                 person.run()
         else:
-            assert person.run() == 1
-            assert f"interrupted; {NEW if after else OLD} is current; " in capsys.readouterr().err
-    assert person.current() == (NEW if after else OLD)  # The link always names a complete version.
-    assert person.host.installed() == ([OLD, NEW] if after or failure is Killed else [OLD])
-    assert person.run() == 0
-    assert (person.current(), person.host.installed()) == (NEW, [OLD, NEW])
-    assert person.run("--return") == 0 and person.current() == OLD
+            assert person.run() == (0 if point in AFTER_LINK and point != "link" else 1)
+    assert person.current() == (NEW if point in AFTER_LINK else OLD)
 
 
-def test_a_failed_removal_leaves_the_current_version(person, capsys, monkeypatch) -> None:
-    def fail(versions, keep):
-        if NEW in keep:  # Not the removal of the new version after the failure.
-            raise storage.UpdaterError("removal: broken")
-        keep_only(versions, keep)
+@pytest.mark.parametrize("repeats", [False, True])
+@pytest.mark.parametrize("failure", [KeyboardInterrupt, Killed])
+@pytest.mark.parametrize("point", [*BEFORE_LINK, *AFTER_LINK])
+def test_a_return_finds_its_version_after_an_interruption(person, monkeypatch, point, failure, repeats) -> None:
+    person.host.build(OLDEST)
+    end(person, monkeypatch, point, failure)
+    if failure is KeyboardInterrupt and point in BEFORE_LINK:
+        assert person.host.installed() == [OLDEST, OLD] and not person.record.exists()
+    if repeats:
+        assert person.run() == 0
+        assert (person.current(), person.host.installed()) == (NEW, [OLD, NEW])
+    changed = repeats or point in AFTER_LINK
+    assert person.run("--return") == 0
+    assert (person.current(), person.host.installed()) == ((OLD, [OLD, NEW]) if changed else (OLDEST, [OLDEST, OLD]))
+    assert not person.record.exists()
 
-    keep_only = updater_versions.Versions.keep_only
-    monkeypatch.setattr(updater_versions.Versions, "keep_only", fail)
-    person.host.build("1.0.0")
-    reason = f"removal: broken; {OLD} is current; the service and the components were not changed"
-    person.refused(capsys, reason, asked=True)
+
+@pytest.mark.parametrize("point", ["built", "link"])
+def test_an_interrupted_cleanup_is_repeated_and_needs_no_consent(person, capsys, monkeypatch, point) -> None:
+    person.host.build(OLDEST)
+    end(person, monkeypatch, point)
+    with monkeypatch.context() as patch:
+        patch.setattr(shutil, "rmtree", lambda *_, **__: (_ for _ in ()).throw(Killed))
+        with pytest.raises(Killed):
+            person.run("--return")
+    assert person.record.exists()
+    person.answer = "n"
+    assert person.run("--return") == 1
+    assert "This run first put the versions in order." in capsys.readouterr().out
+    versions = {"built": (OLD, [OLDEST, OLD]), "link": (NEW, [OLD, NEW])}[point]
+    assert (person.current(), person.host.installed(), person.record.exists()) == (*versions, False)
+
+
+@pytest.mark.parametrize("before", [[OLDEST], [OLDEST, NEW]])
+def test_a_failed_change_of_the_link_keeps_each_version(person, capsys, monkeypatch, before) -> None:
+    for version in before:
+        person.host.build(version)
+    with ends(monkeypatch, "built", OSError("broken")):
+        person.refused(capsys, f"link: broken; {OLD} is current", asked=True)
+    assert not person.record.exists()
+
+
+def test_a_version_that_was_installed_before_stays_after_a_kill(person, monkeypatch) -> None:
+    person.host.build(NEW)
+    end(person, monkeypatch, "built")
+    assert person.run("--return") == 0 and (person.current(), person.host.installed()) == (NEW, [OLD, NEW])
+
+
+@pytest.mark.parametrize("point", ["removal", "files"])
+def test_a_failed_removal_is_only_a_text_and_is_repeated(person, capsys, monkeypatch, point) -> None:
+    person.host.build(OLDEST)
+    with ends(monkeypatch, point, OSError("broken")):
+        assert person.run() == 0 and person.current() == NEW
+        assert "broken" in capsys.readouterr().out
+        if point == "removal":  # The version is still complete, so a return would have two others.
+            person.refused(capsys, f"removal: broken; {NEW} is current", "--return", asked=True, current=NEW)
+            assert person.record.exists()
+        else:
+            assert person.run("--return") == 0 and person.current() == OLD
+    if point == "removal":
+        assert person.run("--return") == 0 and person.current() == OLD
+    assert person.host.installed() == [OLD, NEW] and not person.record.exists()
+
+
+def test_a_link_that_is_perhaps_not_on_the_disk_keeps_each_version(person, capsys, monkeypatch) -> None:
+    person.host.build(OLDEST)
+    set_link = updater_exchange._set_link
+    with monkeypatch.context() as patch:
+        patch.setattr(updater_exchange, "_set_link", lambda *rest: set_link(*rest) or "link: not synced")
+        for arguments in ((NEW,), ("--return",)):
+            assert person.run(*arguments) == 1 and person.current() == NEW
+            assert f"link: not synced; {NEW} is current" in capsys.readouterr().err
+            assert person.host.installed() == [OLDEST, OLD, NEW] and person.record.exists()
+    assert person.run("--return") == 0 and (person.current(), person.host.installed()) == (OLD, [OLD, NEW])
+
+
+@pytest.mark.parametrize("case", ["other link", "no earlier version"])
+def test_a_record_that_does_not_fit_removes_no_version(person, monkeypatch, case) -> None:
+    person.host.build(OLDEST)
+    end(person, monkeypatch, "link")
+    if case == "other link":
+        person.host.link.unlink()
+        person.host.link.symlink_to(person.host.base / OLDEST)
+    else:
+        shutil.rmtree(person.host.base / OLD)
+    before, person.answer = person.host.installed(), "n"
+    assert person.run("--return") == 1
+    assert person.host.installed() == before and not person.record.exists()
+
+
+@pytest.mark.parametrize("content", [
+    "", "[]", f'{{"earlier": "{OLD}", "new": "../x", "installed": false}}',
+    f'{{"earlier": "{OLD}", "new": "{NEW}", "installed": 0}}',
+])  # fmt: skip
+@pytest.mark.parametrize("command", [(NEW,), ("--return",)])
+def test_an_unreadable_record_is_refused(person, capsys, command, content) -> None:
+    person.host.build(OLDEST)
+    person.record.write_text(content)
+    person.record.chmod(0o600)
+    error = person.refused(capsys, "self-upgrade.json cannot be used", *command)
+    assert "Change the version of the updater by hand" in error and person.record.read_text() == content
 
 
 def test_a_return_goes_to_the_other_version_and_back(person, capsys) -> None:
