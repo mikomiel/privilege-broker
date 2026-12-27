@@ -212,7 +212,9 @@ installation and after a change of the host. It has the options and the defaults
 
 Each check gives one line: `ok`, `FAIL` with one correction, or `not checked`
 because an earlier check failed. Status 0 means that every check passed, else the
-status is 1. It does not check an attestation or the registry; [`check`](#check-first) does.
+status is 1. An approved newer version is `ok`, but not an older version, another digest
+of the running version, or the digest of the last failed attempt. It does not check
+an attestation or the registry; [`check`](#check-first) does.
 
 It changes no file, image, tag or unit. It runs the readiness command in the running
 container, as `apply` does, so the service writes its own readiness row.
@@ -259,7 +261,10 @@ A proxy needs `Environment=HTTPS_PROXY=...` in the service.
   [approve](#approve-an-update) another version, or a person runs the command of the unit
   with `--retry`.
 - A file `closed` of a person makes each run fail. See
-  [closed state](configuration.md#closed-state).
+  [closed state](configuration.md#closed-state). A file `closed-by-updater` in the
+  phase `idle` does too, for example after the loss of the state file. Do not only
+  remove it: the running version and the database possibly do not belong together.
+  Use the [manual recovery](#manual-recovery).
 
 Show the last run with `journalctl -u privilege-broker-updater.service`.
 

@@ -10,7 +10,7 @@ import pytest
 
 pytest.importorskip("fcntl")
 
-from test_updater_steps import CURRENT, IMAGE, NEW, OLD, OLD_DIGEST, Host  # noqa: E402
+from test_updater_steps import CURRENT, DIGEST, IMAGE, NEW, OLD, OLD_DIGEST, Host  # noqa: E402
 
 from privilege_broker import updater, updater_storage  # noqa: E402
 from privilege_broker.updater_storage import State  # noqa: E402
@@ -20,7 +20,7 @@ SECRET = "synthetic-secret"
 CHECKS = [
     "root", "Podman", "cosign", "service unit", "container", "running image", "current tag",
     "image of the container", "database", "closed file", "database of the container", "readiness", "free space",
-    "consent file", "consent directory", "updater unit", "updater timer", "update state",
+    "consent file", "approved release", "consent directory", "updater unit", "updater timer", "update state",
 ]  # fmt: skip
 
 
@@ -109,6 +109,15 @@ def saved(state: State):
     return change
 
 
+def approved(version: str, digest: str):
+    return lambda host: host.pin.write_text(f"{IMAGE}:{version}@{digest}\n")
+
+
+def failed_attempt(host: Doctor) -> None:
+    approved("0.10.0", DIGEST)(host)
+    saved(State(failed=DIGEST))(host)
+
+
 def bad_state_file(host: Doctor) -> None:
     saved(State())(host)
     (host.files.state / "state.json").write_text(SECRET)
@@ -143,17 +152,25 @@ FAILURES = [
     (world(create=["podman", "run", "other"]), "image of the container", f"set Image={CURRENT}"),
     (lambda host: host.files.database.unlink(), "database", "give --database the path"),
     (lambda host: (host.files.data / "closed").touch(), "closed file", '/data/closed, see "Closed state"'),
+    (
+        lambda host: (host.files.data / "closed-by-updater").touch(),
+        "closed file",
+        "/data/closed-by-updater until a person knows that the running version and the database belong together",
+    ),
     (world(mounts={}), "database of the container", "give --database the host file"),
     (world(unready=OLD), "readiness", "podman exec broker privilege-broker-state ready"),
     (lambda host: host.patch.setattr(updater, "_MARGIN", 1 << 62), "free space", "free space on the file systems"),
     (lambda host: host.pin.chmod(0o666), "consent file", "with mode 0644 and the one line"),
     (lambda host: host.pin.write_text(SECRET), "consent file", "with mode 0644 and the one line"),
+    (approved("0.8.9", OLD_DIGEST), "approved release", "with a newer release, or write the running one"),
+    (approved("0.9.0", DIGEST), "approved release", "with a newer release, or write the running one"),
     (lambda host: host.pin.parent.chmod(0o777), "consent directory", "install -d -o root -g root -m 0755 "),
     (unit(UNIT, "LoadState", "not-found"), "updater unit", f"/etc/systemd/system/{UNIT}"),
     (unit(TIMER, "LoadState", "not-found"), "updater timer", f"/etc/systemd/system/{TIMER}"),
     (unit(TIMER, "UnitFileState", "disabled"), "updater timer", f"systemctl enable --now {TIMER}"),
+    (unit(TIMER, "ActiveState", "inactive"), "updater timer", f"systemctl start {TIMER}"),
     (saved(State("open", image=OLD)), "update state", f"systemctl start {UNIT}"),
-    (saved(State(failed=OLD_DIGEST)), "update state", "approve X.Y.Z with a newer release"),
+    (failed_attempt, "update state", "approve X.Y.Z with a newer release"),
     (bad_state_file, "update state", "Manual recovery"),
     (open_state_directory, "update state", "install -d -o root -g root -m 0700 "),
 ]
@@ -170,6 +187,35 @@ def test_each_failure_has_one_correction_and_changes_nothing(
     assert (status, not_ok(lines, "FAIL: ")) == (1, [name])
     assert lines[name].count("Correction: ") == 1 and correction in lines[name]
     assert (snapshot(host), host.now()) == before
+
+
+@pytest.mark.parametrize(
+    ("version", "digest", "failed"),
+    [("0.10.0", DIGEST, None), ("0.10.0", DIGEST, "sha256:" + "e" * 64), ("0.9.0", OLD_DIGEST, OLD_DIGEST)],
+    ids=["a pending update", "another digest failed", "the failed digest runs"],
+)
+def test_an_approval_that_the_next_run_accepts_is_ok(host, capsys, version, digest, failed) -> None:
+    approved(version, digest)(host)
+    saved(State(failed=failed))(host)
+    status, lines = host.run(capsys)
+    assert (status, not_ok(lines, "ok: ")) == (0, CHECKS)
+
+
+def test_without_a_valid_approval_an_earlier_attempt_is_not_judged(host, capsys) -> None:
+    saved(State(failed=DIGEST))(host)
+    host.pin.write_text(SECRET)
+    _, lines = host.run(capsys)
+    assert not_ok(lines, "FAIL: ") == ["consent file"]
+    assert not_ok(lines, "not checked: ") == ["approved release", "update state"]
+
+
+def test_the_closed_file_of_an_incomplete_update_needs_the_next_run(host, capsys) -> None:
+    with host.files.open() as storage:
+        storage.save_state(State("open", image=OLD, failed=DIGEST))
+        storage.create_closed_file()
+    status, lines = host.run(capsys)
+    assert (status, not_ok(lines, "FAIL: ")) == (1, ["closed file", "update state"])
+    assert lines["closed file"].endswith(f"not complete. Correction: systemctl start {UNIT}")
 
 
 def test_another_account_checks_what_it_can(host, capsys, monkeypatch) -> None:
