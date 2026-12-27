@@ -333,28 +333,38 @@ def test_the_python_of_the_host_is_used(host, tmp_path, monkeypatch, version, mo
             INTERPRETER()
 
 
-def test_a_real_environment_is_built_without_a_network(host, monkeypatch) -> None:
+def write_wheel(directory: Path, version: str, more: str = "") -> None:
+    """A real wheel of a program that only prints its version. *more* is for its metadata."""
+    information = f"privilege_broker-{version}.dist-info"
+    with zipfile.ZipFile(directory / f"privilege_broker-{version}-py3-none-any.whl", "w") as wheel:
+        wheel.writestr("privilege_broker/__init__.py", f"def main():\n    print('{version}')\n")
+        metadata = f"Metadata-Version: 2.1\nName: privilege-broker\nVersion: {version}\n{more}"
+        wheel.writestr(f"{information}/METADATA", metadata)
+        wheel.writestr(f"{information}/WHEEL", "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
+        scripts = "[console_scripts]\nprivilege-broker-updater = privilege_broker:main\n"
+        wheel.writestr(f"{information}/entry_points.txt", scripts)
+        wheel.writestr(f"{information}/RECORD", "")
+
+
+@pytest.mark.parametrize("only_package", [False, True])
+def test_a_real_environment_is_built_without_a_network(host, monkeypatch, only_package) -> None:
     monkeypatch.setattr(updater_versions, "_interpreter", lambda: os.path.realpath(sys._base_executable))
     # A configuration file of the host that would make the installation fail.
     configuration = host.files / "home/.config/pip/pip.conf"
     configuration.parent.mkdir(parents=True)
     configuration.write_text("[install]\nrequire-hashes = true\n")
     monkeypatch.setenv("HOME", str(host.files / "home"))
-    information = "privilege_broker-1.2.0.dist-info"
-    with zipfile.ZipFile(host.files / "wheels/privilege_broker-1.2.0-py3-none-any.whl", "w") as wheel:
-        wheel.writestr("privilege_broker/__init__.py", "def main():\n    print('1.2.0')\n")
-        wheel.writestr(f"{information}/METADATA", "Metadata-Version: 2.1\nName: privilege-broker\nVersion: 1.2.0\n")
-        wheel.writestr(f"{information}/WHEEL", "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
-        scripts = "[console_scripts]\nprivilege-broker-updater = privilege_broker:main\n"
-        wheel.writestr(f"{information}/entry_points.txt", scripts)
-        wheel.writestr(f"{information}/RECORD", "")
+    if only_package:  # The single wheel names its dependencies, which are not there.
+        write_wheel(host.files, "1.2.0", "Requires-Dist: missing\n")
+    else:
+        write_wheel(host.files / "wheels", "1.2.0")
     # The entry script runs without -I, so a PYTHON* setting of the host must not reach it.
     other = host.files / "other/privilege_broker"
     other.mkdir(parents=True)
     (other / "__init__.py").write_text("def main():\n    print('of the host')\n")
     monkeypatch.setenv("PYTHONPATH", str(other.parent))
     modes = modes_after_steps(host, monkeypatch)
-    path = host.build()
+    path = host.build(only_package=only_package)
     monkeypatch.delenv("PYTHONPATH")
     # The real venv and pip do not change the mode of the existing directory.
     assert [modes[step] for step in ("environment", "installation", "version")] == [0o700] * 3

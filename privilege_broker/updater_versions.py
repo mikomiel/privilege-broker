@@ -62,9 +62,10 @@ class Versions:
             raise UpdaterError(f"link: {self._link} does not name a complete version in {self._base}")
         return version
 
-    def build(self, version: str, files: Path, *, mcp_server: bool = False) -> str:
+    def build(self, version: str, files: Path, *, mcp_server: bool = False, only_package: bool = False) -> str:
         """Install *version* from the directory of ``updater_files.fetch`` and return its path.
 
+        With *only_package*, it installs the single wheel without dependencies: the updater has none.
         A complete version is used again, and gets only an MCP server that it does not have.
         A new one is private while it is built, so no other account can open one of its files.
         After a failure, the incomplete directory stays until the next call for any version.
@@ -83,7 +84,9 @@ class Versions:
                 self._require_space(files)
                 os.mkdir(version, 0o700, dir_fd=self._directory)
                 self._run("environment", python, "-m", "venv", path)
-                pip = ["-m", "pip", "--isolated", "install", "--no-index", "--find-links", str(files / "wheels")]
+                wheels = files if only_package else files / "wheels"
+                pip = ["-m", "pip", "--isolated", "install", "--no-index", "--find-links", str(wheels)]
+                pip += ["--no-deps"] if only_package else []
                 pip += ["--only-binary=:all:", "--no-cache-dir", f"privilege-broker=={version}"]
                 self._run("installation", f"{path}/bin/python", *pip)
             if mcp_server:
@@ -132,7 +135,8 @@ class Versions:
         shutil.rmtree(name, dir_fd=self._directory)
 
     def _require_space(self, files: Path) -> None:
-        size = sum(path.stat().st_size for path in [*files.glob("wheels/*"), *files.glob(updater_files._PROGRAM)])
+        wanted = ("wheels/*", "*.whl", updater_files._PROGRAM)
+        size = sum(path.stat().st_size for name in wanted for path in files.glob(name))
         space = os.fstatvfs(self._directory)
         needed = _GROWTH * size + _MARGIN
         if space.f_bavail * space.f_frsize < needed:
@@ -171,6 +175,13 @@ def open_versions(base: str, link: str) -> Iterator[Versions]:
     with updater_storage._step("versions"), _public_files(), suppress(FileExistsError):
         os.mkdir(base, 0o755)
     _require_public("versions", base, stat.S_ISDIR)
+    with locked(base) as directory:
+        yield Versions(base, link, directory)
+
+
+@contextmanager
+def locked(base: str) -> Iterator[int]:
+    """Open the directory *base* and hold its lock."""
     with updater_storage._step("versions"):
         directory = updater_storage._open_directory(base)
     try:
@@ -178,7 +189,7 @@ def open_versions(base: str, link: str) -> Iterator[Versions]:
             fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise UpdaterError(f"lock: another run, or a program that it started, uses {base}") from None
-        yield Versions(base, link, directory)
+        yield directory
     finally:
         os.close(directory)
 

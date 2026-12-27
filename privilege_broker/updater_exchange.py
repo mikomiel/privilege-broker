@@ -23,6 +23,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass
+from typing import TypeVar
 
 from . import updater, updater_storage
 from .updater_storage import UpdaterError, write_all
@@ -33,6 +34,7 @@ _PROPERTIES = ("LoadState", "ActiveState", "Result", "InvocationID", "MainPID", 
 _STOPPED = ("inactive", "failed")
 _KILLED = ("timeout", "watchdog")  # systemd ended a process that did not end itself in time.
 _Message = Callable[[], object] | None
+_Kind = TypeVar("_Kind")
 
 
 @dataclass(frozen=True)
@@ -216,29 +218,30 @@ def _require_ready(
         raise UpdaterError("exchange: the version or the worker changed; run the command again")
 
 
-def _read_record(versions: Versions) -> Record | None:
-    message = f"record: {versions._base}/{_RECORD} cannot be used, so an exchange is not complete"
+def _read_record(versions: Versions, name: str = _RECORD, kind: Callable[..., _Kind] = Record) -> _Kind | None:
+    """Return the record *name*. The three functions for a record are also those of ``self-upgrade``."""
+    message = f"record: {versions._base}/{name} cannot be used, so an exchange is not complete"
     with updater_storage._step("record"):
-        content = updater_storage._read_file(versions._directory, _RECORD, message)
+        content = updater_storage._read_file(versions._directory, name, message)
     if content is None:
         return None
     try:
         if len(content) > updater_storage._STATE_LIMIT:
             raise ValueError
-        return Record(**json.loads(content))
+        return kind(**json.loads(content))
     except (ValueError, TypeError, RecursionError):
         raise UpdaterError(message) from None
 
 
-def _write_record(versions: Versions, record: Record) -> None:
+def _write_record(versions: Versions, record: _Kind, name: str = _RECORD) -> None:
     content = json.dumps(asdict(record), sort_keys=True).encode()
     with updater_storage._step("record"):
-        updater_storage._write_file(versions._directory, _RECORD, lambda target: write_all(target, content))
+        updater_storage._write_file(versions._directory, name, lambda target: write_all(target, content))
 
 
-def _remove_record(versions: Versions) -> None:
+def _remove_record(versions: Versions, name: str = _RECORD) -> None:
     with updater_storage._step("record"):
-        updater_storage._remove(versions._directory, _RECORD)
+        updater_storage._remove(versions._directory, name)
         os.fsync(versions._directory)
 
 
