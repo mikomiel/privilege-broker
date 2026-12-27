@@ -202,6 +202,34 @@ jobs:
           PRIVILEGE_BROKER_MCP="$RUNNER_TEMP/mcp-server/privilege-broker-mcp_0.0.0_linux_amd64/privilege-broker-mcp" \
             uv run python -m pytest -q tests/test_mcp_server.py
 
+  # The version rule of docs/upgrading.md: the published components of the previous minor release
+  # work with the service of this commit.
+  previous-release:
+    name: previous-release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install pinned uv
+        run: python -m pip install --disable-pip-version-check uv==0.13.7
+      - name: Sync locked development tools
+        run: uv sync --frozen
+      - name: Download and verify the previous minor release
+        env:
+          # Only the token of this job; `gh` needs one also for public files.
+          GH_TOKEN: ${{ github.token }}
+        run: uv run python scripts/previous_release.py "$RUNNER_TEMP/previous"
+      - name: Test its components with this service
+        run: |
+          PRIVILEGE_BROKER_PREVIOUS="$RUNNER_TEMP/previous" \
+            uv run python -m pytest -q -rs tests/test_previous_release.py
+
   # The scan of the tree, the whole history and the commit messages. On a pull request it reads
   # .gitleaks.toml from the base commit, so the pull request cannot change the rules of its own scan.
   shared-scan:
