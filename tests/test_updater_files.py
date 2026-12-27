@@ -216,7 +216,7 @@ def test_a_target_that_another_account_can_change_is_refused(release, monkeypatc
 @pytest.mark.parametrize("reply", [b"{", b"[]", b'{"attestations": [1]}', b"[" * 100000])
 def test_an_unusable_reply_is_refused(release, reply) -> None:
     for url in release.replies:
-        if "api.github.com" in url:
+        if url.startswith("https://api.github.com/"):
             release.replies[url] = (200, "", reply)
     release.refuse("the reply for .* cannot be read")
 
