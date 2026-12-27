@@ -200,6 +200,22 @@ def test_the_approved_version_is_success(host, capsys) -> None:
     assert capsys.readouterr().out == "The approved version runs.\n"
 
 
+def test_the_approved_version_is_only_a_success_when_it_is_ready(host, monkeypatch, capsys) -> None:
+    """After a failed readiness, each run fails until the service is ready. A start gets some time."""
+    host.pin.write_text(f"{IMAGE}:0.9.0@{OLD_DIGEST}\n")
+    host.set(fail={"exec ready": "fail"})
+    for _ in range(2):
+        assert apply(host) == 1
+        output = capsys.readouterr()
+        assert "result: 0.9.0 runs, but it is not ready: ready: podman failed" in output.err
+        assert output.err.endswith("; read journalctl -u broker.service\n") and output.out == ""
+        host.assert_old_runs(failed=None)
+    monkeypatch.setattr(updater, "_OPEN_SECONDS", 60)
+    host.set(fail={"exec ready": "once"})
+    assert apply(host) == 0
+    host.assert_old_runs(failed=None)
+
+
 def test_apply_needs_root(host, monkeypatch, capsys) -> None:
     monkeypatch.setattr(updater, "_PIN_OWNER", os.geteuid() + 1)
     assert apply(host) == 1
