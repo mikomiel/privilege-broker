@@ -60,5 +60,6 @@ def test_dispatcher_cli_documents_its_configuration(tmp_path) -> None:
         "--sudo-path",
         "--pct-path",
         "--command-timeout",
+        "--check",
     ):
         assert flag in result.stdout
