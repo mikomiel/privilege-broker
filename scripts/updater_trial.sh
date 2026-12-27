@@ -4,7 +4,7 @@
 #   updater_trial.sh --this-host-is-disposable after-reboot
 #   updater_trial.sh --this-host-is-disposable without-reboot   (both parts, for a host that cannot restart)
 # It changes the host and does not clean up. Use a new host for each trial.
-# It needs Podman, Python with venv, curl and the network.
+# It needs Podman, Python with venv, curl, script (util-linux) and the network.
 set -euo pipefail
 
 SOURCE=$(realpath "$(dirname "$0")/..")
@@ -75,14 +75,20 @@ PY
     install -d /etc/containers/registries.conf.d
     printf '[[registry]]\nprefix = "%s"\nlocation = "127.0.0.1:5000/privilege-broker"\ninsecure = true\n' \
         "$IMAGE" >"$MAPPING"
-    # It accepts only the exact calls that build_release writes down.
-    printf '#!/bin/sh\nexec grep -Fxq -- "$*" %s/attested\n' "$TRIAL" >"$COSIGN"
+    # It accepts only the exact calls that build_release writes down. For a tag, it prints the statement.
+    cat >"$COSIGN" <<'SH'
+#!/bin/sh
+cd /var/lib/privilege-broker-trial && grep -Fxq -- "$*" attested || exit 1
+call=$*
+statement=statement-${call##*:}
+[ ! -e "$statement" ] || cat "$statement"
+SH
     chmod 0755 "$COSIGN"
     podman build --quiet --tag localhost/updater-trial:base "$SOURCE"
 }
 
 build_release() { # VERSION [LINES OF A CONTAINERFILE]
-    local digest
+    local digest call
     printf 'FROM localhost/updater-trial:base\nLABEL org.opencontainers.image.version=%s\n%s\n' "$1" "${2-}" \
         >"$TRIAL/build/Containerfile"
     podman build --quiet --tag "localhost/updater-trial:$1" "$TRIAL/build"
@@ -90,9 +96,18 @@ build_release() { # VERSION [LINES OF A CONTAINERFILE]
     podman rmi "localhost/updater-trial:$1" >/dev/null # The updater must pull it.
     digest=$(cat "$TRIAL/digest-$1")
     echo "verify-attestation --type slsaprovenance1 --certificate-identity https://github.com/mikomiel/privilege-broker/.github/workflows/release.yml@refs/tags/v$1 --certificate-oidc-issuer https://token.actions.githubusercontent.com $IMAGE@$digest" >>"$TRIAL/attested"
+    call=$(tail -n 1 "$TRIAL/attested")
+    echo "${call%"@$digest"}:$1" >>"$TRIAL/attested"
+    printf '{"payload": "%s"}\n' "$(printf '{"subject": [{"name": "%s", "digest": {"sha256": "%s"}}]}' \
+        "$IMAGE" "${digest#sha256:}" | base64 --wrap 0)" >"$TRIAL/statement-$1"
 }
 
-approve() { # VERSION
+approve_in_terminal() { # VERSION ANSWER
+    script --quiet --return --command "$LIB/bin/privilege-broker-updater approve $1" /dev/null <<<"$2" |
+        tee "$TRIAL/message"
+}
+expect_message() { grep -F -- "$1" "$TRIAL/message" >/dev/null || fail "approve did not say '$1'"; }
+approve() { # VERSION. The alternative: a person writes the consent.
     printf '%s\n' "$IMAGE:$1@$(cat "$TRIAL/digest-$1")" >"$PIN"
     chmod 0644 "$PIN"
 }
@@ -238,9 +253,12 @@ LINES
     approve 90.0.1
     "$LIB/bin/privilege-broker-updater" check --pin "$PIN" --container privilege-broker
 
-    step "A good update"
-    approve 90.0.2
-    systemctl start "$UPDATER"
+    step "A good update with one command"
+    if "$LIB/bin/privilege-broker-updater" approve 90.0.2 </dev/null; then fail "no terminal was necessary"; fi
+    if approve_in_terminal 90.0.2 n; then fail "a decline was a success"; fi
+    grep -Fq "$IMAGE:90.0.1@" "$PIN" || fail "a decline changed the consent"
+    approve_in_terminal 90.0.2 y || fail "the approved update failed"
+    expect_message "Updated: 90.0.2 runs."
     expect_open 90.0.2
 
     step "A version that does not start, and no second attempt"
@@ -263,6 +281,8 @@ LINES
     cp -p "$TRIAL/broker.env" /etc/privilege-broker/broker.env
 
     step "A version that changes the schema and is never ready, with a return (5 minutes)"
+    if approve_in_terminal 90.0.4 n; then fail "a decline was a success"; fi
+    expect_message "NEEDS THE BACKUP"
     approve 90.0.4
     systemctl start --no-block "$UPDATER"
     wait_for 180 new_schema_in_trial
