@@ -1,0 +1,266 @@
+"""The verified files of a release, with a fake ``cosign`` and fake HTTPS replies."""
+
+from __future__ import annotations
+
+import base64
+import email
+import hashlib
+import io
+import json
+import os
+import stat
+import sys
+import urllib.request
+import urllib.response
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+pytest.importorskip("fcntl")
+
+from privilege_broker import updater, updater_files  # noqa: E402
+from privilege_broker.updater_files import MCP_SERVER, PACKAGE, WHEELS, UpdaterError, fetch  # noqa: E402
+
+ZIP = "privilege-broker-wheels_1.2.0_linux_amd64.zip"
+TAR = "privilege-broker-mcp_1.2.0_linux_amd64.tar.gz"
+WHEEL = "privilege_broker-1.2.0-py3-none-any.whl"
+URL = f"https://github.com/mikomiel/privilege-broker/releases/download/v1.2.0/{ZIP}"
+IDENTITY = "https://github.com/mikomiel/privilege-broker/.github/workflows/release.yml@refs/tags/v"
+# As the real one, it compares the identity, the type and the hash, but not the name of the file.
+# It also accepts the old format, ignores unknown fields there and compares names without case.
+COSIGN = f"""#!{sys.executable} -I
+import base64, hashlib, json, pathlib, sys
+
+with open(pathlib.Path(__file__).with_name("calls"), "a") as log:
+    log.write(json.dumps(sys.argv[1:]) + "\\n")
+options = dict(zip(sys.argv[2:-1:2], sys.argv[3:-1:2]))
+bundle = json.loads(pathlib.Path(options["--bundle"]).read_text())
+old = {{key.lower(): value for key, value in bundle.items()}}
+if "base64signature" in old:
+    envelope, identity = json.loads(base64.b64decode(old["base64signature"])), old["cert"]
+else:
+    envelope, identity = bundle["dsseEnvelope"], bundle["verificationMaterial"]["certificate"]["rawBytes"]
+statement = json.loads(base64.b64decode(envelope["payload"]))
+digest = hashlib.sha256(pathlib.Path(sys.argv[-1]).read_bytes()).hexdigest()
+if identity != options["--certificate-identity"]:
+    sys.exit("wrong identity")
+if statement["predicateType"] != "https://slsa.dev/provenance/v1" or options["--type"] != "slsaprovenance1":
+    sys.exit("wrong type")
+if digest not in [subject["digest"]["sha256"] for subject in statement["subject"]]:
+    sys.exit("wrong digest")
+"""
+
+
+def bundle(content: bytes, name: str, version="1.2.0", predicate="https://slsa.dev/provenance/v1") -> dict:
+    subject = [{"name": name, "digest": {"sha256": hashlib.sha256(content).hexdigest()}}]
+    payload = base64.b64encode(json.dumps({"predicateType": predicate, "subject": subject}).encode()).decode()
+    return {
+        "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
+        "verificationMaterial": {"certificate": {"rawBytes": IDENTITY + version}, "tlogEntries": []},
+        "dsseEnvelope": {"payload": payload, "payloadType": "application/vnd.in-toto+json", "signatures": []},
+    }
+
+
+def old_bundle(content: bytes, name: str) -> dict:
+    """The old format of cosign, with the signed statement for *name*."""
+    envelope = json.dumps(bundle(content, name)["dsseEnvelope"]).encode()
+    return {"base64Signature": base64.b64encode(envelope).decode(), "cert": IDENTITY + "1.2.0", "rekorBundle": {}}
+
+
+class Release:
+    """The replies of GitHub by URL."""
+
+    def __init__(self, path: Path) -> None:
+        self.parent = path / "parent"
+        self.parent.mkdir()
+        self.parent.chmod(0o755)
+        self.log = path / "calls"
+        self.requests: list[urllib.request.Request] = []
+        self.replies: dict[str, tuple[int, str, bytes | io.BytesIO]] = {}
+        for name, content in ((ZIP, b"wheels"), (TAR, b"server"), (WHEEL, b"package")):
+            self.add(name, content)
+
+    def add(self, name: str, content: bytes, bundles: list | None = None) -> None:
+        if bundles is None:
+            bundles = [bundle(content, name, predicate="release"), bundle(content, name)]
+        digest = "sha256:" + hashlib.sha256(content).hexdigest()
+        reply = json.dumps({"attestations": [{"bundle": entry} for entry in bundles]}).encode()
+        self.replies[URL.replace(ZIP, name)] = (200, "", content)
+        api = "https://api.github.com/repos/mikomiel/privilege-broker/attestations/"
+        self.replies[api + digest] = (200, "", reply)
+
+    def answer(self, request: urllib.request.Request) -> urllib.response.addinfourl:
+        status, headers, content = self.replies[request.full_url]
+        self.requests.append(request)
+        body = io.BytesIO(content) if isinstance(content, bytes) else content
+        return urllib.response.addinfourl(body, email.message_from_string(headers), request.full_url, status)
+
+    def fetch(self, *wanted: str) -> Path:
+        return fetch("1.2.0", "amd64", wanted or (WHEELS,), str(self.parent))
+
+    def refuse(self, reason: str, *wanted: str) -> None:
+        with pytest.raises(UpdaterError, match=reason):
+            self.fetch(*wanted)
+        assert list(self.parent.iterdir()) == []
+
+    def calls(self) -> list[list[str]]:
+        return [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
+
+
+@pytest.fixture
+def release(tmp_path, monkeypatch) -> Release:
+    fake = Release(tmp_path)
+    (tmp_path / "cosign").write_text(COSIGN)
+    (tmp_path / "cosign").chmod(0o755)
+    monkeypatch.setattr(updater, "_COSIGN", str(tmp_path / "cosign"))
+    monkeypatch.setattr(updater_files, "_ROOT_UID", os.getuid())
+    # The directories above belong to the test run and not to root.
+    above = SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_uid=os.getuid())
+    monkeypatch.setattr(updater_files, "_status", lambda path: above if path in tmp_path.parents else os.lstat(path))
+    monkeypatch.setattr(urllib.request.HTTPSHandler, "https_open", fake.answer)
+    monkeypatch.setattr(urllib.request.HTTPHandler, "http_open", fake.answer)
+    for name in [name for name in os.environ if name.lower().endswith("_proxy")]:
+        monkeypatch.delenv(name)
+    return fake
+
+
+def test_verified_files_are_returned(release) -> None:
+    directory = release.fetch(WHEELS, MCP_SERVER, PACKAGE)
+    found = {path.name: path.read_bytes() for path in directory.iterdir()}
+    assert found == {ZIP: b"wheels", TAR: b"server", WHEEL: b"package"}
+    assert directory.parent == release.parent and stat.S_IMODE(directory.stat().st_mode) == 0o700
+    assert {stat.S_IMODE(path.stat().st_mode) for path in directory.iterdir()} == {0o600}
+    assert len(release.calls()) == 6
+    identity = ["--certificate-identity", f"{IDENTITY}1.2.0", "--certificate-oidc-issuer"]
+    identity += ["https://token.actions.githubusercontent.com"]
+    for call in release.calls():
+        assert call[:-3] == ["verify-blob-attestation", "--type", "slsaprovenance1", *identity]
+        assert Path(call[-1]).parent == directory
+
+
+@pytest.mark.parametrize(
+    ("bundles", "reason"),
+    [
+        (lambda content: [bundle(content, ZIP, version="1.1.0")], "wrong identity"),
+        (lambda content: [bundle(content + b"x", ZIP)], "wrong digest"),
+        (lambda content: [bundle(content, ZIP, predicate="release")], "wrong type"),
+        (lambda content: [bundle(content, ZIP.replace("amd64", "arm64"))], "does not name"),
+        (lambda content: [bundle(content, ZIP)] * 11, "more than 10 statements"),
+        (lambda content: [], "there is no statement"),
+    ],
+    ids=["identity", "changed file", "no provenance", "other file of the release", "too many", "none"],
+)
+def test_a_file_without_its_provenance_is_refused(release, bundles, reason) -> None:
+    release.add(ZIP, b"synthetic", bundles(b"synthetic"))
+    release.refuse(reason)
+
+
+@pytest.mark.parametrize("case", ["only the envelope", "all new keys", "other case"])
+def test_a_false_envelope_in_the_old_format_is_refused(release, case) -> None:
+    signed, false = old_bundle(b"synthetic", TAR), bundle(b"synthetic", ZIP)
+    if case == "only the envelope":
+        false = {"dsseEnvelope": false["dsseEnvelope"]}
+    elif case == "other case":
+        signed = {key.upper(): value for key, value in signed.items()}
+    release.add(ZIP, b"synthetic", [signed | false])
+    release.refuse("does not have the expected format")
+    assert release.calls() == []
+
+
+@pytest.mark.parametrize("other", [None, list(bundle(b"", "")), {}, old_bundle(b"wheels", ZIP)])
+def test_a_statement_in_another_format_does_not_stop_the_next_one(release, other) -> None:
+    release.add(ZIP, b"wheels", [other, bundle(b"wheels", ZIP)])
+    release.fetch()
+    assert len(release.calls()) == 1
+
+
+@pytest.mark.parametrize(
+    ("version", "architecture", "wanted", "reason"),
+    [
+        ("1.2.0/../../v1.1.0", "amd64", [PACKAGE], "version"), ("1.2.0", "riscv64", [PACKAGE], "architecture"),
+        ("1.2.0", "amd64", [], "list of files"), ("1.2.0", "amd64", ["other"], "list of files"),
+    ],
+)
+def test_other_arguments_are_refused(release, version, architecture, wanted, reason) -> None:
+    with pytest.raises(UpdaterError, match=f"^files: .*{reason}"):
+        fetch(version, architecture, wanted, str(release.parent))
+
+
+@pytest.mark.parametrize("change", ["mode", "directory above", "owner", "link"])
+def test_a_target_that_another_account_can_change_is_refused(release, monkeypatch, change) -> None:
+    if change == "owner":
+        monkeypatch.setattr(updater_files, "_ROOT_UID", os.getuid() + 1)
+    elif change == "link":
+        release.parent.rename(release.parent.with_name("other"))
+        release.parent.symlink_to("other")
+    else:
+        (release.parent if change == "mode" else release.parent.parent).chmod(0o775)
+    release.refuse("^files: .* " + ("is a link" if change == "link" else "must belong to root"))
+
+
+@pytest.mark.parametrize("reply", [b"{", b"[]", b'{"attestations": [1]}', b"[" * 100000])
+def test_an_unusable_reply_is_refused(release, reply) -> None:
+    for url in release.replies:
+        if url.startswith("https://api.github.com/"):
+            release.replies[url] = (200, "", reply)
+    release.refuse("the reply for .* cannot be read")
+
+
+@pytest.mark.parametrize("limit", ["_FILE_LIMIT", "_REPLY_LIMIT"])
+def test_an_oversize_file_or_reply_is_refused(release, monkeypatch, limit) -> None:
+    monkeypatch.setattr(updater_files, limit, 5)
+    release.refuse("is larger than 5 bytes")
+    assert release.calls() == []
+
+
+def test_a_redirect_is_a_new_request_without_the_password_of_the_proxy(release, monkeypatch) -> None:
+    monkeypatch.setenv("https_proxy", "http://user:synthetic-password@proxy.example:3128")
+    monkeypatch.setenv("no_proxy", "files.example")
+    target = "https://files.example/file"
+    release.replies |= {URL: (302, f"Location: {target}\n\n", b""), target: (200, "", b"wheels")}
+    release.fetch()
+    first, second = release.requests[:2]
+    assert first.host == "proxy.example:3128" and first.has_header("Proxy-authorization")
+    assert second.host == "files.example" and not second.has_header("Proxy-authorization")
+
+
+def test_the_body_of_a_redirect_is_not_read(release) -> None:
+    class Unread(io.BytesIO):
+        def read(self, *_: object) -> bytes:
+            pytest.fail("the body was read")
+
+    # The target can be relative.
+    release.replies |= {URL: (302, "Location: /file\n\n", Unread())}
+    release.replies["https://github.com/file"] = (200, "", b"wheels")
+    release.fetch()
+
+
+@pytest.mark.parametrize(
+    ("status", "headers", "reason"),
+    [
+        (302, "Location: http://files.example/file\n\n", "a redirect does not go to an HTTPS address"),
+        (302, "Location: file:///etc/hostname\n\n", "a redirect does not go to an HTTPS address"),
+        (302, "", "status 302 and no file"), (404, "Location: https://files.example/file\n\n", "status 404"),
+        (302, f"Location: {URL}\n\n", "more than 5 redirects"),
+    ],
+    ids=["http", "file", "no target", "not a redirect", "too many"],
+)
+def test_another_redirect_is_refused(release, status, headers, reason) -> None:
+    release.replies |= {URL: (status, headers, b""), "http://files.example/file": (200, "", b"wheels")}
+    release.replies["https://files.example/file"] = (200, "", b"wheels")
+    release.refuse(f"^download of {ZIP}: .*{reason}")
+    assert len(release.requests) == (6 if "more than" in reason else 1)
+
+
+def test_a_failed_transfer_does_not_show_the_proxy(release, monkeypatch) -> None:
+    monkeypatch.setenv("https_proxy", "http:/user:synthetic-password@proxy.example")
+    with pytest.raises(UpdaterError) as error:
+        release.fetch()
+    assert "ValueError" in str(error.value) and "synthetic-password" not in str(error.value)
+
+
+def test_a_slow_transfer_ends(release, monkeypatch) -> None:
+    monkeypatch.setattr(updater_files, "_DOWNLOAD_SECONDS", 0.1)
+    monkeypatch.setattr(urllib.request.HTTPSHandler, "https_open", lambda *_: updater.time.sleep(5))
+    release.refuse("did not end in 0.1 seconds")
