@@ -6,7 +6,8 @@ asks GitHub for the newest release, only to print a notice.
 
 ``approve`` finds the digest of a version, asks a person, writes that file and
 starts the unit that runs ``apply``. ``doctor``, in ``updater_doctor``, checks the
-host and changes nothing.
+host and changes nothing. ``upgrade``, in ``updater_components``, changes the
+version of the bridge, the worker and the MCP server on their host.
 
 ``apply`` replaces the image: ``prepare`` completes an earlier run, ``back_up``
 closes the service and copies its database, and ``exchange`` tries the new version
@@ -896,12 +897,33 @@ def _require_unchanged(storage: Storage, seen: tuple, pin: str, service: Service
         raise UpdaterError(f"approve: {what} changed while the command ran, so nothing was written; approve again")
 
 
+def _require_person(command: str) -> None:
+    if os.geteuid() != _PIN_OWNER:
+        raise UpdaterError(f"{command}: it must run as root")
+    if not (os.isatty(0) and os.isatty(1)):  # Against an accident. Root can make a terminal.
+        raise UpdaterError(f"{command}: a person must run it in a terminal")
+
+
+def _confirm(question: str) -> bool:
+    answer = ""
+    with suppress(EOFError, KeyboardInterrupt, UnicodeDecodeError):
+        answer = input(f"{question} [y/N] ")
+    return answer.strip().lower() in ("y", "yes")
+
+
+def _report(text: str, *, error: bool = False) -> None:
+    """Print a line. A closed terminal does not change the status, also not when Python ends and writes the rest."""
+    stream = sys.stderr if error else sys.stdout
+    try:
+        print(text, file=stream, flush=True)
+    except OSError:
+        with open(os.devnull, "wb") as nothing:
+            os.dup2(nothing.fileno(), stream.fileno())
+
+
 def approve(pin: str, service: Service, updater: str, version: str, digest: str | None, later: bool) -> int:
     """Ask a person for the consent to *version*, write it and start the update. Return 0, or 3 when it waits."""
-    if os.geteuid() != _PIN_OWNER:
-        raise UpdaterError("approve: it must run as root")
-    if not (os.isatty(0) and os.isatty(1)):  # Against an accident. Root can make a terminal.
-        raise UpdaterError("approve: a person must run it in a terminal")
+    _require_person("approve")
     if not re.fullmatch(_VERSION, version) or not (digest is None or re.fullmatch(_DIGEST, digest)):
         raise UpdaterError("approve: it needs a version X.Y.Z, and --digest needs sha256: with 64 hexadecimal digits")
     if not re.fullmatch(_UNIT, updater):
@@ -943,10 +965,7 @@ def approve(pin: str, service: Service, updater: str, version: str, digest: str 
         schema = _schema_change(service, image)
     print(f"\nRunning version: {running}\nNew version:     {version}\nRelease notes:   {_NOTES}{version}")
     print(f"Digest:          {found}\nDatabase schema: {schema}.\n")
-    answer = ""
-    with suppress(EOFError, KeyboardInterrupt, UnicodeDecodeError):
-        answer = input(f"Approve {version}? It gets the keys of the broker. [y/N] ")
-    if answer.strip().lower() not in ("y", "yes"):
+    if not _confirm(f"Approve {version}? It gets the keys of the broker."):
         raise UpdaterError("approve: no consent, so nothing was changed")
     # No run can start between this comparison and the write. The unit needs the lock after it.
     with open_storage(service.database) as storage:
@@ -993,8 +1012,16 @@ def main(argv: list[str] | None = None) -> int:
     ):
         for each in (command, doctor):
             each.add_argument(option, default=value, help="default: %(default)s")
+    command = commands.add_parser("upgrade", help="install a version of the components on this host, after a question")
+    command.add_argument("version", metavar="X.Y.Z", help="the version to install")
+    command.add_argument("--with-mcp-server", action="store_true", help="also install the MCP server")
+    command.add_argument("--worker-unit", metavar="UNIT", help="default: privilege-broker-worker.service")
     arguments = parser.parse_args(argv)
     try:
+        if arguments.command == "upgrade":
+            from .updater_components import upgrade  # It imports this module.
+
+            return upgrade(arguments.version, arguments.worker_unit, arguments.with_mcp_server)
         if arguments.command == "check":
             return check(arguments.pin, arguments.container, arguments.notice)
         service = Service(arguments.service, arguments.container, arguments.database)
@@ -1007,7 +1034,7 @@ def main(argv: list[str] | None = None) -> int:
             return diagnose(arguments.pin, service, arguments.updater)
         return apply(arguments.pin, service, retry=arguments.retry)
     except UpdaterError as exc:
-        print(f"privilege-broker-updater: {exc}", file=sys.stderr)
+        _report(f"privilege-broker-updater: {exc}", error=True)
         return 3 if isinstance(exc, WorkInProgress) else 1
 
 
