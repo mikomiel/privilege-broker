@@ -37,6 +37,9 @@ database. A second node does not know that the lease was used.
 
 ## Install
 
+If the node has a dispatcher already, do not start here. Read
+[replace a dispatcher](#replace-a-dispatcher-that-was-installed-another-way).
+
 First collect the wheels on a build machine, in a clone of this repository.
 Start with an empty `wheels` directory, because pip can select an old wheel. Pip
 selects wheels for the system on which it runs, so the build machine must be a
@@ -171,6 +174,150 @@ and `--force-reinstall`, pip can keep the old code and still report success.
 Keep the claim database when you change the version, move or reinstall the
 dispatcher. It is the record of used leases.
 
+## Replace a dispatcher that was installed another way
+
+Use this for a node with a dispatcher of this project that was not installed as
+this guide or the [updater](component-updates.md) does it, when you want to keep
+its claim database. Work as root on the node. The goal is the same database, one
+way in, and the fixed wrapper.
+
+1. **Find the present start.** Find the SSH daemon that accepts the worker, on
+   the port in the worker's target. Read its settings for the account of the
+   dispatcher, with the worker's address:
+
+   ```sh
+   ss -ltnp | grep sshd
+   ps -ww -o pid,args -C sshd    # -f names the configuration file
+   sshd -T -f /etc/ssh/sshd_config -C user=pve-ai-ops,host=worker,addr=198.51.100.88 |
+       grep -E '^(forcecommand|authorizedkeysfile|authorizedprincipalsfile|trustedusercakeys) '
+   ```
+
+   A `forcecommand` of the daemon comes first. If it is `none`, the start is the
+   `command=` of a line in an `authorized_keys` file, or the command in the
+   certificate. The broker writes `/usr/local/libexec/pve-typed-dispatcher` into
+   each certificate. Read that file and each program that it starts. The value of
+   `--claim-db`, or of `claim_db_path` in your own program, is the claim
+   database. Write down the account, the database, and each file and line that
+   lets the worker in.
+
+2. **Stop new operations.** Wait until no request is pending or approved. Stop
+   each worker that uses this node, with `systemctl stop` of its unit. It first
+   completes its operation. Then, on the node, stop the SSH daemon if it serves
+   only the dispatcher, or remove the lines that let the worker in. Keep a copy
+   of each file that you change. If only the dispatcher uses its account, close
+   open connections as in [stop all access](#stop-all-access), with that account.
+   If not, for example with `root`, do not use those `pkill` commands, because
+   they close other sessions too: end each session of the dispatcher by its
+   process ID. Then make sure that nothing runs and that no process has the
+   database open:
+
+   ```sh
+   account=pve-ai-ops    # the account from step 1
+   db=$(readlink -f /var/lib/privilege-broker-dispatcher/claims.sqlite3)  # from step 1
+   pgrep -u "$account" -af .
+   ls -l /proc/[0-9]*/fd 2>/dev/null | grep -F "$db"
+   ```
+
+   The last two commands must print nothing. If not, wait and repeat them. For a
+   shared account, `pgrep` also shows other processes: none of them may be a
+   dispatcher.
+
+3. **Check the database.** It must exist, and the account must read it:
+
+   ```sh
+   ls -l "$db"*
+   setpriv --reuid="$account" --regid="$(id -g "$account")" --clear-groups python3 -I -c '
+   import sqlite3, sys
+   database = sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True)
+   print(database.execute("SELECT count(*), max(created_at) FROM dispatch_claims").fetchone())
+   ' "$db"
+   ```
+
+   It prints the number of used leases and the time of the last one. Write both
+   down. Do not open the database as root with SQLite. If there is no table
+   `dispatch_claims`, this is not the claim database of this dispatcher: stop. If
+   you cannot find the database of the dispatcher,
+   [it is lost](#stop-all-access). Use an empty database only after that
+   procedure, or if this node never accepted a lease for the lease key in
+   `lease.pub`.
+
+4. **Keep the database.** The new dispatcher runs as `pve-ai-ops`. Choose one way.
+   - **The same file.** Keep it if it is not below `/usr/local/lib/privilege-broker`
+     or `/usr/local/lib/privilege-broker-releases`, and its directory is only
+     for the claim database. Create the account first
+     ([step 2 of the installation](#install)) if it does not exist. Then give the
+     directory and the files to it, and name the path in the wrapper in step 6:
+
+     ```sh
+     chown pve-ai-ops:pve-ai-ops "$(dirname "$db")" "$db"*
+     chmod 0700 "$(dirname "$db")"
+     chmod 0600 "$db"*
+     ```
+
+   - **A copy**, only when the commands of step 2 print nothing. The new directory
+     must hold no database. If `ls` shows a file there, stop: find which database
+     is current. Copy the `-wal` file too, if it exists, because it can hold
+     claims that are not in the main file:
+
+     ```sh
+     new=/var/lib/privilege-broker-dispatcher
+     install -d -m 0700 -o pve-ai-ops -g pve-ai-ops "$new"
+     ls -A "$new"    # must print nothing
+     install -m 0600 -o pve-ai-ops -g pve-ai-ops "$db" "$new/claims.sqlite3"
+     if [ -e "$db-wal" ]; then
+         install -m 0600 -o pve-ai-ops -g pve-ai-ops "$db-wal" "$new/claims.sqlite3-wal"
+     fi
+     ```
+
+     Run the command of step 3 for the new file, as `pve-ai-ops`. It must print
+     the same two values.
+
+   Never put an older copy in place, also not one from a backup. Never start with
+   an empty database for the same lease key. **The dispatcher creates an empty
+   database when the path in the wrapper has none, and `--check` passes then.**
+
+5. **Build the version directory and the link.** Move the old wrapper away, so
+   the updater does not read it. If `/usr/local/lib/privilege-broker` is a
+   directory, rename it to `/usr/local/lib/privilege-broker-before`. Then
+   [install the updater](updater.md#install-the-updater) and run `upgrade X.Y.Z`
+   as [component updates](component-updates.md#update) describes, with the
+   release of your broker or the previous minor release. The command needs a
+   release after 0.13.0 that has the wheel file. On a node without a version, it
+   creates the directory and the link.
+
+6. **Install the node files** with steps 2 to 4 of the [installation](#install).
+   Skip the account if it exists; its shell must be `/bin/sh`. Keep a copy of each
+   file that you replace. `lease.pub` must be the key of your broker. If you kept
+   the database at its old path, change `--claim-db` in the new wrapper.
+
+7. **Check.** Run `ls -l` on the `--claim-db` path of the wrapper: the database
+   must be there. Then run [step 5 of the installation](#install) with that path.
+
+8. **Permit operations again.** Make sure that the old way in stays removed: two
+   ways in can use two databases. Start the daemon
+   ([step 6](#install)), set the worker's target and known-hosts file as that
+   section says, and start the worker. Make one real request for a granted
+   container and approve it. It must succeed, and the command of step 3 must show
+   one claim more. This proves that the dispatcher uses this database.
+
+### Go back
+
+Stop new operations as in step 2. Restore the saved files, the old programs and
+the old way in. If you renamed the program directory, remove the link and give it
+its name back, as in [first use](component-updates.md#first-use).
+
+**After the new dispatcher used a lease, the old one must use the same current
+database.** An older copy permits that lease again. Set the old dispatcher to the
+current path, and give the files to its account. If it cannot use another path,
+first move the old database files at its path away. Then copy the current database
+and its `-wal` file there, as in step 4, with its account as the owner. Before
+step 8, the new dispatcher used no lease, so the old database is still current.
+
+Releases 0.2.0 to 0.13.0 have the same claim table. A later release may only add
+to the database, and the dispatcher of the previous minor release must work with
+it. A CI test uses one database with the previous minor release and the current
+source, in both directions. Do not expect an older one to read a later database.
+
 ## Stop all access
 
 A stop of the service refuses new connections, but keeps the open ones. An open
@@ -200,8 +347,11 @@ container after it.
 Do all four steps above also in these cases:
 
 - **The claim database is lost.** With an empty database, a lease that has not
-  expired can run again. Stop all access, then wait longer than the longest lease
-  lifetime, 300 seconds, before you start the service with a new database.
+  expired can run again, also one that already ran, and the stored results are
+  gone. Stop all access, then wait longer than the longest lease lifetime, 300
+  seconds, before you start the service with a new database. The dispatcher
+  refuses an expired lease by the clock of the node, so this clock must be right.
+  Check the containers for operations that ran last.
 - **The broker's user CA key changes.** Stop all access, only then replace
   `user_ca.pub`, and start the service. A connection that the old key opened
   would otherwise stay usable.

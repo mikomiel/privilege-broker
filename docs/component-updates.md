@@ -82,6 +82,9 @@ own path and `--check`. A failed check changes nothing. The check does not test 
 **The claim database stays where it is.** Both versions use it, so a used lease does not run again after
 an update or a `return`. Do not copy it or put an older copy back.
 
+For a dispatcher that was installed another way, first
+[replace it](node-installation.md#replace-a-dispatcher-that-was-installed-another-way).
+
 For the [first use](#first-use) on a node, wait until no request is pending, and run only the second and
 the third command. Between them, each SSH session fails. Without a worker, also leave out the
 `systemctl` lines in [Change the version by hand](#change-the-version-by-hand).
