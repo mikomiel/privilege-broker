@@ -60,9 +60,10 @@ executor.
      [backup of the database](database.md#check-for-work-and-make-a-backup). The schema
      stays at step 15, so this is also a precaution. Start the new service with the same
      settings, and then the bridge, the worker and the executor.
-4. Only when 0.13.0 of the service runs and is
-   [ready](database.md#check-that-the-service-is-ready), upgrade the bridge, the worker and
-   the MCP server. You can do this now or later, because an older component is
+4. Upgrade the bridge, the worker and the MCP server only when 0.13.0 of the service runs.
+   After an upgrade by hand, steps 1 and 2 of the [checks after the
+   upgrade](#after-the-upgrade) show this; without a monitoring token, use step 1 and the
+   container's image. You can upgrade them now or later, because an older component is
    [supported](#supported-versions-of-the-components). They need the new release to report
    their version. The behavior of the dispatcher and the node files did not change.
 5. Do the [checks after the upgrade](#after-the-upgrade). The console then shows
