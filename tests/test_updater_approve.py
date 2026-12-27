@@ -180,6 +180,50 @@ def test_the_running_version_needs_no_consent(host, capsys) -> None:
     assert (host.asked, host.starts) == ([], 0)
 
 
+@pytest.mark.parametrize("options", [(), ("--later",)], ids=["start", "later"])
+@pytest.mark.parametrize(("change", "message"), [
+    ("none", None),
+    ("timer", "changed while the command ran, so nothing was written; approve again"),
+    ("lock", "lock: another run of the updater is active"),
+])  # fmt: skip
+def test_the_running_version_is_the_one_after_the_tag_lookup(
+    host, monkeypatch, capsys, change, message, options
+) -> None:
+    """The consent of an earlier ``--later`` waits, and the timer can install it during the lookup."""
+    host.pin.write_text(NEW_LINE)
+    with contextlib.ExitStack() as stack:
+
+        def lookup(version: str) -> str:
+            if change == "timer":
+                assert updater.main(["apply", "--pin", str(host.pin), *host.service_options()]) == 0
+            elif change == "lock":
+                stack.enter_context(host.files.open())
+            return OLD_DIGEST
+
+        monkeypatch.setattr(updater, "_tag_digest", lookup)
+        assert host.approve("0.9.0", *options) == (0 if message is None else 1)
+    output = capsys.readouterr()
+    assert ("0.9.0 runs already" in output.out) == (message is None)
+    assert (message or "") in output.err
+    assert host.now()["container"] == (NEW if change == "timer" else OLD)
+    assert (host.asked, host.starts, host.pin.read_text()) == ([], 0, NEW_LINE)
+
+
+def test_another_version_during_the_last_readiness_check_is_no_success(host, monkeypatch, capsys) -> None:
+    """The check names only the container, so it can find the version of a later approval."""
+    require = updater._require_ready
+
+    def replaced(service, version: str) -> None:
+        host.set(container=NEWER, images=host.world["images"] | {NEWER: ["0.11.0", OTHER]})
+        require(service, version)
+
+    monkeypatch.setattr(updater, "_require_ready", replaced)
+    assert host.approve() == 1
+    output = capsys.readouterr()
+    assert f"result: 0.10.0 does not run now; read journalctl -u {UNIT}" in output.err
+    assert "Updated: " not in output.out
+
+
 @pytest.mark.parametrize("answer", ["", "n", "yea", None])
 def test_only_a_yes_is_a_consent(host, capsys, answer) -> None:
     host.answer = answer
@@ -190,9 +234,9 @@ def test_only_a_yes_is_a_consent(host, capsys, answer) -> None:
 
 @pytest.mark.parametrize("options", [(), ("--later",)], ids=["start", "later"])
 @pytest.mark.parametrize(("change", "message"), [
-    ("version", "changed during the question"),
-    ("consent", "changed during the question"),
-    ("attempt", "changed during the question"),
+    ("version", "changed while the command ran"),
+    ("consent", "changed while the command ran"),
+    ("attempt", "changed while the command ran"),
     ("unfinished", f"first run systemctl start {UNIT}, then approve again"),
     ("lock", "lock: another run of the updater is active"),
 ])  # fmt: skip

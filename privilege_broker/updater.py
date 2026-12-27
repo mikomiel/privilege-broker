@@ -782,7 +782,7 @@ def _start_update(service: Service, updater: str, release: Release) -> int:
     try:
         with open_storage(service.database) as storage:
             state = storage.load_state()
-            version, digests, _ = running_release(service.container)
+            version, digests, image = running_release(service.container)
     except UpdaterError as exc:
         raise UpdaterError(f"result: not known: {exc}; {journal}") from exc
     if state.phase != "idle":
@@ -791,6 +791,8 @@ def _start_update(service: Service, updater: str, release: Release) -> int:
         if failure is not None:
             raise UpdaterError(f"result: {version} runs, but without a proven success: {failure}; {journal}")
         _require_ready(service, version)
+        if running_release(service.container)[2] != image:  # The check names only the container.
+            raise UpdaterError(f"result: {version} does not run now; {journal}")
         print(f"Updated: {version} runs.")
         return 0
     if not waits:
@@ -815,6 +817,13 @@ def _situation(storage: Storage, pin: str, service: Service, updater: str) -> tu
     running = running_release(service.container)
     _check_database(service)
     return state, consent, running
+
+
+def _require_unchanged(storage: Storage, seen: tuple, pin: str, service: Service, updater: str) -> None:
+    """Refuse when the timer or a person changed the situation *seen* while the lock was not held."""
+    if _situation(storage, pin, service, updater) != seen:
+        what = "the running version, the consent or the last attempt"
+        raise UpdaterError(f"approve: {what} changed while the command ran, so nothing was written; approve again")
 
 
 def approve(pin: str, service: Service, updater: str, version: str, digest: str | None, later: bool) -> int:
@@ -849,6 +858,8 @@ def approve(pin: str, service: Service, updater: str, version: str, digest: str 
         if f"{_IMAGE}@{found}" not in digests:
             raise UpdaterError(f"version: the running {running} does not have the digest {found}")
         _require_ready(service, version)
+        with open_storage(service.database) as storage:
+            _require_unchanged(storage, seen, pin, service, updater)
         print(f"{version} runs already with this digest. The consent file was not changed.")
         return 0
     if found == state.failed:
@@ -869,9 +880,7 @@ def approve(pin: str, service: Service, updater: str, version: str, digest: str 
         raise UpdaterError("approve: no consent, so nothing was changed")
     # No run can start between this comparison and the write. The unit needs the lock after it.
     with open_storage(service.database) as storage:
-        if _situation(storage, pin, service, updater) != seen:
-            what = "the running version, the consent or the last attempt"
-            raise UpdaterError(f"approve: {what} changed during the question, so nothing was written; approve again")
+        _require_unchanged(storage, seen, pin, service, updater)
         updater_storage.write_consent(pin, f"{line}\n")
         if approved_release(pin) != release:
             raise UpdaterError(f"consent: {pin} does not have the approved release")
