@@ -1538,8 +1538,8 @@ wait and verify. Copy its directory to the skill directory of the agent.
 
 ### Worker command
 
-`privilege-broker-worker` runs the worker from environment variables. It takes
-no option other than `--help`. It exits with status 2 and names every missing or
+`privilege-broker-worker` runs the worker from environment variables. Its options
+are `--check` and `--help`. It exits with status 2 and names every missing or
 invalid variable when the configuration is incomplete. It exits with status 1 and
 names the variable when it cannot use a certificate, key, CA or known-hosts file
 or the state directory. The sample unit then starts it again.
@@ -1559,6 +1559,14 @@ or the state directory. The sample unit then starts it again.
 The command holds a lock on `worker.lock` in the state directory. A second
 worker command for the same directory exits with status 2. The lock does not
 cover library callers or a network filesystem.
+
+`privilege-broker-worker --check` tests a start without doing it. Run it as the
+account of the worker, with its environment. It reads the same variables, opens
+the same files and exits with the same status, or prints one line and exits with
+status 0. It creates and writes nothing, takes no lock, takes no request and
+contacts nobody, so the running worker can continue. A missing state directory
+or lock file passes when the account can create it. It does not test that the
+broker or a node answers.
 
 The [sample unit](../examples/worker/privilege-broker-worker.service) and
 [environment file](../examples/worker/worker.env) run the worker as a
