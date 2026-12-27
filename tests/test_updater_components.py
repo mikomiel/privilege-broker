@@ -184,6 +184,10 @@ def test_a_change_during_the_question_is_refused(person, capsys, change) -> None
 @pytest.mark.parametrize(("reply", "reason"), [
     ([2, f"Traceback {SECRET}\nprivilege-broker-worker: A is not set"], f"settings of {UNIT}: A is not set; {OLD}"),
     ([1, SECRET], "status 1, without a reason that can be shown"),
+    ([1, "Failed to connect to bus: No such file or directory"],
+     "check: systemd-run cannot connect to the system bus: No such file or directory; "),
+    ([1, f"Failed to connect to bus: {SECRET}"], "status 1, without a reason that can be shown"),
+    ([1, f"{SECRET}\nFailed to connect to bus: No such file or directory"], "status 1, without a reason"),
     ([2, f"usage: x\nprivilege-broker-worker: {TOO_OLD}"], "is too old to have --check, so nothing is known about"),
     ([1, f"privilege-broker-worker: {TOO_OLD}"], f"settings of {UNIT}: {TOO_OLD}"),  # Not from argparse.
     ([2, f"privilege-broker-worker: {'a' * 400}\x1b[2J\x9b8m\u202e"], f"of {UNIT}: {'a' * 292}?[2J?8m?; {OLD}"),

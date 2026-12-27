@@ -21,6 +21,8 @@ if [[ "$(basename "$engine")" != podman ]]; then
 fi
 run=("$engine" run --rm --network none --http-proxy=false)
 "${run[@]}" privilege-broker-node-check
-box="$("${run[@]}" --detach privilege-broker-node-check /lib/systemd/systemd)"
+# systemd starts late, so each run shows that the check waits for it.
+box="$("${run[@]}" --detach --systemd=always privilege-broker-node-check \
+    sh -c 'sleep 1; exec /lib/systemd/systemd')"
 trap '"$engine" stop --time 0 "$box" >/dev/null; rm -rf "$context"' EXIT
 "$engine" exec "$box" /usr/local/lib/privilege-broker/bin/python -I /check.py return

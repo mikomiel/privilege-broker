@@ -12,6 +12,7 @@ It imports only the standard library.
 
 from __future__ import annotations
 
+import errno
 import os
 import re
 import shutil
@@ -46,6 +47,8 @@ _NOT_REPEATED += ("RootDirectory", "RootImage", "BindPaths", "BindReadOnlyPaths"
 _REPEATED_IF_STOPPED = ("StateDirectory", "StateDirectoryMode")
 # The answer of argparse in a worker without --check. A message about a setting starts with its name.
 _NO_CHECK = "error: unrecognized arguments: --check"
+# systemd-run gives this and the text of an error number, and then no program ran.
+_NO_BUS = re.compile(r"Failed to connect to [a-z ]*bus[a-z ]*: (.+)\n?")
 _BY_HAND = 'to go back without this check, read "Change the version by hand" in docs/component-updates.md'
 _BROKER_RULE = "it works with components of its own minor release and of the previous one.\n"
 _BROKER_RULE += "This command cannot see the version of the broker.\n"
@@ -374,5 +377,8 @@ def _run_check(
         reasons = [updater._plain(line.partition(": ")[2]) for line in lines if line.startswith(f"{program}: ")]
         if result.returncode == 2 and reasons == [_NO_CHECK]:
             raise UpdaterError(f"check: {version} is too old to have --check, so nothing is known about its settings")
+        no_bus = _NO_BUS.fullmatch(result.stderr.decode(errors="replace"))
+        if no_bus and no_bus[1] in map(os.strerror, errno.errorcode):  # Another text could have a value.
+            raise UpdaterError(f"check: systemd-run cannot connect to the system bus: {no_bus[1]}")
         reason = "; ".join(reasons) or f"status {result.returncode}, without a reason that can be shown"
         raise UpdaterError(f"check: {version} does not start with the settings of {owner}: {reason}")

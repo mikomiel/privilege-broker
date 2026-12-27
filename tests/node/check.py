@@ -29,7 +29,8 @@ from privilege_broker.pve.common import b64encode, load_policy
 ETC = Path("/etc/privilege-broker")
 ACCOUNT = "pve-ai-ops"
 PCT_LOG = Path("/var/log/fake-pct.log")
-WORK = Path(tempfile.mkdtemp())
+# The start of systemd empties /tmp.
+WORK = Path(tempfile.mkdtemp(dir="/var/tmp"))
 SIGNER = LeaseSigner.generate()
 #: The wait in the guide; longer than LoginGraceTime in sshd_config.
 WAIT_SECONDS = 30
@@ -80,8 +81,8 @@ def ssh(document: str, *command: str, **options: bool | str) -> subprocess.Compl
     return run(*ssh_argv(*command, **options), input=document)
 
 
-def wait_for(condition: Callable[[], bool]) -> bool:
-    deadline = time.monotonic() + 10
+def wait_for(condition: Callable[[], bool], seconds: int = 10) -> bool:
+    deadline = time.monotonic() + seconds
     while not condition() and time.monotonic() < deadline:
         time.sleep(0.1)
     return condition()
@@ -235,10 +236,16 @@ def check_stop(daemon: subprocess.Popen, log: Path) -> None:
     check("the next lease is refused", refused("late"))
 
 
+def systemd_started() -> bool:
+    # "--wait" does not wait for a systemd that does not answer yet.
+    return run("systemctl", "is-system-running", "--wait").stdout.strip() in ("running", "degraded")
+
+
 def check_return() -> None:
     """Change the version with the real command, in a container with systemd."""
+    # Before this, systemd-run has no system bus.
+    check("systemd completed its start", wait_for(systemd_started, 30))
     prepare()
-    run("systemctl", "is-system-running", "--wait")
     link = Path("/usr/local/lib/privilege-broker")
     wrapper = Path("/usr/local/libexec/pve-typed-dispatcher")
     # systemd must not replace a variable of the shell: an empty limit is an error.
