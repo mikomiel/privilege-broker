@@ -109,13 +109,48 @@ def test_a_version_is_built_at_its_path_without_settings_of_the_host(host, monke
         assert stat.S_IMODE(part.stat().st_mode) == 0o755
 
 
+def test_files_that_the_host_lets_others_write_are_not_writable_in_a_version(host, tmp_path) -> None:
+    outside = tmp_path / "outside"
+    outside.touch()
+    outside.chmod(0o777)
+    # As venv, which gives a script the mode of its template on the host.
+    copy = '    shutil.copy(here, target / "python")\n'
+    script = '    (target / "activate").touch()\n    (target / "activate").chmod(0o777)\n'
+    link = '    (target / "outside").symlink_to(os.environ["HOME"] + "/outside")\n'
+    host.python.write_text(PYTHON.replace(copy, copy + script + link))
+    path = host.build()
+    assert stat.S_IMODE((path / "bin/activate").stat().st_mode) == 0o755
+    assert stat.S_IMODE(outside.stat().st_mode) == 0o777  # A link is not followed.
+
+
+def modes_after_steps(host, monkeypatch) -> dict:
+    """Record the mode of the directory of version 1.2.0 after each tool of its build."""
+    run, modes = updater._tool, {}
+
+    def observed(step, *arguments, **options):
+        result = run(step, *arguments, **options)
+        modes[step] = stat.S_IMODE((host.base / "1.2.0").stat().st_mode)
+        return result
+
+    monkeypatch.setattr(updater, "_tool", observed)
+    return modes
+
+
+def test_a_version_is_private_until_its_files_are_secured(host, monkeypatch) -> None:
+    modes = modes_after_steps(host, monkeypatch)
+    path = host.build()
+    private = dict.fromkeys(["environment", "installation", "version", "permissions"], 0o700)
+    assert modes == private | {"sync": 0o755}
+    assert stat.S_IMODE(path.stat().st_mode) == 0o755
+
+
 def test_a_complete_version_is_used_again(host) -> None:
     path = host.build()
     assert not (path / "bin/privilege-broker-mcp").exists()
     inode, calls = path.stat().st_ino, len(host.calls())
     host.build(mcp_server=True)
     assert path.stat().st_ino == inode and len(host.calls()) == calls + 2  # Only the checks of the versions.
-    assert (path / "bin/privilege-broker-mcp").exists()
+    assert stat.S_IMODE((path / "bin/privilege-broker-mcp").stat().st_mode) == 0o755
     (path / "bin/installed").write_text("1.1.0")
     with pytest.raises(UpdaterError, match="^version: .*/privilege-broker-updater does not answer .* 1.2.0"):
         host.build()
@@ -177,7 +212,9 @@ def test_the_content_is_on_the_disk_before_the_version_counts(host, monkeypatch)
     monkeypatch.setattr(updater, "_tool", lambda *rest, **more: events.append(rest[0]) or run(*rest, **more))
     monkeypatch.setattr(updater_storage, "_write_file", lambda *rest: events.append(rest[1]) or write(*rest))
     host.build(mcp_server=True)
-    assert events == ["environment", "installation", "privilege-broker-mcp", "version", "version", "sync", "complete"]
+    checks = ["version", "version"]  # Of the updater and of the MCP server.
+    steps = ["environment", "installation", "privilege-broker-mcp", *checks, "permissions", "sync", "complete"]
+    assert events == steps
 
 
 def test_a_failed_tool_or_a_wrong_version_is_not_a_version(host) -> None:
@@ -316,8 +353,12 @@ def test_a_real_environment_is_built_without_a_network(host, monkeypatch) -> Non
     other.mkdir(parents=True)
     (other / "__init__.py").write_text("def main():\n    print('of the host')\n")
     monkeypatch.setenv("PYTHONPATH", str(other.parent))
+    modes = modes_after_steps(host, monkeypatch)
     path = host.build()
     monkeypatch.delenv("PYTHONPATH")
+    # The real venv and pip do not change the mode of the existing directory.
+    assert [modes[step] for step in ("environment", "installation", "version")] == [0o700] * 3
+    assert stat.S_IMODE(path.stat().st_mode) == 0o755
     assert host.installed() == ["1.2.0"]
     host.link.symlink_to(path)
     program = host.link / "bin/privilege-broker-updater"
