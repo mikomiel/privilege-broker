@@ -859,6 +859,18 @@ def test_ci_and_the_release_build_the_mcp_server_in_the_same_way() -> None:
     assert upload["with"]["if-no-files-found"] == "error"
 
 
+def test_ci_runs_the_version_rule_with_the_downloaded_previous_release() -> None:
+    job = workflow("ci.yml")["jobs"]["previous-release"]
+    assert "if" not in job and "continue-on-error" not in job
+    assert not any("if" in step or "continue-on-error" in step for step in job["steps"])
+    download, run = job["steps"][-2:]
+    assert download["run"] == 'uv run python scripts/previous_release.py "$RUNNER_TEMP/previous"'
+    assert download["env"] == {"GH_TOKEN": "${{ github.token }}"}
+    # Without the variable the test is skipped without a failure.
+    assert 'PRIVILEGE_BROKER_PREVIOUS="$RUNNER_TEMP/previous"' in run["run"]
+    assert "tests/test_previous_release.py" in run["run"]
+
+
 def test_dependabot_covers_every_package_ecosystem() -> None:
     updates = yaml.safe_load((ROOT / ".github" / "dependabot.yml").read_text())["updates"]
     assert {(entry["package-ecosystem"], entry["directory"]) for entry in updates} == {
