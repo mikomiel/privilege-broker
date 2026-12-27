@@ -509,12 +509,11 @@ if (view.kind === 'unifi_policy') {
     if (step.subtitle) card.append(el('div', 'batch-step-sub', step.subtitle));
     if (step.op === 'update') {
       renderDiffTable(card, step.diff);
-      if (step.rule && step.rule.extra_fields && Object.keys(step.rule.extra_fields).length) {
-        const exTitle = el('div', 'card-title', 'Other fields (raw values that the summary does not decode)');
-        exTitle.style.marginTop = '1rem';
-        const exDl = el('dl', 'kv raw-keys');
-        Object.keys(step.rule.extra_fields).forEach(k => addKvRow(exDl, k, el('span', 'mono', step.rule.extra_fields[k])));
-        card.append(exTitle, exDl);
+      if (step.rule) {
+        const ruleTitle = el('div', 'card-title', 'Effective rule (after approval)');
+        ruleTitle.style.marginTop = '1rem';
+        card.append(ruleTitle);
+        renderRuleSummary(card, step.rule, view.verification.source_zone.display, view.verification.destination_zone.display, null);
       }
     } else if (step.rule) {
       renderRuleSummary(card, step.rule, view.verification.source_zone.display, view.verification.destination_zone.display, null);

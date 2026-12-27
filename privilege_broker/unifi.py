@@ -894,7 +894,7 @@ class UniFiBatchCreatedID(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     step_index: int = Field(ge=0, le=_MAX_BATCH_STEPS - 1, strict=True)
-    client_ref: str | None
+    client_ref: str | None = None
     policy_id: _StrictUUID
 
     @model_validator(mode="after")
@@ -1046,12 +1046,17 @@ class UniFiResult(BaseModel):
             raise InputError("result cannot report batch alongside observed_policy_id or observed_list_id")
         return self
 
-    def encoded_dict(self) -> dict[str, Any]:
+    def encoded_dict(self, *, is_batch: bool = False) -> dict[str, Any]:
         if self.batch is not None:
             return {
                 "state": self.state,
                 "code": self.code,
                 "batch": self.batch.encoded_dict(),
+            }
+        if is_batch:
+            return {
+                "state": self.state,
+                "code": self.code,
             }
         data: dict[str, Any] = {
             "state": self.state,
@@ -1797,13 +1802,13 @@ def install_unifi_routes(
         response: Response,
         client: VerifiedClient = worker_client,
     ) -> dict[str, Any]:
-        encoded = _canonical(body.encoded_dict())
         with store.transaction():
             row = _row(request_id)
             if row["claimed_by"] != client.identity:
                 raise Refusal(409, Code.RESULT_CONFLICT, "result has no claim or conflicts with a stored result")
             proposal_dict = json.loads(row["proposal"])
             operation = proposal_dict.get("operation")
+            encoded = _canonical(body.encoded_dict(is_batch=(operation == "policy_batch")))
             if operation == "policy_batch":
                 if body.observed_policy_id is not None or body.observed_list_id is not None:
                     raise Refusal(

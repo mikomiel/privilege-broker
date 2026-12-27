@@ -29,6 +29,7 @@ from privilege_broker.unifi import (
     GRANT_TTL,
     MAX_PROPOSAL_BYTES,
     REQUEST_TTL,
+    UniFiBatchCreatedID,
     UniFiBatchResult,
     UniFiResult,
 )
@@ -986,3 +987,42 @@ def test_batch_approval_ui_xss_invisible_chars_history_and_notifications(tmp_pat
         label_keys = set(re.findall(r"([a-z_]+):", labels_match.group(1)))
         assert set(parsed_details) <= label_keys
         assert set(details) <= label_keys
+
+
+def test_batch_created_id_default_and_refused_batch_omits_observed_ids(tmp_path):
+    created = UniFiBatchCreatedID(step_index=0, policy_id=CREATED_ID)
+    assert created.client_ref is None
+    assert created.encoded_dict() == {"step_index": 0, "client_ref": None, "policy_id": CREATED_ID}
+
+    single_refused = UniFiResult(state="refused", code="UNIFI_POLICY_CHANGED").encoded_dict()
+    assert single_refused == {
+        "state": "refused",
+        "code": "UNIFI_POLICY_CHANGED",
+        "observed_policy_id": None,
+    }
+
+    store, client = app_at(tmp_path / "refused_batch.sqlite", LeaseSigner.generate(), targets=[TARGET])
+    with closing(store):
+        body = _batch_proposal(
+            with_reorder=False,
+            steps=[{"op": "create", "client_ref": None, "after": _policy_body()}],
+            before_order={"beforeSystemDefined": [], "afterSystemDefined": []},
+        )
+        req_id = _create_approved_claimed(client, body, WORKER_BATCH_ONLY)
+        url = f"{API_PREFIX}/{req_id}"
+        refused_payload = {"state": "refused", "code": "UNIFI_POLICY_CHANGED"}
+        first = client.post(f"{url}/result", json=refused_payload, headers=WORKER_BATCH_ONLY)
+        assert first.status_code == 200, first.text
+        repeat = client.post(f"{url}/result", json=refused_payload, headers=WORKER_BATCH_ONLY)
+        assert repeat.status_code == 200, repeat.text
+
+        detail = client.get(url, headers=REQUESTER).json()
+        assert detail["result"] == refused_payload
+        assert "observed_policy_id" not in detail["result"]
+        assert "observed_list_id" not in detail["result"]
+
+        listed = client.get(API_PREFIX, headers=REQUESTER).json()["requests"]
+        summary = next(item for item in listed if item["request_id"] == req_id)
+        assert summary["result"] == refused_payload
+        assert "observed_policy_id" not in summary["result"]
+        assert "observed_list_id" not in summary["result"]
