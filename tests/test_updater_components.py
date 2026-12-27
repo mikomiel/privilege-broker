@@ -556,6 +556,22 @@ def test_a_return_finds_its_version_after_a_kill(person, monkeypatch, capsys, po
     assert person.versions.installed() == installed and not record.exists()
 
 
+@pytest.mark.parametrize("point", ["build", "current", "link"])
+def test_an_interrupted_first_installation_has_no_return(person, monkeypatch, capsys, point) -> None:
+    script = (person.bin / "systemctl").read_text()
+    person.write("systemctl", script.replace('os.path.basename(os.readlink(here.parent / "current"))', "None"))
+    person.host.set(**STOPPED)
+    person.versions.link.unlink()
+    shutil.rmtree(person.versions.base / OLD)
+    points = BEFORE | AFTER_LINK | {"current": BEFORE_LINK["built"]}
+    with ends(monkeypatch, point, Killed, points), pytest.raises(Killed):
+        person.upgrade()
+    assert person.go_to_other() == 1
+    reason = "there is no other installed version" if point == "link" else "no version is current"
+    assert f"return: {reason}" in capsys.readouterr().err
+    assert person.upgrade() == 0 and person.host.current() == NEW and person.versions.installed() == [NEW]
+
+
 def test_a_version_from_before_stays_after_a_kill(two, monkeypatch) -> None:
     record = end(two, monkeypatch, "built")
     assert two.go_to_other() == 0 and two.versions.installed() == [OLD, NEW] and not record.exists()

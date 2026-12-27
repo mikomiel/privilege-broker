@@ -362,13 +362,20 @@ def _worker_runs(versions: Versions, unit: str, *, or_starts: bool = False) -> b
         raise UpdaterError("worker: the name of the unit is not valid")
     found = _look(versions, unit)
     load, active = found["LoadState"], found["ActiveState"]
-    if active in _STOPPED:
-        return None if load == "not-found" else False
-    if load != "loaded" or not (or_starts or _runs(found)):
+    stopped = active in _STOPPED
+    if stopped and load == "not-found":
+        return None
+    if not stopped and (load != "loaded" or not (or_starts or _runs(found))):
         raise UpdaterError(f"worker: {unit} is {load} and {active}, and must first run or be stopped")
-    if found["CollectMode"] != "inactive":  # systemd forgets the failed stop of such a unit at once.
-        raise UpdaterError(f"worker: with CollectMode={found['CollectMode']}, a killed {unit} looks like a clean stop")
-    return True
+    _require_result(found, unit)  # Also if stopped: something can start it during the exchange.
+    return not stopped
+
+
+def _require_result(found: dict[str, str], unit: str) -> None:
+    """Fail if systemd would forget the failed stop of the unit at once."""
+    if found["CollectMode"] != "inactive":
+        reason = f"with CollectMode={found['CollectMode']}, a killed {unit} looks like a clean stop"
+        raise UpdaterError(f"worker: {reason}; set CollectMode=inactive in the unit and run systemctl daemon-reload")
 
 
 def _stop(versions: Versions, unit: str, before_stop: _Message = None) -> str:
@@ -380,6 +387,7 @@ def _stop(versions: Versions, unit: str, before_stop: _Message = None) -> str:
     before = _look(versions, unit)
     if before["ActiveState"] in _STOPPED:
         return "success"
+    _require_result(before, unit)  # It can be another one than before the exchange, for example after a crash.
     if before_stop is not None:
         with suppress(Exception):  # For example, the terminal is closed.
             before_stop()

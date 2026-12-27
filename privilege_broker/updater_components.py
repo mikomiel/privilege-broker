@@ -312,6 +312,9 @@ def _read_wrapper() -> tuple[str | None, str | None]:
         return None, None
     # The text becomes a command. Only root can change it, and nothing of an SSH client is in it.
     updater_files._require_only_root("dispatcher", _WRAPPER, stat.S_ISREG)
+    # Certainly necessary for each wrapper. _check_dispatcher looks with the account, if it can run.
+    if not updater_files._status(_WRAPPER).st_mode & 0o111:
+        raise UpdaterError(f"dispatcher: no account can execute {_WRAPPER}; use chmod 0755 {_WRAPPER}")
     with updater_storage._step("dispatcher"), open(_WRAPPER, "rb") as file:
         content = file.read(_WRAPPER_LIMIT + 1)
     if len(content) > _WRAPPER_LIMIT:
@@ -375,13 +378,16 @@ def _check_dispatcher(versions: Versions, version: str, host: _Host) -> None:
 
     The shell gets the text of the wrapper, with the path of *version* and ``--check``, as an
     argument. A file with this text could stay after a kill, and somebody could start it.
+    So the shell first looks if the account can read and execute the wrapper itself.
     """
     if host.wrapper is None or host.dispatcher_unchecked is not None:
         return
     program = f"{_BASE}/{version}/bin/{_DISPATCHER} --check"
     text = re.sub(_dispatcher_command(), lambda found: found[1] + program, host.wrapper)
+    reason = f"{_ACCOUNT} cannot read and execute {_WRAPPER}; correct the mode, for example with chmod 0755"
+    text = f'[ -r "$0" ] && [ -x "$0" ] || {{ echo "{_DISPATCHER}: {reason}" >&2; exit 1; }}\n{text}'
     # systemd replaces variables in an argument, and "$$" gives "$". The last argument is "$0" of the shell.
-    command = [_SHELL.match(text)[1], "-c", text.replace("$", "$$"), _WRAPPER]
+    command = [_SHELL.match(host.wrapper)[1], "-c", text.replace("$", "$$"), _WRAPPER]
     # Without a description, the journal gets the complete text.
     options = (f"--property=User={_ACCOUNT}", f"--description=Check of {_DISPATCHER} {version}")
     _run_check(versions, version, _DISPATCHER, _WRAPPER, options, command)
