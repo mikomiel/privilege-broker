@@ -1,6 +1,6 @@
 ## Context
 
-One Python package has the worker, the bridge, the dispatcher and the updater. The MCP server is one Go binary. The guides install the package in `/usr/local/lib/privilege-broker`, and the sample unit and wrappers name programs in its `bin` directory. [`docs/upgrading.md`](../../../docs/upgrading.md) owns the rule which versions work together: the broker first, then the components.
+One Python package has the worker, the bridge, the dispatcher and the updater. The MCP server is one Go binary. The guides install the package in `/usr/local/lib/privilege-broker`, and the sample unit and wrappers name programs in its `bin` directory. Phase 2 of [issue #327](https://github.com/mikomiel/privilege-broker/issues/327) adds the rule which versions work together to [`docs/upgrading.md`](../../../docs/upgrading.md): the broker first, and it works with components of the previous minor release. This design needs that rule. An older bridge also refuses the version field of a newer MCP server, and the server then repeats the frame without it.
 
 ## Decisions
 
@@ -25,7 +25,7 @@ The path that the units, wrappers, sudo rules and SSH files name stays the same,
 
 The switch replaces the link with `rename`, which is atomic. A new process gets one version completely. The updater keeps the running and the earlier version, and removes older ones after a success.
 
-A present installation has a real directory at the link path. `upgrade` refuses it and prints the steps of the guide: stop the worker, rename the directory, run `upgrade`, and start the worker. The renamed directory is not a version to which `return` can go; the guide says how to use it again.
+A present installation has a real directory at the link path. `upgrade` refuses it and prints the steps of the guide: stop the worker, rename the directory, run `upgrade`, and start the worker. The renamed directory is not a version to which `return` can go; the guide says how to use it again. The updater has a real directory at its path too, so its guide has the same steps for the first `self-upgrade`.
 
 ### 3. Verified files
 
@@ -41,14 +41,16 @@ The files come from the public GitHub release and need no login:
 
 Only then does the updater read the archive. It accepts only regular files with a plain name and the expected suffix, and writes them itself in a new directory that only root can read. pip installs exactly `privilege-broker==X.Y.Z` from that directory, without an index, a source build or a configuration file of the host.
 
-**A host without internet access.** `--from DIRECTORY` reads the same files, their attestations and the trusted root of Sigstore from a directory that a person copied to the host. The checks are the same. No option turns them off. The person must get the trusted root from a trusted machine, as `cosign` itself.
+**A host without internet access.** `--from DIRECTORY` reads the same files and their attestations from a directory that a person copied to the host. The updater copies them to its own directory, which only root can read, and verifies and uses only the copies. So another account that can write to the source cannot change a file after the check.
+
+The trusted root of Sigstore decides which signatures are valid, so it is not a part of the copied files. The updater reads it only from `/etc/privilege-broker/sigstore-root.json`. The file and its directories must belong to root, must not be writable by others and must not be links. With `--from` and without this file, the updater refuses. It never takes a trusted root from `DIRECTORY` and names one that is there. A person installs the file once, from a trusted machine, with the same care as `cosign` itself. The variables that change the trust root of `cosign` stay removed, as in the present updater. No option turns the checks off.
 
 ### 4. A check before the switch
 
 The new version checks the host before anything changes:
 
-- `privilege-broker-worker --check` reads its settings and opens its key, certificate and known-hosts files with the same code as the start. It contacts nobody and takes no request.
-- `privilege-broker-dispatcher --check` reads the policy and the lease key and opens the claim database read only. It makes no claim and runs no container command.
+- `privilege-broker-worker --check` reads its settings and opens its key, certificate, CA and known-hosts files with the same code as the start. It checks that the state directory exists and is usable, but creates nothing and does not take the lock, because the current worker holds it. It contacts nobody and takes no request.
+- `privilege-broker-dispatcher --check` reads the policy and the lease key and opens the claim database read only. A missing database passes when its directory is usable, because a node without a first lease has none. The check does not create it, makes no claim and runs no container command.
 - The new MCP server prints its version.
 
 The updater runs the first two as the account and with the settings that the unit or the wrapper gives. If it cannot find these out, it says that the check did not run, and does not guess. A failed check ends the update with no change of the running version.
@@ -59,7 +61,9 @@ A host has a worker when the unit `privilege-broker-worker.service`, or the unit
 
 The new version works when the same process runs for 30 seconds after the start. If not, the updater switches the link back, starts the earlier version and reports a failure. This proves that the worker starts, not that it reaches the broker. The updater says so, and the check of phase 4 closes this gap with the version that the broker shows for the worker.
 
-A worker that was stopped before the update stays stopped.
+A worker that was stopped before the update stays stopped. Then there is no trial, and the updater says so.
+
+Before the stop, the updater writes a small file next to the version directories: the earlier version, the new version, and that the worker ran. It removes the file after a success or a complete return. The next `upgrade` or `return` that finds this file first goes back to the earlier version and starts the worker, and does nothing else before that. So an interrupted trial never counts as a success, and a worker that the updater stopped does not stay stopped as if a person had stopped it. `upgrade` to the current version without this file changes nothing and says so.
 
 ### 6. The bridge and the MCP server
 
@@ -90,9 +94,9 @@ The updater never copies, moves, restores or removes the claim database, also no
 | The worker does not stop in time | No switch. The worker starts again |
 | The new worker does not stay active | Automatic return |
 | The earlier worker does not start either | The link names the earlier version, and the updater reports that a person must act |
-| The host stops during the update | The link names one complete version. Run `upgrade` or `return` again |
+| The host stops, or the updater ends in the middle, for example with its terminal | The link names one complete version. The next `upgrade` or `return` goes back to the earlier version and starts the worker |
 
-There is no state file. The link says which version is current, and a directory counts as installed only when it is complete.
+The link says which version is current, and a directory counts as installed only when it is complete. The file of part 5 exists only during an exchange. The updater ignores a hang-up of the terminal from the stop to the result, so a closed terminal does not interrupt the exchange.
 
 The manual way stays: a person can build an environment from the verified wheel and change the link, without the updater and the broker.
 

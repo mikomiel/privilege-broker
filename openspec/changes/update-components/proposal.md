@@ -20,7 +20,7 @@ This change is phase 3 of [issue #327](https://github.com/mikomiel/privilege-bro
 
 ### Modified Capabilities
 
-None. The update of the approval service does not change.
+- `broker-update`: the updater may now replace itself, but only in a separate command of a person. An update of the approval service still never does this, and does not change.
 
 ## Impact
 

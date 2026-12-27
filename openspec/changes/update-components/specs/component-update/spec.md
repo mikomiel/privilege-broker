@@ -16,7 +16,7 @@
 - **THEN** the updater refuses it and names `return`
 
 ### Requirement: Release files are verified before use
-The updater MUST verify each release file with the identity of the release workflow for exactly the requested version before it opens the file or runs code from it. It MUST require a valid provenance statement and MUST NOT trust the reply that delivers it. This MUST also apply to files that a person copied to the host. No option may turn the check off.
+The updater MUST verify each release file with the identity of the release workflow for exactly the requested version before it opens the file or runs code from it. It MUST require a valid provenance statement and MUST NOT trust the reply that delivers it. This MUST also apply to files that a person copied to the host: the updater MUST verify and use its own copy, which no other account can change. It MUST read the trusted root of the signatures only from a fixed file of root that no other account can change, never from the copied files. No option may turn the check off.
 
 #### Scenario: Attestation of another release
 - **WHEN** a file has a valid attestation of a different version
@@ -27,8 +27,16 @@ The updater MUST verify each release file with the identity of the release workf
 - **THEN** the updater refuses it and does not open it
 
 #### Scenario: Host without internet access
-- **WHEN** the files, their attestations and the trusted root are in the directory that `--from` names
+- **WHEN** the files and their attestations are in the directory that `--from` names, and the trusted root is in its fixed file
 - **THEN** the updater does the same checks without a network call
+
+#### Scenario: Trusted root from the copied files
+- **WHEN** the copied directory contains a trusted root, and the fixed file is missing or another account can change it
+- **THEN** the updater refuses the update and does not use the copied trusted root
+
+#### Scenario: Source that another account can write
+- **WHEN** another account changes a file in the source directory after the updater copied it
+- **THEN** the change has no effect on what the updater verifies and installs
 
 #### Scenario: Unexpected archive member
 - **WHEN** a verified archive contains a path, a link or a name that is not expected
@@ -38,8 +46,8 @@ The updater MUST verify each release file with the identity of the release workf
 Each version MUST have its own directory, and the path that the units and wrappers use MUST name exactly one complete version at any time. A program that started before the switch MUST NOT load files of the new version. The updater MUST keep the earlier version after a success.
 
 #### Scenario: Interruption
-- **WHEN** the host stops at any step of an update
-- **THEN** the path names one complete version, and `upgrade` or `return` can run again
+- **WHEN** the host stops or the updater ends at any step of an update
+- **THEN** the path names one complete version, and the next `upgrade` or `return` first goes back to the earlier version and starts a worker that ran before
 
 #### Scenario: Installation without version directories
 - **WHEN** a real directory is at the path of the link
@@ -55,6 +63,14 @@ The new version MUST check the settings and files of the host before the current
 #### Scenario: Worker that does not stay active
 - **WHEN** the new worker ends in the time of the trial
 - **THEN** the earlier version runs again, and the command fails
+
+#### Scenario: Interrupted trial
+- **WHEN** the updater ended before the result of the trial, and `upgrade` runs again for the same version
+- **THEN** it does not report the interrupted trial as a success
+
+#### Scenario: Node without a first lease
+- **WHEN** the claim database does not exist and its directory is usable
+- **THEN** the check of the dispatcher passes and does not create the database
 
 #### Scenario: Check that cannot run
 - **WHEN** the updater cannot find the settings of a component
