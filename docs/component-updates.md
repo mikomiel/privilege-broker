@@ -60,6 +60,10 @@ unit, as a start does.
 If the updater or the host stops in step 2 or 3, run the command again. It only goes back to
 the earlier version and ends with a failure. Then run it again for the update.
 
+If they stop before step 2 or after step 3, the next `upgrade` or `return` first puts the versions
+in order. It removes the new version if that was never current and this update installed it. If the
+new version is current, it removes the older versions, but not the one from before the update.
+
 ## Update a node
 
 The commands are the same on a node with the [dispatcher](node-installation.md). The dispatcher starts
@@ -105,8 +109,7 @@ message has the reason: repair the setting, or [change the version by hand](#cha
 Then the worker stops and starts as in an update. A worker that systemd starts again and again
 also stops and starts. A worker in the state `failed` stays stopped: if you need it, start it after the return.
 
-`return` refuses if there is no other version, or more than one. For example, an update can leave
-its version installed if the updater or the host stopped, or if a person had to act. Then change the
+`return` refuses if there is no other version, or more than one. With more than one, change the
 version by hand.
 
 If the worker does not run for 30 seconds after a `return`, no automatic way back exists: a person
@@ -235,5 +238,6 @@ if it ran before: `is-active` said so, or `exchange.json` has `"ran": true`.
 systemctl start privilege-broker-worker.service
 ```
 
-Remove `exchange.json` last, and if you started the worker, only when it runs. While it is there,
+Remove `upgrade.json` if it exists: with it, the next run can remove a version that you installed or
+used. Remove `exchange.json` last, and if you started the worker, only when it runs. While it is there,
 the next `upgrade` or `return` goes back to the version that it names.

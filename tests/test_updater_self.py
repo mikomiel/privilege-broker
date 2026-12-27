@@ -228,8 +228,8 @@ AFTER_LINK = {
 
 
 @contextmanager
-def ends(monkeypatch, point: str, failure):
-    owner, name, position, value, works = (BEFORE_LINK | AFTER_LINK)[point]
+def ends(monkeypatch, point: str, failure, points=BEFORE_LINK | AFTER_LINK):
+    owner, name, position, value, works = points[point]
     function = getattr(owner, name)
 
     def ended(*arguments, **options):
