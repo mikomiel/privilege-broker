@@ -15,6 +15,7 @@ pytest.importorskip("fcntl")
 
 from test_updater_exchange import FAKE, NEW, OLD, RECORD, RESTARTING, STOPPED, UNIT, Host  # noqa: E402
 from test_updater_exchange import host as exchange_host  # noqa: E402, F401
+from test_updater_self import AFTER_LINK, BEFORE_LINK, OLDEST, Killed, ends  # noqa: E402
 from test_updater_versions import host as versions_host  # noqa: E402, F401
 
 from privilege_broker import updater, updater_components, updater_exchange, updater_files, updater_versions  # noqa: E402
@@ -515,3 +516,82 @@ def test_a_failed_return_needs_a_person(two, capsys) -> None:
     error = capsys.readouterr().err
     assert f"the return to {NEW} failed: worker: " in error and f"; {NEW} is current; a person must act" in error
     assert two.host.record.exists()
+
+
+# Where a run ends, in the form of test_updater_self.
+BEFORE = {
+    "record": (os, "rename", 1, "upgrade.json", True), "build": BEFORE_LINK["build"],
+    "built": (os, "rename", 1, "exchange.json", False),
+}  # fmt: skip
+OPEN = {"open": (os, "rename", 1, "exchange.json", True), "link": AFTER_LINK["link"]}
+AFTER = {"accepted": (os, "unlink", 0, "exchange.json", True)}
+AFTER |= {point: AFTER_LINK[point] for point in ("removal", "files", "removed")}
+
+
+def end(person: Person, monkeypatch, point: str) -> Path:
+    """Kill an update at *point*, and return the path of its record."""
+    with ends(monkeypatch, point, Killed, BEFORE | OPEN | AFTER), pytest.raises(Killed):
+        person.upgrade()
+    return person.versions.base / "upgrade.json"
+
+
+@pytest.mark.parametrize("repeats", [False, True])
+@pytest.mark.parametrize("point", [*BEFORE, *OPEN, *AFTER])
+def test_a_return_finds_its_version_after_a_kill(person, monkeypatch, capsys, point, repeats) -> None:
+    person.versions.build(OLDEST)
+    record = end(person, monkeypatch, point)
+    assert record.exists() and person.host.current() == (NEW if point in AFTER or point == "link" else OLD)
+    if point in OPEN:  # This run only goes back.
+        assert (person.upgrade() if repeats else person.go_to_other()) == 1
+        assert f"only went back: {OLD} is current" in capsys.readouterr().err and len(person.asked) == 1
+        person.host.assert_done(OLD, True)
+    if repeats:
+        assert person.upgrade() == 0
+        person.host.assert_done(NEW, True)
+        assert person.versions.installed() == [OLD, NEW]
+    assert person.go_to_other() == 0
+    assert "This run first put the versions in order." in capsys.readouterr().out
+    version, installed = (OLD, [OLD, NEW]) if repeats or point in AFTER else (OLDEST, [OLDEST, OLD])
+    person.host.assert_done(version, True)
+    assert person.versions.installed() == installed and not record.exists()
+
+
+def test_a_version_from_before_stays_after_a_kill(two, monkeypatch) -> None:
+    record = end(two, monkeypatch, "built")
+    assert two.go_to_other() == 0 and two.versions.installed() == [OLD, NEW] and not record.exists()
+    two.host.assert_done(NEW, True)
+
+
+def test_a_failed_removal_is_repeated_by_the_return(person, capsys, monkeypatch) -> None:
+    person.versions.build(OLDEST)
+    with ends(monkeypatch, "removal", OSError("broken"), AFTER):
+        assert person.upgrade() == 0
+        assert "Older versions were not removed: removal: broken" in capsys.readouterr().out
+        assert person.go_to_other() == 1 and len(person.asked) == 1
+        error = capsys.readouterr().err
+        assert f"removal: broken; {NEW} is current; an earlier update is not complete; read" in error
+    assert person.go_to_other() == 0 and person.versions.installed() == [OLD, NEW]
+    person.host.assert_done(OLD, True)
+
+
+@pytest.mark.parametrize("command", [Person.upgrade, Person.go_to_other])
+def test_an_unreadable_record_is_refused(two, capsys, command) -> None:
+    record = two.versions.base / "upgrade.json"
+    record.write_text(f'{{"earlier": "{OLD}", "new": "../x", "installed": false}}')
+    record.chmod(0o600)
+    error = refused(two, capsys, "upgrade.json cannot be used", command=command)
+    assert '"Change the version by hand" in docs/component-updates.md' in error
+    assert record.exists() and two.versions.installed() == [OLD, NEW]
+
+
+def test_only_an_update_with_a_way_back_has_a_record(person) -> None:
+    record, found = person.versions.base / "upgrade.json", []
+    person.on_fetch = lambda: found.append(record.exists())
+    person.reset(broken=[NEW])
+    assert person.upgrade() == 1 and not record.exists()
+    script = (person.bin / "systemctl").read_text()
+    person.write("systemctl", script.replace('os.path.basename(os.readlink(here.parent / "current"))', "None"))
+    person.host.set(**STOPPED)
+    person.versions.link.unlink()
+    assert person.upgrade() == 0 and person.host.current() == NEW
+    assert found == [True, False] and not record.exists()

@@ -6,6 +6,9 @@ because a person wants it (:func:`return_to`). The record ``exchange.json`` next
 only from before the first change until the result, so a run that finds it calls
 :func:`go_back` before it does anything else. Each step of it can run again.
 
+``upgrade`` and ``self-upgrade`` each have one more record, a :class:`Change`. It exists from
+before the build until the older versions are removed, and :func:`reconcile` completes that.
+
 The caller holds the lock of ``open_versions`` for all of this, and ``systemctl`` inherits it.
 An update of the service needs no exclusion: it uses other files, a worker keeps its reports
 until the broker is back, and the trial does not need the broker.
@@ -56,6 +59,20 @@ class Record:
             valid = valid and isinstance(self.unit, str) and re.fullmatch(updater._UNIT, self.unit) is not None
         if not valid:
             raise ValueError("not a record of an exchange")
+
+
+@dataclass(frozen=True)
+class Change:
+    """The record of a new version. The next run can be of another version, so its form must not change."""
+
+    earlier: str
+    new: str
+    installed: bool  # The new version was installed before this run.
+
+    def __post_init__(self) -> None:
+        Record(self.earlier, self.new, None, False)  # It checks the versions.
+        if type(self.installed) is not bool:
+            raise ValueError("not a record of a new version")
 
 
 def exchange(
@@ -129,6 +146,35 @@ def go_back(versions: Versions) -> str | None:
     with _names_current(versions, "a person must act"):
         record = _read_record(versions)
     return None if record is None else _return(versions, record)
+
+
+def reconcile(versions: Versions, name: str) -> bool:
+    """Complete or undo the :class:`Change` in the record *name*, then remove it. Return whether there was one.
+
+    No exchange can be open. The link says if the change happened. If a person changed the link or removed
+    the earlier version, the record does not fit: each version stays. After a failure, the record stays.
+    """
+    record = _read_record(versions, name, Change)
+    current = versions.current()
+    if record is None or current is None:
+        return False
+    keep = installed = versions.installed()
+    if current == record.new and record.earlier in installed:
+        # After a crash, an old link would look like a change that did not happen.
+        if unsynced := _set_link(versions, current):
+            raise UpdaterError(unsynced)
+        keep = [record.earlier, record.new]
+    elif current == record.earlier and not record.installed:
+        keep = [version for version in installed if version != record.new]
+    try:
+        versions.keep_only(keep)
+    except UpdaterError as exc:
+        if set(versions.installed()) != set(keep):
+            raise
+        # Not a reason to refuse a return: such a directory is not a version.
+        updater._report(f"Files of a removed version stay, and the next build removes them: {exc}")
+    _remove_record(versions, name)
+    return True
 
 
 def _return(versions: Versions, record: Record, before_stop: _Message = None) -> str:
@@ -219,7 +265,7 @@ def _require_ready(
 
 
 def _read_record(versions: Versions, name: str = _RECORD, kind: Callable[..., _Kind] = Record) -> _Kind | None:
-    """Return the record *name*. The three functions for a record are also those of ``self-upgrade``."""
+    """Return the record *name*. Without *name*, it is that of an exchange."""
     message = f"record: {versions._base}/{name} cannot be used, so an exchange is not complete"
     with updater_storage._step("record"):
         content = updater_storage._read_file(versions._directory, name, message)
