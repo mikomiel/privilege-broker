@@ -293,15 +293,20 @@ def _order(version: str) -> tuple[int, ...]:
     return tuple(int(part) for part in version.split("."))
 
 
+def _is_update(release: Release, version: str, digests: list[str]) -> bool:
+    """Compare the approved release with the running one. Refuse an older version and another digest."""
+    if _order(release.version) < _order(version):
+        raise UpdaterError(f"version: the approved {release.version} is older than the running {version}")
+    if release.version == version and f"{_IMAGE}@{release.digest}" not in digests:
+        raise UpdaterError(f"version: the running {version} does not have the approved digest")
+    return release.version != version
+
+
 def find_update(pin: str, container: str) -> tuple[str, str, Release | None]:
     """Return the running version and image ID, and the attested newer release if one has consent."""
     release = approved_release(pin)
     version, digests, image = running_release(container)
-    if _order(release.version) < _order(version):
-        raise UpdaterError(f"version: the approved {release.version} is older than the running {version}")
-    if release.version == version:
-        if f"{_IMAGE}@{release.digest}" not in digests:
-            raise UpdaterError(f"version: the running {version} does not have the approved digest")
+    if not _is_update(release, version, digests):
         return version, image, None
     verify_attestation(release)
     return version, image, release
@@ -587,6 +592,12 @@ def _check_work(storage: Storage, service: Service, running: str) -> int:
     return needed
 
 
+def _require_attempt(release: Release, state: State) -> None:
+    """Refuse the digest whose last attempt failed."""
+    if release.digest == state.failed:
+        raise UpdaterError(f"attempt: {release.digest} had its attempt; approve another digest or use --retry")
+
+
 def back_up(storage: Storage, service: Service, pin: str, *, retry: bool = False) -> Exchange | None:
     """Steps 2 to 7: from the consent to the backup of the closed and stopped service.
 
@@ -601,8 +612,8 @@ def back_up(storage: Storage, service: Service, pin: str, *, retry: bool = False
     if release is None:
         _require_ready(service, version, running)  # An earlier run can have failed there, after the opening.
         return None
-    if release.digest == state.failed and not retry:
-        raise UpdaterError(f"attempt: {release.digest} had its attempt; approve another digest or use --retry")
+    if not retry:
+        _require_attempt(release, state)
     image = _pull(service, release, running)
     _check_settings(service, image)
     limit = _check_work(storage, service, running)
@@ -786,9 +797,13 @@ def _timer(updater: str) -> str:
     return f"{updater.removesuffix('.service')}.timer"
 
 
+def _is_active(unit: str) -> bool:
+    return _unit_property(unit, "ActiveState") == "active"
+
+
 def _leave_to_timer(updater: str) -> None:
     timer = _timer(updater)
-    if _unit_property(timer, "ActiveState") == "active":
+    if _is_active(timer):
         print("The consent stays, and the timer starts the update.")
     else:
         print(f"The consent stays, but the timer is not active: systemctl enable --now {timer}")
