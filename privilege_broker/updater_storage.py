@@ -187,6 +187,28 @@ def _write_file(directory: int, name: str, fill: Callable[[int], None], mode: in
     return inode
 
 
+def _read_file(directory: int, name: str, message: str) -> bytes | None:
+    """Return the start of a small file, or None without it. Fail with *message* if others can change it.
+
+    What it found is then on the disk, also after a run that ended before its sync.
+    """
+    try:
+        descriptor = os.open(name, _READ, dir_fd=directory)
+    except FileNotFoundError:
+        os.fsync(directory)
+        return None
+    try:
+        status = os.fstat(descriptor)
+        if not _own_file(status) or status.st_mode & 0o022:
+            raise UpdaterError(message)
+        content = os.read(descriptor, _STATE_LIMIT + 1)
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+    os.fsync(directory)
+    return content
+
+
 def open_consent_directory(parent: str) -> int:
     """Open the directory of the consent file, which only root may change."""
     with _step("consent"):
@@ -265,20 +287,9 @@ class Storage:
         An unfinished update of another database is refused: its files are not in this directory.
         """
         with _step("state"):
-            try:
-                descriptor = os.open(_STATE, _READ, dir_fd=self._state)
-            except FileNotFoundError:
-                os.fsync(self._state)
-                return State()
-            try:
-                status = os.fstat(descriptor)
-                if not _own_file(status) or status.st_mode & 0o022:
-                    raise UpdaterError("state: the state file is not a file that only root can change")
-                content = os.read(descriptor, _STATE_LIMIT + 1)
-                os.fsync(descriptor)
-            finally:
-                os.close(descriptor)
-            os.fsync(self._state)
+            content = _read_file(self._state, _STATE, "state: the state file is not a file that only root can change")
+        if content is None:
+            return State()
         try:
             values = json.loads(content)
             names = {field.name for field in fields(State)} | {"database"}

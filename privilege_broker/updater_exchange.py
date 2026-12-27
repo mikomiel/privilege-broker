@@ -1,0 +1,311 @@
+"""The exchange of the installed version of the components, and the way back.
+
+:func:`exchange` changes the link to another complete version, with a trial of the worker.
+One function goes back: after a failed trial, after an interruption (:func:`go_back`) and
+because a person wants it (:func:`return_to`). The record ``exchange.json`` next to the version directories exists
+only from before the first change until the result, so a run that finds it calls
+:func:`go_back` before it does anything else. Each step of it can run again.
+
+The caller holds the lock of ``open_versions`` for all of this, and ``systemctl`` inherits it.
+An update of the service needs no exclusion: it uses other files, a worker keeps its reports
+until the broker is back, and the trial does not need the broker.
+
+It imports only the standard library, and no command uses it yet.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import signal
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
+from dataclasses import asdict, dataclass
+
+from . import updater, updater_storage
+from .updater_storage import UpdaterError, write_all
+from .updater_versions import Versions
+
+_RECORD = "exchange.json"
+_PROPERTIES = ("LoadState", "ActiveState", "Result", "InvocationID", "MainPID", "CollectMode")
+_STOPPED = ("inactive", "failed")
+_KILLED = ("timeout", "watchdog")  # systemd ended a process that did not end itself in time.
+
+
+@dataclass(frozen=True)
+class Record:
+    """The content of the record: the way back."""
+
+    earlier: str
+    new: str
+    unit: str | None  # None on a host without a worker.
+    ran: bool
+
+    def __post_init__(self) -> None:
+        versions = (self.earlier, self.new)
+        valid = all(isinstance(name, str) and re.fullmatch(updater._VERSION, name) for name in versions)
+        valid = valid and self.earlier != self.new and type(self.ran) is bool
+        if self.unit is None:
+            valid = valid and not self.ran
+        else:
+            valid = valid and isinstance(self.unit, str) and re.fullmatch(updater._UNIT, self.unit) is not None
+        if not valid:
+            raise ValueError("not a record of an exchange")
+
+
+def exchange(versions: Versions, new: str, unit: str) -> str:
+    """Make *new* the current version, with a trial if the worker *unit* runs. Return the result.
+
+    After a failure, the earlier version is current again, or the error says what a person must do.
+    """
+    earlier = versions.current()
+    _require_ready(versions, new)
+    ran = _worker_runs(versions, unit)
+    if earlier is None:
+        # The first version: one atomic change without a way back, so there is no record and no trial.
+        if ran:
+            raise UpdaterError(f"worker: {unit} runs, but there is no earlier version to go back to; stop it first")
+        with _names_current(versions, "nothing was stopped"):
+            _set_link(versions, new)
+        return _result(new, unit, ran)
+    record = Record(earlier, new, None if ran is None else unit, bool(ran))
+    with _ignores_hang_up():
+        with _names_current(versions, "nothing was stopped"):
+            _write_record(versions, record)
+        try:
+            if ran and (result := _stop(versions, unit)) != "success":
+                raise UpdaterError(f"worker: {unit} did not stop cleanly: {result}; {_journal(unit)}")
+            _switch(versions, new, record.unit)
+            if ran:
+                _start(versions, unit)
+        except (Exception, KeyboardInterrupt) as failure:
+            text = str(failure) or "interrupted"
+            try:
+                result = _return(versions, record)
+            except UpdaterError as second:
+                raise UpdaterError(f"{text}; then {second}") from failure
+            raise UpdaterError(f"{text}; {result}") from failure
+        # Not in the way back: after a failure, only the next run knows if the record is on the disk.
+        with _names_current(versions, "the next run can go back to the earlier version"):
+            _remove_record(versions)
+    return _result(new, unit, ran)
+
+
+def return_to(versions: Versions, earlier: str, unit: str) -> str:
+    """Go to the installed version *earlier* because a person wants it. Return the result."""
+    current = versions.current()
+    if current is None:
+        raise UpdaterError("return: there is no current version")
+    _require_ready(versions, earlier)
+    # A worker that systemd starts again and again is a reason for a return, so here it counts as running.
+    ran = _worker_runs(versions, unit, or_starts=True)
+    with _ignores_hang_up():
+        with _names_current(versions, "nothing was stopped"):
+            record = Record(earlier, current, None if ran is None else unit, bool(ran))
+            _write_record(versions, record)
+        return _return(versions, record)
+
+
+def go_back(versions: Versions) -> str | None:
+    """Complete the return that the record names, and say what is current. Without a record, return None.
+
+    After a failure the record stays, and the next call starts again from the first step.
+    """
+    with _names_current(versions, "a person must act"):
+        record = _read_record(versions)
+    return None if record is None else _return(versions, record)
+
+
+def _return(versions: Versions, record: Record) -> str:
+    unit = record.unit
+    advice = "a person must act, and the next run tries the return again"
+    with _ignores_hang_up(), _names_current(versions, advice):
+        _require_installed(versions, record.earlier)
+        # A process that ended itself with an error is accepted: a failed version can do this at any time.
+        if unit is not None and _stop(versions, unit) in _KILLED:
+            raise UpdaterError(f"return: {unit} did not stop in time, and systemd killed it; {_journal(unit)}")
+        _switch(versions, record.earlier, unit)
+        if record.ran:
+            _start(versions, unit)
+        _remove_record(versions)
+    return _result(record.earlier, unit, None if unit is None else record.ran)
+
+
+def _result(version: str, unit: str | None, ran: bool | None) -> str:
+    if ran is None:
+        return f"{version} is current, and this host has no worker"
+    if not ran:
+        return f"{version} is current; {unit} was stopped before and stays stopped, so there was no trial"
+    proof = f"ran for {updater._STABLE_SECONDS} seconds; this does not prove that it reaches the broker"
+    return f"{version} is current, and {unit} {proof}"
+
+
+def _journal(unit: str) -> str:
+    return f"read journalctl -u {unit}"
+
+
+@contextmanager
+def _names_current(versions: Versions, advice: str) -> Iterator[None]:
+    """Add the current version and *advice* to a failure."""
+    try:
+        yield
+    except (UpdaterError, KeyboardInterrupt) as failure:
+        try:
+            current = f"{versions.current() or 'no version'} is current"
+        except UpdaterError as second:
+            current = f"it is not known which version is current: {second}"
+        raise UpdaterError(f"{str(failure) or 'interrupted'}; {current}; {advice}") from failure
+
+
+@contextmanager
+def _ignores_hang_up() -> Iterator[None]:
+    """A closed terminal does not end the updater or, because it inherits this, ``systemctl``."""
+    previous = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGHUP, previous)
+
+
+def _require_installed(versions: Versions, version: str) -> None:
+    if version not in versions.installed():
+        raise UpdaterError(f"exchange: {version} is not completely installed")
+
+
+def _require_ready(versions: Versions, version: str) -> None:
+    if _read_record(versions) is not None:
+        raise UpdaterError("exchange: an earlier exchange is not complete")
+    if version == versions.current():
+        raise UpdaterError(f"exchange: {version} is current already")
+    _require_installed(versions, version)
+
+
+def _read_record(versions: Versions) -> Record | None:
+    message = f"record: {versions._base}/{_RECORD} cannot be used, so an exchange is not complete"
+    with updater_storage._step("record"):
+        content = updater_storage._read_file(versions._directory, _RECORD, message)
+    if content is None:
+        return None
+    try:
+        if len(content) > updater_storage._STATE_LIMIT:
+            raise ValueError
+        return Record(**json.loads(content))
+    except (ValueError, TypeError, RecursionError):
+        raise UpdaterError(message) from None
+
+
+def _write_record(versions: Versions, record: Record) -> None:
+    content = json.dumps(asdict(record), sort_keys=True).encode()
+    with updater_storage._step("record"):
+        updater_storage._write_file(versions._directory, _RECORD, lambda target: write_all(target, content))
+
+
+def _remove_record(versions: Versions) -> None:
+    with updater_storage._step("record"):
+        updater_storage._remove(versions._directory, _RECORD)
+        os.fsync(versions._directory)
+
+
+def _set_link(versions: Versions, version: str) -> None:
+    """Replace the link atomically. A real directory at its path is an error of ``rename``."""
+    parent, name = os.path.split(versions._link)
+    temporary = name + updater_storage._TEMPORARY
+    with updater_storage._step("link"):
+        directory = updater_storage._open_directory(parent)
+        try:
+            updater_storage._remove(directory, temporary)
+            os.symlink(f"{versions._base}/{version}", temporary, dir_fd=directory)
+            os.rename(temporary, name, src_dir_fd=directory, dst_dir_fd=directory)
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+
+
+def _switch(versions: Versions, version: str, unit: str | None) -> None:
+    """Change the link while the worker is stopped.
+
+    A worker that somebody started before the change has the files of the other version, and a
+    trial would watch this process. After the change, each start uses *version*.
+    """
+    _set_link(versions, version)
+    if unit is not None and _look(versions, unit)["ActiveState"] not in _STOPPED:
+        raise UpdaterError(f"worker: something started {unit} during the exchange")
+
+
+def _systemctl(versions: Versions, seconds: float | None, *arguments: str) -> str:
+    lock = (versions._directory,)
+    result = updater._tool("worker", "systemctl", list(arguments), seconds, inherited=lock)
+    return result.stdout.decode(errors="replace")
+
+
+def _look(versions: Versions, unit: str) -> dict[str, str]:
+    """Return the properties of the unit, all from one moment."""
+    names = f"--property={','.join(_PROPERTIES)}"
+    lines = _systemctl(versions, updater._COMMAND_SECONDS, "show", names, "--", unit).splitlines()
+    found = dict(line.partition("=")[::2] for line in lines)
+    if set(found) != set(_PROPERTIES):
+        raise UpdaterError(f"worker: systemd does not describe {unit} as a service")
+    return found
+
+
+def _runs(found: dict[str, str]) -> bool:
+    return found["ActiveState"] == "active" and found["MainPID"] != "0"
+
+
+def _worker_runs(versions: Versions, unit: str, *, or_starts: bool = False) -> bool | None:
+    """Return whether the worker runs, or None if the host has no such unit.
+
+    Each state between "stopped" and "runs" is refused, for example "activating" with
+    "auto-restart". As stopped, systemd could start the worker in the middle of the exchange. As
+    running, the earlier version would fail its check after a return, and nobody could tell which
+    version is at fault. *or_starts* accepts these states as running, for an explicit return.
+    """
+    if re.fullmatch(updater._UNIT, unit) is None:
+        raise UpdaterError("worker: the name of the unit is not valid")
+    found = _look(versions, unit)
+    load, active = found["LoadState"], found["ActiveState"]
+    if active in _STOPPED:
+        return None if load == "not-found" else False
+    if load != "loaded" or not (or_starts or _runs(found)):
+        raise UpdaterError(f"worker: {unit} is {load} and {active}, and must first run or be stopped")
+    if found["CollectMode"] != "inactive":  # systemd forgets the failed stop of such a unit at once.
+        raise UpdaterError(f"worker: with CollectMode={found['CollectMode']}, a killed {unit} looks like a clean stop")
+    return True
+
+
+def _stop(versions: Versions, unit: str) -> str:
+    """Stop the worker if it is not stopped. Return the ``Result`` of its process, "success" without one.
+
+    systemd limits the time with the settings of the unit, and a unit can also have no limit. A
+    second limit here could only be wrong. ``systemctl`` succeeds also when systemd killed the worker.
+    """
+    before = _look(versions, unit)
+    if before["ActiveState"] in _STOPPED:
+        return "success"
+    _systemctl(versions, None, "stop", "--", unit)
+    after = _look(versions, unit)
+    if after["ActiveState"] not in _STOPPED:
+        raise UpdaterError(f"worker: {unit} is {after['ActiveState']} after the stop")
+    # Between two automatic starts there is no process, and the result is that of the last one.
+    if before["MainPID"] == "0" and after["InvocationID"] in ("", before["InvocationID"]):
+        return "success"
+    return after["Result"]
+
+
+def _start(versions: Versions, unit: str) -> None:
+    """Start the worker, and fail unless one process then runs for ``_STABLE_SECONDS`` without a break."""
+    seconds = updater._COMMAND_SECONDS
+    with suppress(UpdaterError):  # It clears the start limit. The start decides.
+        _systemctl(versions, seconds, "reset-failed", "--", unit)
+    _systemctl(versions, seconds, "start", "--", unit)
+    first = found = _look(versions, unit)
+    since = time.monotonic()
+    # Each start, also an automatic one, has another InvocationID.
+    while _runs(found) and all(found[name] == first[name] for name in ("InvocationID", "MainPID")):
+        if time.monotonic() - since >= updater._STABLE_SECONDS:
+            return
+        time.sleep(updater._RETRY_SECONDS)
+        found = _look(versions, unit)
+    raise UpdaterError(f"worker: {unit} did not run for {updater._STABLE_SECONDS} seconds; {_journal(unit)}")
