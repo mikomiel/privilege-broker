@@ -71,13 +71,14 @@ the following:
 
 `privilege-broker-state` runs on the broker host. It only reads the database
 file and never migrates it, so it can run while the service runs. Releases 0.9.0
-and earlier do not have it. Its third command,
-[`ready`](#check-that-the-service-is-ready), calls the running service.
+and earlier do not have it. [`ready`](#check-that-the-service-is-ready) calls the
+running service, and [`check-config`](#check-the-settings) reads only the settings.
 
 | Command | Result |
 | --- | --- |
 | `in-progress --database FILE` | Status 3 while a request waits for its decision or its pickup, or a UniFi grant has no result, each only until its deadline. Else status 0. It prints both numbers |
 | `backup --database FILE` | Writes a copy to the standard output, also of the changes that are only in the `-wal` file. Status 0 only for a complete copy that passed the integrity check of SQLite |
+| `schema --database FILE` | One line of JSON, for example `{"database": 14, "release": 15}`: the last schema step of the database, and the last step that this release knows. Status 0 also for the database of a newer release, whose number is then higher |
 
 Status 1 means that the command cannot do its work, and status 2 that the
 command line is wrong. Each case that `in-progress` counts ends within minutes.
@@ -132,6 +133,25 @@ container of the service:
 
 ```sh
 docker exec BROKER privilege-broker-state ready
+```
+
+### Check the settings
+
+`privilege-broker-state check-config` checks all settings in its environment, and
+the files that they name, with the same code as the start of the service. It opens
+no database, writes nothing and makes no network call. `schema` and `check-config`
+are not in release 0.12.0 and earlier.
+
+Status 0 means that the settings are valid. Status 1 means that the service would
+not start. The message is the one of the start and never has the value of a setting.
+A valid setting can still fail later: the command does not open the database and
+does not use the SSH certificate key. Run it with the environment file and the
+volumes of the service, for example with the image of a new release:
+
+```sh
+docker run --rm --network none --read-only --env-file /etc/privilege-broker/broker.env \
+  -e PVE_BROKER_DATABASE=/state/broker.sqlite3 -v /etc/privilege-broker/service:/config:ro \
+  --entrypoint privilege-broker-state IMAGE check-config
 ```
 
 ## Return to an earlier release
