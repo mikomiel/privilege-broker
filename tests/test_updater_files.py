@@ -205,6 +205,14 @@ def test_a_file_without_its_provenance_is_not_opened(release, monkeypatch, copie
     release.refuse(reason, copied=copied)
 
 
+def test_no_archive_is_opened_before_all_files_are_verified(release, monkeypatch) -> None:
+    for unpacker in ("_unpack_wheels", "_unpack_program"):
+        monkeypatch.setattr(updater_files, unpacker, lambda *_: pytest.fail("an archive was opened"))
+    release.add(WHEEL, b"wheel", [bundle(b"other", WHEEL)])
+    release.refuse("wrong digest", WHEELS, MCP_SERVER, PACKAGE)
+    assert [Path(call[-1]).name for call in release.calls()] == [ZIP, ZIP, TAR, TAR, WHEEL]
+
+
 @pytest.mark.parametrize("case", ["only the envelope", "all new keys", "other case"])
 def test_a_false_envelope_in_the_old_format_is_refused(release, case) -> None:
     signed, false = old_bundle(b"synthetic", TAR), bundle(b"synthetic", ZIP)
