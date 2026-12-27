@@ -10,7 +10,7 @@ and for each file its attestation as ``gh attestation download FILE --repo
 mikomiel/privilege-broker`` writes it: ``sha256:<hash of the file>.jsonl``, with one
 bundle in each line. The trusted root of Sigstore is never read from that directory.
 
-It imports only the standard library, and no command uses it yet.
+It imports only the standard library.
 """
 
 from __future__ import annotations

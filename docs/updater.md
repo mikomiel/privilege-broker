@@ -2,7 +2,8 @@
 
 `privilege-broker-updater` installs a newer release of the broker service on its
 host. It installs only the release that a person approved, and only if the
-release workflow of this project attested it.
+release workflow of this project attested it. Its command `upgrade`
+[updates the bridge, the worker and the MCP server](component-updates.md) on their host.
 
 > **It needs release 0.10.0 or later on both sides of an update.** The
 > [trial](#trial-on-a-disposable-host) passed with Podman 4.9 and systemd 255 on
@@ -151,6 +152,17 @@ another way, [make a backup](database.md#upgrade) and stop it first.
 The updater imports only the standard library. Install the wheel of a release
 later than 0.9.0 without its dependencies, in an environment that belongs to
 root. It does not update itself.
+
+To [update the components](component-updates.md), the updater itself must be from a release that
+has the command `upgrade`. This must give status 0:
+
+```sh
+/usr/local/lib/privilege-broker-updater/bin/privilege-broker-updater upgrade --help
+```
+
+To replace an older updater, first [stop its timer and wait for its run](#stop-the-updates), if
+the host has it. Then do the steps below with the newer wheel: `pip` replaces the installed
+version. Do the check again, and start the timer again if you stopped it.
 
 First [verify the wheel](releases.md) with `gh attestation verify`. This needs a
 GitHub login, so do it on another machine, note `sha256sum` of the wheel and copy

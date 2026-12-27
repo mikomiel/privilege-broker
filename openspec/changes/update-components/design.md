@@ -23,7 +23,7 @@ The terminal check prevents an accident. Root on the host is the trust boundary,
 
 The path that the units, wrappers, sudo rules and SSH files name stays the same, so no file of the deployer changes. Each environment is built at its final path and never moved, because its programs contain that path. A program that started before the switch therefore continues with the files of its own version.
 
-The switch replaces the link with `rename`, which is atomic. A new process gets one version completely. The updater keeps the running and the earlier version, and removes older ones after a success.
+The switch replaces the link with `rename`, which is atomic. A new process gets one version completely. The updater keeps the running and the earlier version, and removes older ones after a success. After a failure it removes the version that this run built, so that a `return` cannot find it. That version stays if it is current, if it is the only one, or if an exchange record is left.
 
 A present installation has a real directory at the link path. `upgrade` refuses it and prints the steps of the guide: stop the worker, rename the directory, run `upgrade`, and start the worker. The renamed directory is not a version to which `return` can go; the guide says how to use it again.
 
@@ -55,6 +55,8 @@ The new version checks the host before anything changes:
 
 The updater runs the first two as the account and with the settings that the unit or the wrapper gives. If it cannot find these out, it says that the check did not run, and does not guess. A failed check ends the update with no change of the running version.
 
+The worker check runs in a transient unit without a terminal. It repeats the account, the groups and the environment files of the loaded unit. With an inline value, a credential or another view of the file system in the unit, the check does not run, and the person sees this before the question.
+
 ### 5. The worker
 
 A host has a worker when the unit `privilege-broker-worker.service`, or the unit that `--worker-unit` names, is loaded. The updater stops it, switches the link and starts it. A stopping worker finishes the operation in progress and stores its result, so the updater waits as long as the unit permits. If the unit does not end in that time or is killed by systemd, the update ends without a switch, and the updater starts the worker again.
@@ -62,6 +64,13 @@ A host has a worker when the unit `privilege-broker-worker.service`, or the unit
 The new version works when the same process runs for 30 seconds after the start. If not, the updater switches the link back, starts the earlier version and reports a failure. This proves that the worker starts, not that it reaches the broker. The updater says so, and the check of phase 4 closes this gap with the version that the broker shows for the worker.
 
 A worker that was stopped before the update stays stopped. Then there is no trial, and the updater says so.
+
+`upgrade` refuses these cases before a change:
+
+- A unit whose `ExecStart` does not start a program through the link. The trial would watch code that did not change.
+- A worker between "stopped" and "runs", for example between two automatic starts. As stopped, systemd could start it during the exchange. As running, the earlier version would fail its check after a return, and nobody could tell which version is at fault.
+- A running worker with `CollectMode=inactive-or-failed`. systemd forgets a failed stop of such a unit at once, so a killed worker looks like a clean stop.
+- The first version while the worker runs. There is no earlier version to go back to, so the worker must be stopped, and the first version has no record and no trial.
 
 **The exchange record.** Each exchange has a small file next to the version directories, also on a node and for a stopped worker. It names the earlier version, the new version, the unit of the worker and whether the worker ran. The order is:
 
@@ -79,7 +88,7 @@ The next `upgrade` or `return` that finds a record does a return first, and noth
 
 The bridge starts for each call, so the next call uses the new version. A running MCP server continues with its version until the MCP client starts it again. The version rule permits this mix, and the updater tells the person.
 
-The updater installs the MCP server when the current version has it or with `--with-mcp-server`. A node does not need it.
+The updater installs the MCP server when an installed version has it or with `--with-mcp-server`. A node does not need it.
 
 ### 7. The dispatcher and the used leases
 

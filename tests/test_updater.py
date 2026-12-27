@@ -217,6 +217,7 @@ import sys
 
 sys.path.insert(0, {str(ROOT)!r})
 import privilege_broker.updater
+import privilege_broker.updater_components
 
 names = {{name.partition(".")[0] for name in sys.modules}}
 print(sorted(names - sys.stdlib_module_names - {{"__main__", "privilege_broker"}}))

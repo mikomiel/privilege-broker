@@ -9,7 +9,7 @@ A version is built at its final path and never moved, because its programs conta
 path. It counts as installed only with the empty file ``complete``, which is written after
 all other content is on the disk and removed before any of it. This module never changes the link.
 
-It imports only the standard library, and no command uses it yet.
+It imports only the standard library.
 """
 
 from __future__ import annotations

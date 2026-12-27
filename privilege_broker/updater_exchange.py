@@ -10,7 +10,7 @@ The caller holds the lock of ``open_versions`` for all of this, and ``systemctl`
 An update of the service needs no exclusion: it uses other files, a worker keeps its reports
 until the broker is back, and the trial does not need the broker.
 
-It imports only the standard library, and no command uses it yet.
+It imports only the standard library.
 """
 
 from __future__ import annotations
