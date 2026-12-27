@@ -1492,10 +1492,7 @@ The bridge and the worker share two files, both readable only by their owner.
 `privilege-broker-mcp` is a Go program in `mcp-server/`. It gives an MCP client
 the tools `pve_mutation_request` and `pve_mutation_status` over stdio. It has no
 network listener and reads no credential. For each call it starts the configured
-command once, sends one frame through stdin and reads one reply. The exception is a
-create call that a bridge command of release 0.12.0 or earlier refuses because the frame
-has the version of the server: the server then starts the command a second time without
-the version.
+command once, sends one frame through stdin and reads one reply.
 [The release process](releases.md) describes the files with the program.
 
 | Environment variable | Requirement |
