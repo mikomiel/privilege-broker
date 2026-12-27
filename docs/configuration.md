@@ -1361,9 +1361,9 @@ The worker command holds its lock on the state directory all the time.
 While the key or the input of a request cannot be deleted, the worker keeps the file of
 a finished report and marks it as `done`, so that it does not make the report again.
 
-Upgrade the broker first, then the bridge and the worker. A new worker also works with
-an older broker, but the reports then stay in `reports/` until the upgrade or the time
-limit. An older worker ignores `reports/`.
+Upgrade the broker first, then the bridge and the worker. See the
+[supported versions](upgrading.md#supported-versions-of-the-components). An older worker
+ignores `reports/`.
 
 The default SSH adapter requires POSIX nonblocking pipes and retains at most
 64 KiB combined stdout/stderr bytes. It reads at most one additional byte to
