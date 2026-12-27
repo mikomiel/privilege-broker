@@ -22,6 +22,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from ..core.pickup import PVE_PICKUP_WINDOW_SECONDS
+from ._paths import existing_directory, require_access, require_creatable
 from .client import BrokerClient, BrokerClientConfig
 from .environment import (
     ConfigurationError,
@@ -68,50 +69,29 @@ def _open_files(client: BrokerClientConfig, worker: WorkerConfig) -> BrokerClien
     return _open_client(client)
 
 
-def _existing_directory(path: Path) -> bool:
-    """Return false for a free name; raise for anything else that is not a directory."""
-    try:
-        mode = os.stat(path).st_mode
-    except FileNotFoundError:
-        if not os.path.islink(path):
-            return False
-        mode = 0  # a link that leads nowhere is in the way of mkdir
-    if not stat.S_ISDIR(mode):
-        raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST))
-    return True
-
-
-def _require_access(path: str | Path, mode: int) -> None:
-    if not os.access(path, mode, effective_ids=True):
-        raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
-
-
 def _check_state(state_dir: Path) -> None:
     """Refuse what ``exclusive_state`` would refuse, but create, open and lock nothing.
 
     A missing directory or lock file passes when the account can create it.
     """
     with _usable("PVE_BROKER_STATE_DIR"):
-        if not _existing_directory(state_dir):
-            parent = state_dir.parent
-            while not _existing_directory(parent):
-                parent = parent.parent
-            _require_access(parent, os.W_OK | os.X_OK)
+        if not existing_directory(state_dir):
+            require_creatable(state_dir)
             return
         lock = state_dir / _LOCK_NAME
         try:
             mode = os.stat(lock).st_mode
         except FileNotFoundError:
             # The start creates the file, behind a link where the name is one.
-            _require_access(Path(os.path.realpath(lock)).parent, os.W_OK | os.X_OK)
+            require_access(Path(os.path.realpath(lock)).parent, os.W_OK | os.X_OK)
         else:
             if stat.S_ISDIR(mode):
                 raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR))
-            _require_access(lock, os.R_OK | os.W_OK)
+            require_access(lock, os.R_OK | os.W_OK)
     for name in STATE_DIRECTORIES:
         with _usable(f"{name} in PVE_BROKER_STATE_DIR"):
-            if not _existing_directory(state_dir / name):
-                _require_access(state_dir, os.W_OK | os.X_OK)
+            if not existing_directory(state_dir / name):
+                require_access(state_dir, os.W_OK | os.X_OK)
 
 
 def _targets(value: str) -> tuple[str, ...]:
