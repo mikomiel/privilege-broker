@@ -288,7 +288,9 @@ first use, do not run `pip` in `/usr/local/lib/privilege-broker-updater`.
 Use this if `--return` refuses because there is more than one other version, or if the current updater does
 not start. Only a directory with the file `complete` is an installed version. First do step 2 of the
 [first use](#first-use-of-self-upgrade), without `doctor`, and its step 5 after the change. If the current
-updater does not start and the phase is not `idle`, do the [manual recovery](#manual-recovery) first.
+updater does not start and the phase is not `idle`, first do steps 1 to 5 of the
+[manual recovery](#manual-recovery), which need no updater. Then change the version here. After that, do
+the end of the manual recovery with the new updater: the consent file and `check`. The timer is the last step.
 
 If `/usr/local/lib/privilege-broker-updater-releases/self-upgrade.json` exists, an earlier `self-upgrade`
 is not complete. First run `self-upgrade --return` or `self-upgrade X.Y.Z` again, because each of them
