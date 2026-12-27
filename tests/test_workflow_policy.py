@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import re
+import subprocess
 import sys
 import tomllib
 from pathlib import Path
@@ -555,7 +557,7 @@ RELEASE_ACTION = "mikomiel/merge-guard/actions/release-"
 
 
 def release_step(job: str) -> dict:
-    (step,) = workflow("release.yml")["jobs"][job]["steps"]
+    (step,) = [step for step in workflow("release.yml")["jobs"][job]["steps"] if "uses" in step]
     return step
 
 
@@ -602,8 +604,93 @@ def test_release_jobs_hold_only_their_grant_and_own_code_runs_without_one() -> N
     }
     for name, job in document["jobs"].items():
         assert "secrets" not in job
-        assert name == "mcp-server" or all("run" not in step for step in job["steps"])
+        assert name in ("mcp-server", "finalize") or all("run" not in step for step in job["steps"])
+    # The one inline script with a write grant. It runs no checkout, so no code of the repository.
+    notes, publish = document["jobs"]["finalize"]["steps"]
+    assert set(notes) == {"name", "shell", "env", "run"}
+    assert notes["env"] == {
+        "GH_TOKEN": "${{ github.token }}",
+        "IMAGE": "ghcr.io/mikomiel/privilege-broker",
+        "VERSION": "${{ needs.verify.outputs.version }}",
+    }
+    assert "${{" not in notes["run"]
+    assert publish["uses"].startswith(RELEASE_ACTION + "finalize@")
     assert "secrets." not in (WORKFLOWS / "release.yml").read_text(encoding="utf-8")
+
+
+IMAGE_DIGEST = "sha256:" + "a" * 64
+FAKE_TOOLS = {
+    "docker": 'printf "%s\\n" "$DIGEST"',
+    "gh": """case "$*" in
+  "attestation verify "*) exit "$ATTESTATION" ;;
+  "api --paginate "*) jq -r "$5" "$STATE/releases.json" ;;
+  "api --method PATCH "*)
+    cat > "$STATE/patch.json"
+    jq -s '.[0] + .[1]' "$STATE/release.json" "$STATE/patch.json" > "$STATE/new.json"
+    mv "$STATE/new.json" "$STATE/release.json" ;;
+  *) cat "$STATE/release.json" ;;
+esac""",
+}
+
+
+def write_notes(state: Path, release: dict, *, digest: str = IMAGE_DIGEST, attestation: int = 0, ids: tuple = (7,)):
+    """Run the notes step of release.yml against a fake registry and a fake GitHub."""
+    for name, script in FAKE_TOOLS.items():
+        (state / name).write_text(f"#!/bin/sh\n{script}\n", encoding="utf-8")
+        (state / name).chmod(0o755)
+    listed = [{"id": number, "tag_name": "v1.2.3"} for number in ids]
+    (state / "releases.json").write_text(json.dumps([*listed, {"id": 1, "tag_name": "v1.2.2"}]), encoding="utf-8")
+    (state / "release.json").write_text(json.dumps(release), encoding="utf-8")
+    script = workflow("release.yml")["jobs"]["finalize"]["steps"][0]["run"]
+    env = {
+        "PATH": f"{state}{os.pathsep}{os.environ['PATH']}", "STATE": str(state), "DIGEST": digest,
+        "ATTESTATION": str(attestation), "IMAGE": "ghcr.io/mikomiel/privilege-broker", "VERSION": "1.2.3",
+        "GITHUB_REPOSITORY": "mikomiel/privilege-broker", "GITHUB_REF": "refs/tags/v1.2.3",
+        "GITHUB_REF_NAME": "v1.2.3", "GITHUB_SHA": "b" * 40,
+    }
+    # The options that Actions uses for ``shell: bash``.
+    command = ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script]
+    result = subprocess.run(command, env=env, capture_output=True, text=True, check=False)
+    return result, json.loads((state / "release.json").read_text(encoding="utf-8"))
+
+
+def test_the_release_notes_get_one_digest_block_and_keep_their_text(tmp_path) -> None:
+    text = "## 1.2.3\n\n### Features\n\n* a change"
+    result, first = write_notes(tmp_path, {"draft": True, "tag_name": "v1.2.3", "body": text})
+    assert result.returncode == 0, result.stdout + result.stderr
+    reference = f"ghcr.io/mikomiel/privilege-broker:1.2.3@{IMAGE_DIGEST}"
+    block = f"<!-- image-digest -->\nContainer image:\n\n```\n{reference}\n```\n<!-- /image-digest -->"
+    assert first["body"] == f"{text}\n\n{block}"
+    assert json.loads((tmp_path / "patch.json").read_text(encoding="utf-8"))["tag_name"] == "v1.2.3"
+    result, second = write_notes(tmp_path, {**first, "body": first["body"].replace("a" * 64, "c" * 64)})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert second["body"] == first["body"]
+
+
+def test_the_release_notes_of_a_published_release_stay(tmp_path) -> None:
+    release = {"draft": False, "tag_name": "v1.2.3", "body": "edited by hand"}
+    result, after = write_notes(tmp_path, release)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert after == release
+    assert not (tmp_path / "patch.json").exists()
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"digest": ""},
+        {"digest": "sha256:" + "a" * 63},
+        {"digest": f"{IMAGE_DIGEST}\nmore"},
+        {"attestation": 1},
+        {"ids": ()},
+        {"ids": (7, 8)},
+    ],
+)
+def test_the_release_notes_step_fails_closed(tmp_path, case: dict) -> None:
+    result, _ = write_notes(tmp_path, {"draft": True, "tag_name": "v1.2.3", "body": ""}, **case)
+    assert result.returncode == 1
+    assert "release_notes_refused" in result.stdout
+    assert not (tmp_path / "patch.json").exists()
 
 
 def test_the_container_workflow_only_smoke_tests_pull_requests() -> None:

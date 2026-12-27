@@ -94,7 +94,8 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
-  # Attaches the files and SHA256SUMS, attests them and publishes the release.
+  # Writes the image digest into the notes of the draft, then attaches the files and
+  # SHA256SUMS, attests them and publishes the release.
   finalize:
     needs: [verify, image, python, mcp-server]
     runs-on: ubuntu-24.04
@@ -104,6 +105,40 @@ jobs:
       id-token: write
       attestations: write
     steps:
+      # Comes first, because an immutable release may refuse a later edit. The image
+      # action has no digest output, so the digest comes from the public version tag,
+      # and its attestation must name this tag and commit. A rerun replaces the block.
+      - name: Write the image digest into the draft notes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ghcr.io/mikomiel/privilege-broker
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          refuse() { echo "::error::release_notes_refused: $1"; exit 1; }
+          digest="$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{.Manifest.Digest}}')" ||
+            refuse "the registry cannot say what $IMAGE:$VERSION names"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || refuse "the registry gave no image digest"
+          gh attestation verify "oci://$IMAGE@$digest" --repo "$GITHUB_REPOSITORY" \
+            --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA" ||
+            refuse "$IMAGE@$digest has no attestation from this tag and commit"
+          # A draft has no lookup by tag in the API, so read the list of releases.
+          id="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.tag_name == env.GITHUB_REF_NAME) | .id')"
+          [[ "$id" =~ ^[0-9]+$ ]] || refuse "not exactly one release has the tag $GITHUB_REF_NAME"
+          path="repos/$GITHUB_REPOSITORY/releases/$id"
+          release="$(gh api "$path")"
+          draft="$(jq -r .draft <<<"$release")"
+          if [ "$draft" = false ]; then
+            echo "$GITHUB_REF_NAME is published, its notes stay as they are"
+            exit 0
+          fi
+          [ "$draft" = true ] || refuse "GitHub does not say whether $GITHUB_REF_NAME is a draft"
+          # The edit names the tag, because the API drops the tag of a draft otherwise.
+          jq --arg reference "$IMAGE:$VERSION@$digest" '
+            ((.body // "") | gsub("\n*<!-- image-digest -->[\\s\\S]*?<!-- /image-digest -->"; "")) as $notes
+            | {tag_name, body: ($notes + "\n\n<!-- image-digest -->\nContainer image:\n\n```\n\($reference)\n```\n<!-- /image-digest -->")}
+          ' <<<"$release" | gh api --method PATCH --input - "$path" >/dev/null
       - uses: mikomiel/merge-guard/actions/release-finalize@e51e02e963d6ecd0d8c488b114123c46a2d9c2db  # v0.20.0
         with:
           files: "true"
