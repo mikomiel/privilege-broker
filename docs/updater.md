@@ -3,7 +3,8 @@
 `privilege-broker-updater` installs a newer release of the broker service on its
 host. It installs only the release that a person approved, and only if the
 release workflow of this project attested it. Its command `upgrade`
-[updates the bridge, the worker, the dispatcher and the MCP server](component-updates.md) on their host.
+[updates the bridge, the worker, the dispatcher and the MCP server](component-updates.md) on their host, and
+`self-upgrade` [updates the updater](#update-the-updater).
 
 > **It needs release 0.10.0 or later on both sides of an update.** The
 > [trial](#trial-on-a-disposable-host) passed with Podman 4.9 and systemd 255 on
@@ -149,30 +150,163 @@ another way, [make a backup](database.md#upgrade) and stop it first.
 
 ## Install the updater
 
-The updater imports only the standard library. Install the wheel of a release
-later than 0.9.0 without its dependencies, in an environment that belongs to
-root. It does not update itself.
+The updater imports only the standard library. Install the wheel of a release later than
+0.13.0 without its dependencies, in directories that belong to root. Each version has its own
+directory, and a link names the current one, so the updater can later [update itself](#update-the-updater):
 
-To [update the components](component-updates.md), the updater itself must be from a release that
-has the command `upgrade`. This must give status 0:
-
-```sh
-/usr/local/lib/privilege-broker-updater/bin/privilege-broker-updater upgrade --help
+```text
+/usr/local/lib/privilege-broker-updater                  link to one of the versions
+/usr/local/lib/privilege-broker-updater-releases/X.Y.Z   one version
 ```
 
-To replace an older updater, first [stop its timer and wait for its run](#stop-the-updates), if
-the host has it. Then do the steps below with the newer wheel: `pip` replaces the installed
-version. Do the check again, and start the timer again if you stopped it.
+If the first path is a directory on this host, use [First use of self-upgrade](#first-use-of-self-upgrade).
 
 First [verify the wheel](releases.md) with `gh attestation verify`. This needs a
 GitHub login, so do it on another machine, note `sha256sum` of the wheel and copy
-the file to the broker host. There, compare the sum, then run as root:
+the file to the broker host. There, compare the sum:
 
 ```sh
 sha256sum privilege_broker-X.Y.Z-py3-none-any.whl
-python3 -m venv /usr/local/lib/privilege-broker-updater
-/usr/local/lib/privilege-broker-updater/bin/pip install --no-deps --no-index \
-    ./privilege_broker-X.Y.Z-py3-none-any.whl
+```
+
+Then build the version as root. The host needs Python 3.11 to 3.14 with `venv`:
+
+```sh
+umask 022
+new=/usr/local/lib/privilege-broker-updater-releases/X.Y.Z
+mkdir -p "$new" && rm -f "$new/complete" && sync &&
+    python3 -m venv --clear "$new" &&
+    "$new/bin/pip" install --no-deps --no-index ./privilege_broker-X.Y.Z-py3-none-any.whl &&
+    test "$("$new/bin/privilege-broker-updater" --version)" = X.Y.Z &&
+    sync && touch "$new/complete" && sync && ls "$new/complete"
+```
+
+The empty file `complete` says that the version is complete. Continue only if the last line is
+its path. If not, correct the cause and run the block again.
+
+On a new host, make the link. The second command must print the version:
+
+```sh
+ln -sT "$new" /usr/local/lib/privilege-broker-updater
+/usr/local/lib/privilege-broker-updater/bin/privilege-broker-updater --version
+```
+
+## Update the updater
+
+An update of the service or of the components never changes the updater. Run this as root in a terminal:
+
+```sh
+/usr/local/lib/privilege-broker-updater/bin/privilege-broker-updater self-upgrade X.Y.Z
+```
+
+It shows both versions and asks. After your `y`, the installed updater gets the wheel of this release,
+verifies its attestation with [cosign](#install-cosign) and builds the version. The new version must print
+its version. Only then the link changes, in one step. Status 0 means that the new version is current.
+After a failure, the message names the current version, and you can run the command again. The units
+start the program through the link, so the next run of the timer uses the new version.
+
+- It refuses a version older than the current one, and changes nothing while another run of the updater
+  is active or an update of the service is not complete. Then wait, or start `privilege-broker-updater.service`.
+- It keeps the earlier version. `self-upgrade --return` asks and makes it current again, without a
+  network. A second `--return` goes forward again.
+- `--from DIRECTORY` uses copied files and no network, as [for the components](component-updates.md#a-host-without-internet-access).
+  The directory needs only the wheel and its attestation. Get them on the trusted machine:
+
+  ```sh
+  gh release download vX.Y.Z --repo mikomiel/privilege-broker --pattern 'privilege_broker-X.Y.Z-py3-none-any.whl'
+  gh attestation download privilege_broker-X.Y.Z-py3-none-any.whl --repo mikomiel/privilege-broker
+  ```
+
+- It needs the same network access as an [update of the components](component-updates.md).
+
+### First use of self-upgrade
+
+An updater of 0.13.0 or earlier is a real directory at the path of the link. Its programs stop
+when this directory gets another name, so `self-upgrade` refuses it, and you do this step once by hand.
+
+1. Verify the wheel and build the version as in [Install the updater](#install-the-updater), but do not
+   make the link. The present updater does not change. Use the same shell for the next steps.
+2. On a broker host, run [`doctor`](#check-the-host) of the present updater, if it has the command, and note
+   its failures. Then look at the timer, and write down both answers before you continue:
+
+   ```sh
+   systemctl is-enabled privilege-broker-updater.timer
+   systemctl is-active privilege-broker-updater.timer
+   ```
+
+   Now stop the timer, and do not run another command of the updater. Without the timer, the first
+   command fails, which is good:
+
+   ```sh
+   systemctl disable --now privilege-broker-updater.timer
+   systemctl is-active privilege-broker-updater.service
+   cat /var/lib/privilege-broker-updater/state.json
+   ```
+
+   Continue only if the second command prints `inactive` or `failed`, and the `phase` in the file is `idle`.
+   A missing file is also good. With another phase, start `privilege-broker-updater.service` and read the
+   file again. If you do not continue, do step 5.
+3. Rename the old directory and make the link:
+
+   ```sh
+   mv -T /usr/local/lib/privilege-broker-updater /usr/local/lib/privilege-broker-updater-before &&
+       ln -sT "$new" /usr/local/lib/privilege-broker-updater
+   /usr/local/lib/privilege-broker-updater/bin/privilege-broker-updater --version
+   ```
+
+4. The last command must print the new version. On a broker host, run `doctor` again.
+   `updater timer` fails, because the timer is stopped. A failure that does not come from the new updater is
+   not a reason to go back, for example one from step 2, `updater unit` on a host without the units, or
+   `update state` after a failed update.
+5. Give the timer the state from step 2. Only if the first answer was `enabled`:
+
+   ```sh
+   systemctl enable privilege-broker-updater.timer
+   ```
+
+   Only if the second answer was `active`. This can start an approved update at once:
+
+   ```sh
+   systemctl start privilege-broker-updater.timer
+   ```
+
+   After each other answer, do nothing: the timer was paused, or the host does not have it.
+
+**If step 3 or 4 fails,** use the old updater again, and then do step 5. This removes only the link:
+
+```sh
+rm -f /usr/local/lib/privilege-broker-updater
+mv -T /usr/local/lib/privilege-broker-updater-before /usr/local/lib/privilege-broker-updater
+/usr/local/lib/privilege-broker-updater/bin/privilege-broker-updater --help
+```
+
+Do not start a program in the renamed directory. Remove it when the new updater works. After the
+first use, do not run `pip` in `/usr/local/lib/privilege-broker-updater`.
+
+### Change the version of the updater by hand
+
+Use this if `--return` refuses because there is more than one other version, or if the current updater does
+not start. Only a directory with the file `complete` is an installed version. First do step 2 of the
+[first use](#first-use-of-self-upgrade), without `doctor`, and its step 5 after the change. If the current
+updater does not start and the phase is not `idle`, first do steps 1 to 5 of the
+[manual recovery](#manual-recovery), which need no updater. Then change the version here. After that, do
+the end of the manual recovery with the new updater: the consent file and `check`. The timer is the last step.
+
+If `/usr/local/lib/privilege-broker-updater-releases/self-upgrade.json` exists, an earlier `self-upgrade`
+is not complete. First run `self-upgrade --return` or `self-upgrade X.Y.Z` again, because each of them
+completes or undoes it before its question. If the command refuses this file, or if you change the link
+by hand, set the link first and then remove the file.
+
+If an upgrade of the operating system removed the Python of the installed versions, none of them starts.
+Then first build a version again as in [Install the updater](#install-the-updater).
+
+To change the link:
+
+```sh
+ls -d /usr/local/lib/privilege-broker-updater-releases/*/complete
+ln -sfn /usr/local/lib/privilege-broker-updater-releases/X.Y.Z /usr/local/lib/privilege-broker-updater.new
+mv -T /usr/local/lib/privilege-broker-updater.new /usr/local/lib/privilege-broker-updater
+/usr/local/lib/privilege-broker-updater/bin/privilege-broker-updater --version
 ```
 
 ## Install cosign
@@ -395,8 +529,8 @@ The state file `/var/lib/privilege-broker-updater/state.json` is JSON:
 Without the state file, the updater no longer knows which digest failed. Before you
 start the timer again, write the running version or a newer good one into the
 consent file, run [`check`](#check-first), and then
-`systemctl enable --now privilege-broker-updater.timer`. If you accepted the failed
-digest, the consent file already names the running version.
+`systemctl enable --now privilege-broker-updater.timer`, unless the timer was paused
+before. If you accepted the failed digest, the consent file already names the running version.
 
 ### Return to the earlier version after an update
 
