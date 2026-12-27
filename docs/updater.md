@@ -187,6 +187,15 @@ A proxy needs `Environment=HTTPS_PROXY=...` in the service.
   Watch also the time of the last successful run.
 - `apply` returns 0 when the approved version runs, and 3 when work is in
   progress. The unit counts both as success.
+- Before it closes the service, `apply` runs
+  [`check-config`](database.md#check-the-settings) of the new version. If a setting is
+  invalid, the run fails, the service continues without a break, and the digest keeps
+  its attempt. The check uses the present environment files, and the other options
+  with which the running container was made: after a change of the unit, restart the
+  service first. The message names only the setting; run the command by hand for the
+  reason. If the new version does not have the command, or if the container has an
+  option that the check cannot repeat, for example `--user`, `--mount` or a volume
+  with `Z`, the run says `settings: not checked` and continues.
 - Each digest gets one attempt. After a failed one, each run fails until the
   consent file names another digest, or a person runs the command of the unit
   with `--retry`.

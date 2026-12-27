@@ -24,7 +24,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import PurePosixPath
@@ -45,6 +45,12 @@ _PREVIOUS = "localhost/privilege-broker:previous"  # For a manual return.
 _HELPER = "privilege-broker-updater-helper"
 _STATE_COMMAND = "privilege-broker-state"
 _DATABASE_SETTING = "PVE_BROKER_DATABASE"
+_SETTING = r"(?:PVE|UNIFI)_BROKER_[A-Z0-9_]+"
+# Options of "podman run" that can change the settings or the access to their files, and that are not repeated.
+_NOT_REPEATED = ["-u", "-w", "--env-host", "--env-merge", "--gidmap", "--group-add", "--mount", "--subgidname"]
+_NOT_REPEATED += ["--subuidname", "--uidmap", "--unsetenv", "--unsetenv-all", "--user", "--userns"]
+_NOT_REPEATED += ["--volumes-from", "--workdir"]
+_FLAGS = ("", "ro", "rw", "z")  # Of a volume that a helper can also mount.
 _PODMAN_SECONDS = 60
 _COSIGN_SECONDS = 300
 _PULL_SECONDS = 900
@@ -140,11 +146,15 @@ def _failure(step: str, name: str, status: int, stderr: bytes) -> UpdaterError:
 
 
 def _tool(
-    step: str, program: str, arguments: list[str], seconds: float, *, statuses=(0,), quiet=False
+    step: str, program: str, arguments: list[str], seconds: float, *, statuses=(0,), quiet=False, variables=None
 ) -> subprocess.CompletedProcess:
-    """Run one tool without a shell. With *quiet*, no text of the tool is in a message."""
+    """Run one tool without a shell. With *quiet*, no text of the tool is in a message.
+
+    *variables* are more variables for its environment. They can be secret.
+    """
     name = os.path.basename(program)
     command, environment = _command(step, program, arguments)
+    environment |= variables or {}
     try:
         result = subprocess.run(
             command, env=environment, stdin=subprocess.DEVNULL, capture_output=True, timeout=seconds
@@ -272,7 +282,7 @@ def check(pin: str, container: str) -> int:
     return 3
 
 
-def _helper(image: str, command: list[str], database: str | None = None) -> list[str]:
+def _helper(image: str, command: list[str], database: str | None = None, options: Iterable[str] = ()) -> list[str]:
     """Return the arguments for a command of *image* in a container of its own."""
     run = ["run", "--rm", "--name", _HELPER, "--pull=never", "--network=none", "--cap-drop=all", "--read-only"]
     # Without --log-driver=none, the copy of the database would also go into the journal.
@@ -280,7 +290,7 @@ def _helper(image: str, command: list[str], database: str | None = None) -> list
     if database is not None:
         run += ["--volume", f"{os.path.dirname(database)}:/state"]
         command = [*command, "--database", f"/state/{os.path.basename(database)}"]
-    return [*run, "--entrypoint", _STATE_COMMAND, image, *command]
+    return [*run, *options, "--entrypoint", _STATE_COMMAND, image, *command]
 
 
 def _remove_helper() -> None:
@@ -427,6 +437,73 @@ def _pull(service: Service, release: Release, running: str) -> str:
     return image
 
 
+def _service_options(create: list[str]) -> tuple[list[str], dict[str, str]]:
+    """Return the options and variables that give a helper the settings of the service.
+
+    *create* is the command that made its container. It has the paths of the environment
+    files, so the helper reads their present content, as the next container of the service.
+    Raise ``ValueError`` for an option that a helper cannot repeat. The values can be secret.
+    """
+    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False, exit_on_error=False)
+    for names in (["-e", "--env"], ["--env-file"], ["-v", "--volume"], ["--secret"], ["--security-opt"]):
+        parser.add_argument(*names, action="append", default=[])
+    parser.add_argument(*_NOT_REPEATED, dest="other", action="append", nargs="?")
+    for flag in "ditPq":  # They can stand in one group with another option.
+        parser.add_argument(f"-{flag}", action="store_true")
+    try:
+        found, _ = parser.parse_known_args(create[: create.index(_CURRENT)])
+    except argparse.ArgumentError:
+        raise ValueError from None
+    if found.other or any(option.startswith("label") for option in found.security_opt):
+        raise ValueError
+    options = [f"--secret={secret}" for secret in found.secret]
+    for file in found.env_file:
+        if not os.path.isabs(file):
+            raise ValueError
+        options.append(f"--env-file={file}")
+    for volume in found.volume:
+        source, target, *flags = volume.split(":")
+        # "Z" and "U" would take the files from the service.
+        if not re.fullmatch(rf"/.*|{_NAME}", source) or len(flags) > 1 or {*",".join(flags).split(",")} - {*_FLAGS}:
+            raise ValueError
+        options.append(f"--volume={source}:{target}:ro")
+    variables = {}
+    for item in found.env:
+        name, equals, value = item.partition("=")
+        if not equals:  # Podman takes the value from the environment of the unit.
+            raise ValueError
+        if re.fullmatch(_SETTING, name):
+            variables[name] = value
+    # Only the names are arguments: other accounts can read the command line of a process.
+    return [*options, *(f"--env={name}" for name in variables)], variables
+
+
+def _check_settings(service: Service, image: str) -> None:
+    """Refuse an update whose version would not start with the present settings. The service still runs."""
+    create = _inspect("container", service.container, "settings").get("Config", {}).get("CreateCommand") or []
+    try:
+        options, variables = _service_options(create)
+    except ValueError:
+        print("settings: not checked, because the options of the service container cannot be repeated")
+        return
+    with _removes_helper_on_failure():
+        probe = _helper(image, ["check-config", "--help"])
+        # Status 2: argparse does not know the command.
+        if _tool("settings", "podman", probe, _COMMAND_SECONDS, statuses=(0, 2), quiet=True).returncode == 2:
+            print("settings: not checked, because the new version has no check-config")
+            return
+        run = _helper(image, ["check-config"], options=options)
+        result = _tool(
+            "settings", "podman", run, _COMMAND_SECONDS, statuses=(0, 1, 125), quiet=True, variables=variables
+        )
+        if result.returncode == 125:
+            raise UpdaterError("settings: podman cannot use an environment file, a secret or a volume of the service")
+        if result.returncode == 1:
+            # Only names: the text of another version, or of Podman, can have a value.
+            names = ", ".join(sorted(set(re.findall(_SETTING, result.stderr.decode(errors="replace")))))
+            raise UpdaterError(f"settings: the new version refuses {names or 'them'}; the service still runs")
+
+
 def _check_work(storage: Storage, service: Service, running: str) -> int:
     """Step 4: check the space and the work in progress. Return the size limit of the backup."""
     needed = storage.database_bytes() + _MARGIN
@@ -457,6 +534,7 @@ def back_up(storage: Storage, service: Service, pin: str, *, retry: bool = False
     if release.digest == state.failed and not retry:
         raise UpdaterError(f"attempt: {release.digest} had its attempt; approve another digest or use --retry")
     image = _pull(service, release, running)
+    _check_settings(service, image)
     limit = _check_work(storage, service, running)
     opened = State("open", image=running, failed=release.digest)
     storage.save_state(opened)  # Step 5.

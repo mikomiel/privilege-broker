@@ -251,6 +251,17 @@ LINES
     expect_failure "had its attempt"
     [ "$(podman container inspect --format '{{.Id}}' privilege-broker)" = "$container" ] || fail "the service stopped"
 
+    step "An invalid setting: the service does not stop, and the attempt stays"
+    approve 90.0.5
+    cp -p /etc/privilege-broker/broker.env "$TRIAL/broker.env"
+    echo 'PVE_BROKER_NOTIFY_BACKEND=synthetic-value' >>/etc/privilege-broker/broker.env
+    container=$(podman container inspect --format '{{.Id}}' privilege-broker)
+    expect_failure "settings: the new version refuses PVE_BROKER_NOTIFY_BACKEND;"
+    if grep -F synthetic-value "$TRIAL/message"; then fail "the message has the value of a setting"; fi
+    expect_open 90.0.2
+    [ "$(podman container inspect --format '{{.Id}}' privilege-broker)" = "$container" ] || fail "the service stopped"
+    cp -p "$TRIAL/broker.env" /etc/privilege-broker/broker.env
+
     step "A version that changes the schema and is never ready, with a return (5 minutes)"
     approve 90.0.4
     systemctl start --no-block "$UPDATER"
