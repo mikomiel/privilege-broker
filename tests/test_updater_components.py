@@ -334,7 +334,11 @@ def test_a_first_version_needs_the_link_path_and_a_stopped_worker(person, capsys
     link.unlink()
     link.mkdir()
     assert person.upgrade() == 1
-    assert f"  mv {link} {link}-before\n" in capsys.readouterr().err
+    assert f"  mv {link} {link}-before\n  run upgrade X.Y.Z\n" in capsys.readouterr().err
+    for command in (("upgrade", NEW), ("return",)):
+        assert updater.main([*command, "--worker-unit", "my-worker.service"]) == 1
+        steps = "  run upgrade X.Y.Z --worker-unit my-worker.service\n  systemctl start my-worker.service\n"
+        assert steps in capsys.readouterr().err
     link.rmdir()
     assert person.upgrade() == 1
     assert "there is no version to go back to" in capsys.readouterr().err

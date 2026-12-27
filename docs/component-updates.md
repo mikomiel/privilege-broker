@@ -80,6 +80,9 @@ must act.
 
 ## A host without internet access
 
+Do this also on a host that can reach GitHub but not all hosts in the requirements above.
+Without `--from`, `cosign` gets its keys from the network and does not use the trusted root below.
+
 Use a trusted machine with internet access. It needs a [GitHub CLI](https://cli.github.com/) that has
 the command `gh attestation`, with a login. `amd64` or `arm64` is the architecture of the host:
 
@@ -93,8 +96,8 @@ for file in *.zip *.tar.gz; do
 done
 ```
 
-The MCP server file is only necessary for a host that has or gets it. Copy the directory to the
-host, with the `sha256:....jsonl` files and all names as they are. Links are refused.
+The MCP server file is only necessary with `--with-mcp-server`, or if an installed version has it.
+Copy the directory to the host, with the `sha256:....jsonl` files and all names as they are. Links are refused.
 
 **The trusted root** decides which signatures are valid. Install it once, before the first use.
 Make it on the trusted machine with [cosign](updater.md#install-cosign):

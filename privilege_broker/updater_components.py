@@ -157,10 +157,11 @@ def _open(unit: str | None) -> Iterator[Versions]:
         with open_versions(_BASE, _LINK) as versions:
             yield versions
     except NoVersionDirectories as exc:
+        option = "" if unit is None else f" --worker-unit {unit}"
         raise UpdaterError(
             f"{exc}. Nothing was changed. For the first use, read docs/component-updates.md, and then:\n"
             f"  systemctl stop {unit or _UNIT}\n  mv {_LINK} {_LINK}-before\n"
-            f"  run upgrade X.Y.Z\n  systemctl start {unit or _UNIT}"
+            f"  run upgrade X.Y.Z{option}\n  systemctl start {unit or _UNIT}"
         ) from None
 
 
