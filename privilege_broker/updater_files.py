@@ -1,8 +1,14 @@
 """The verified files of a release, for an update of the components or of the updater.
 
-:func:`fetch` gets the files from the public GitHub release. It writes the only copy
-that counts into a new directory that only root can read. ``cosign`` must accept each
-file as made by the release workflow of exactly this version. It opens no archive.
+:func:`fetch` gets the files from the public GitHub release, or copies them from a
+directory that a person filled. It then has the only copy that counts, in a new
+directory that only root can read. ``cosign`` must accept each file as made by the
+release workflow of exactly this version before an archive is opened.
+
+A directory for a host without internet access has the release files with their names,
+and for each file its attestation as ``gh attestation download FILE --repo
+mikomiel/privilege-broker`` writes it: ``sha256:<hash of the file>.jsonl``, with one
+bundle in each line. The trusted root of Sigstore is never read from that directory.
 
 It imports only the standard library, and no command uses it yet.
 """
@@ -10,6 +16,7 @@ It imports only the standard library, and no command uses it yet.
 from __future__ import annotations
 
 import base64
+import gzip
 import hashlib
 import http.client
 import json
@@ -18,9 +25,13 @@ import re
 import shutil
 import signal
 import stat
+import sys
+import tarfile
 import tempfile
 import urllib.parse
 import urllib.request
+import zipfile
+import zlib
 from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -30,6 +41,9 @@ from .updater_storage import UpdaterError, write_all
 
 _RELEASES = "https://github.com/mikomiel/privilege-broker/releases/download"
 _ATTESTATIONS = "https://api.github.com/repos/mikomiel/privilege-broker/attestations"
+_TRUSTED_ROOT = "/etc/privilege-broker/sigstore-root.json"
+# Usual names of a trusted root. A person must know that a copied one is not used.
+_COPIED_ROOTS = ("sigstore-root.json", "trusted_root.json", "trusted_root.jsonl", "trusted-root.json", "root.json")
 _ROOT_UID = 0
 _ARCHITECTURES = ("amd64", "arm64")
 WHEELS, MCP_SERVER, PACKAGE = "wheels", "mcp-server", "package"
@@ -38,20 +52,28 @@ _NAMES = {
     MCP_SERVER: "privilege-broker-mcp_{version}_linux_{architecture}.tar.gz",
     PACKAGE: "privilege_broker-{version}-py3-none-any.whl",
 }
+_PROGRAM = "privilege-broker-mcp"
 _FILE_LIMIT = 256 << 20
 _REPLY_LIMIT = 4 << 20
+_CONTENT_LIMIT = 512 << 20  # Of all files in one archive.
+_ENTRY_LIMIT = 500
 _STATEMENT_LIMIT = 10  # GitHub returns two for a release file.
 _REDIRECT_LIMIT = 5
 _DOWNLOAD_SECONDS = 900
 _REPLY_SECONDS = 60
 _SOCKET_SECONDS = 30
+_WHEEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+]*(-[A-Za-z0-9_.+]+){4,5}\.whl")
+_UNREADABLE = (EOFError, RuntimeError, ValueError, zlib.error, zipfile.BadZipFile, tarfile.TarError)
 
 
-def fetch(version: str, architecture: str, wanted: Collection[str], parent: str) -> Path:
+def fetch(
+    version: str, architecture: str, wanted: Collection[str], parent: str, source: str | None = None
+) -> Path:
     """Return a new directory in *parent* with the *wanted* verified files of a release.
 
     *wanted* has ``WHEELS``, ``MCP_SERVER`` or ``PACKAGE``. The release files keep their
-    names.
+    names. ``wheels/`` has the content of the wheel archive, and ``privilege-broker-mcp``
+    is the MCP server. No file is executable. *source* is the directory of ``--from``.
 
     The caller removes the directory. After a failure, it is removed here if possible. A
     killed process or a failed removal leaves a directory ``files-*`` in *parent*.
@@ -62,26 +84,60 @@ def fetch(version: str, architecture: str, wanted: Collection[str], parent: str)
         raise UpdaterError(f"files: the architecture must be one of {', '.join(_ARCHITECTURES)}")
     if not wanted or not set(wanted) <= set(_NAMES):
         raise UpdaterError("files: there is no valid list of files")
-    _require_only_root("files", parent)
+    _require_only_root("files", parent, stat.S_ISDIR)
     names = {kind: name.format(version=version, architecture=architecture) for kind, name in _NAMES.items()}
     with updater_storage._step("files"):
         directory = Path(tempfile.mkdtemp(prefix="files-", dir=parent))  # It has the mode 0700.
         try:
-            for kind in wanted:
-                path = directory / names[kind]
-                _download(f"{_RELEASES}/v{version}/{names[kind]}", path, _FILE_LIMIT, _DOWNLOAD_SECONDS)
-                _verify(path, version)
+            with _origin(version, source, directory) as (get_file, get_bundles, options):
+                for kind in wanted:
+                    get_file(names[kind], directory / names[kind])
+                    _verify(directory / names[kind], version, get_bundles, options)
+            # Nothing is opened before all files are verified.
+            if WHEELS in wanted:
+                _unpack_wheels(directory / names[WHEELS], names[PACKAGE])
+            if MCP_SERVER in wanted:
+                _unpack_program(directory / names[MCP_SERVER])
         except BaseException:
             shutil.rmtree(directory, ignore_errors=True)
             raise
     return directory
 
 
+@contextmanager
+def _origin(version: str, source: str | None, target: Path) -> Iterator[tuple[Callable, Callable, list[str]]]:
+    """Give a function for a release file, one for its bundles, and the options for cosign."""
+    if source is None:
+        yield (
+            lambda name, path: _download(f"{_RELEASES}/v{version}/{name}", path, _FILE_LIMIT, _DOWNLOAD_SECONDS),
+            _downloaded_bundles,
+            [],
+        )
+        return
+    trusted_root = target / "trusted-root.json"
+    directory = updater_storage._open_directory(os.path.abspath(source))
+    try:
+        for name in _COPIED_ROOTS:
+            if updater_storage._lstat(directory, name) is not None:
+                print(f"privilege-broker-updater: {name} in the copied directory is not used", file=sys.stderr)
+        # After the check, only root can change the file. The copy makes all calls of cosign use the same one.
+        _require_only_root("trusted root", _TRUSTED_ROOT, stat.S_ISREG)
+        _copy(directory, _TRUSTED_ROOT, trusted_root, _REPLY_LIMIT)  # An absolute path ignores the directory.
+        yield (
+            lambda name, path: _copy(directory, name, path, _FILE_LIMIT),
+            lambda digest, path: _copied_bundles(directory, digest, path),
+            ["--trusted-root", str(trusted_root)],
+        )
+        trusted_root.unlink()
+    finally:
+        os.close(directory)
+
+
 def _status(path: Path) -> os.stat_result:
     return os.lstat(path)
 
 
-def _require_only_root(step: str, path: str) -> None:
+def _require_only_root(step: str, path: str, expected: Callable[[int], bool]) -> None:
     """Refuse a path that another account can change, or that has a link.
 
     From the top, each directory that passes also protects the name of the next one.
@@ -93,14 +149,14 @@ def _require_only_root(step: str, path: str) -> None:
             status = _status(part)
         except OSError as exc:
             raise UpdaterError(f"{step}: {part} cannot be read: {exc.strerror}") from None
-        if not stat.S_ISDIR(status.st_mode):
-            raise UpdaterError(f"{step}: {part} is a link or not a directory")
+        if not (expected if part == Path(path) else stat.S_ISDIR)(status.st_mode):
+            raise UpdaterError(f"{step}: {part} is a link or has the wrong type")
         if status.st_uid != _ROOT_UID or status.st_mode & 0o022:
             raise UpdaterError(f"{step}: {part} must belong to root, without group or other write access")
 
 
-def _write(step: str, path: Path, read: Callable[[int], bytes], limit: int) -> None:
-    """Write at most *limit* bytes into a new file."""
+def _write(step: str, path: Path, read: Callable[[int], bytes], limit: int) -> int:
+    """Write at most *limit* bytes into a new file and return their number."""
     size = 0
     descriptor = os.open(path, updater_storage._NEW, 0o600)
     try:
@@ -111,6 +167,7 @@ def _write(step: str, path: Path, read: Callable[[int], bytes], limit: int) -> N
             write_all(descriptor, chunk)
     finally:
         os.close(descriptor)
+    return size
 
 
 @contextmanager
@@ -156,18 +213,35 @@ def _download(url: str, path: Path, limit: int, seconds: int) -> None:
         raise UpdaterError(f"{step}: the transfer over HTTPS failed: {reason}") from None
 
 
+def _copy(directory: int, name: str, path: Path, limit: int) -> None:
+    step = f"copy of {name}"
+    with updater_storage._step(step):
+        descriptor = os.open(name, updater_storage._READ, dir_fd=directory)
+        try:
+            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                raise UpdaterError(f"{step}: it is not a regular file")
+            _write(step, path, lambda size: os.read(descriptor, size), limit)
+        finally:
+            os.close(descriptor)
+
+
 def _downloaded_bundles(digest: str, path: Path) -> list:
     _download(f"{_ATTESTATIONS}/sha256:{digest}", path, _REPLY_LIMIT, _REPLY_SECONDS)
     return [entry["bundle"] for entry in json.loads(path.read_bytes())["attestations"]]
 
 
-def _verify(path: Path, version: str) -> None:
+def _copied_bundles(directory: int, digest: str, path: Path) -> list:
+    _copy(directory, f"sha256:{digest}.jsonl", path, _REPLY_LIMIT)
+    return [json.loads(line) for line in path.read_bytes().splitlines() if line.strip()]
+
+
+def _verify(path: Path, version: str, get_bundles: Callable[[str, Path], list], options: list[str]) -> None:
     """Fail unless cosign accepts one statement of the release workflow for this file and name."""
     with path.open("rb") as file:
         digest = hashlib.file_digest(file, "sha256").hexdigest()
     reply, candidate = path.with_name("attestations"), path.with_name("bundle.json")
     try:
-        bundles = _downloaded_bundles(digest, reply)
+        bundles = get_bundles(digest, reply)
     except (ValueError, TypeError, KeyError, RecursionError):
         raise UpdaterError(f"attestation: the reply for {path.name} cannot be read") from None
     if len(bundles) > _STATEMENT_LIMIT:
@@ -176,7 +250,7 @@ def _verify(path: Path, version: str) -> None:
     for bundle in bundles:
         candidate.write_text(json.dumps(bundle), encoding="utf-8")
         arguments = ["verify-blob-attestation", "--type", "slsaprovenance1", *updater._identity(version)]
-        arguments += ["--bundle", str(candidate), str(path)]
+        arguments += [*options, "--bundle", str(candidate), str(path)]
         try:
             updater._tool("attestation", updater._COSIGN, arguments, updater._COSIGN_SECONDS)
             _require_name(bundle, path.name, digest)
@@ -199,3 +273,66 @@ def _require_name(bundle: dict, name: str, digest: str) -> None:
         found = False
     if not found:
         raise UpdaterError(f"attestation: the statement does not name {name}")
+
+
+@contextmanager
+def _readable(archive: Path) -> Iterator[None]:
+    try:
+        yield
+    except UpdaterError:
+        raise
+    except _UNREADABLE as exc:
+        raise UpdaterError(f"archive: {archive.name} cannot be read: {type(exc).__name__}") from None
+
+
+def _entry(ok: bool, archive: Path, name: str) -> None:
+    if not ok:
+        raise UpdaterError(f"archive: {archive.name} has an unexpected entry {name[:100]!a}")
+
+
+def _unpack_wheels(path: Path, package: str) -> None:
+    """Write the wheels of the flat archive into ``wheels/``."""
+    target = path.with_name("wheels")
+    target.mkdir(0o700)
+    names = set()
+    rest = _CONTENT_LIMIT
+    with _readable(path), zipfile.ZipFile(path) as archive:
+        entries = archive.infolist()
+        if len(entries) > _ENTRY_LIMIT:
+            raise UpdaterError(f"archive: {path.name} has more than {_ENTRY_LIMIT} entries")
+        for entry in entries:
+            name = entry.orig_filename  # The other name ends at a NUL character.
+            regular = entry.create_system == 3 and stat.S_ISREG(entry.external_attr >> 16)
+            # The release stores the wheels. Python has no memory limit for each kind of compression.
+            stored = entry.compress_type == zipfile.ZIP_STORED and entry.file_size == entry.compress_size
+            plain = _WHEEL.fullmatch(name) is not None and name.lower() not in names
+            _entry(regular and stored and plain, path, name)
+            names.add(name.lower())
+            with archive.open(entry) as file:
+                rest -= _write("archive", target / name, file.read, rest)
+    if not (target / package).exists():
+        raise UpdaterError(f"archive: {path.name} does not have {package}")
+
+
+def _unpack_program(path: Path) -> None:
+    """Write only the program. The archive also has directories and licences below one directory."""
+    top = path.name.removesuffix(".tar.gz")
+    plain = path.with_name("archive.tar")
+    # Unpacked first with a limit, because a header can also have any size.
+    with _readable(path), gzip.open(path) as packed:
+        _write("archive", plain, packed.read, _CONTENT_LIMIT)
+    names = set()
+    with _readable(path), tarfile.open(plain, "r:") as archive:
+        for entry in archive:
+            parts = entry.name.split("/")
+            ok = entry.type in (tarfile.REGTYPE, tarfile.DIRTYPE) and parts[0] == top
+            ok = ok and all(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", part) for part in parts)
+            _entry(ok and entry.name not in names and len(names) < _ENTRY_LIMIT, path, entry.name)
+            names.add(entry.name)
+            if entry.name == f"{top}/{_PROGRAM}":
+                _entry(entry.isreg(), path, entry.name)
+                with archive.extractfile(entry) as file:
+                    _write("archive", path.with_name(_PROGRAM), file.read, _CONTENT_LIMIT)
+    plain.unlink()
+    if f"{top}/{_PROGRAM}" not in names:
+        raise UpdaterError(f"archive: {path.name} does not have {_PROGRAM}")
