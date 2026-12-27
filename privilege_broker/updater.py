@@ -379,13 +379,21 @@ def _wait(attempt: Callable[[], None]) -> None:
         time.sleep(_RETRY_SECONDS)
 
 
-def _require_ready(service: Service, version: str) -> None:
-    """Refuse a success for the running *version* while it is not ready. A start gets the time of ``_wait``."""
+def _require_ready(service: Service, version: str, image: str) -> None:
+    """Refuse a success if *version* is not ready, or if its *image* does not run after the wait."""
+    journal, failure = f"read journalctl -u {service.unit}", None
     try:
         _wait(lambda: _ready(service.container))
     except UpdaterError as exc:
-        journal = f"read journalctl -u {service.unit}"
-        raise UpdaterError(f"result: {version} runs, but it is not ready: {exc}; {journal}") from exc
+        failure = exc
+    try:
+        running = running_release(service.container)[2]  # The check of readiness names only the container.
+    except UpdaterError as exc:
+        raise UpdaterError(f"result: it is not known which version runs: {exc}; {journal}") from exc
+    if running != image:
+        raise UpdaterError(f"result: another version runs now, not {version}; {journal}")
+    if failure is not None:
+        raise UpdaterError(f"result: {version} runs, but it is not ready: {failure}; {journal}")
 
 
 def _set_tag(image: str, name: str) -> None:
@@ -574,7 +582,7 @@ def back_up(storage: Storage, service: Service, pin: str, *, retry: bool = False
         raise UpdaterError("state: an earlier update is not complete")
     version, running, release = find_update(pin, service.container)
     if release is None:
-        _require_ready(service, version)  # An earlier run can have failed there, after the opening.
+        _require_ready(service, version, running)  # An earlier run can have failed there, after the opening.
         return None
     if release.digest == state.failed and not retry:
         raise UpdaterError(f"attempt: {release.digest} had its attempt; approve another digest or use --retry")
@@ -790,9 +798,7 @@ def _start_update(service: Service, updater: str, release: Release) -> int:
     if version == release.version and f"{_IMAGE}@{release.digest}" in digests:
         if failure is not None:
             raise UpdaterError(f"result: {version} runs, but without a proven success: {failure}; {journal}")
-        _require_ready(service, version)
-        if running_release(service.container)[2] != image:  # The check names only the container.
-            raise UpdaterError(f"result: {version} does not run now; {journal}")
+        _require_ready(service, version, image)
         print(f"Updated: {version} runs.")
         return 0
     if not waits:
@@ -840,7 +846,7 @@ def approve(pin: str, service: Service, updater: str, version: str, digest: str 
     with open_storage(service.database) as storage:
         os.environ["HOME"] = updater_storage._STATE_DIRECTORY  # As in apply.
         seen = _situation(storage, pin, service, updater)
-    state, _, (running, digests, _) = seen
+    state, _, (running, digests, running_image) = seen
     if _order(version) < _order(running):
         raise UpdaterError(f"version: {version} is older than the running {running}")
     try:
@@ -857,7 +863,7 @@ def approve(pin: str, service: Service, updater: str, version: str, digest: str 
     if version == running:
         if f"{_IMAGE}@{found}" not in digests:
             raise UpdaterError(f"version: the running {running} does not have the digest {found}")
-        _require_ready(service, version)
+        _require_ready(service, version, running_image)
         with open_storage(service.database) as storage:
             _require_unchanged(storage, seen, pin, service, updater)
         print(f"{version} runs already with this digest. The consent file was not changed.")
