@@ -329,6 +329,14 @@ def _open_release() -> http.client.HTTPResponse:
     return urllib.request.build_opener(RejectRedirects).open(request, timeout=_LATEST_SECONDS)
 
 
+def _program() -> str:
+    """Return this command for a shell: the path of the installed program, which PATH need not have."""
+    name, path = "privilege-broker-updater", os.path.abspath(sys.argv[0])
+    # A link can have another name. For ``python -m`` and for a call of ``main``, argv[0] is another file.
+    installed = os.path.basename(os.path.realpath(path)) == name and os.access(path, os.X_OK)
+    return shlex.quote(path) if installed else name
+
+
 def _release_notice(known: str) -> None:
     """Print one line if GitHub names a release after *known*. The reply is untrusted and changes nothing."""
     # The timeout of urllib is for each read, so a slow reply also needs a deadline.
@@ -345,7 +353,7 @@ def _release_notice(known: str) -> None:
         print("The lookup of a newer release failed.")
         return
     if _order(latest) > _order(known):
-        approve = f"privilege-broker-updater approve {latest}"
+        approve = f"{_program()} approve {latest}"
         print(f"Newer release: {latest}. Notes: {_NOTES}{latest} Approve it with: {approve}")
 
 

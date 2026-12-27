@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import io
 import json
+import shlex
+import subprocess
 import threading
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -63,6 +65,47 @@ def test_a_newer_release_is_named_with_its_command(host, capsys, monkeypatch, ap
         "Approve it with: privilege-broker-updater approve 0.20.1\n"
     )
     assert host.pin.read_bytes() == before
+
+
+def named_command(capsys, monkeypatch, program: str) -> str:
+    """Return the command of the notice when argv[0] is *program*."""
+    monkeypatch.setattr("sys.argv", [program])
+    answer(monkeypatch, release("v0.20.1"))
+    updater._release_notice("0.8.0")
+    return capsys.readouterr().out.removesuffix("\n").partition("Approve it with: ")[2]
+
+
+def installed(path) -> str:
+    path.parent.mkdir(exist_ok=True)
+    path.write_text('#!/bin/sh\necho "$@"\n')
+    path.chmod(0o755)
+    return str(path)
+
+
+@pytest.mark.parametrize("called", ["absolute", "relative", "link"])
+def test_the_command_names_the_installed_program(tmp_path, capsys, monkeypatch, called) -> None:
+    program = installed(tmp_path / "a directory" / "privilege-broker-updater")
+    monkeypatch.chdir(tmp_path)
+    if called == "relative":
+        program = "a directory/privilege-broker-updater"
+    elif called == "link":
+        (tmp_path / "other name").symlink_to(program)
+        program = str(tmp_path / "other name")
+    command = named_command(capsys, monkeypatch, program)
+    assert shlex.split(command) == [str(tmp_path / program), "approve", "0.20.1"]
+    monkeypatch.chdir("/")
+    result = subprocess.run(command, shell=True, capture_output=True, text=True, check=True)
+    assert result.stdout == "approve 0.20.1\n"
+
+
+@pytest.mark.parametrize("name", ["updater.py", "pytest", "missing/privilege-broker-updater"])
+def test_the_command_keeps_the_bare_name_without_a_program_path(tmp_path, capsys, monkeypatch, name) -> None:
+    if name == "pytest":
+        installed(tmp_path / name)
+    elif name == "updater.py":
+        (tmp_path / name).touch()
+    command = named_command(capsys, monkeypatch, str(tmp_path / name))
+    assert command == "privilege-broker-updater approve 0.20.1"
 
 
 @pytest.mark.parametrize(("approved", "status", "tag"), [
