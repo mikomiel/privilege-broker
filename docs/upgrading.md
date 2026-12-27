@@ -50,15 +50,19 @@ executor.
    upgrade, because 0.12.0 ignores them.
 3. Upgrade the service in one of these ways:
    - With the [updater](updater.md): [upgrade the updater first](#upgrade-the-updater-first).
-     Then run its command [`approve 0.13.0`](updater.md#approve-an-update). It waits for
-     work in progress and makes the backup.
+     Then run its command [`approve 0.13.0`](updater.md#approve-an-update). It makes the
+     backup. Continue only when it ends with status 0. With status 3, work
+     is in progress and 0.12.0 still runs: the timer tries again. To see the result, run
+     `approve 0.13.0` again later.
    - By hand: wait until no request is pending or approved, and the worker or the
      executor has a result for each request. This is a precaution. Stop the bridge, the
      worker and your UniFi executor. Then stop the service and make a
      [backup of the database](database.md#check-for-work-and-make-a-backup). The schema
      stays at step 15, so this is also a precaution. Start the new service with the same
      settings, and then the bridge, the worker and the executor.
-4. Upgrade the bridge, the worker and the MCP server now or later, because this mix is
+4. Only when 0.13.0 of the service runs and is
+   [ready](database.md#check-that-the-service-is-ready), upgrade the bridge, the worker and
+   the MCP server. You can do this now or later, because an older component is
    [supported](#supported-versions-of-the-components). They need the new release to report
    their version. The behavior of the dispatcher and the node files did not change.
 5. Do the [checks after the upgrade](#after-the-upgrade). The console then shows
@@ -67,7 +71,8 @@ executor.
 ### Upgrade the updater first
 
 The updater does not upgrade itself. Only the updater of 0.13.0 has `approve`, and only it
-checks the settings of the new version before it closes the service. The version of the
+checks the settings of the new version before it closes the service, if it
+[can repeat the options](updater.md#install-the-units) of your container. The version of the
 updater does not depend on the version of the service. On a host with an updater of an
 earlier release:
 
@@ -97,7 +102,7 @@ If your units, files or container have other names than the sample units, give t
 | Components of 0.12.0 do not send these headers. The console shows them as `unknown`. | None. |
 | The MCP server gives its version to the [bridge command](configuration.md#bridge-command) with each create call. A bridge command of 0.12.0 refuses this, and the server then [starts it once more without the version](configuration.md#mcp-server). | None with the bridge command of this project. If `PVE_MCP_COMMAND` starts your own program, accept the optional member `mcp_server_version` in the frame. |
 | `GET /metrics` has a new [metric](configuration.md#metrics), `privilege_broker_build_info`, with the version of the service in a label. | None. |
-| The updater runs [`check-config`](database.md#check-the-settings) of the new version before it closes the service. If a setting is invalid, [the run fails and the service continues](updater.md#install-the-units). | Correct the setting that the message names. The next run tries again. |
+| The updater runs [`check-config`](database.md#check-the-settings) of the new version before it closes the service. If a setting is invalid, [the run fails and the service continues](updater.md#install-the-units). It skips this check, says so and continues, if the container has an option that it cannot repeat, for example `--user`, `--mount` or a volume with `:Z`. | Correct the setting that the message names. The next run tries again. If the check is skipped, [run it by hand](database.md#check-the-settings) before you approve. |
 | A run of the updater also fails if the approved version runs already but is not ready within a minute. An earlier updater reported a success without this check. | Before you start the timer again, make sure that the service is [ready](database.md#check-that-the-service-is-ready). |
 | There is now a rule for the [supported versions of the components](#supported-versions-of-the-components): the same and the previous minor release, and the broker first. | If a component is older than 0.12.0, upgrade it directly after the service. |
 
