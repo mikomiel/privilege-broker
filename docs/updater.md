@@ -57,7 +57,8 @@ The sample units expect these values. Change them in the unit if yours differ.
 `apply` needs a running release and a new release that have
 `privilege-broker-state`. Releases 0.9.0 and earlier do not have it.
 
-The host needs Podman, systemd and Python 3.11 or newer with `venv`. SELinux is
+The host needs Podman 4.8 or later, systemd and Python 3.11 or newer with `venv`. With an
+earlier Podman, the sample unit has no writable `/tmp`. SELinux is
 not tested. There, the containers of the updater must also have access to the
 directory of the database.
 

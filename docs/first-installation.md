@@ -32,7 +32,7 @@ that runs the broker.
 
 ## What you need
 
-- A broker host with Linux and systemd, with Podman 4.6 or later, OpenSSL, `curl`, `git`
+- A broker host with Linux and systemd, with Podman 4.8 or later, OpenSSL, `curl`, `git`
   and the OpenSSH client, for example Debian 13 or Ubuntu 24.04. Debian 12 has Podman 4.3,
   which cannot read the unit file of step 5. This guide does not cover Docker: it has no
   such unit files, and the updater does not support it.
