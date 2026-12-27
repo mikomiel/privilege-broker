@@ -1,24 +1,66 @@
 # Upgrade
 
-This page is for a person who runs release 0.7.0, 0.8.0, 0.9.0 or 0.10.0. Releases
-0.7.0 to 0.9.0 do not have `privilege-broker-state`, so make the backup with
-[`sqlite3`](database.md#upgrade). With 0.10.0, you can use its
+This page is for a person who runs release 0.7.0, 0.8.0, 0.9.0, 0.10.0 or 0.11.0.
+Releases 0.7.0 to 0.9.0 do not have `privilege-broker-state`, so make the backup with
+[`sqlite3`](database.md#upgrade). With 0.10.0 or 0.11.0, you can use its
 [`backup` command](database.md#check-for-work-and-make-a-backup).
 
-You do not need to install the releases between your release and the new one,
-because the first start runs all missing database steps.
+You do not need to install the releases between your release and 0.12.0, because the
+first start runs all missing database steps. In each row, correct the settings before
+the start and use the files of 0.12.0. The schema is then step 15.
 
-| Upgrade | Read |
+| Upgrade to 0.12.0 from | Read |
 | --- | --- |
-| 0.10.0 to 0.11.0 | [From 0.10.0 to 0.11.0](#from-0100-to-0110) |
-| 0.9.0 to 0.11.0 | First the [changes in 0.11.0](#changes-in-0110): correct the settings before the start. Then [From 0.9.0 to 0.10.0](#from-090-to-0100), with the 0.11.0 files. The first start changes the schema from step 8 to step 14. |
-| 0.8.0 to 0.11.0 | First the changes in [0.10.0](#changes-in-0100) and [0.11.0](#changes-in-0110): correct the settings before the start. Then [From 0.8.0 to 0.9.0](#from-080-to-090), with the 0.11.0 files. The first start changes the schema from step 7 to step 14. |
-| 0.7.0 to 0.11.0 | First the changes in [0.9.0](#changes-in-090), [0.10.0](#changes-in-0100) and [0.11.0](#changes-in-0110): correct the settings before the start. Then [From 0.7.0 to 0.8.0](#from-070-to-080), with the 0.11.0 files. |
-| 0.9.0 to 0.10.0 | [From 0.9.0 to 0.10.0](#from-090-to-0100) |
-| 0.8.0 to 0.10.0 | [From 0.8.0 to 0.9.0](#from-080-to-090), with the 0.10.0 files. The first start changes the schema from step 7 to step 14. Then the [changes in 0.10.0](#changes-in-0100). |
-| 0.7.0 to 0.10.0 | [From 0.7.0 to 0.8.0](#from-070-to-080), with the 0.10.0 files. Then the changes in [0.9.0](#changes-in-090) and [0.10.0](#changes-in-0100). |
-| 0.8.0 to 0.9.0 | [From 0.8.0 to 0.9.0](#from-080-to-090) |
-| 0.7.0 to 0.8.0 | [From 0.7.0 to 0.8.0](#from-070-to-080) |
+| 0.11.0 | [From 0.11.0 to 0.12.0](#from-0110-to-0120) |
+| 0.10.0 | The changes in [0.11.0](#changes-in-0110) and [0.12.0](#changes-in-0120). Then [From 0.10.0 to 0.11.0](#from-0100-to-0110). The schema changes from step 14. |
+| 0.9.0 | The changes in [0.11.0](#changes-in-0110) and [0.12.0](#changes-in-0120). Then [From 0.9.0 to 0.10.0](#from-090-to-0100). The schema changes from step 8. |
+| 0.8.0 | The changes in [0.10.0](#changes-in-0100), [0.11.0](#changes-in-0110) and [0.12.0](#changes-in-0120). Then [From 0.8.0 to 0.9.0](#from-080-to-090). The schema changes from step 7. |
+| 0.7.0 | The changes in [0.9.0](#changes-in-090), [0.10.0](#changes-in-0100), [0.11.0](#changes-in-0110) and [0.12.0](#changes-in-0120). Then [From 0.7.0 to 0.8.0](#from-070-to-080). |
+
+For an upgrade to an earlier release, use the upgrade page of that release.
+
+## From 0.11.0 to 0.12.0
+
+1. Wait until no request is pending or approved, and the worker or the executor has a
+   result for each request. This is a precaution.
+2. Read the [changes in 0.12.0](#changes-in-0120).
+3. Stop the bridge, the worker and your UniFi executor. Then stop the service and make
+   a [backup of the database](database.md#check-for-work-and-make-a-backup). **Without
+   this backup, you cannot return to 0.11.0.**
+4. Start the new service with the same settings. The first start changes the database
+   schema from step 14 to step 15, which adds an index.
+5. Start the bridge, the worker and the executor. The bridge, the worker, the
+   dispatcher, the node files and the MCP server did not change, so you do not need to
+   upgrade them. A mix of 0.11.0 and 0.12.0 was not run as a test.
+6. Do the [checks after the upgrade](#after-the-upgrade).
+
+### Changes in 0.12.0
+
+The changes are in the [UniFi provider](configuration.md#unifi-firewall-approvals).
+There is no new setting.
+
+| Change | Action |
+| --- | --- |
+| Release 0.11.0 does not start with the upgraded database. | Keep the backup until you are sure that you do not [return](#return-to-0110). |
+| A new operation, `policy_batch`, changes up to 20 policies of one zone pair with one approval. Each zone pair in `targets` permits it without a new setting. A batch that also changes the order needs `allow_reorder`. | Check that `targets` lists only zone pairs for which you permit a batch. |
+| An executor gets a batch only if it names `policy_batch` in `X-UniFi-Executor-Capabilities`. With an executor that does not, you can approve a batch, but nobody can claim it, and it expires. | Upgrade the service first. Then add the support to your executor, and only then send batches. |
+| Release 0.11.0 does not know this capability. It refuses (HTTP 400) each work, claim and recovery call that names it, also for other operations. It refuses (HTTP 422) a `policy_batch` request. | Do not add the capability to an executor of a 0.11.0 service. |
+
+New and optional: a requester can list its own UniFi requests with
+`GET /v1/unifi/requests`. Release 0.11.0 replies 405. If your TLS frontend permits only
+listed methods, permit `GET` on this path.
+
+### Return to 0.11.0
+
+Release 0.11.0 reports that it knows only 14 schema steps, does not start and does not
+change the database. Remove `policy_batch` from the capabilities of your executor. Stop
+the bridge, the worker, the executor and the service. Then
+[restore the backup](database.md#restore-a-backup) from before the upgrade. Read there
+first what a restored database does not contain. Start 0.11.0.
+
+A return to 0.10.0 needs the same backup. Then also undo the settings in
+[Return to 0.10.0](#return-to-0100). The refusal of 0.10.0 and 0.11.0 to start was
+tested with the source of these releases and a test database. A restore after 0.12.0 was not tested.
 
 ## From 0.10.0 to 0.11.0
 
@@ -27,8 +69,9 @@ because the first start runs all missing database steps.
 2. Read the [changes in 0.11.0](#changes-in-0110) and correct the settings of the
    service and the worker.
 3. Stop the bridge and the worker. Then stop the service and make a
-   [backup of the database](database.md#check-for-work-and-make-a-backup). The schema
-   stays at step 14, so this is a precaution.
+   [backup of the database](database.md#check-for-work-and-make-a-backup). With 0.11.0,
+   the schema stays at step 14, so this is a precaution. With a later release, you need
+   the backup to return.
 4. Start the new service with the corrected settings.
 5. Start the bridge and the worker. The service, the worker and the MCP server need
    the new release to get its changes. The behavior of the bridge did not change, and
@@ -79,7 +122,8 @@ New and optional:
 ### Return to 0.10.0
 
 The database schema is step 14 in both releases, so 0.10.0 starts with the database of
-0.11.0. You do not need the backup. A start of 0.10.0 after 0.11.0 was tested with an
+0.11.0. You do not need the backup. After 0.12.0 or later, you
+[need it](#return-to-0110). A start of 0.10.0 after 0.11.0 was tested with an
 empty database. A return with real data was not tested. Stop the bridge, the worker and
 the service, undo these settings and start 0.10.0:
 
@@ -296,7 +340,7 @@ If the versions are different for some time:
 
 Stop the bridge and the worker first. Then follow
 [Return to an earlier release](database.md#return-to-an-earlier-release). Release
-0.7.0 starts with the database of 0.8.0 to 0.11.0, so you do not need the backup. After
+0.7.0 starts with the database of 0.8.0 to 0.12.0, so you do not need the backup. After
 the return:
 
 - `execution_state` is always `not_executed` again, and the reports are not visible.
@@ -308,3 +352,5 @@ the return:
 - The passkeys and the operator sessions stay valid. The next start of 0.9.0 or later
   does not accept a session that 0.7.0 started.
 - The service starts without notifications when the webhook file is not usable.
+- `policy_batch` does not exist. A batch request stays in the database. In a test,
+  0.7.0 could not show its approval page and refused the approval.
