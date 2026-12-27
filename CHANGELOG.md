@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.13.0](https://github.com/mikomiel/privilege-broker/compare/v0.12.0...v0.13.0) (2026-12-27)
+
+
+### Features
+
+* **dispatcher:** test the settings and the claims without a request ([#344](https://github.com/mikomiel/privilege-broker/issues/344)) ([d062e3b](https://github.com/mikomiel/privilege-broker/commit/d062e3bee3edb2fbe18832293167b32628f3b6f2)), refs [#327](https://github.com/mikomiel/privilege-broker/issues/327)
+* show the version of the running service ([#332](https://github.com/mikomiel/privilege-broker/issues/332)) ([47a1478](https://github.com/mikomiel/privilege-broker/commit/47a1478cf06f56c4c569e6a97e715557940b010a)), refs [#327](https://github.com/mikomiel/privilege-broker/issues/327)
+* show the versions of the worker, the bridge and the MCP server ([#335](https://github.com/mikomiel/privilege-broker/issues/335)) ([06338ee](https://github.com/mikomiel/privilege-broker/commit/06338ee049b80ee051b8c1ace3dd251f58798903)), refs [#327](https://github.com/mikomiel/privilege-broker/issues/327)
+* **state:** add check-config and schema to privilege-broker-state ([#333](https://github.com/mikomiel/privilege-broker/issues/333)) ([a7d44fa](https://github.com/mikomiel/privilege-broker/commit/a7d44fafc5b8361e608162ce601821d63a742506))
+* **updater:** approve a version with one command ([#339](https://github.com/mikomiel/privilege-broker/issues/339)) ([f2f0da1](https://github.com/mikomiel/privilege-broker/commit/f2f0da1b84d51c55c7cb4149f8ffe39761b44857)), refs [#327](https://github.com/mikomiel/privilege-broker/issues/327)
+* **updater:** check a host with doctor ([#343](https://github.com/mikomiel/privilege-broker/issues/343)) ([a9d424e](https://github.com/mikomiel/privilege-broker/commit/a9d424e42b841ed3e5ab194c250ba78095e187db)), refs [#327](https://github.com/mikomiel/privilege-broker/issues/327)
+* **updater:** check the settings before the service closes ([#336](https://github.com/mikomiel/privilege-broker/issues/336)) ([2bc1af4](https://github.com/mikomiel/privilege-broker/commit/2bc1af4e113568a58b21795cdea7d03d6dff3d57)), refs [#327](https://github.com/mikomiel/privilege-broker/issues/327)
+* **updater:** get the verified files of a release ([#342](https://github.com/mikomiel/privilege-broker/issues/342)) ([e7fad85](https://github.com/mikomiel/privilege-broker/commit/e7fad85dc8570f467bba2eb1b443375fefd1cc68)), refs [#327](https://github.com/mikomiel/privilege-broker/issues/327)
+* **worker:** test the settings without a start ([#340](https://github.com/mikomiel/privilege-broker/issues/340)) ([ba8e75d](https://github.com/mikomiel/privilege-broker/commit/ba8e75dd651b38d887db1dc36f440718edacb52c)), refs [#327](https://github.com/mikomiel/privilege-broker/issues/327)
+
 ## [0.12.0](https://github.com/mikomiel/privilege-broker/compare/v0.11.0...v0.12.0) (2026-12-27)
 
 
