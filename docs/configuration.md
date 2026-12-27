@@ -1680,6 +1680,14 @@ stream input, withhold EOF or grow the process before authorization runs. A term
 character device as stdin is refused before the first read. It prints one JSON document and exits with the operation's exit code,
 `1` for a refusal or `3` for `not_on_this_node`.
 
+With `--check` it tests the policy, the lease key, the container directory and the
+claim database, and reads no request. Run it as the account of the dispatcher. It
+prints one line and exits with status `0`, or `1` for a problem. It tests the schema
+in a copy in memory, so it changes no claim and other dispatchers can continue.
+SQLite can leave a `-wal` and a `-shm` file beside the database, as in a start. A
+missing database passes when the account can create it. The check does not test the
+sudo rules or `pct`.
+
 The dispatcher enforces, in order: request shape, lease structure, audience,
 profile, `max_dispatches == 1`, signature, the current target policy, the lease
 TTL, the execution digest rebuilt from the actual action and container, action
