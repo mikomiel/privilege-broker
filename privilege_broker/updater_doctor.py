@@ -1,0 +1,204 @@
+"""The command ``doctor``: check a host for an update, and change nothing.
+
+It uses the checks of ``updater``. A line has no text of another program, because
+that text can have the value of a setting or the password of a proxy.
+It imports only the standard library.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import sys
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from pathlib import PurePosixPath
+
+from . import updater, updater_storage
+from .updater_storage import UpdaterError
+
+_PODMAN_MINIMUM = (4, 6)  # The sample Quadlet file uses Pull=, which is new in Podman 4.6.
+_QUADLETS = "/etc/containers/systemd"
+_UNITS = "/etc/systemd/system"
+
+
+class _Failed(Exception):
+    def __init__(self, reason: str, correction: str) -> None:
+        super().__init__(reason, correction)
+
+
+class _Skipped(Exception):
+    """The check has the same cause as an earlier failure."""
+
+
+@contextmanager
+def _corrects(correction: str, reason: str | None = None) -> Iterator[None]:
+    """Turn a failed step into a failed check. Without *reason*, show the message of the updater.
+
+    Give *reason* for each step that runs a program.
+    """
+    try:
+        yield
+    except UpdaterError as exc:
+        raise _Failed(reason or str(exc), correction) from None
+
+
+def _require(condition: bool, reason: str, correction: str) -> None:
+    if not condition:
+        raise _Failed(reason, correction)
+
+
+def diagnose(pin: str, service: updater.Service, unit: str) -> int:
+    """Print one line for each check. Return 0 only if each check passed."""
+    if not re.fullmatch(updater._UNIT, unit):
+        raise UpdaterError("doctor: the name of the updater unit is not valid")
+    passed: set[str] = set()
+    results: list[bool] = []
+    running = ""  # The ID of the image of the container.
+    create: list[str] = []  # The command that made the container.
+    timer = updater._timer(unit)
+    current, image = updater._CURRENT, updater._IMAGE
+    state_directory = updater_storage._STATE_DIRECTORY
+
+    def check(name: str, test: Callable[[], None], *needs: str) -> None:
+        missing = [need for need in needs if need not in passed]
+        try:
+            if missing:
+                raise _Skipped(missing[0])
+            test()
+        except _Skipped as cause:
+            print(f"not checked: {name} (needs: {cause})")
+        except _Failed as failure:
+            reason, correction = failure.args
+            print(f"FAIL: {name}: {reason}. Correction: {correction}")
+        else:
+            passed.add(name)
+            print(f"ok: {name}")
+        results.append(name in passed)
+
+    def root() -> None:
+        command = f"sudo {sys.argv[0]} doctor, with the same options"
+        _require(os.geteuid() == updater._PIN_OWNER, "it does not run as root", command)
+
+    def podman() -> None:
+        wanted = ".".join(map(str, _PODMAN_MINIMUM))
+        correction = f"install Podman {wanted} or later with the package manager of this host"
+        arguments = ["version", "--format", "{{.Client.Version}}"]
+        with _corrects(correction, "podman is missing or does not run"):
+            output = updater._tool("podman", "podman", arguments, updater._PODMAN_SECONDS, quiet=True).stdout
+        found = re.match(r"(\d+)\.(\d+)", output.decode(errors="replace"))
+        _require(bool(found) and tuple(map(int, found.groups())) >= _PODMAN_MINIMUM, "it is too old", correction)
+
+    def cosign() -> None:
+        correction = f"install -o root -g root -m 0755 cosign {updater._COSIGN}, "
+        correction += 'after the download of "Install cosign" in docs/updater.md'
+        with _corrects(correction, f"{updater._COSIGN} is missing or does not run"):
+            updater._tool("cosign", updater._COSIGN, ["version"], updater._PODMAN_SECONDS, quiet=True)
+
+    def loaded(name: str, correction: str) -> None:
+        with _corrects(f"make systemctl show {name} work on this host", "systemctl does not answer"):
+            state = updater._unit_property(name, "LoadState")
+        passed.add("systemd")
+        _require(state == "loaded", f"{name} is not loaded", correction)
+
+    def service_unit() -> None:
+        quadlet = f"{_QUADLETS}/{service.unit.removesuffix('.service')}.container"
+        loaded(service.unit, f"install {quadlet} from examples/updater/privilege-broker.container")
+        with _corrects(f"systemctl status {service.unit}", "systemctl does not answer"):
+            active = updater._unit_property(service.unit, "ActiveState")
+        _require(active == "active", f"{service.unit} is not active", f"systemctl start {service.unit}")
+
+    def container() -> None:
+        nonlocal running, create
+        try:
+            entry, running = updater._running_container(service.container)
+        except UpdaterError:
+            if "service unit" not in passed:
+                raise _Skipped("service unit") from None
+            correction = f"set ContainerName={service.container} in the .container file of {service.unit}"
+            raise _Failed(f"no container {service.container} runs", correction) from None
+        create = (entry.get("Config") or {}).get("CreateCommand") or []
+
+    def running_image() -> None:
+        with _corrects(f"podman tag {image}@sha256:DIGEST {current}", "the image has no usable version label"):
+            _, digests, _ = updater.running_release(service.container)
+        released = any(str(digest).startswith(f"{image}@") for digest in digests)
+        _require(released, "the image has no registry digest of a release", f"podman pull {image}@sha256:DIGEST")
+
+    def current_tag() -> None:
+        with _corrects(f"podman tag {running} {current}", f"{current} does not name the running image"):
+            updater._require_current(running)
+
+    def container_tag() -> None:
+        correction = f"set Image={current} in the .container file of {service.unit}"
+        _require(current in create, f"the container was not made from {current}", correction)
+
+    def database() -> None:
+        correction = "give --database the path of the database on this host"
+        with _corrects(correction), updater_storage.read_storage(service.database) as storage:
+            storage.database_status()
+
+    def database_in_use() -> None:
+        inside = PurePosixPath("/state") / os.path.basename(service.database)
+        correction = f"give --database the host file of {updater._DATABASE_SETTING}, which the sample has as {inside}"
+        with _corrects(correction, "the container does not use this file"):
+            updater._check_database(service)
+
+    def readiness() -> None:
+        command = f"podman exec {service.container} {updater._STATE_COMMAND} ready"
+        with _corrects(f"{command}, which names the cause", "the readiness command fails"):
+            updater._ready(service.container)
+
+    def free_space() -> None:
+        correction = f"free space on the file systems of {service.database} and {state_directory}"
+        with _corrects(correction), updater_storage.read_storage(service.database) as storage:
+            updater._require_space(storage)
+
+    def consent_file() -> None:
+        with _corrects(f"write {pin} as root with mode 0644 and the one line {image}:X.Y.Z@sha256:DIGEST"):
+            updater.approved_release(pin)
+
+    def consent_directory() -> None:
+        parent = os.path.dirname(pin)
+        with _corrects(f"install -d -o root -g root -m 0755 {parent}"):
+            os.close(updater_storage.open_consent_directory(parent))
+
+    def updater_unit() -> None:
+        loaded(unit, f"install -o root -g root -m 0644 examples/updater/{unit} {_UNITS}/{unit}")
+
+    def updater_timer() -> None:
+        loaded(timer, f"install -o root -g root -m 0644 examples/updater/{timer} {_UNITS}/{timer}")
+        correction = f"systemctl enable --now {timer}"
+        with _corrects(correction, "systemctl does not answer"):
+            enabled = updater._unit_property(timer, "UnitFileState")
+        _require(enabled == "enabled", f"{timer} is not enabled", correction)
+
+    def update_state() -> None:
+        with _corrects(f"install -d -o root -g root -m 0700 {state_directory}"):
+            if not updater_storage.check_state_directory():
+                return
+        correction = f'follow "Manual recovery" in docs/updater.md for {state_directory}/state.json'
+        with _corrects(correction), updater_storage.read_storage(service.database) as storage:
+            state = storage.load_state()
+        _require(state.phase == "idle", "an update is not complete", f"systemctl start {unit}")
+        correction = f"{sys.argv[0]} approve X.Y.Z with a newer release"
+        _require(state.failed is None, f"the attempt of {state.failed} failed", correction)
+
+    check("root", root)
+    check("Podman", podman, "root")
+    check("cosign", cosign)
+    check("service unit", service_unit)
+    check("container", container, "Podman")
+    check("running image", running_image, "container")
+    check("current tag", current_tag, "container")
+    check("image of the container", container_tag, "container")
+    check("database", database, "root")
+    check("database of the container", database_in_use, "database", "container")
+    check("readiness", readiness, "container")
+    check("free space", free_space, "database")
+    check("consent file", consent_file)
+    check("consent directory", consent_directory, "root")
+    check("updater unit", updater_unit, "systemd")
+    check("updater timer", updater_timer, "systemd")
+    check("update state", update_state, "database")
+    return 0 if all(results) else 1

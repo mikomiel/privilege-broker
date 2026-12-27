@@ -85,7 +85,8 @@ The sample units expect these values. Change them in the unit if yours differ.
 `apply` needs a running release and a new release that have
 `privilege-broker-state`. Releases 0.9.0 and earlier do not have it.
 
-The host needs Podman, systemd and Python 3.11 or newer with `venv`. SELinux is
+The host needs Podman 4.6 or newer (the Quadlet file uses `Pull=`), systemd and
+Python 3.11 or newer with `venv`. [`doctor`](#check-the-host) checks most of these needs. SELinux is
 not tested. There, the containers of the updater must also have access to the
 directory of the database.
 
@@ -132,7 +133,8 @@ Do these steps in this order. For a service that already runs in another way,
 
 5. Write this running version by hand into the [consent file](#consent).
 6. [Install the updater](#install-the-updater). [`check`](#check-first) must give
-   status 0. Then [install the units](#install-the-units).
+   status 0. Then [install the units](#install-the-units). At the end,
+   [`doctor`](#check-the-host) must give status 0.
 
 ## Install the updater
 
@@ -181,6 +183,22 @@ echo $?
 | 0 | The approved version runs |
 | 3 | An attested update waits |
 | 1 | A failure. The message names the step |
+
+## Check the host
+
+`doctor` shows if this host is ready for an update. Run it as root, after the
+installation and after a change of the host. It has the options and the defaults of `approve`:
+
+```sh
+/usr/local/lib/privilege-broker-updater/bin/privilege-broker-updater doctor
+```
+
+Each check gives one line: `ok`, `FAIL` with one correction, or `not checked`
+because an earlier check failed. Status 0 means that every check passed, else the
+status is 1. It does not check an attestation or the registry; [`check`](#check-first) does.
+
+It changes no file, image, tag or unit. It runs the readiness command in the running
+container, as `apply` does, so the service writes its own readiness row.
 
 ## Install the units
 
