@@ -78,7 +78,7 @@ def _expiry_grace(value: str) -> float:
 def load_configuration(environ: Mapping[str, str]) -> tuple[BrokerClientConfig, WorkerConfig]:
     """Read both configurations, or raise one error that names every problem."""
     env = Environment(environ)
-    build_client = client_config(env)
+    build_client = client_config(env, "worker")
     worker = {
         "state_dir": env.read("PVE_BROKER_STATE_DIR", absolute_path, "an absolute path"),
         "targets": env.read(

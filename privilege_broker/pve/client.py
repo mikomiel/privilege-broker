@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..core.redirects import RejectRedirects
+from ..core.version import COMPONENTS, version_headers
 
 #: Statuses that say "later", not "no": rate limiting and an unavailable
 #: upstream behind the broker's TLS front end.
@@ -82,6 +83,10 @@ class BrokerClientConfig:
     ca_path: str | None = None
     #: Per-request timeout in seconds.
     timeout: float = 15.0
+    #: ``worker`` or ``bridge``: the client then reports the version of this package.
+    component: str | None = None
+    #: Version of the MCP server that the bridge acts for; sent only with ``component``.
+    mcp_server_version: str | None = None
 
     def __post_init__(self) -> None:
         if not self.broker_url.startswith("https://"):
@@ -90,6 +95,8 @@ class BrokerClientConfig:
             raise ValueError("mTLS client certificate and key paths are required")
         if self.timeout <= 0:
             raise ValueError("timeout must be positive")
+        if self.component is not None and self.component not in COMPONENTS:
+            raise ValueError(f"component must be one of {sorted(COMPONENTS)}")
 
 
 def _truncate(text: str, limit: int = _DETAIL_LIMIT) -> str:
@@ -135,6 +142,9 @@ class BrokerClient:
             )
         self._opener = opener
         self._broker_url = config.broker_url.rstrip("/")
+        self._version_headers = (
+            version_headers(config.component, config.mcp_server_version) if config.component else {}
+        )
 
     def request(
         self,
@@ -159,7 +169,9 @@ class BrokerClient:
         if not path.startswith("/"):
             raise ValueError("path must start with '/'")
         body = json.dumps(payload).encode("utf-8") if payload is not None else None
-        headers = {"Content-Type": "application/json"} if body else {}
+        headers = dict(self._version_headers)
+        if body:
+            headers["Content-Type"] = "application/json"
         if idempotency_key is not None:
             headers["Idempotency-Key"] = idempotency_key
         if report_expected:

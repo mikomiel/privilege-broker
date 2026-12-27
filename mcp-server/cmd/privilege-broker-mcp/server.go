@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log"
 	"strconv"
+	"sync/atomic"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -28,6 +29,10 @@ const (
 	textStatusFailed  = "The status could not be read. Nothing changed. Wait at least 5 seconds, then ask again."
 	textRefused       = "The request was refused, and this call created no request. Reason from the broker side: "
 	textStatusRefused = "The status call was refused. Reason from the broker side: "
+
+	// A bridge command of release 0.12.0 or earlier refuses a frame with
+	// mcp_server_version with this text, before it contacts the broker.
+	refusedMembers = "the frame members are not valid"
 )
 
 const requestSchema = `{
@@ -69,6 +74,8 @@ type statusInput struct {
 type bridge struct {
 	command   *command
 	publicURL string
+	version   string // of this server; empty reports none
+	oldBridge atomic.Bool
 }
 
 // call runs one operation. Each error text is fixed, except for the labelled
@@ -88,7 +95,12 @@ func (b *bridge) call(
 			result, err = nil, errors.New(uncertain)
 		}
 	}()
-	frame, id, err := newFrame(operation, arguments)
+	// Only a create call contacts the broker, which shows the version.
+	reported := ""
+	if operation == "request" && !b.oldBridge.Load() {
+		reported = b.version
+	}
+	frame, id, err := newFrameFrom(reported, operation, arguments)
 	if err != nil {
 		return nil, err
 	}
@@ -112,6 +124,11 @@ func (b *bridge) call(
 		log.Printf("%s: %v", operation, err)
 	case answer.outcome == "ok":
 		return visibleResult(answer.result), nil
+	case answer.outcome == "refused" && reported != "" && answer.message == refusedMembers:
+		// This is certain: no request exists. Send the frame that an old bridge
+		// command knows, and do not report the version again.
+		b.oldBridge.Store(true)
+		return b.call(ctx, operation, arguments)
 	case answer.outcome == "refused":
 		return nil, errors.New(refused + visibleText(answer.message, ""))
 	}

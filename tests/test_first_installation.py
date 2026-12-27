@@ -46,7 +46,10 @@ TRUSTED = {
     "authorization": {"443": REMOVED, "8443": REMOVED},
 }
 # The service reads these too, but they say nothing about who the caller is.
-PLAIN = {"origin", "idempotency-key", "execution-report", "x-unifi-executor-capabilities"}
+PLAIN = {
+    "origin", "idempotency-key", "execution-report", "x-unifi-executor-capabilities",
+    "component-version", "mcp-server-version",
+}
 
 
 def _headers_that_the_service_reads() -> set[str]:
