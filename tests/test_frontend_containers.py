@@ -37,6 +37,8 @@ PROXIES = {
     "caddy": ("Caddyfile", "/etc/caddy", CADDY, "\n:{} {{", "\n:{} {{",
               ["--tmpfs", "/data", "--tmpfs", "/config"]),
 }
+# Only the agent port passes these. A placeholder or a variable in a value stays text.
+VERSIONS = [("Component-Version", "worker/1.2.3"), ("Mcp-Server-Version", "$host{env.HOME}")]
 # Each trusted header twice, but Authorization once: nginx refuses a request that has two.
 SPOOFED = [(name, "spoofed") for name in TRUSTED]
 SPOOFED += [(name.upper(), "spoofed-again") for name in TRUSTED if name != "authorization"]
@@ -164,7 +166,7 @@ def test_the_browser_port_passes_only_what_the_sample_permits(proxy) -> None:
     # A placeholder of Caddy or a variable of nginx in a value stays text.
     permitted = [("Origin", "https://{env.HOME}.example.test"), ("Cookie", "session=$host"),
                  ("Content-Type", "application/json")]
-    assert _send(proxy, "443", "/v1/operator/session", SPOOFED + permitted, "POST", b"{}") == 200
+    assert _send(proxy, "443", "/v1/operator/session", SPOOFED + VERSIONS + permitted, "POST", b"{}") == 200
     [seen] = proxy.seen
     assert seen.headers == sorted(
         [("host", NAME), ("x-broker-client-address", "127.0.0.1")]
@@ -174,6 +176,7 @@ def test_the_browser_port_passes_only_what_the_sample_permits(proxy) -> None:
 
 def test_the_agent_port_sets_the_identity_from_the_certificate(proxy) -> None:
     permitted = [("Content-Type", "application/json"), ("Idempotency-Key", "key-1"), ("Execution-Report", "expected")]
+    permitted += VERSIONS
     others = [("Origin", "https://broker.example.test"), ("Cookie", "session=1")]
     assert _send(proxy, "8443", "/v1/broker/requests", SPOOFED + permitted + others, "POST", b"{}") == 200
     [seen] = proxy.seen
@@ -184,7 +187,11 @@ def test_the_agent_port_sets_the_identity_from_the_certificate(proxy) -> None:
     )
 
 
-@pytest.mark.parametrize("sent", [[], [("Origin", ""), ("Idempotency-Key", ""), ("Cookie", "")]], ids=["no", "empty"])
+@pytest.mark.parametrize(
+    "sent",
+    [[], [("Origin", ""), ("Idempotency-Key", ""), ("Cookie", ""), *((name, "") for name, _ in VERSIONS)]],
+    ids=["no", "empty"],
+)
 def test_a_header_that_the_client_did_not_send_stays_absent(proxy, sent: list) -> None:
     assert _send(proxy, "443", "/", sent) == 200
     assert [name for name, _ in proxy.seen[0].headers] == ["host", "x-broker-client-address"]

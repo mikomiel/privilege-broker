@@ -117,8 +117,8 @@ The [nginx example](../examples/frontend/nginx.conf) and the
 [First installation](first-installation.md) uses nginx and says how to
 [use Caddy](first-installation.md#use-caddy-in-place-of-nginx).
 
-Both examples remove each header that they do not name, so also the optional
-[versions of the components](#versions-of-the-components). The calls work without them.
+Both examples remove each header that they do not name. On the agent port they pass the
+optional [versions of the components](#versions-of-the-components).
 
 Keep the backend inaccessible to agents and untrusted local processes. Loopback
 alone does not authenticate a local caller. Disable Uvicorn proxy-header
@@ -842,28 +842,11 @@ identity, the last version of each component and the time of its last call.
   in memory. After a restart, a component is missing until its next call. A worker
   without a request does not contact the broker.
 
-The TLS frontend must pass both headers. If all components are `unknown`, it probably
-removes them. For the [examples](#frontend-trust-boundary), add these lines to the block
-for the agents. nginx:
-
-```nginx
-proxy_set_header Component-Version  $http_component_version;
-proxy_set_header Mcp-Server-Version $http_mcp_server_version;
-```
-
-Caddy, the first four lines before `reverse_proxy` and the others at its end:
-
-```caddyfile
-@no_component not header_regexp Component-Version .
-vars @no_component no_component Component-Version
-@no_server not header_regexp Mcp-Server-Version .
-vars @no_server no_server Mcp-Server-Version
-
-header_up Component-Version {header.Component-Version}
-header_up Mcp-Server-Version {header.Mcp-Server-Version}
-header_up -{vars.no_component}
-header_up -{vars.no_server}
-```
+The TLS frontend must pass both headers on the agent port. The
+[nginx example](../examples/frontend/nginx.conf) and the
+[Caddy example](../examples/frontend/Caddyfile) do this. If you have a frontend from an
+earlier release, add the lines for these two headers from the example. Without them, all
+calls work and all components are `unknown`.
 
 ### Security page (`/security`)
 

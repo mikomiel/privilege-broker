@@ -116,6 +116,11 @@
 		vars @no_key no_key Idempotency-Key
 		@no_report not header_regexp Execution-Report .
 		vars @no_report no_report Execution-Report
+		# Optional: the versions that the console shows. They prove nothing.
+		@no_component not header_regexp Component-Version .
+		vars @no_component no_component Component-Version
+		@no_server not header_regexp Mcp-Server-Version .
+		vars @no_server no_server Mcp-Server-Version
 
 		reverse_proxy 127.0.0.1:8940 {
 			request_buffers 257KiB
@@ -128,6 +133,8 @@
 			header_up Content-Type {header.Content-Type}
 			header_up Idempotency-Key {header.Idempotency-Key}
 			header_up Execution-Report {header.Execution-Report}
+			header_up Component-Version {header.Component-Version}
+			header_up Mcp-Server-Version {header.Mcp-Server-Version}
 			# From the verified certificate and the connection. The identity is
 			# the subject, for example CN=agent-demo.
 			# PVE_BROKER_MTLS_CLIENTS_JSON must have exactly this text.
@@ -141,6 +148,8 @@
 			header_up -{vars.no_type}
 			header_up -{vars.no_key}
 			header_up -{vars.no_report}
+			header_up -{vars.no_component}
+			header_up -{vars.no_server}
 		}
 	}
 	# Everything else, also the approval pages, /ready and /metrics.
