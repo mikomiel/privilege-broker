@@ -122,13 +122,34 @@ def test_files_that_the_host_lets_others_write_are_not_writable_in_a_version(hos
     assert stat.S_IMODE(outside.stat().st_mode) == 0o777  # A link is not followed.
 
 
+def modes_after_steps(host, monkeypatch) -> dict:
+    """Record the mode of the directory of version 1.2.0 after each tool of its build."""
+    run, modes = updater._tool, {}
+
+    def observed(step, *arguments, **options):
+        result = run(step, *arguments, **options)
+        modes[step] = stat.S_IMODE((host.base / "1.2.0").stat().st_mode)
+        return result
+
+    monkeypatch.setattr(updater, "_tool", observed)
+    return modes
+
+
+def test_a_version_is_private_until_its_files_are_secured(host, monkeypatch) -> None:
+    modes = modes_after_steps(host, monkeypatch)
+    path = host.build()
+    private = dict.fromkeys(["environment", "installation", "version", "permissions"], 0o700)
+    assert modes == private | {"sync": 0o755}
+    assert stat.S_IMODE(path.stat().st_mode) == 0o755
+
+
 def test_a_complete_version_is_used_again(host) -> None:
     path = host.build()
     assert not (path / "bin/privilege-broker-mcp").exists()
     inode, calls = path.stat().st_ino, len(host.calls())
     host.build(mcp_server=True)
     assert path.stat().st_ino == inode and len(host.calls()) == calls + 1  # Only the check of the version.
-    assert (path / "bin/privilege-broker-mcp").exists()
+    assert stat.S_IMODE((path / "bin/privilege-broker-mcp").stat().st_mode) == 0o755
     (path / "bin/installed").write_text("1.1.0")
     with pytest.raises(UpdaterError, match="^version: .* does not have 1.2.0"):
         host.build()
@@ -295,7 +316,11 @@ def test_a_real_environment_is_built_without_a_network(host, monkeypatch) -> Non
         wheel.writestr(f"{information}/WHEEL", "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
         wheel.writestr(f"{information}/entry_points.txt", "[console_scripts]\nsynthetic = privilege_broker:main\n")
         wheel.writestr(f"{information}/RECORD", "")
+    modes = modes_after_steps(host, monkeypatch)
     path = host.build()
+    # The real venv and pip do not change the mode of the existing directory.
+    assert [modes[step] for step in ("environment", "installation", "version")] == [0o700] * 3
+    assert stat.S_IMODE(path.stat().st_mode) == 0o755
     assert host.installed() == ["1.2.0"]
     host.link.symlink_to(path)
     result = subprocess.run([host.link / "bin/synthetic"], capture_output=True, text=True, timeout=60, check=True)
