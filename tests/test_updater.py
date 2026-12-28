@@ -110,9 +110,23 @@ def test_a_newer_attested_release_waits(host, capsys, monkeypatch) -> None:
     assert [call[:2] for call in calls] == [*podman, ["cosign", cosign]]
     for _, _, environment in calls:
         # Python itself can add LC_CTYPE in the fake tool.
-        assert set(environment) - {"LC_CTYPE"} <= {"PATH", "HOME", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY"}
+        allowed = {"PATH", "HOME", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy"}
+        assert set(environment) - {"LC_CTYPE"} <= allowed
         assert environment["HTTPS_PROXY"] == "http://proxy.example:3128"
         assert environment["PATH"] == str(host.tools)
+
+
+def test_lowercase_proxy_variables_reach_tools(host, monkeypatch) -> None:
+    for name in ("HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("https_proxy", "http://proxy.example:3128")
+    monkeypatch.setenv("http_proxy", "http://http-proxy.example:3128")
+    monkeypatch.setenv("no_proxy", "localhost,.example")
+    assert host.check() == 3
+    for _, _, environment in host.calls():
+        assert environment["https_proxy"] == "http://proxy.example:3128"
+        assert environment["http_proxy"] == "http://http-proxy.example:3128"
+        assert environment["no_proxy"] == "localhost,.example"
 
 
 @pytest.mark.parametrize(
@@ -141,6 +155,15 @@ def test_a_pin_of_another_owner_is_refused(host, capsys, monkeypatch) -> None:
     assert ROOT_OWNER == 0
     monkeypatch.setattr(updater, "_PIN_OWNER", os.getuid() + 1)
     refused(host, capsys, "consent: the pin file must belong to root")
+
+
+@pytest.mark.parametrize("seen", [-1, -100])
+def test_facts_refuses_negative_worker_timestamp(monkeypatch, seen) -> None:
+    payload = json.dumps({"lease_key": "SHA256:" + "A" * 43, "last_calls": {"worker": seen}}).encode()
+    monkeypatch.setattr(updater, "_tool", lambda *_, **__: subprocess.CompletedProcess([], 0, payload, b""))
+    service = updater.Service("broker.service", "broker", "/data/broker.sqlite3")
+    with pytest.raises(updater.UpdaterError, match="0.10.0 gave no usable data"):
+        updater._facts(service, "0.10.0")
 
 
 @pytest.mark.parametrize(
