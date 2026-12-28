@@ -215,8 +215,11 @@ def diagnose(pin: str, service: updater.Service, unit: str) -> int:
 
     def consent_directory() -> None:
         parent = os.path.dirname(pin)
-        with _corrects(f"install -d -o root -g root -m 0755 {parent}"):
+        try:
             os.close(updater_storage.open_consent_directory(parent, owner=updater._PIN_OWNER))
+        except UpdaterError as exc:
+            target = found[1] if (found := re.search(r" \((/.+)\)$", str(exc))) else parent
+            raise _Failed(str(exc), f"install -d -o root -g root -m 0755 {target}") from None
 
     def updater_unit() -> None:
         loaded(unit, f"install -o root -g root -m 0644 examples/updater/{unit} {_UNITS}/{unit}")

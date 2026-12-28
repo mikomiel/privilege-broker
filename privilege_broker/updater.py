@@ -204,47 +204,41 @@ def _command(step: str, program: str, arguments: list[str]) -> tuple[list[str], 
 
 def _proxy_env_secrets() -> tuple[list[str], set[str]]:
     """Return credential strings and parsed host/port segments from configured proxy env vars."""
-    userinfo_tokens: set[str] = set()
-    segment_tokens: set[str] = set()
+    tokens: set[str] = set()
+    segments: set[str] = set()
     for name in _PROXY_ENV_SOURCES:
         body = _PROXY_SCHEME.sub("", os.environ.get(name, ""), count=1)
-        if not body:
-            continue
         if "@" in body:
             userinfo = body.rpartition("@")[0]
             parts = [userinfo, *(userinfo.split(":", 1)[1:] if ":" in userinfo else ())]
             authority = re.split(r"[/\\\s]", body, maxsplit=1)[0]
             if "@" in authority:
                 host_part = authority.rpartition("@")[2]
-                segment_tokens.add(host_part)
+                segments.add(host_part)
                 if ":" in host_part and not host_part.startswith("["):
-                    segment_tokens.add(host_part.split(":", 1)[0])
+                    segments.add(host_part.split(":", 1)[0])
             elif ":" in authority:
-                segment_tokens.update((authority, *authority.split(":", 1)))
-            for piece in [*parts, *(line for item in parts for line in re.split(r"[\r\n]+", item))]:
-                if piece:
-                    userinfo_tokens.add(piece)
-                    segment_tokens.add(piece)
+                segments.update((authority, *authority.split(":", 1)))
+            found = {piece for item in parts for piece in (item, *re.split(r"[\r\n]+", item)) if piece}
+            tokens |= found
+            segments |= found
         elif ":" in body and not body.startswith("["):
             after = body.split(":", 1)[1]
             if after and not re.fullmatch(r"\d+(?:/.*)?", after):
-                userinfo_tokens.add(after)
-                segment_tokens.add(after)
+                tokens.add(after)
+                segments.add(after)
     expanded = {
         variant
-        for token in userinfo_tokens
+        for token in tokens
         for variant in (
             token,
             token.replace("/", r"\/"),
-            token.replace("\\", r"\\")
-            .replace('"', r"\"")
-            .replace("\n", r"\n")
-            .replace("\r", r"\r")
-            .replace("\t", r"\t"),
+            token.replace("\\", r"\\").replace('"', r"\"").replace("\n", r"\n").replace("\r", r"\r"),
+            token.replace("\t", r"\t"),
         )
         if len(variant) >= 4
     }
-    return sorted(expanded, key=len, reverse=True), {t for t in segment_tokens if t}
+    return sorted(expanded, key=len, reverse=True), {item for item in segments if item}
 
 
 def _redact_scheme_urls(text: str) -> str:
@@ -276,24 +270,21 @@ def _redact(text: str) -> str:
 
     def redact_lookup(match: re.Match[str]) -> str:
         target = match.group(1)
-        stripped = target.split("/", 1)[1] if "/" in target else target
-        if proxy_context or _PLAIN_HOSTNAME.fullmatch(target) is None or target in segments or stripped in segments:
+        bad = proxy_context or _PLAIN_HOSTNAME.fullmatch(target) is None
+        if bad or target in segments or (target.split("/", 1)[1] if "/" in target else target) in segments:
             return "lookup <redacted>"
         return match.group(0)
 
     def redact_address(match: re.Match[str]) -> str:
         target = match.group(1)
-        if proxy_context or _PLAIN_HOST_PORT.fullmatch(target) is None or target in segments:
-            return "address <redacted>"
-        return match.group(0)
+        bad = proxy_context or _PLAIN_HOST_PORT.fullmatch(target) is None or target in segments
+        return "address <redacted>" if bad else match.group(0)
 
-    text = _LOOKUP_TARGET.sub(redact_lookup, text)
-    text = _ADDRESS_TARGET.sub(redact_address, text)
+    text = _ADDRESS_TARGET.sub(redact_address, _LOOKUP_TARGET.sub(redact_lookup, text))
     if "@" in text:
         text = _SCHEMELESS_CRED.sub(r"\1", text)
     for token in tokens:
-        if token in text:
-            text = text.replace(token, "<redacted>")
+        text = text.replace(token, "<redacted>")
     return text
 
 
@@ -523,15 +514,12 @@ def _pinned_home(directory: str) -> Iterator[None]:
     try:
         yield
     finally:
-        if previous is None:
-            os.environ.pop("HOME", None)
-        else:
-            os.environ["HOME"] = previous
+        os.environ.pop("HOME", None) if previous is None else os.environ.__setitem__("HOME", previous)
 
 
 def check(pin: str, container: str, notice: bool) -> int:
     """Return 0 when the approved version runs and 3 when an attested update waits."""
-    with _pinned_home(updater_storage._STATE_DIRECTORY):
+    with _pinned_home(updater_storage.ensure_state_directory()):
         version, _, release = find_update(pin, container)
     if release is None:
         print(f"The approved version {version} runs.")

@@ -151,9 +151,12 @@ class Release:
 @pytest.fixture
 def release(tmp_path, monkeypatch) -> Release:
     fake = Release(tmp_path)
+    fake.state = tmp_path / "updater-state"
+    fake.state.mkdir(mode=0o700)
     (tmp_path / "cosign").write_text(COSIGN)
     (tmp_path / "cosign").chmod(0o755)
     monkeypatch.setattr(updater, "_COSIGN", str(tmp_path / "cosign"))
+    monkeypatch.setattr(updater_storage, "_STATE_DIRECTORY", str(fake.state))
     monkeypatch.setattr(updater_files, "_TRUSTED_ROOT", str(fake.root))
     monkeypatch.setattr(updater_files, "_ROOT_UID", os.getuid())
     # The directories above belong to the test run and not to root.
@@ -440,19 +443,33 @@ def test_a_slow_transfer_ends(release, monkeypatch) -> None:
 @pytest.mark.parametrize("copied", [False, True])
 @pytest.mark.parametrize("caller_home", ["/synthetic-caller-home", None])
 def test_fetch_pins_home_to_state_directory_for_cosign(release, tmp_path, monkeypatch, copied, caller_home) -> None:
-    state = str(tmp_path / "state")
-    monkeypatch.setattr(updater_storage, "_STATE_DIRECTORY", state)
-    if caller_home is None:
-        monkeypatch.delenv("HOME", raising=False)
-    else:
-        monkeypatch.setenv("HOME", caller_home)
-    home_log = tmp_path / "cosign-homes"
-    cosign = tmp_path / "cosign"
-    snippet = (
-        f'import os\nwith open({str(home_log)!r}, "a") as fh:\n'
-        '    fh.write((os.environ.get("HOME") or "") + "\\n")\n'
-    )
+    monkeypatch.setenv("HOME", caller_home) if caller_home else monkeypatch.delenv("HOME", raising=False)
+    home_log, cosign = tmp_path / "cosign-homes", tmp_path / "cosign"
+    snippet = f'import os\nopen({str(home_log)!r}, "a").write((os.environ.get("HOME") or "") + "\\n")\n'
     cosign.write_text(cosign.read_text().replace("import base64", f"{snippet}import base64", 1))
     release.fetch(copied=copied)
-    assert set(home_log.read_text().splitlines()) == {state}
+    assert set(home_log.read_text().splitlines()) == {str(release.state)}
     assert os.environ.get("HOME") == caller_home
+
+
+@pytest.mark.parametrize("case", ["link", "writable", "sticky", "ancestor", "owner"])
+def test_fetch_refuses_unsafe_state_directory_before_cosign(release, tmp_path, monkeypatch, case) -> None:
+    ancestor, state = tmp_path / "state-parent", tmp_path / "state-parent/state"
+    state.mkdir(parents=True, mode=0o700)
+    monkeypatch.setattr(updater_storage, "_STATE_DIRECTORY", str(state))
+    if case == "link":
+        state.rename(moved := ancestor / "real")
+        state.symlink_to(moved)
+    elif case in ("writable", "sticky"):
+        state.chmod(0o770 if case == "writable" else 0o1777)
+    elif case == "ancestor":
+        ancestor.chmod(0o775)
+    else:
+        fstat, ino, uid = os.fstat, state.stat().st_ino, os.geteuid() + 1
+        monkeypatch.setattr(
+            updater_storage.os,
+            "fstat",
+            lambda fd: os.stat_result((*s[:4], uid, *s[5:])) if (s := fstat(fd)).st_ino == ino else s,
+        )
+    release.refuse("^lock: ")
+    assert release.calls() == []

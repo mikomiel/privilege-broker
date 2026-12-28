@@ -84,6 +84,7 @@ def host(tmp_path, monkeypatch) -> Host:
     monkeypatch.setattr(updater, "_PATH", str(fake.tools))
     monkeypatch.setattr(updater, "_COSIGN", str(fake.tools / "cosign"))
     monkeypatch.setattr(updater, "_PIN_OWNER", os.getuid())
+    monkeypatch.setattr(updater_storage, "_STATE_DIRECTORY", str(tmp_path / "updater-state"))
     return fake
 
 
@@ -119,14 +120,11 @@ def test_a_newer_attested_release_waits(host, capsys, monkeypatch) -> None:
 def test_check_pins_home_to_state_directory(host, tmp_path, monkeypatch) -> None:
     state = str(tmp_path / "state")
     monkeypatch.setattr(updater_storage, "_STATE_DIRECTORY", state)
-    monkeypatch.setenv("HOME", "/synthetic-caller-home")
-    assert host.check() == 3
-    assert {environment["HOME"] for _, _, environment in host.calls()} == {state}
-    assert os.environ["HOME"] == "/synthetic-caller-home"
-    monkeypatch.delenv("HOME")
-    assert host.check() == 3
-    assert {environment["HOME"] for _, _, environment in host.calls()} == {state}
-    assert "HOME" not in os.environ
+    for caller_home in ("/synthetic-caller-home", None):
+        monkeypatch.setenv("HOME", caller_home) if caller_home else monkeypatch.delenv("HOME", raising=False)
+        assert host.check() == 3
+        assert {environment["HOME"] for _, _, environment in host.calls()} == {state}
+        assert os.environ.get("HOME") == caller_home
 
 
 def test_lowercase_proxy_variables_reach_tools(host, monkeypatch) -> None:
@@ -166,13 +164,10 @@ def test_a_pin_that_others_can_write_is_refused(host, capsys, mode) -> None:
 
 def test_a_pin_of_another_owner_is_refused(host, capsys, monkeypatch) -> None:
     assert ROOT_OWNER == 0
-    real_fstat, pin_inode = os.fstat, host.pin.stat().st_ino
-
-    def fake_fstat(descriptor: int) -> os.stat_result:
-        status = real_fstat(descriptor)
-        return os.stat_result((*status[:4], os.getuid() + 1, *status[5:])) if status.st_ino == pin_inode else status
-
-    monkeypatch.setattr(updater.os, "fstat", fake_fstat)
+    fstat, ino, uid = os.fstat, host.pin.stat().st_ino, os.getuid() + 1
+    monkeypatch.setattr(
+        updater.os, "fstat", lambda fd: os.stat_result((*s[:4], uid, *s[5:])) if (s := fstat(fd)).st_ino == ino else s
+    )
     refused(host, capsys, "consent: the pin file must belong to root")
 
 
@@ -214,6 +209,29 @@ def test_a_pin_in_an_unsafe_directory_or_ancestor_is_refused(host, capsys, tmp_p
     else:
         monkeypatch.setattr(updater, "_PIN_OWNER", os.getuid() + 1)
     refused(host, capsys, expected)
+    assert host.calls() == []
+
+
+@pytest.mark.parametrize("case", ["link", "writable", "sticky", "ancestor", "owner"])
+def test_check_refuses_unsafe_state_directory_before_running_tools(host, capsys, tmp_path, monkeypatch, case) -> None:
+    ancestor, state = tmp_path / "state-parent", tmp_path / "state-parent/state"
+    state.mkdir(parents=True, mode=0o700)
+    monkeypatch.setattr(updater_storage, "_STATE_DIRECTORY", str(state))
+    if case == "link":
+        state.rename(moved := ancestor / "real")
+        state.symlink_to(moved)
+    elif case in ("writable", "sticky"):
+        state.chmod(0o770 if case == "writable" else 0o1777)
+    elif case == "ancestor":
+        ancestor.chmod(0o775)
+    else:
+        fstat, ino, uid = os.fstat, state.stat().st_ino, os.geteuid() + 1
+        monkeypatch.setattr(
+            updater_storage.os,
+            "fstat",
+            lambda fd: os.stat_result((*s[:4], uid, *s[5:])) if (s := fstat(fd)).st_ino == ino else s,
+        )
+    refused(host, capsys, "lock: ")
     assert host.calls() == []
 
 
