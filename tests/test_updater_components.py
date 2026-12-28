@@ -611,3 +611,27 @@ def test_only_an_update_with_a_way_back_has_a_record(person) -> None:
     person.versions.link.unlink()
     assert person.upgrade() == 0 and person.host.current() == NEW
     assert found == [True, False] and not record.exists()
+
+
+def test_from_inside_staging_files_directory_is_refused_without_deletion(person, capsys, tmp_path) -> None:
+    staging, link = person.versions.base / "files-operator", tmp_path / "from-link"
+    (sub := staging / "sub").mkdir(parents=True)
+    (sentinel := sub / "keep").write_text("do not delete")
+    link.symlink_to(staging)
+    for candidate in (staging, sub, link):
+        assert person.upgrade(NEW, "--from", str(candidate)) == 1
+        assert "files-*" in capsys.readouterr().err and not person.asked and sentinel.exists()
+    with person.versions.open() as versions, pytest.raises(updater.UpdaterError, match=r"files-\*"):
+        updater_components._build(versions, NEW, [updater_files.PACKAGE], str(staging))
+    assert sentinel.exists()
+
+
+@pytest.mark.parametrize("bad_unit", ["bad; touch /tmp/x\n", "bad\x1b[2J", ""])
+@pytest.mark.parametrize("command", [("upgrade", NEW), ("return",)])
+def test_first_use_refuses_invalid_worker_unit(person, capsys, bad_unit, command) -> None:
+    person.versions.link.unlink()
+    person.versions.link.mkdir()
+    assert updater.main([*command, "--worker-unit", bad_unit]) == 1
+    out, err = capsys.readouterr()
+    assert out == "" and "worker: the name of the unit is not valid" in err
+    assert not any(s in err for s in ("systemctl", "touch", "\x1b"))

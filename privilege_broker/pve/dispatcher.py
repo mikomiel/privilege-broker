@@ -53,10 +53,12 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+import uuid
 from collections.abc import Iterator
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -365,6 +367,39 @@ def _truncate(value: str, limit: int = _OUTPUT_LIMIT) -> str:
     return encoded[:limit].decode("utf-8", errors="ignore")
 
 
+def _require_regular_owner(st: os.stat_result) -> None:
+    if not stat.S_ISREG(st.st_mode):
+        raise OSError(errno.EINVAL, "not a regular file")
+    if os.geteuid() == 0 and st.st_uid != 0:
+        raise PermissionError(errno.EACCES, "refusing to check a non-root claim database as root")
+
+
+def _open_regular_ro(path: Path) -> int:
+    """Open *path* read-only without following symlinks; refuse non-regular files and root-on-non-root DBs."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(path, flags)
+    try:
+        _require_regular_owner(os.fstat(fd))
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _copy_fd(src_fd: int, dst_path: Path) -> None:
+    """Copy bytes from *src_fd* into a new private file *dst_path* without following symlinks."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    dst_fd = os.open(dst_path, flags, 0o600)
+    try:
+        os.lseek(src_fd, 0, os.SEEK_SET)
+        while chunk := os.read(src_fd, 1 << 20):
+            view = memoryview(chunk)
+            while view:
+                view = view[os.write(dst_fd, view) :]
+    finally:
+        os.close(dst_fd)
+
+
 class ClaimStore:
     """Durable SQLite claim boundary: one execution per lease, ever.
 
@@ -403,21 +438,36 @@ class ClaimStore:
 
     @classmethod
     def copy_in_memory(cls, db_path: Path) -> ClaimStore:
-        """Open a copy of an existing database in memory, for ``--check``.
-
-        SQLite can leave its ``-wal`` and ``-shm`` files, as a start does.
-        """
-        store = cls.__new__(cls)
-        store._connection = sqlite3.connect(":memory:", isolation_level=None)
-        store._connection.row_factory = sqlite3.Row
-        uri = f"{db_path.absolute().as_uri()}?mode=ro"
-        with closing(sqlite3.connect(uri, uri=True, isolation_level=None, timeout=_CHECK_TIMEOUT_SECONDS)) as source:
-            # backup() waits without a limit for a lock. This read has one, and keeps the lock.
-            source.execute("BEGIN")
-            source.execute("SELECT count(*) FROM sqlite_schema").fetchone()
-            source.backup(store._connection)
-        store._initialize_schema()
-        return store
+        """Open a copy of an existing database in memory, for ``--check`` (copying WAL DBs to a tempdir)."""
+        with ExitStack() as stack:
+            db_fd = _open_regular_ro(db_path)
+            stack.callback(os.close, db_fd)
+            header, wal_fd = os.read(db_fd, 20), None
+            with suppress(FileNotFoundError):
+                wal_fd = _open_regular_ro(db_path.with_name(db_path.name + "-wal"))
+                stack.callback(os.close, wal_fd)
+            source_path = db_path
+            if header[18:20] == b"\x02\x02" or wal_fd is not None:
+                source_path = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="pb-check-"))) / "claims.db"
+                _copy_fd(db_fd, source_path)
+                if wal_fd is not None:
+                    _copy_fd(wal_fd, source_path.with_name(source_path.name + "-wal"))
+            store = cls.__new__(cls)
+            store._connection = sqlite3.connect(":memory:", isolation_level=None)
+            store._connection.row_factory = sqlite3.Row
+            try:
+                uri = f"{source_path.absolute().as_uri()}?mode=ro"
+                conn = sqlite3.connect(uri, uri=True, isolation_level=None, timeout=_CHECK_TIMEOUT_SECONDS)
+                with closing(conn) as src:
+                    # backup() waits without a limit for a lock. This read has one, and keeps the lock.
+                    src.execute("BEGIN")
+                    src.execute("SELECT count(*) FROM sqlite_schema").fetchone()
+                    src.backup(store._connection)
+                store._initialize_schema()
+            except BaseException:
+                store._connection.close()
+                raise
+            return store
 
     def _initialize_schema(self) -> None:
         """Create or migrate the claim schema, tolerating a peer that opens at once.
@@ -1078,24 +1128,28 @@ def _check_claim_db(path: Path) -> None:
     path = Path(os.path.realpath(path))
     require_access(path.parent, os.W_OK | os.X_OK)
     try:
-        mode = os.stat(path).st_mode
+        _require_regular_owner(os.lstat(path))
     except FileNotFoundError:
         return
-    if not stat.S_ISREG(mode):
-        raise OSError(errno.EINVAL, "not a regular file")
     require_access(path, os.R_OK | os.W_OK)
     for suffix in ("-wal", "-shm"):
         companion = path.with_name(path.name + suffix)
+        try:
+            _require_regular_owner(os.lstat(companion))
+        except FileNotFoundError:
+            continue
         try:
             require_access(companion, os.R_OK | os.W_OK)
         except PermissionError:
             if companion.exists():  # a dispatcher that ends removes these files
                 raise
     # The real schema step and one claim, both only in a copy in memory.
+    probe_id = str(uuid.uuid4())
     with ClaimStore.copy_in_memory(path) as store:
-        store.claim("check", "ct.start", 1, 0)
-        store.complete("check", "SUCCEEDED", 0, "", "", 0)
-        if store.claim("check", "ct.start", 1, 1)[0] != "SUCCEEDED":  # a later time, as in a real replay
+        if store.claim(probe_id, "ct.start", 1, 0)[0] != "CLAIMED":
+            raise sqlite3.DatabaseError("its schema does not accept a new lease")
+        store.complete(probe_id, "SUCCEEDED", 0, "", "", 0)
+        if store.claim(probe_id, "ct.start", 1, 1)[0] != "SUCCEEDED":  # a later time, as in a real replay
             raise sqlite3.DatabaseError("its schema does not keep a used lease")
 
 
