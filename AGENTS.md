@@ -65,18 +65,15 @@ git diff --check
   `MERGE_GUARD_ACTIVE` is `true`, `.github/merge-guard.toml` owns it instead, and
   an approval must end with the line `Reviewed-Head: <full head SHA>`; see
   `docs/maintenance/repository-standards.md` "Review and merge". Ordinary paths
-  are the root README and CHANGELOG, `docs/**`, `examples/**`,
-  `mcp-server/cmd/**`, the named OpenSpec change documents,
-  `privilege_broker/{core,pve,ui}/**`, explicit non-version
-  `privilege_broker/*.py` modules, explicit ordinary unit tests,
-  `tests/callers.py`, `tests/node/*.py`, `tests/node/{fake_pct,run.sh}`,
-  `tests/schemas/**` and `tests/vectors/**`. Every other path is sensitive:
-  `privilege_broker/__init__.py`, `tests/conftest.py`,
-  `tests/node/Containerfile`, guard/policy/release/container/skill tests,
-  workflows, scripts, `skills/`, dependencies, packaging, `Containerfile`,
-  licences, these instructions and every unknown path. A person merges it, or a
-  delegated maintainer session that is not the author.
-  `docs/maintenance/repository-standards.md` "Review and merge" owns the
+  are non-executable files only: the root README and CHANGELOG, direct
+  `docs/*.md` files, `docs/images/approval-page.png`, the named OpenSpec change
+  documents, `tests/schemas/**` and `tests/vectors/**`. Every other path is
+  sensitive: all executable broker code (`privilege_broker/**`, `mcp-server/`,
+  `examples/`), identity, policy, cryptography, execution, workflows, scripts,
+  `docs/maintenance/repository-standards.md`, executable tests, dependencies,
+  packaging, `Containerfile`, licences, these instructions and every unknown
+  path. A person merges it, or a delegated maintainer session that is not the
+  author. `docs/maintenance/repository-standards.md` "Review and merge" owns the
   conditions and the paths that always stay with a person.
 - A source change does not authorize a tag, a release, a package or image
   publication, an infrastructure write, a production probe or a deployment.

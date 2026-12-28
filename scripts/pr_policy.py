@@ -18,123 +18,10 @@ DECISIVE = {"APPROVED", "CHANGES_REQUESTED", "DISMISSED"}
 REVIEW_STATES = DECISIVE | {"COMMENTED", "PENDING"}
 ORDINARY_ROOT_DOCS = {"README.md", "CHANGELOG.md"}
 ORDINARY_CHANGE_DOCS = {"proposal.md", "design.md", "tasks.md", ".openspec.yaml"}
+ORDINARY_EXACT_PATHS = frozenset({"docs/images/approval-page.png"})
 ORDINARY_PREFIXES = (
-    ("docs",),
-    ("examples",),
-    ("mcp-server", "cmd"),
-    ("privilege_broker", "core"),
-    ("privilege_broker", "pve"),
-    ("privilege_broker", "ui"),
     ("tests", "schemas"),
     ("tests", "vectors"),
-)
-ORDINARY_EXACT_PATHS = frozenset(
-    {
-        "privilege_broker/identity_notices.py",
-        "privilege_broker/notifications.py",
-        "privilege_broker/text.py",
-        "privilege_broker/unifi.py",
-        "privilege_broker/updater.py",
-        "privilege_broker/updater_components.py",
-        "privilege_broker/updater_doctor.py",
-        "privilege_broker/updater_exchange.py",
-        "privilege_broker/updater_files.py",
-        "privilege_broker/updater_self.py",
-        "privilege_broker/updater_storage.py",
-        "privilege_broker/updater_versions.py",
-        "tests/callers.py",
-        "tests/node/fake_pct",
-        "tests/node/run.sh",
-        "tests/test_ceremony_routes.py",
-        "tests/test_core_admin_changes.py",
-        "tests/test_core_admin_removal.py",
-        "tests/test_core_admins.py",
-        "tests/test_core_algorithms.py",
-        "tests/test_core_audit_command.py",
-        "tests/test_core_authenticator_data.py",
-        "tests/test_core_ceremony.py",
-        "tests/test_core_closed.py",
-        "tests/test_core_limits.py",
-        "tests/test_core_maintenance.py",
-        "tests/test_core_metrics.py",
-        "tests/test_core_migrations.py",
-        "tests/test_core_modules.py",
-        "tests/test_core_monitoring.py",
-        "tests/test_core_refusals.py",
-        "tests/test_core_registrations.py",
-        "tests/test_core_replies.py",
-        "tests/test_core_request_body.py",
-        "tests/test_core_state_command.py",
-        "tests/test_core_state_ready.py",
-        "tests/test_demo.py",
-        "tests/test_e2e_lifecycle.py",
-        "tests/test_enrollment_page.py",
-        "tests/test_first_installation.py",
-        "tests/test_html_pages.py",
-        "tests/test_identity_notices.py",
-        "tests/test_mcp_server.py",
-        "tests/test_monitoring_examples.py",
-        "tests/test_node_examples.py",
-        "tests/test_notifications.py",
-        "tests/test_operator_ui.py",
-        "tests/test_public_interfaces.py",
-        "tests/test_pve_admin_command.py",
-        "tests/test_pve_authorization.py",
-        "tests/test_pve_bridge.py",
-        "tests/test_pve_bridge_command.py",
-        "tests/test_pve_client.py",
-        "tests/test_pve_dispatcher.py",
-        "tests/test_pve_dispatcher_check.py",
-        "tests/test_pve_dispatcher_input.py",
-        "tests/test_pve_idempotency.py",
-        "tests/test_pve_recover_command.py",
-        "tests/test_pve_refusals.py",
-        "tests/test_pve_report_delivery.py",
-        "tests/test_pve_request_retention.py",
-        "tests/test_pve_result.py",
-        "tests/test_pve_service.py",
-        "tests/test_pve_ssh_capture.py",
-        "tests/test_pve_state_cleanup.py",
-        "tests/test_pve_state_command.py",
-        "tests/test_pve_webauthn.py",
-        "tests/test_pve_worker.py",
-        "tests/test_pve_worker_command.py",
-        "tests/test_registration_page.py",
-        "tests/test_request_expiry.py",
-        "tests/test_scaffold.py",
-        "tests/test_security_admins.py",
-        "tests/test_security_page.py",
-        "tests/test_security_passkeys.py",
-        "tests/test_server_extra.py",
-        "tests/test_service_logging.py",
-        "tests/test_status_hints.py",
-        "tests/test_ui_templates.py",
-        "tests/test_ui_view_models.py",
-        "tests/test_unifi.py",
-        "tests/test_unifi_batch.py",
-        "tests/test_unifi_idempotency.py",
-        "tests/test_unifi_list.py",
-        "tests/test_unifi_refusals.py",
-        "tests/test_unknown_outcomes.py",
-        "tests/test_unknown_pve_outcomes.py",
-        "tests/test_updater.py",
-        "tests/test_updater_apply.py",
-        "tests/test_updater_approve.py",
-        "tests/test_updater_components.py",
-        "tests/test_updater_dispatcher.py",
-        "tests/test_updater_doctor.py",
-        "tests/test_updater_exchange.py",
-        "tests/test_updater_files.py",
-        "tests/test_updater_first_use.py",
-        "tests/test_updater_notice.py",
-        "tests/test_updater_self.py",
-        "tests/test_updater_steps.py",
-        "tests/test_updater_storage.py",
-        "tests/test_updater_trial.py",
-        "tests/test_updater_units.py",
-        "tests/test_updater_versions.py",
-        "tests/test_version.py",
-    }
 )
 
 
@@ -312,20 +199,20 @@ def changed_paths(comparison, declared, base):
 def sensitive(path):
     """Unknown areas are human-only, not implicitly safe for automation.
 
-    Mirrors ``.github/merge-guard.toml``: root README/CHANGELOG, named OpenSpec
-    documents, ``ORDINARY_PREFIXES``, ``tests/node/*.py``, and explicit paths in
-    ``ORDINARY_EXACT_PATHS``. Everything else, including
-    ``privilege_broker/__init__.py``, ``tests/conftest.py``,
-    ``tests/node/Containerfile``, guard/policy/release/container/skill tests,
-    workflows, scripts, dependency manifests, licences and agent instructions,
-    needs a human merge.
+    Mirrors ``.github/merge-guard.toml``: only non-executable documentation
+    (root README/CHANGELOG, direct ``docs/*.md``, ``docs/images/approval-page.png``,
+    and named OpenSpec change documents) and static test fixtures
+    (``tests/schemas/**`` and ``tests/vectors/**``). All executable broker code,
+    ``mcp-server/``, ``examples/``, ``tests/``, ``docs/maintenance/repository-standards.md``,
+    workflows, scripts, dependency manifests, licences and agent instructions
+    stay human-merge-only.
     """
     if path in ORDINARY_ROOT_DOCS or path in ORDINARY_EXACT_PATHS:
         return False
     parts = PurePosixPath(path).parts
-    if any(parts[: len(prefix)] == prefix for prefix in ORDINARY_PREFIXES):
+    if len(parts) == 2 and parts[0] == "docs" and parts[1].endswith(".md"):
         return False
-    if len(parts) == 3 and parts[:2] == ("tests", "node") and parts[2].endswith(".py"):
+    if any(parts[: len(prefix)] == prefix for prefix in ORDINARY_PREFIXES):
         return False
     if parts[:2] == ("openspec", "changes"):
         if len(parts) == 4 and parts[3] in ORDINARY_CHANGE_DOCS:
