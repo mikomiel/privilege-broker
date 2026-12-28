@@ -607,8 +607,8 @@ newest public release to the source of the clone. It also needs a new host that 
 scripts/release_trial.sh --this-host-is-disposable
 ```
 
-It installs the public release with its own updater and sample files, checks its attestation with the
-real cosign, and writes an admin, a passkey and a request with it. A setting that the new version
-refuses, a forced return and a good update must then keep this data. Only the new version is a local
+It checks the attestations of the image, the wheel and the sample files of the public release with the
+real cosign, installs them, and writes an admin, a passkey and a request. A setting that the new version
+refuses, a forced return and a good update must then keep each stored value. Only the new version is a local
 image with a substitute for its signature. The trial does not update the updater and does not
 restart the host.

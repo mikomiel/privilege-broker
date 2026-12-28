@@ -4,7 +4,8 @@
 #   release_trial.sh --this-host-is-disposable
 # It changes the host and does not clean up. Use a new host for each trial, also not one of another trial.
 # It needs Podman, Python with venv, curl, script (util-linux) and the network.
-# PRIVILEGE_BROKER_PREVIOUS_VERSION=X.Y.Z names a public release from 0.14.0 on, without a call to the GitHub API.
+# PRIVILEGE_BROKER_PREVIOUS_VERSION=X.Y.Z names a public release from 0.14.0 on, in place of the newest one.
+# It uses the public GitHub API without a login, which has a limit of calls for each address.
 set -euo pipefail
 
 # The functions for the host, the substitutes and the updater.
@@ -29,15 +30,31 @@ install_cosign() { # As in docs/updater.md.
 }
 
 get_previous() { # The files of the release, and the digest that its release workflow signed.
-    local name
+    local file wheel sdist
+    wheel=$FILES/privilege_broker-$PREVIOUS-py3-none-any.whl
+    sdist=$FILES/privilege_broker-$PREVIOUS.tar.gz
     install -d "$FILES"
-    for name in SHA256SUMS "privilege_broker-$PREVIOUS-py3-none-any.whl" "privilege_broker-$PREVIOUS.tar.gz"; do
-        get --output "$FILES/$name" "https://github.com/$REPOSITORY/releases/download/v$PREVIOUS/$name"
-        [ "$name" = SHA256SUMS ] ||
-            (cd "$FILES" && grep -F "  $name" SHA256SUMS | sha256sum --check --strict -)
+    for file in "$wheel" "$sdist"; do
+        get --output "$file" "https://github.com/$REPOSITORY/releases/download/v$PREVIOUS/${file##*/}"
     done
-    tar -xzf "$FILES/privilege_broker-$PREVIOUS.tar.gz" -C "$FILES" --no-same-owner --strip-components=1 \
-        "privilege_broker-$PREVIOUS/examples/updater"
+    # Root runs the wheel and the units of the sdist, so both must pass first, with the check of "self-upgrade":
+    # cosign must accept a statement from the public GitHub API that has the hash and the name of the file, signed
+    # by the release workflow of exactly this tag. A changed file has no statement: the API answers with 404.
+    python3 -I -B - "$SOURCE" "$PREVIOUS" "$wheel" "$sdist" <<'PY' ||
+import sys
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[1])
+from privilege_broker import updater_files
+
+try:
+    for path in sys.argv[3:]:
+        updater_files._verify(Path(path), sys.argv[2], updater_files._downloaded_bundles, [])
+except updater_files.UpdaterError as exc:
+    sys.exit(str(exc))
+PY
+        fail "$PREVIOUS has no verified provenance. After status 403 or 429 (limit of the GitHub API), try later"
+    tar -xzf "$sdist" -C "$FILES" --no-same-owner --strip-components=1 "privilege_broker-$PREVIOUS/examples/updater"
     "$COSIGN" verify-attestation --type slsaprovenance1 \
         --certificate-identity "https://github.com/$REPOSITORY/.github/workflows/release.yml@refs/tags/v$PREVIOUS" \
         --certificate-oidc-issuer https://token.actions.githubusercontent.com \
@@ -80,7 +97,7 @@ SH
 
 write_data() { # A first admin with a passkey of a software authenticator, and a request that its agent cancels.
     podman exec -i privilege-broker python - <<'PY'
-import hashlib, json, os, secrets, urllib.request
+import hashlib, json, os, secrets, urllib.request, uuid
 from base64 import urlsafe_b64encode
 
 import cbor2
@@ -110,7 +127,8 @@ client = json.dumps({"type": "webauthn.create", "challenge": challenge, "origin"
 point = ec.generate_private_key(ec.SECP256R1()).public_key().public_numbers()
 cose = {1: 2, 3: -7, -1: 1, -2: point.x.to_bytes(32, "big"), -3: point.y.to_bytes(32, "big")}
 ident = secrets.token_bytes(32)
-data = hashlib.sha256(os.environ["PVE_BROKER_RP_ID"].encode()).digest() + b"\x45" + bytes(4 + 16)
+data = hashlib.sha256(os.environ["PVE_BROKER_RP_ID"].encode()).digest() + b"\x45"
+data += (7).to_bytes(4, "big") + bytes(16)  # A signature counter that is not 0 shows a reset.
 data += len(ident).to_bytes(2, "big") + ident + cbor2.dumps(cose)
 attestation = cbor2.dumps({"fmt": "none", "authData": data, "attStmt": {}})
 response = {"clientDataJSON": encode(client.encode()), "attestationObject": encode(attestation)}
@@ -119,24 +137,24 @@ call(f"{enrollment}/complete", {"credential": credential}, {"Origin": ORIGIN})
 
 public = ed25519.Ed25519PrivateKey.generate().public_key().public_bytes(Encoding.OpenSSH, PublicFormat.OpenSSH)
 body = {"action": "ct.reboot", "ct_id": 9001, "reason": "release trial", "requester": "trial"}
-request = call("requests", body | {"ssh_public_key": public.decode()}, AGENT)["request_id"]
+body["self_reported_hostname"] = "trial-host"
+body["ssh_public_key"] = public.decode()
+request = call("requests", body, AGENT | {"Idempotency-Key": str(uuid.uuid4())})["request_id"]
 call(f"requests/{request}/cancel", {}, AGENT)
 PY
 }
 
-records() { # What the running version has of write_data, and its lease key. An empty table is a failure.
+records() { # The database of the running version, and what it answers about the request and its lease key.
     podman exec -i privilege-broker python - <<'PY'
 import json, os, sqlite3, urllib.request
 
 AGENT = {"X-Pve-Broker-Mtls-Identity": "agent-demo", "X-Pve-Broker-Mtls-Source-Ip": "127.0.0.1"}
+SKIPPED = {
+    "broker_readiness",  # Each readiness check writes its time.
+    "broker_event_totals",  # The totals grow with each event. The events themselves are compared.
+}
 database = sqlite3.connect(f"file:{os.environ['PVE_BROKER_DATABASE']}?mode=ro", uri=True)
-
-
-def show(name, rows):
-    if not rows:
-        raise SystemExit(f"no {name}")
-    print(name, rows)
-    return rows
+database.row_factory = sqlite3.Row
 
 
 def get(path):
@@ -145,20 +163,37 @@ def get(path):
         return json.load(reply)
 
 
-# As ACTIVE_PASSKEYS in core/passkeys.py: a passkey without its record or its admin has no authority.
-query = """
-    SELECT p.credential_id, p.operator, a.admin_id, a.display_name, hex(a.user_handle), hex(p.public_key)
-    FROM broker_passkeys p
-    JOIN broker_passkey_records r ON r.credential_id = p.credential_id AND r.revoked_at IS NULL
-    JOIN broker_admins a ON a.admin_id = r.admin_id AND a.removed_at IS NULL
-"""
-show("active passkeys", database.execute(query).fetchall())
-((request,),) = database.execute("SELECT request_id FROM broker_requests").fetchall()
-query = "SELECT created_at, event, summary FROM broker_audit_events WHERE request_id = ? ORDER BY rowid"
-show("audit", database.execute(query, (request,)).fetchall())
-view = get(f"requests/{request}")
-show("request", [view[name] for name in ("request_id", "status", "digest", "ssh_fingerprint")])
-show("lease key", sorted(get("lease-public-key").items()))
+# The tables sqlite_* belong to SQLite.
+query = "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+names = {name for (name,) in database.execute(query)} - SKIPPED
+data = {name: [dict(row) for row in database.execute(f'SELECT * FROM "{name}"')] for name in sorted(names)}
+view = get(f"requests/{data['broker_requests'][0]['request_id']}")
+data["answer: request"] = [{name: view[name] for name in ("request_id", "status", "digest", "ssh_fingerprint")}]
+data["answer: lease key"] = [get("lease-public-key")]
+print(json.dumps(data, default=bytes.hex))
+PY
+}
+
+compare() { # OLD NEW. Each old row must be there with each old column. A new table, row or column is no failure.
+    # The log of CI is public, so it gets the names of tables and columns, but no value.
+    python3 - "$1" "$2" <<'PY'
+import json, sys
+
+old, new = (json.load(open(path)) for path in sys.argv[1:])
+for name in ("passkeys", "passkey_records", "admins", "requests", "audit_events"):
+    if not old.get(f"broker_{name}"):
+        sys.exit(f"broker_{name} has no row to compare")
+lost = 0
+for table, rows in old.items():
+    found = [row.items() for row in new.get(table, [])]
+    for row in rows:
+        if not any(row.items() <= other for other in found):
+            lost += 1
+            columns = [item[0] for item in row.items() if not any(item in other for other in found)]
+            print(f"{table}: a row is lost or changed, columns {columns}")
+    if rows:
+        print(f"{table}: {len(rows)} rows with {len(rows[0])} columns compared")
+sys.exit(lost > 0)
 PY
 }
 
@@ -166,7 +201,7 @@ expect_release() { # VERSION SCHEMA. It runs open with this schema and has the d
     echo "$2" >"$TRIAL/schema"
     expect_open "$1"
     records >"$TRIAL/records-now" || fail "$1 does not have the data"
-    diff "$TRIAL/records" "$TRIAL/records-now" || fail "$1 has other data"
+    compare "$TRIAL/records" "$TRIAL/records-now" || fail "$1 has other data"
     echo "ok: $1 has the data and the lease key, schema step $2"
 }
 
@@ -201,7 +236,7 @@ start_service "$IMAGE@$(cat "$TRIAL/digest-$PREVIOUS")" "$FILES/examples/updater
 approve "$PREVIOUS"
 "$LIB/bin/privilege-broker-updater" check --pin "$PIN" --container privilege-broker --no-release-notice
 write_data
-records | tee "$TRIAL/records"
+records >"$TRIAL/records"
 before=$(schema)
 expect_release "$PREVIOUS" "$before"
 
