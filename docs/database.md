@@ -141,8 +141,9 @@ docker exec BROKER privilege-broker-state ready
 ### Show the lease key and the last calls
 
 `privilege-broker-state facts` prints one line of JSON. It runs in the container of the
-service and gets the times from its [metrics](configuration.md#metrics), with the token and
-port of `ready`. Releases 0.14.0 and earlier do not have it:
+service and gets the times from its [metrics](configuration.md#metrics), with the token of
+`ready` and the port of `UVICORN_PORT` (else 8940); it does not accept `--port`. Releases
+0.14.0 and earlier do not have it:
 
 ```json
 {"lease_key": "SHA256:...", "last_calls": {"worker": 1800000000, "bridge": 0, "mcp_server": 0}}
