@@ -55,10 +55,12 @@ broker.** Read `journalctl -u privilege-broker-worker.service` after the update.
 
 The question says if the check cannot run, for example because the unit has
 `Environment=`, a credential, `ReadWritePaths`, `ReadOnlyPaths`, `InaccessiblePaths`, or
-`PrivateUsers`. The check repeats `ProtectSystem`, `ProtectHome`, and `PrivateTmp`, but does not
-repeat other sandbox settings of the unit. A stopped worker stays stopped and has no trial; its
-check also repeats `StateDirectory`, `RuntimeDirectory`, `CacheDirectory`, `LogsDirectory`, and
-`ConfigurationDirectory`, as a start does.
+`PrivateUsers`. The check repeats `ProtectSystem`, `ProtectHome`, and `PrivateTmp` (for a running
+worker under `ProtectSystem`, it grants `ReadWritePaths` for its managed directories instead of
+repeating them), but not other sandbox settings. A stopped worker stays stopped and has no trial;
+its check repeats `StateDirectory`, `CacheDirectory`, `LogsDirectory`, `ConfigurationDirectory`
+with their `*DirectoryMode`, and `RuntimeDirectory` only when `RuntimeDirectoryPreserve=yes` or
+the runtime directory does not yet exist (`RuntimeDirectoryPreserve=no`).
 
 If the updater or the host stops in step 2 or 3, run the command again. It only goes back to
 the earlier version and ends with a failure. Then run it again for the update.

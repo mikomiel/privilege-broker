@@ -197,51 +197,34 @@ def test_a_wrapper_that_changes_during_the_question_is_refused(node, capsys, com
 
 
 @pytest.mark.parametrize("mutate", [
-    lambda node: change(
-        node, ' --command-timeout "$LIMIT"\n',
-        f' --command-timeout "$LIMIT" # {node.versions.link}/s {node.versions.base}\n',
-    ),
-    lambda node: change(node, "#!/bin/sh\n", "#!/bin/sh -e\n"),
-    lambda node: change(node, "#!/bin/sh\n", "#!/bin/sh -eu\n"),
-    lambda node: change(
-        node, f"{node.versions.link}/bin/privilege-broker-dispatcher \\\n",
-        f"{node.versions.link}/bin/privilege-broker-dispatcher\\\n",
-    ),
-    lambda node: change(
-        node, "exec /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LANG=C.UTF-8 \\\n    ",
-        'FOO="a#b" BAR=\'c#d\' ',
-    ),
-    lambda node: change(
-        node, "exec /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LANG=C.UTF-8 \\\n    ", "set -e;",
-    ),
-    lambda node: node.wrapper.write_text(
-        f"#!/bin/sh\n({node.versions.link}/bin/privilege-broker-dispatcher"
-        f" --policy {node.config.policy_path} --lease-public-key {node.config.lease_public_key_path}"
-        f" --claim-db {node.config.claim_db_path} --lxc-conf-dir {node.config.lxc_conf_dir})\n"
+    lambda n: change(n, '"$LIMIT"\n', f'"$LIMIT" # {n.versions.link}/s {n.versions.base}\n'),
+    lambda n: change(n, "#!/bin/sh\n", "#!/bin/sh -e\n"),
+    lambda n: change(n, "#!/bin/sh\n", "#!/bin/sh -eu\n"),
+    lambda n: change(n, "privilege-broker-dispatcher \\\n", "privilege-broker-dispatcher\\\n"),
+    lambda n: change(n, "LANG=C.UTF-8 \\\n    ", 'F="a#b" G=\'c#d\' '),
+    lambda n: change(n, "exec /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LANG=C.UTF-8 \\\n    ", "set -e;"),
+    lambda n: n.wrapper.write_text(
+        f"#!/bin/sh\n({n.versions.link}/bin/privilege-broker-dispatcher --policy {n.config.policy_path}"
+        f" --lease-public-key {n.config.lease_public_key_path}"
+        f" --claim-db {n.config.claim_db_path} --lxc-conf-dir {n.config.lxc_conf_dir})\n"
     ),
 ])
 def test_valid_wrapper_forms_are_checked(node, capsys, mutate) -> None:
     mutate(node)
-    assert node.upgrade() == 0
-    output = capsys.readouterr().out
-    assert "claim database are checked\n" in output
-    assert (node.bin / "check").exists()
-    assert node.host.current() == NEW
+    assert node.upgrade() == 0 and "claim database are checked\n" in capsys.readouterr().out
+    assert (node.bin / "check").exists() and node.host.current() == NEW
 
 
 @pytest.mark.parametrize("body", [
-    'echo " {program} "\nexit 99\n',
-    "echo ' {program} '\nexit 99\n",
+    'echo " {program} "\nexit 99\n', "echo ' {program} '\nexit 99\n",
     "cat >/dev/null <<EOF\n {program} --help\nEOF\nexit 99\n",
     "cat >/dev/null <<-EOF\n {program} --help\n\tEOF\nexit 99\n",
-    'MSG="unclosed\n{program} --help\n',
-    'echo "$(echo " {program} ")"\nexit 99\n',
+    'MSG="unclosed\n{program} --help\n', 'echo "$(echo " {program} ")"\nexit 99\n',
 ])
 def test_quoted_heredoc_and_ambiguous_wrappers_do_not_run(node, capsys, body) -> None:
     program = f"{node.versions.link}/bin/privilege-broker-dispatcher"
     node.wrapper.write_text("#!/bin/sh\n" + body.replace("{program}", program))
     assert node.upgrade() == 0
     output = capsys.readouterr().out
-    assert "Dispatcher:      its check does NOT run, because " in output
-    assert "The dispatcher was not checked." in output
+    assert "its check does NOT run, because " in output and "The dispatcher was not checked." in output
     assert not (node.bin / "check").exists()

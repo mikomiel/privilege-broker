@@ -51,12 +51,13 @@ _NOT_REPEATED = (
 )
 # "no" is also a valid account or group name, so skip "no" only for directives where it means unset.
 _NO_MEANS_UNSET = frozenset({"DynamicUser", "ProtectSystem", "ProtectHome", "PrivateTmp", "PrivateUsers"})
-# systemd makes these directories at the start, so before the first start the check would miss them. Not for a
-# worker that runs: it has them already, and systemd could clean up RuntimeDirectory or change ownership.
-_REPEATED_IF_STOPPED = (
-    "StateDirectory", "StateDirectoryMode",
-    "RuntimeDirectory", "CacheDirectory", "LogsDirectory", "ConfigurationDirectory",
-)
+# Managed directory directives: base path on disk and matching *DirectoryMode property.
+_DIRECTORIES = {
+    "StateDirectory": ("/var/lib", "StateDirectoryMode"), "RuntimeDirectory": ("/run", "RuntimeDirectoryMode"),
+    "CacheDirectory": ("/var/cache", "CacheDirectoryMode"), "LogsDirectory": ("/var/log", "LogsDirectoryMode"),
+    "ConfigurationDirectory": ("/etc", "ConfigurationDirectoryMode"),
+}
+_DIR_TOKEN = re.compile(r"[A-Za-z0-9._/@+-]+")
 # The answer of argparse in a worker without --check. A message about a setting starts with its name.
 _NO_CHECK = "error: unrecognized arguments: --check"
 # systemd-run gives this and the text of an error number, and then no program ran.
@@ -282,14 +283,20 @@ def _look(versions: Versions, unit: str | None, *, returns: bool = False) -> _Ho
     return _Host(current, others, current in having, bool(having), ran, *checks)
 
 
+def _dir_paths(base: str, raw: str) -> list[str] | None:
+    tokens = raw.split()
+    bad = any(any(p in ("", ".", "..") for p in t.split("/")) or not _DIR_TOKEN.fullmatch(t) for t in tokens)
+    return None if not tokens or bad else [f"{base}/{t}" for t in tokens]
+
+
 def _check_options(versions: Versions, unit: str, ran: bool) -> tuple[tuple[str, ...], str | None]:
     """Return the options that repeat the account and settings of the loaded unit, or why this is not possible.
 
     The replies of systemd can have values of settings, so no message has a text from them.
     """
     seconds, found = updater._COMMAND_SECONDS, {}
-    repeated = _REPEATED if ran else _REPEATED + _REPEATED_IF_STOPPED
-    names = ",".join(("ExecStart", "EnvironmentFiles", *repeated, *_NOT_REPEATED))
+    dir_props = (*_DIRECTORIES, *(mode for _, mode in _DIRECTORIES.values()), "RuntimeDirectoryPreserve")
+    names = ",".join(("ExecStart", "EnvironmentFiles", *_REPEATED, *_NOT_REPEATED, *dir_props))
     for line in updater_exchange._systemctl(versions, seconds, "show", f"--property={names}", "--", unit).splitlines():
         name, _, value = line.partition("=")
         if value and not (value == "no" and name in _NO_MEANS_UNSET):
@@ -302,7 +309,30 @@ def _check_options(versions: Versions, unit: str, ran: bool) -> tuple[tuple[str,
     text = updater_exchange._systemctl(versions, seconds, "cat", "--", unit)
     if re.search(r"^\s*(Load|Set|Import)Credential", text, re.MULTILINE):
         reasons.append("credentials")
-    options = [f"--property={name}={found[name][0]}" for name in repeated if name in found]
+    options = [f"--property={name}={found[name][0]}" for name in _REPEATED if name in found]
+    for name, (base, mode_prop) in _DIRECTORIES.items():
+        if name not in found:
+            continue
+        if ran:
+            if "ProtectSystem" in found:
+                if (paths := _dir_paths(base, found[name][0])) is None:
+                    reasons.append(name)
+                else:
+                    options.extend(f"--property=ReadWritePaths={p}" for p in paths)
+            continue
+        preserve = found.get("RuntimeDirectoryPreserve", ["no"])[0] if name == "RuntimeDirectory" else None
+        if preserve not in (None, "yes", "no"):
+            reasons.append("RuntimeDirectoryPreserve")
+        elif preserve == "no" and (
+            (paths := _dir_paths(base, found[name][0])) is None or any(map(os.path.lexists, paths))
+        ):
+            reasons.append(name)
+        else:
+            options.append(f"--property={name}={found[name][0]}")
+            if mode_prop in found:
+                options.append(f"--property={mode_prop}={found[mode_prop][0]}")
+            if preserve == "yes":
+                options.append("--property=RuntimeDirectoryPreserve=yes")
     for value in found.get("EnvironmentFiles", []):
         path, sep, optional = value.rpartition(" (ignore_errors=")
         if not sep or not path or optional not in ("yes)", "no)"):
@@ -350,16 +380,14 @@ def _scan_wrapper(text: str, program: str) -> tuple[str, list[tuple[int, int]], 
         elif text.startswith("$(", i) or ch == "`":
             return "".join(out), spans, True
         elif text.startswith("<<", i) and not text.startswith("<<<", i):
-            j = i + 2
-            strip_tabs = j < n and text[j] == "-"
-            j += strip_tabs
+            strip_tabs = i + 2 < n and text[i + 2] == "-"
+            j = i + 2 + strip_tabs
             while j < n and text[j] in " \t":
                 j += 1
             match = _HEREDOC_DELIM.match(text, j)
             if not match or (match.end() < n and text[match.end()] not in " \t\n;()&|<>#"):
                 return "".join(out), spans, True
-            delim = _HEREDOC_UNQUOTE.sub(lambda m: next(g for g in m.groups() if g is not None), match[1])
-            if not delim:
+            if not (delim := _HEREDOC_UNQUOTE.sub(lambda m: next(g for g in m.groups() if g is not None), match[1])):
                 return "".join(out), spans, True
             heredocs.append((delim, strip_tabs))
             out.append(text[i : match.end()])
@@ -453,10 +481,9 @@ def _ask(command: str, host: _Host, unit: str, trial: str, rule: str, question: 
 
 
 def _reject_source_in_staging(base: str, source: str | None) -> None:
-    if source is None:
-        return
-    pairs = ((os.path.realpath(base), os.path.realpath(source)), (os.path.abspath(base), os.path.abspath(source)))
-    for root, target in pairs:
+    for root, target in () if source is None else (
+        (os.path.realpath(base), os.path.realpath(source)), (os.path.abspath(base), os.path.abspath(source)),
+    ):
         try:
             rel = os.path.relpath(target, root)
         except ValueError:

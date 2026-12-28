@@ -619,44 +619,59 @@ def test_sample_worker_unit_directives_are_checked_and_repeated(person) -> None:
     props = dict(
         line.split("=", 1) for line in sample.read_text().splitlines() if "=" in line and line.split("=", 1)[0] in keys
     )
-    assert (props["ProtectSystem"], props["ProtectHome"], props["PrivateTmp"]) == ("strict", "yes", "yes")
-    person.reset(**props, PrivateUsers="no")
+    person.reset(**props, PrivateUsers="no", CacheDirectoryMode="0755", RuntimeDirectoryPreserve="no")
     assert person.upgrade() == 0
     arguments = set(json.loads((person.bin / "check").read_text())[0])
-    assert {"--property=ProtectSystem=strict", "--property=ProtectHome=yes", "--property=PrivateTmp=yes"} <= arguments
-    assert not any(arg.startswith("--property=PrivateUsers=") for arg in arguments)
+    assert {
+        "--property=ProtectSystem=strict", "--property=ProtectHome=yes", "--property=PrivateTmp=yes",
+        "--property=ReadWritePaths=/var/lib/privilege-broker-agent",
+    } <= arguments
+    skip = ("PrivateUsers", "StateDirectory", "StateDirectoryMode", "CacheDirectoryMode", "RuntimeDirectoryPreserve")
+    assert not any(arg.startswith(f"--property={name}=") for arg in arguments for name in skip)
 
 
-@pytest.mark.parametrize(("prop", "value"), [
-    ("ReadWritePaths", "/var/lib/example"), ("ReadOnlyPaths", "/etc/example"),
-    ("InaccessiblePaths", "/root"), ("PrivateUsers", "yes"),
+@pytest.mark.parametrize(("extra", "reason"), [
+    ({"ReadWritePaths": "/var/lib/example"}, "ReadWritePaths"), ({"ReadOnlyPaths": "/etc/example"}, "ReadOnlyPaths"),
+    ({"InaccessiblePaths": "/root"}, "InaccessiblePaths"), ({"PrivateUsers": "yes"}, "PrivateUsers"),
+    ({"ProtectSystem": "strict", "StateDirectory": "a:b"}, "StateDirectory"),
+    ({**STOPPED, "RuntimeDirectory": "pb-run", "RuntimeDirectoryPreserve": "restart"}, "RuntimeDirectoryPreserve"),
 ])
-def test_unrepeatable_sandbox_directives_skip_worker_check(person, capsys, prop, value) -> None:
-    person.reset(**{prop: value})
-    assert person.upgrade() == 0
-    assert f"does NOT run, because it cannot repeat these settings of {UNIT}: {prop}\n" in capsys.readouterr().out
-    assert not (person.bin / "check").exists()
+def test_unrepeatable_sandbox_directives_skip_worker_check(person, capsys, extra, reason) -> None:
+    person.reset(**extra)
+    assert person.upgrade() == 0 and not (person.bin / "check").exists()
+    assert f"does NOT run, because it cannot repeat these settings of {UNIT}: {reason}\n" in capsys.readouterr().out
 
 
 def test_unset_no_sandbox_directives_are_ignored(person) -> None:
     names = ("ProtectSystem", "ProtectHome", "PrivateTmp", "PrivateUsers")
-    person.reset(**dict.fromkeys(names, "no"))
+    person.reset(**dict.fromkeys(names, "no"), StateDirectoryMode="0755", RuntimeDirectoryPreserve="no")
     assert person.upgrade() == 0
-    arguments = json.loads((person.bin / "check").read_text())[0]
-    assert not any(arg.startswith(f"--property={name}=") for arg in arguments for name in names)
+    args = json.loads((person.bin / "check").read_text())[0]
+    skip = (*names, "StateDirectoryMode", "RuntimeDirectoryPreserve")
+    assert not any(a.startswith(f"--property={n}=") for a in args for n in skip)
 
 
-@pytest.mark.parametrize("ran", [True, False])
-def test_directory_directives_repeated_only_when_stopped(person, ran) -> None:
+def test_stopped_directory_directives_modes_and_runtime_preserve(person, capsys, monkeypatch) -> None:
+    real_lexists = os.path.lexists
+    monkeypatch.setattr(os.path, "lexists", lambda p: p == "/run/existing" or real_lexists(p))
+    person.reset(**STOPPED, RuntimeDirectory="existing", RuntimeDirectoryPreserve="no")
+    assert person.upgrade() == 0 and not (person.bin / "check").exists()
+    assert f"cannot repeat these settings of {UNIT}: RuntimeDirectory\n" in capsys.readouterr().out
+    person.reset(**STOPPED, RuntimeDirectory="fresh", RuntimeDirectoryMode="0700", RuntimeDirectoryPreserve="no")
+    assert person.upgrade() == 0
+    fresh_args = set(json.loads((person.bin / "check").read_text())[0])
+    assert {"--property=RuntimeDirectory=fresh", "--property=RuntimeDirectoryMode=0700"} <= fresh_args
+    assert not any(arg.startswith("--property=RuntimeDirectoryPreserve=") for arg in fresh_args)
     dirs = {
-        "RuntimeDirectory": "pb-run", "CacheDirectory": "pb-cache",
-        "LogsDirectory": "pb-logs", "ConfigurationDirectory": "pb-conf",
+        "RuntimeDirectory": "pb-run", "RuntimeDirectoryMode": "0700", "RuntimeDirectoryPreserve": "yes",
+        "CacheDirectory": "pb-cache", "CacheDirectoryMode": "0750", "LogsDirectory": "pb-logs",
+        "LogsDirectoryMode": "0750", "ConfigurationDirectory": "pb-conf", "ConfigurationDirectoryMode": "0750",
     }
-    person.reset(**dirs, **({} if ran else STOPPED))
+    person.reset(**STOPPED, **dirs, StateDirectoryMode="0755")
     assert person.upgrade() == 0
     arguments = set(json.loads((person.bin / "check").read_text())[0])
-    expected = {f"--property={k}={v}" for k, v in dirs.items()}
-    assert (expected & arguments) == (set() if ran else expected)
+    assert {f"--property={k}={v}" for k, v in dirs.items()} <= arguments
+    assert not any(arg.startswith("--property=StateDirectoryMode=") for arg in arguments)
 
 
 @pytest.mark.parametrize("bad_env_file", [f"/etc/{SECRET}.env", f"/etc/{SECRET}.env (ignore_errors=maybe)"])
@@ -667,12 +682,9 @@ def test_malformed_environment_files_fails_closed(person, capsys, bad_env_file) 
 
 
 def test_from_inside_staging_files_directory_is_refused_without_deletion(person, capsys, tmp_path) -> None:
-    staging = person.versions.base / "files-operator"
-    sub = staging / "sub"
-    sub.mkdir(parents=True)
-    sentinel = sub / "keep"
-    sentinel.write_text("do not delete")
-    link = tmp_path / "from-link"
+    staging, link = person.versions.base / "files-operator", tmp_path / "from-link"
+    (sub := staging / "sub").mkdir(parents=True)
+    (sentinel := sub / "keep").write_text("do not delete")
     link.symlink_to(staging)
     for candidate in (staging, sub, link):
         assert person.upgrade(NEW, "--from", str(candidate)) == 1
@@ -689,5 +701,5 @@ def test_first_use_refuses_invalid_worker_unit(person, capsys, bad_unit, command
     person.versions.link.mkdir()
     assert updater.main([*command, "--worker-unit", bad_unit]) == 1
     out, err = capsys.readouterr()
-    assert "worker: the name of the unit is not valid" in err
-    assert out == "" and "systemctl" not in err and "touch" not in err and "\x1b" not in err
+    assert out == "" and "worker: the name of the unit is not valid" in err
+    assert not any(s in err for s in ("systemctl", "touch", "\x1b"))

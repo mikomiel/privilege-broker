@@ -58,7 +58,7 @@ import threading
 import time
 import uuid
 from collections.abc import Iterator
-from contextlib import ExitStack, closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -438,26 +438,17 @@ class ClaimStore:
 
     @classmethod
     def copy_in_memory(cls, db_path: Path) -> ClaimStore:
-        """Open a copy of an existing database in memory, for ``--check``.
-
-        WAL-mode databases (and any database with a ``-wal`` sidecar) are copied
-        without following symlinks into a temporary directory before SQLite opens
-        them, so ``--check`` never leaves ``-wal`` or ``-shm`` beside the live DB.
-        """
+        """Open a copy of an existing database in memory, for ``--check`` (copying WAL DBs to a tempdir)."""
         with ExitStack() as stack:
             db_fd = _open_regular_ro(db_path)
             stack.callback(os.close, db_fd)
-            header = os.read(db_fd, 20)
-            wal_fd: int | None = None
-            try:
+            header, wal_fd = os.read(db_fd, 20), None
+            with suppress(FileNotFoundError):
                 wal_fd = _open_regular_ro(db_path.with_name(db_path.name + "-wal"))
                 stack.callback(os.close, wal_fd)
-            except FileNotFoundError:
-                pass
             source_path = db_path
             if header[18:20] == b"\x02\x02" or wal_fd is not None:
-                temp_dir = stack.enter_context(tempfile.TemporaryDirectory(prefix="pb-check-"))
-                source_path = Path(temp_dir) / "claims.sqlite3"
+                source_path = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="pb-check-"))) / "claims.db"
                 _copy_fd(db_fd, source_path)
                 if wal_fd is not None:
                     _copy_fd(wal_fd, source_path.with_name(source_path.name + "-wal"))

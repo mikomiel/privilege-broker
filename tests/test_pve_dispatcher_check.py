@@ -181,19 +181,12 @@ def test_an_unknown_argument_ends_with_status_2(config, capsys) -> None:
     assert ended.value.code == 2
 
 
-def test_the_check_leaves_no_wal_or_shm_on_closed_wal_db(config) -> None:
+def test_the_check_leaves_no_wal_or_shm_and_allows_check_lease(config) -> None:
     db = config.claim_db_path
-    _closed(db)
-    sidecars = [db.with_name(db.name + s) for s in ("-wal", "-shm")]
-    assert not any(p.exists() for p in sidecars)
-    assert _check(config) == 0
-    assert not any(p.exists() for p in sidecars)
-
-
-def test_the_check_accepts_existing_check_lease_with_other_action(config) -> None:
-    with ClaimStore(config.claim_db_path) as store:
+    with ClaimStore(db) as store:
         store.claim("check", "ct.stop", 99, 1)
-    assert _check(config) == 0
+    sidecars = [db.with_name(db.name + s) for s in ("-wal", "-shm")]
+    assert not any(p.exists() for p in sidecars) and _check(config) == 0 and not any(p.exists() for p in sidecars)
 
 
 def test_the_check_refuses_root_on_non_root_db(config, monkeypatch, capsys) -> None:
@@ -214,9 +207,9 @@ def test_copy_in_memory_refuses_symlink_db_and_wal_sidecar(config, tmp_path: Pat
     db, linked, target = config.claim_db_path, tmp_path / "linked.sqlite3", tmp_path / "target-wal"
     _closed(db)
     linked.symlink_to(db)
+    target.write_bytes(b"")
     with pytest.raises(OSError):
         ClaimStore.copy_in_memory(linked)
-    target.write_bytes(b"")
     db.with_name(db.name + "-wal").symlink_to(target)
     assert _check(config) == 1
     with pytest.raises(OSError):
@@ -225,14 +218,10 @@ def test_copy_in_memory_refuses_symlink_db_and_wal_sidecar(config, tmp_path: Pat
 
 def test_copy_in_memory_closes_memory_connection_on_error(tmp_path: Path, monkeypatch) -> None:
     created, real_connect = [], sqlite3.connect
-
-    def tracked(database, *args, **kwargs):
-        conn = real_connect(database, *args, **kwargs)
-        if database == ":memory:":
-            created.append(conn)
-        return conn
-
-    monkeypatch.setattr(sqlite3, "connect", tracked)
+    monkeypatch.setattr(
+        sqlite3, "connect",
+        lambda db, *a, **kw: (c := real_connect(db, *a, **kw), db == ":memory:" and created.append(c))[0],
+    )
     (bad := tmp_path / "bad.sqlite3").write_text("not a database" * 20)
     with pytest.raises(sqlite3.DatabaseError):
         ClaimStore.copy_in_memory(bad)
