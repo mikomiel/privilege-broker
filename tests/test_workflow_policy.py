@@ -244,19 +244,118 @@ def test_the_merge_guard_policy_is_exactly_the_intended_one() -> None:
                     "openspec/changes/*/tasks.md",
                     "openspec/changes/*/.openspec.yaml",
                     "openspec/changes/*/specs/*/spec.md",
-                    "privilege_broker/*.py",
                     "privilege_broker/core/**",
                     "privilege_broker/pve/**",
                     "privilege_broker/ui/**",
                     "mcp-server/cmd/**",
                     "examples/**",
-                    "tests/test_*.py",
-                    "tests/callers.py",
                     "tests/node/*.py",
-                    "tests/node/fake_pct",
-                    "tests/node/run.sh",
                     "tests/schemas/**",
                     "tests/vectors/**",
+                    "privilege_broker/identity_notices.py",
+                    "privilege_broker/notifications.py",
+                    "privilege_broker/text.py",
+                    "privilege_broker/unifi.py",
+                    "privilege_broker/updater.py",
+                    "privilege_broker/updater_components.py",
+                    "privilege_broker/updater_doctor.py",
+                    "privilege_broker/updater_exchange.py",
+                    "privilege_broker/updater_files.py",
+                    "privilege_broker/updater_self.py",
+                    "privilege_broker/updater_storage.py",
+                    "privilege_broker/updater_versions.py",
+                    "tests/callers.py",
+                    "tests/node/fake_pct",
+                    "tests/node/run.sh",
+                    "tests/test_ceremony_routes.py",
+                    "tests/test_core_admin_changes.py",
+                    "tests/test_core_admin_removal.py",
+                    "tests/test_core_admins.py",
+                    "tests/test_core_algorithms.py",
+                    "tests/test_core_audit_command.py",
+                    "tests/test_core_authenticator_data.py",
+                    "tests/test_core_ceremony.py",
+                    "tests/test_core_closed.py",
+                    "tests/test_core_limits.py",
+                    "tests/test_core_maintenance.py",
+                    "tests/test_core_metrics.py",
+                    "tests/test_core_migrations.py",
+                    "tests/test_core_modules.py",
+                    "tests/test_core_monitoring.py",
+                    "tests/test_core_refusals.py",
+                    "tests/test_core_registrations.py",
+                    "tests/test_core_replies.py",
+                    "tests/test_core_request_body.py",
+                    "tests/test_core_state_command.py",
+                    "tests/test_core_state_ready.py",
+                    "tests/test_demo.py",
+                    "tests/test_e2e_lifecycle.py",
+                    "tests/test_enrollment_page.py",
+                    "tests/test_first_installation.py",
+                    "tests/test_html_pages.py",
+                    "tests/test_identity_notices.py",
+                    "tests/test_mcp_server.py",
+                    "tests/test_monitoring_examples.py",
+                    "tests/test_node_examples.py",
+                    "tests/test_notifications.py",
+                    "tests/test_operator_ui.py",
+                    "tests/test_public_interfaces.py",
+                    "tests/test_pve_admin_command.py",
+                    "tests/test_pve_authorization.py",
+                    "tests/test_pve_bridge.py",
+                    "tests/test_pve_bridge_command.py",
+                    "tests/test_pve_client.py",
+                    "tests/test_pve_dispatcher.py",
+                    "tests/test_pve_dispatcher_check.py",
+                    "tests/test_pve_dispatcher_input.py",
+                    "tests/test_pve_idempotency.py",
+                    "tests/test_pve_recover_command.py",
+                    "tests/test_pve_refusals.py",
+                    "tests/test_pve_report_delivery.py",
+                    "tests/test_pve_request_retention.py",
+                    "tests/test_pve_result.py",
+                    "tests/test_pve_service.py",
+                    "tests/test_pve_ssh_capture.py",
+                    "tests/test_pve_state_cleanup.py",
+                    "tests/test_pve_state_command.py",
+                    "tests/test_pve_webauthn.py",
+                    "tests/test_pve_worker.py",
+                    "tests/test_pve_worker_command.py",
+                    "tests/test_registration_page.py",
+                    "tests/test_request_expiry.py",
+                    "tests/test_scaffold.py",
+                    "tests/test_security_admins.py",
+                    "tests/test_security_page.py",
+                    "tests/test_security_passkeys.py",
+                    "tests/test_server_extra.py",
+                    "tests/test_service_logging.py",
+                    "tests/test_status_hints.py",
+                    "tests/test_ui_templates.py",
+                    "tests/test_ui_view_models.py",
+                    "tests/test_unifi.py",
+                    "tests/test_unifi_batch.py",
+                    "tests/test_unifi_idempotency.py",
+                    "tests/test_unifi_list.py",
+                    "tests/test_unifi_refusals.py",
+                    "tests/test_unknown_outcomes.py",
+                    "tests/test_unknown_pve_outcomes.py",
+                    "tests/test_updater.py",
+                    "tests/test_updater_apply.py",
+                    "tests/test_updater_approve.py",
+                    "tests/test_updater_components.py",
+                    "tests/test_updater_dispatcher.py",
+                    "tests/test_updater_doctor.py",
+                    "tests/test_updater_exchange.py",
+                    "tests/test_updater_files.py",
+                    "tests/test_updater_first_use.py",
+                    "tests/test_updater_notice.py",
+                    "tests/test_updater_self.py",
+                    "tests/test_updater_steps.py",
+                    "tests/test_updater_storage.py",
+                    "tests/test_updater_trial.py",
+                    "tests/test_updater_units.py",
+                    "tests/test_updater_versions.py",
+                    "tests/test_version.py",
                 ],
                 "dependency_update_exemption": False,
             },
@@ -408,17 +507,26 @@ def test_merge_policy_admits_only_the_intended_ordinary_areas() -> None:
     assert policy.GATE_CONTEXT == "review"
     assert policy.sensitive("README.md") is False
     assert policy.sensitive("CHANGELOG.md") is False
-    assert policy.sensitive("privilege_broker/pve/authorization.py") is True
-    assert policy.sensitive("privilege_broker/service.py") is True
-    assert policy.sensitive("tests/test_api.py") is True
+    assert policy.sensitive("privilege_broker/pve/authorization.py") is False
+    assert policy.sensitive("privilege_broker/unifi.py") is False
+    assert policy.sensitive("privilege_broker/__init__.py") is True
+    assert policy.sensitive("tests/test_pve_authorization.py") is False
+    assert policy.sensitive("tests/test_workflow_policy.py") is True
+    assert policy.sensitive("tests/test_pr_policy.py") is True
+    assert policy.sensitive("tests/test_pve_policy.py") is True
+    assert policy.sensitive("tests/conftest.py") is True
+    assert policy.sensitive("tests/node/Containerfile") is True
+    assert policy.sensitive("tests/node/check.py") is False
+    assert policy.sensitive("tests/node/fake_pct") is False
+    assert policy.sensitive("tests/node/run.sh") is False
     assert policy.sensitive("scripts/pr_policy.py") is True
     assert policy.sensitive(".github/workflows/ci.yml") is True
     assert policy.sensitive("pyproject.toml") is True
     assert policy.sensitive("LICENSE") is True
     assert policy.sensitive("AGENTS.md") is True
     assert policy.sensitive("docs/architecture.md") is False
-    assert policy.sensitive("docs/execute.py") is True
-    assert policy.sensitive("docs/nested/policy.md") is True
+    assert policy.sensitive("docs/nested/policy.md") is False
+    assert policy.sensitive("examples/demo.py") is False
 
 
 def test_the_release_workflow_is_called_only_when_the_merge_landed() -> None:

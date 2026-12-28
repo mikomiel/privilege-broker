@@ -16,7 +16,7 @@ def snapshot(path="README.md"):
         "state": "open",
         "draft": False,
         "base": {"sha": BASE, "ref": "main", "repo": {"full_name": policy.REPOSITORY}},
-        "head": {"sha": HEAD},
+        "head": {"sha": HEAD, "repo": {"full_name": policy.REPOSITORY}},
         "user": {"login": "contributor"},
         "mergeable": True,
         "mergeable_state": "clean",
@@ -57,11 +57,31 @@ def test_current_independent_approval_and_green_docs_change_is_eligible():
     assert policy.merge_decision(*snapshot()) == (True, "eligible")
 
 
+@pytest.mark.parametrize("head_repo", [None, {}, {"full_name": "someone/privilege-broker"}])
+def test_fork_pull_request_refuses_automerge(head_repo):
+    values = snapshot()
+    if head_repo is None:
+        values[0]["head"].pop("repo", None)
+    else:
+        values[0]["head"]["repo"] = head_repo
+    assert policy.merge_decision(*values) == (False, "pull_request_from_fork")
+
+
 @pytest.mark.parametrize(
     "path",
     [
-        "privilege_broker/pve/authorization.py",
+        "privilege_broker/__init__.py",
+        "tests/conftest.py",
+        "tests/node/Containerfile",
+        "tests/test_agent_skill.py",
+        "tests/test_estate_identifier_scan.py",
+        "tests/test_frontend_containers.py",
+        "tests/test_pr_policy.py",
+        "tests/test_previous_release.py",
         "tests/test_pve_policy.py",
+        "tests/test_wheel_archives.py",
+        "tests/test_workflow_policy.py",
+        "tests/test_unlisted.py",
         ".github/workflows/release-please.yml",
         "scripts/pr_policy.py",
         "pyproject.toml",
@@ -73,6 +93,40 @@ def test_current_independent_approval_and_green_docs_change_is_eligible():
 )
 def test_executable_and_unknown_paths_require_human_merge(path):
     assert policy.merge_decision(*snapshot(path)) == (False, "sensitive_paths")
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "privilege_broker/unifi.py",
+        "privilege_broker/pve/authorization.py",
+        "docs/maintenance/repository-standards.md",
+        "examples/demo.py",
+        "mcp-server/cmd/mcp/main.go",
+        "tests/test_pve_authorization.py",
+        "tests/callers.py",
+        "tests/node/check.py",
+        "tests/node/fake_pct",
+        "tests/node/run.sh",
+        "tests/schemas/step-1.sql",
+        "tests/vectors/bridge_frames.json",
+    ],
+)
+def test_allowlisted_ordinary_paths_are_eligible(path):
+    assert policy.merge_decision(*snapshot(path)) == (True, "eligible")
+
+
+def test_pr_policy_matches_merge_guard_toml_exact_entries():
+    import tomllib
+    from pathlib import Path
+
+    data = tomllib.loads((Path(__file__).resolve().parents[1] / ".github" / "merge-guard.toml").read_text())
+    exact = {
+        path
+        for path in data["paths"]["ordinary"]
+        if path.startswith(("privilege_broker/", "tests/")) and "*" not in path
+    }
+    assert exact == policy.ORDINARY_EXACT_PATHS
 
 
 def test_stale_approval_cannot_be_relabelled_as_current():
@@ -115,7 +169,7 @@ def test_a_red_required_check_blocks_merge():
 
 def test_renaming_sensitive_source_into_docs_stays_sensitive():
     values = snapshot("docs/architecture.md")
-    values[4]["files"][0]["previous_filename"] = "privilege_broker/pve/authorization.py"
+    values[4]["files"][0]["previous_filename"] = "privilege_broker/__init__.py"
     assert policy.merge_decision(*values) == (False, "sensitive_paths")
 
 

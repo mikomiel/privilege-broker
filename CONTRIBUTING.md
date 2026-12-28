@@ -44,10 +44,11 @@ messages. A check reads the whole history; see
   are required. Your branch must be up to date with `main`.
 - `review` stays pending until the exact head commit is approved. A requested
   change blocks it. After each push, a new approval is necessary.
-- The automation merges a pull request only when every changed file is an
-  ordinary documentation path, the branch is not from a fork and the configured
+- The automation merges a pull request only when every changed file is on the
+  ordinary-path allowlist in `.github/merge-guard.toml` (mirrored in
+  `scripts/pr_policy.py`), the branch is not from a fork and the configured
   reviewer approved it. A person merges every other change, so also every pull
-  request from a fork. For code and tests, the maintainer can
+  request from a fork. For sensitive code and tests, the maintainer can
   delegate the merge to an agent session that did not write the change. Workflows,
   the review and release rules, licences, unknown paths and the other entries of
   the [list of reserved changes](docs/maintenance/repository-standards.md#review-and-merge)

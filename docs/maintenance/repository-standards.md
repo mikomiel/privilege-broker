@@ -53,13 +53,18 @@ it, and `Co-authored-by` lines are left out. Release-please reads that commit, s
 put a footer such as `BREAKING CHANGE:` at the start of a line in the
 description. A merge by a person uses the text from the repository settings.
 
-Only root README/CHANGELOG, direct `docs/*.md` and the named OpenSpec change
-documents can be ordinary. Broker code, tests, scripts, dependencies, workflows,
-licences, agent instructions and every unknown path are sensitive. The automated
-merge workflow never merges them. A person merges them, unless the delegation
-below applies. A rename does not remove sensitivity from its old path. This page
-is in a subdirectory of `docs/`, so it is sensitive itself: the automated
-workflow cannot change the rules that bind it.
+Ordinary paths are root README/CHANGELOG, `docs/**`, `examples/**`,
+`mcp-server/cmd/**`, the named OpenSpec change documents,
+`privilege_broker/{core,pve,ui}/**`, explicit non-version
+`privilege_broker/*.py` modules, explicit ordinary unit tests,
+`tests/callers.py`, `tests/node/*.py`, `tests/node/{fake_pct,run.sh}`,
+`tests/schemas/**` and `tests/vectors/**`. Everything else — including
+`privilege_broker/__init__.py`, `tests/conftest.py`, `tests/node/Containerfile`,
+guard/policy/release/container/skill tests, scripts, `skills/`, dependencies,
+`Containerfile`, workflows, licences, agent instructions and every unknown path
+— is sensitive. The automated merge workflow never merges them. A person merges
+them, unless the delegation below applies. A rename does not remove sensitivity
+from its old path.
 
 The repository owner can delegate the merge of sensitive paths to one maintainer
 agent session. That session is not the author of the change. It merges only when
