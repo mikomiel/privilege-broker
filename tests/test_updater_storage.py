@@ -534,3 +534,40 @@ def test_a_backup_that_changes_its_place_during_a_return_is_reported(host) -> No
         take_backup(storage)
         with pytest.raises(UpdaterError, match="another file is in the place of the database"):
             storage.restore_backup(swap)
+
+
+def _refuse_private_dirs(leaf: Path) -> None:
+    with pytest.raises(UpdaterError, match="consent: its directory must belong to root"):
+        updater_storage.open_consent_directory(str(leaf))
+    for check in (updater_storage.check_state_directory, updater_storage._open_state_directory):
+        with pytest.raises(UpdaterError, match="lock: the state directory must belong to root"):
+            check()
+
+
+@pytest.mark.parametrize("mode", [0o775, 0o777])
+def test_state_and_consent_directories_refuse_writable_ancestors(tmp_path, monkeypatch, mode) -> None:
+    ancestor = tmp_path.resolve() / "ancestor"
+    leaf = ancestor / "leaf"
+    leaf.mkdir(parents=True, mode=0o700)
+    ancestor.chmod(mode)
+    monkeypatch.setattr(updater_storage, "_STATE_DIRECTORY", str(leaf))
+    _refuse_private_dirs(leaf)
+
+
+def test_state_and_consent_directories_refuse_sticky_leaf_and_foreign_ancestor(tmp_path, monkeypatch) -> None:
+    ancestor = tmp_path.resolve() / "ancestor"
+    leaf = ancestor / "leaf"
+    leaf.mkdir(parents=True, mode=0o700)
+    monkeypatch.setattr(updater_storage, "_STATE_DIRECTORY", str(leaf))
+    leaf.chmod(0o1777)
+    _refuse_private_dirs(leaf)
+    leaf.chmod(0o700)
+    real_fstat, inode = os.fstat, ancestor.stat().st_ino
+    monkeypatch.setattr(
+        updater_storage.os,
+        "fstat",
+        lambda fd: os.stat_result((*s[:4], os.geteuid() + 1, *s[5:])) if (s := real_fstat(fd)).st_ino == inode else s,
+    )
+    for ancestor_mode in (0o755, 0o1777):
+        ancestor.chmod(ancestor_mode)
+        _refuse_private_dirs(leaf)

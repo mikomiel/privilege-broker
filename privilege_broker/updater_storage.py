@@ -73,35 +73,45 @@ def _step(name: str) -> Iterator[None]:
         raise UpdaterError(f"{name}: {exc}") from exc
 
 
-def _open_directory(path: str) -> int:
+def _open_directory(path: str, check: Callable[[int, bool], None] | None = None) -> int:
     """Open a directory by its absolute path and refuse a link in each part of it."""
     parts = path.split("/")
     if not os.path.isabs(path) or ".." in parts:
         raise UpdaterError(f"directory: {path!r} is not an absolute path without '..'")
     current = os.open("/", _DIRECTORY)
-    for part in filter(None, parts):
-        try:
+    try:
+        for part in filter(None, parts):
+            if check is not None:
+                check(current, False)
             following = os.open(part, _DIRECTORY, dir_fd=current)
-        finally:
             os.close(current)
-        current = following
+            current = following
+        if check is not None:
+            check(current, True)
+    except BaseException:
+        os.close(current)
+        raise
     return current
 
 
-def _require_private(directory: int, message: str) -> None:
-    """Refuse a directory that another account can change."""
+def _require_private(directory: int, message: str, *, owner: int | None = None, leaf: bool = True) -> None:
+    """Refuse a directory that another account can change, or an unsafe ancestor when *leaf* is False."""
+    expected = os.geteuid() if owner is None else owner
     status = os.fstat(directory)
-    if status.st_uid != os.geteuid() or status.st_mode & 0o022:
+    if status.st_uid != expected and (leaf or status.st_uid != 0):
+        raise UpdaterError(message)
+    if status.st_mode & 0o022 and (leaf or not (status.st_uid == 0 and status.st_mode & stat.S_ISVTX)):
         raise UpdaterError(message)
 
 
 _STATE_NOT_PRIVATE = "lock: the state directory must belong to root, without group or other write access"
+_CONSENT_NOT_PRIVATE = "consent: its directory must belong to root, without group or other write access"
 
 
 def _open_state_directory() -> int:
     """Open the state directory and create it first if it is missing."""
     path, name = os.path.split(_STATE_DIRECTORY)
-    parent = _open_directory(path)
+    parent = _open_directory(path, lambda fd, _: _require_private(fd, _STATE_NOT_PRIVATE, leaf=False))
     try:
         with suppress(FileExistsError):
             os.mkdir(name, 0o700, dir_fd=parent)
@@ -122,11 +132,10 @@ def check_state_directory() -> bool:
     if not os.path.lexists(_STATE_DIRECTORY):
         return False
     with _step("lock"):
-        directory = _open_directory(_STATE_DIRECTORY)
-    try:
-        _require_private(directory, _STATE_NOT_PRIVATE)
-    finally:
-        os.close(directory)
+        directory = _open_directory(
+            _STATE_DIRECTORY, lambda fd, leaf: _require_private(fd, _STATE_NOT_PRIVATE, leaf=leaf)
+        )
+    os.close(directory)
     return True
 
 
@@ -209,16 +218,12 @@ def _read_file(directory: int, name: str, message: str) -> bytes | None:
     return content
 
 
-def open_consent_directory(parent: str) -> int:
+def open_consent_directory(parent: str, *, owner: int | None = None) -> int:
     """Open the directory of the consent file, which only root may change."""
     with _step("consent"):
-        directory = _open_directory(parent)
-    try:
-        _require_private(directory, "consent: its directory must belong to root, without group or other write access")
-    except UpdaterError:
-        os.close(directory)
-        raise
-    return directory
+        return _open_directory(
+            parent, lambda fd, leaf: _require_private(fd, _CONSENT_NOT_PRIVATE, owner=owner, leaf=leaf)
+        )
 
 
 def write_consent(path: str, line: str) -> None:

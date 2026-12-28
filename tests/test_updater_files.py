@@ -22,7 +22,7 @@ import pytest
 
 pytest.importorskip("fcntl")
 
-from privilege_broker import updater, updater_files  # noqa: E402
+from privilege_broker import updater, updater_files, updater_storage  # noqa: E402
 from privilege_broker.updater_files import MCP_SERVER, PACKAGE, WHEELS, UpdaterError, fetch  # noqa: E402
 
 ZIP = "privilege-broker-wheels_1.2.0_linux_amd64.zip"
@@ -435,3 +435,24 @@ def test_a_slow_transfer_ends(release, monkeypatch) -> None:
     monkeypatch.setattr(updater_files, "_DOWNLOAD_SECONDS", 0.1)
     monkeypatch.setattr(urllib.request.HTTPSHandler, "https_open", lambda *_: updater.time.sleep(5))
     release.refuse("did not end in 0.1 seconds")
+
+
+@pytest.mark.parametrize("copied", [False, True])
+@pytest.mark.parametrize("caller_home", ["/synthetic-caller-home", None])
+def test_fetch_pins_home_to_state_directory_for_cosign(release, tmp_path, monkeypatch, copied, caller_home) -> None:
+    state = str(tmp_path / "state")
+    monkeypatch.setattr(updater_storage, "_STATE_DIRECTORY", state)
+    if caller_home is None:
+        monkeypatch.delenv("HOME", raising=False)
+    else:
+        monkeypatch.setenv("HOME", caller_home)
+    home_log = tmp_path / "cosign-homes"
+    cosign = tmp_path / "cosign"
+    snippet = (
+        f'import os\nwith open({str(home_log)!r}, "a") as fh:\n'
+        '    fh.write((os.environ.get("HOME") or "") + "\\n")\n'
+    )
+    cosign.write_text(cosign.read_text().replace("import base64", f"{snippet}import base64", 1))
+    release.fetch(copied=copied)
+    assert set(home_log.read_text().splitlines()) == {state}
+    assert os.environ.get("HOME") == caller_home

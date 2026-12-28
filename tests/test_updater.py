@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from privilege_broker import updater
+from privilege_broker import updater, updater_storage
 
 ROOT = Path(__file__).resolve().parents[1]
 ROOT_OWNER = updater._PIN_OWNER
@@ -110,9 +110,36 @@ def test_a_newer_attested_release_waits(host, capsys, monkeypatch) -> None:
     assert [call[:2] for call in calls] == [*podman, ["cosign", cosign]]
     for _, _, environment in calls:
         # Python itself can add LC_CTYPE in the fake tool.
-        assert set(environment) - {"LC_CTYPE"} <= {"PATH", "HOME", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY"}
+        allowed = {"PATH", "HOME", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy"}
+        assert set(environment) - {"LC_CTYPE"} <= allowed
         assert environment["HTTPS_PROXY"] == "http://proxy.example:3128"
         assert environment["PATH"] == str(host.tools)
+
+
+def test_check_pins_home_to_state_directory(host, tmp_path, monkeypatch) -> None:
+    state = str(tmp_path / "state")
+    monkeypatch.setattr(updater_storage, "_STATE_DIRECTORY", state)
+    monkeypatch.setenv("HOME", "/synthetic-caller-home")
+    assert host.check() == 3
+    assert {environment["HOME"] for _, _, environment in host.calls()} == {state}
+    assert os.environ["HOME"] == "/synthetic-caller-home"
+    monkeypatch.delenv("HOME")
+    assert host.check() == 3
+    assert {environment["HOME"] for _, _, environment in host.calls()} == {state}
+    assert "HOME" not in os.environ
+
+
+def test_lowercase_proxy_variables_reach_tools(host, monkeypatch) -> None:
+    for name in ("HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("https_proxy", "http://proxy.example:3128")
+    monkeypatch.setenv("http_proxy", "http://http-proxy.example:3128")
+    monkeypatch.setenv("no_proxy", "localhost,.example")
+    assert host.check() == 3
+    for _, _, environment in host.calls():
+        assert environment["https_proxy"] == "http://proxy.example:3128"
+        assert environment["http_proxy"] == "http://http-proxy.example:3128"
+        assert environment["no_proxy"] == "localhost,.example"
 
 
 @pytest.mark.parametrize(
@@ -139,8 +166,64 @@ def test_a_pin_that_others_can_write_is_refused(host, capsys, mode) -> None:
 
 def test_a_pin_of_another_owner_is_refused(host, capsys, monkeypatch) -> None:
     assert ROOT_OWNER == 0
-    monkeypatch.setattr(updater, "_PIN_OWNER", os.getuid() + 1)
+    real_fstat, pin_inode = os.fstat, host.pin.stat().st_ino
+
+    def fake_fstat(descriptor: int) -> os.stat_result:
+        status = real_fstat(descriptor)
+        return os.stat_result((*status[:4], os.getuid() + 1, *status[5:])) if status.st_ino == pin_inode else status
+
+    monkeypatch.setattr(updater.os, "fstat", fake_fstat)
     refused(host, capsys, "consent: the pin file must belong to root")
+
+
+def test_a_pin_symlink_or_hard_link_is_refused(host, capsys, tmp_path) -> None:
+    target = tmp_path / "target"
+    target.write_text(f"{LINE}\n", encoding="utf-8")
+    target.chmod(0o644)
+    host.pin.unlink()
+    host.pin.symlink_to(target)
+    refused(host, capsys, "consent: the pin file cannot be read")
+    host.pin.unlink()
+    host.approve(f"{LINE}\n")
+    os.link(host.pin, tmp_path / "second-name")
+    refused(host, capsys, "consent: the pin file has more than one hard link")
+
+
+@pytest.mark.parametrize(("case", "expected"), [
+    ("leaf-group", "consent: its directory must belong to root"),
+    ("leaf-sticky", "consent: its directory must belong to root"),
+    ("ancestor-group", "consent: its directory must belong to root"),
+    ("dir-link", "consent: "), ("ancestor-link", "consent: "),
+    ("owner", "consent: its directory must belong to root"),
+])  # fmt: skip
+def test_a_pin_in_an_unsafe_directory_or_ancestor_is_refused(host, capsys, tmp_path, monkeypatch, case, expected):
+    ancestor = tmp_path / "ancestor"
+    consent_dir = ancestor / "consent"
+    consent_dir.mkdir(parents=True)
+    host.pin = consent_dir / "pin"
+    host.approve(f"{LINE}\n")
+    if case in ("leaf-group", "leaf-sticky"):
+        consent_dir.chmod(0o775 if case == "leaf-group" else 0o1777)
+    elif case == "ancestor-group":
+        ancestor.chmod(0o775)
+    elif case in ("dir-link", "ancestor-link"):
+        target = consent_dir if case == "dir-link" else ancestor
+        moved = target.with_name(f"real-{target.name}")
+        target.rename(moved)
+        target.symlink_to(moved)
+    else:
+        monkeypatch.setattr(updater, "_PIN_OWNER", os.getuid() + 1)
+    refused(host, capsys, expected)
+    assert host.calls() == []
+
+
+@pytest.mark.parametrize("seen", [-1, -100])
+def test_facts_refuses_negative_worker_timestamp(monkeypatch, seen) -> None:
+    payload = json.dumps({"lease_key": "SHA256:" + "A" * 43, "last_calls": {"worker": seen}}).encode()
+    monkeypatch.setattr(updater, "_tool", lambda *_, **__: subprocess.CompletedProcess([], 0, payload, b""))
+    service = updater.Service("broker.service", "broker", "/data/broker.sqlite3")
+    with pytest.raises(updater.UpdaterError, match="0.10.0 gave no usable data"):
+        updater._facts(service, "0.10.0")
 
 
 @pytest.mark.parametrize(

@@ -258,7 +258,13 @@ def _verify(path: Path, version: str, get_bundles: Callable[[str, Path], list], 
         arguments = ["verify-blob-attestation", "--type", "slsaprovenance1", *updater._identity(version)]
         arguments += [*options, "--bundle", str(candidate), str(path)]
         try:
-            updater._tool("attestation", updater._COSIGN, arguments, updater._COSIGN_SECONDS)
+            updater._tool(
+                "attestation",
+                updater._COSIGN,
+                arguments,
+                updater._COSIGN_SECONDS,
+                variables={"HOME": updater_storage._STATE_DIRECTORY},
+            )
             _require_name(bundle, path.name, digest)
             break
         except UpdaterError as exc:

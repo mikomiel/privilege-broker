@@ -55,8 +55,10 @@ _LATEST_SECONDS = 5
 _LATEST_LIMIT = 1024 * 1024
 _COSIGN = "/usr/local/bin/cosign"
 _PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+_PROXY_VARIABLES = ("HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy")
+_PROXY_ENV_SOURCES = ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy", "ALL_PROXY", "all_proxy")
 # No other variable reaches a tool: cosign has variables that change its trust root.
-_PASSED_VARIABLES = ("HOME", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY")
+_PASSED_VARIABLES = ("HOME", *_PROXY_VARIABLES)
 _CURRENT = "localhost/privilege-broker:current"
 _PREVIOUS = "localhost/privilege-broker:previous"  # For a manual return.
 _HELPER = "privilege-broker-updater-helper"
@@ -100,6 +102,30 @@ _NAME = r"[a-zA-Z0-9][a-zA-Z0-9_.-]*"
 _UNIT = r"[a-zA-Z0-9][a-zA-Z0-9_.@:-]*"
 _DIGEST = r"sha256:[0-9a-f]{64}"
 _PIN = re.compile(rf"{re.escape(_IMAGE)}:({_VERSION})@({_DIGEST})\n?")
+_PROXY_SCHEME = re.compile(r"(?i)(?:https?|socks[45][ah]?):(?:\\?/){1,2}")
+_PROXY_HOST = r"(?:\[[0-9A-Fa-f:]+\](?::\d+)?|(?:[A-Za-z0-9-]+\.)+[A-Za-z0-9-]+(?::\d+)?|[A-Za-z0-9-]+:\d+|localhost)"
+_NON_HOST_AT = r"(?!(?i:sha(?:256|384|512):|refs/))"
+_CRED_CHAR = r'(?:\\["\']|(?!:\s)[^"\'])'
+_HOST_END = r"(?=$|[\s\"'/:,\\;)\]])"
+_CRED_WITH_HOST = re.compile(
+    rf"^[^\s:/\\'\"><,;]+:{_CRED_CHAR}*@(?={_NON_HOST_AT}{_PROXY_HOST}{_HOST_END})", re.DOTALL
+)
+_CRED_SINGLE_HOST = re.compile(
+    rf"^[^\s:/\\'\"><,;]+:(?!\d+(?:\\?/|\s|$)){_CRED_CHAR}*@(?={_NON_HOST_AT}[A-Za-z0-9-]+{_HOST_END})", re.DOTALL
+)
+_CRED_TIGHT = re.compile(r"^[^/\\\s]*@")
+_CRED_UNCLOSED = re.compile(r'^[^\s:/\\@"\'<>,;\[]+:(?!\d+(?:\\?/|"|\'|\s|$))(?:\\["\']|[^"\'])+(?=["\'])', re.DOTALL)
+_DOUBLE_SLASH_CRED = re.compile(r"(?P<slashes>(?:\\?/){2})[^/\\\s]*@")
+_SCHEMELESS_CRED = re.compile(
+    rf"(^|[\s\"'(\[,=])(?!(?i:https?|socks[45][ah]?|sha(?:256|384|512)):)"
+    rf"[^\s:/\\@\"'<>,;=]+:(?!\s){_CRED_CHAR}{{0,512}}@(?={_NON_HOST_AT}{_PROXY_HOST}{_HOST_END})",
+    re.DOTALL,
+)
+_LOOKUP_TARGET = re.compile(r"(?i)\blookup\s+([^\r\n]+?)(?=(?:\s+on\s+[^\s\r\n]+)?: )")
+_ADDRESS_TARGET = re.compile(r"(?i)\baddress\s+([^\r\n]+?)(?=: (?:invalid|missing|too many|unknown|unexpected))")
+_PLAIN_HOSTNAME = re.compile(r"^[A-Za-z0-9.-]+$")
+_PLAIN_HOST_PORT = re.compile(r"^(?:\[[0-9A-Fa-f:]+\]|[A-Za-z0-9.-]+):\d+$")
+_STDERR_LIMIT = 65536
 
 
 class WorkInProgress(UpdaterError):
@@ -140,17 +166,27 @@ class Exchange:
 
 def approved_release(pin: str) -> Release:
     """Return the release that has consent. The pin file is the only source."""
+    parent, name = os.path.split(pin)
+    if name in ("", ".", ".."):
+        raise UpdaterError("consent: the pin file cannot be read: invalid file name")
+    directory = updater_storage.open_consent_directory(parent, owner=_PIN_OWNER)
     try:
         # O_NONBLOCK: the open of a FIFO must not wait for a writer.
-        with open(pin, "rb", opener=lambda path, flags: os.open(path, flags | os.O_NONBLOCK | os.O_CLOEXEC)) as file:
+        # O_NOFOLLOW: a link in the place of the pin file is refused.
+        flags = os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+        with open(name, "rb", opener=lambda path, mode: os.open(path, mode | flags, dir_fd=directory)) as file:
             status = os.fstat(file.fileno())
             if not stat.S_ISREG(status.st_mode):
                 raise UpdaterError("consent: the pin file is not a regular file")
+            if status.st_nlink != 1:
+                raise UpdaterError("consent: the pin file has more than one hard link")
             if status.st_uid != _PIN_OWNER or status.st_mode & 0o022:
                 raise UpdaterError("consent: the pin file must belong to root, without group or other write access")
             content = file.read(_PIN_LIMIT)
     except OSError as exc:
         raise UpdaterError(f"consent: the pin file cannot be read: {exc.strerror}") from exc
+    finally:
+        os.close(directory)
     match = _PIN.fullmatch(content.decode("ascii", errors="replace"))
     if match is None:
         raise UpdaterError(f"consent: the pin file must be one line {_IMAGE}:X.Y.Z@sha256:DIGEST")
@@ -166,9 +202,105 @@ def _command(step: str, program: str, arguments: list[str]) -> tuple[list[str], 
     return [executable, *arguments], environment
 
 
+def _proxy_env_secrets() -> tuple[list[str], set[str]]:
+    """Return credential strings and parsed host/port segments from configured proxy env vars."""
+    userinfo_tokens: set[str] = set()
+    segment_tokens: set[str] = set()
+    for name in _PROXY_ENV_SOURCES:
+        body = _PROXY_SCHEME.sub("", os.environ.get(name, ""), count=1)
+        if not body:
+            continue
+        if "@" in body:
+            userinfo = body.rpartition("@")[0]
+            parts = [userinfo, *(userinfo.split(":", 1)[1:] if ":" in userinfo else ())]
+            authority = re.split(r"[/\\\s]", body, maxsplit=1)[0]
+            if "@" in authority:
+                host_part = authority.rpartition("@")[2]
+                segment_tokens.add(host_part)
+                if ":" in host_part and not host_part.startswith("["):
+                    segment_tokens.add(host_part.split(":", 1)[0])
+            elif ":" in authority:
+                segment_tokens.update((authority, *authority.split(":", 1)))
+            for piece in [*parts, *(line for item in parts for line in re.split(r"[\r\n]+", item))]:
+                if piece:
+                    userinfo_tokens.add(piece)
+                    segment_tokens.add(piece)
+        elif ":" in body and not body.startswith("["):
+            after = body.split(":", 1)[1]
+            if after and not re.fullmatch(r"\d+(?:/.*)?", after):
+                userinfo_tokens.add(after)
+                segment_tokens.add(after)
+    expanded = {
+        variant
+        for token in userinfo_tokens
+        for variant in (
+            token,
+            token.replace("/", r"\/"),
+            token.replace("\\", r"\\")
+            .replace('"', r"\"")
+            .replace("\n", r"\n")
+            .replace("\r", r"\r")
+            .replace("\t", r"\t"),
+        )
+        if len(variant) >= 4
+    }
+    return sorted(expanded, key=len, reverse=True), {t for t in segment_tokens if t}
+
+
+def _redact_scheme_urls(text: str) -> str:
+    """Strip credentials after proxy/HTTP URL schemes across slashes, whitespace, and newlines."""
+    matches = list(_PROXY_SCHEME.finditer(text))
+    if not matches:
+        return _DOUBLE_SLASH_CRED.sub(r"\g<slashes>", text)
+    chunks = [_DOUBLE_SLASH_CRED.sub(r"\g<slashes>", text[: matches[0].start()])]
+    for index, match in enumerate(matches):
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
+        prefix, rest = match.group(0), text[match.end() : end]
+        quoted = match.start() > 0 and text[match.start() - 1] in ('"', "'")
+        cleaned, count = _CRED_WITH_HOST.subn("", rest, count=1)
+        if not count:
+            cleaned, count = _CRED_TIGHT.subn("", rest, count=1)
+        if not count:
+            cleaned, count = _CRED_SINGLE_HOST.subn("", rest, count=1)
+        if not count and quoted:
+            cleaned = _CRED_UNCLOSED.sub("<redacted>", rest, count=1)
+        chunks.append(prefix + _DOUBLE_SLASH_CRED.sub(r"\g<slashes>", cleaned))
+    return "".join(chunks)
+
+
+def _redact(text: str) -> str:
+    """Remove proxy credentials and diagnostic host-segment leaks from tool output."""
+    tokens, segments = _proxy_env_secrets()
+    text = _redact_scheme_urls(text)
+    proxy_context = "proxy" in text.lower()
+
+    def redact_lookup(match: re.Match[str]) -> str:
+        target = match.group(1)
+        stripped = target.split("/", 1)[1] if "/" in target else target
+        if proxy_context or _PLAIN_HOSTNAME.fullmatch(target) is None or target in segments or stripped in segments:
+            return "lookup <redacted>"
+        return match.group(0)
+
+    def redact_address(match: re.Match[str]) -> str:
+        target = match.group(1)
+        if proxy_context or _PLAIN_HOST_PORT.fullmatch(target) is None or target in segments:
+            return "address <redacted>"
+        return match.group(0)
+
+    text = _LOOKUP_TARGET.sub(redact_lookup, text)
+    text = _ADDRESS_TARGET.sub(redact_address, text)
+    if "@" in text:
+        text = _SCHEMELESS_CRED.sub(r"\1", text)
+    for token in tokens:
+        if token in text:
+            text = text.replace(token, "<redacted>")
+    return text
+
+
 def _failure(step: str, name: str, status: int, stderr: bytes) -> UpdaterError:
     message = f"{step}: {name} failed with status {status}"
-    lines = stderr.decode(errors="replace").strip().splitlines()
+    text = _redact(stderr.strip()[-_STDERR_LIMIT:].decode(errors="replace"))
+    lines = text.strip().splitlines()
     if lines:
         message += f": {_plain(lines[-1])}"
     return UpdaterError(message)
@@ -176,8 +308,8 @@ def _failure(step: str, name: str, status: int, stderr: bytes) -> UpdaterError:
 
 def _plain(line: str) -> str:
     """Return a line of another program so that it is safe in a message on the terminal."""
-    # A proxy URL can have a password, also with "@". The end of a long line has the cause.
-    line = re.sub(r"//[^/\s]*@", "//", line)
+    # A proxy URL can have a password, also with "@", "/", whitespace, or newlines.
+    line = _redact(line)
     return "".join(char if char.isprintable() else "?" for char in line[-300:])
 
 
@@ -383,9 +515,24 @@ def _release_notice(known: str, pin: str, container: str) -> None:
         print(f"Newer release: {latest}. Notes: {_NOTES}{latest}{hint} Approve it with: {approve}")
 
 
+@contextmanager
+def _pinned_home(directory: str) -> Iterator[None]:
+    """Pin HOME for child tools without leaking the change to in-process callers."""
+    previous = os.environ.get("HOME")
+    os.environ["HOME"] = directory
+    try:
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop("HOME", None)
+        else:
+            os.environ["HOME"] = previous
+
+
 def check(pin: str, container: str, notice: bool) -> int:
     """Return 0 when the approved version runs and 3 when an attested update waits."""
-    version, _, release = find_update(pin, container)
+    with _pinned_home(updater_storage._STATE_DIRECTORY):
+        version, _, release = find_update(pin, container)
     if release is None:
         print(f"The approved version {version} runs.")
     else:
@@ -892,7 +1039,7 @@ def _facts(service: Service, version: str, seconds: float = _FACTS_SECONDS) -> t
             raise UpdaterError(f"{version} does not have this check")
         facts = json.loads(result.stdout)
         key, seen = facts["lease_key"], facts["last_calls"]["worker"]
-        if not re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}", key) or type(seen) is not int:
+        if not re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}", key) or type(seen) is not int or seen < 0:
             raise ValueError
     except (ValueError, KeyError, TypeError, RecursionError):
         raise UpdaterError(f"{version} gave no usable data") from None

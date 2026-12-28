@@ -168,6 +168,48 @@ def test_no_message_has_the_password_of_a_proxy(text, shown) -> None:
     assert str(updater._failure("pull", "podman", 1, text.encode())).endswith(f"status 1: {shown}")
 
 
+@pytest.mark.parametrize(("text", "secret", "expected"), [
+    ("proxy http://user:syn/thetic@proxy.example:3128 failed", "syn/thetic", "proxy http://proxy.example:3128 failed"),
+    ("proxy http://user:syn@the/tic@proxy.example:3128/p failed", "the/tic", "proxy http://proxy.example:3128/p"),
+    ("proxy http://alice@corp.example:syn/pw@proxy.example:3128", "syn/pw", "proxy http://proxy.example:3128"),
+    ("proxy http://user:syn thetic@proxy.example:3128 failed", "thetic", "proxy http://proxy.example:3128 failed"),
+    ("proxy http://user:syn\tthetic@proxy.example:3128 failed", "thetic", "proxy http://proxy.example:3128 failed"),
+    ("first\nproxy http://user:syn1\nsyn2@proxy.example:3128 failed", "syn2", "proxy http://proxy.example:3128"),
+    (r'parse "http://user:syn\"pw/x@proxy.example:3128": bad', "syn", 'parse "http://proxy.example:3128": bad'),
+    (r'{"msg":"proxy http:\/\/user:syn\/thetic@proxy.example:3128\/ failed"}', "thetic", "proxy.example:3128"),
+    ("proxy http:/user:synthetic@proxy.example:3128 failed", "synthetic", "proxy http:/proxy.example:3128 failed"),
+    ("proxy user:syn/thetic@proxy.example:3128 failed", "syn/thetic", "proxy proxy.example:3128 failed"),
+    ('Get "https://registry.example/v2/": proxyconnect tcp: dial tcp: lookup syn-seg: no such host',
+     "syn-seg", "lookup <redacted>: no such host"),
+    ("proxyconnect tcp: dial tcp: lookup syn-seg on 192.0.2.53:53: no such host",
+     "syn-seg", "lookup <redacted> on 192.0.2.53:53: no such host"),
+    ("proxyconnect tcp: dial tcp: lookup tcp/syn-port: unknown port", "syn-port", "lookup <redacted>: unknown port"),
+    ("proxyconnect tcp: dial tcp: address user:syn-port: invalid port",
+     "syn-port", "address <redacted>: invalid port"),
+    ("dial tcp: lookup syn/thetic@proxy.example: no such host", "syn/thetic", "lookup <redacted>: no such host"),
+    ('parse "http://user:syn1\nsyn2": net/url: invalid control character in URL',
+     "syn2", 'parse "http://<redacted>": net/url: invalid control character in URL'),
+])  # fmt: skip
+def test_hardened_proxy_redaction_covers_special_forms(text, secret, expected) -> None:
+    for rendered in (str(updater._failure("pull", "podman", 1, text.encode())), updater._plain(text)):
+        assert secret not in rendered and "user:" not in rendered and expected in rendered
+
+
+def test_env_proxy_host_segment_redacted_in_lookup_and_benign_messages_preserved(monkeypatch) -> None:
+    monkeypatch.setenv("https_proxy", "http://user:syn@host-seg/rest@proxy.example:3128")
+    error = 'Get "https://registry.example/v2/": dial tcp: lookup host-seg: no such host'
+    failure = str(updater._failure("pull", "podman", 1, error.encode()))
+    assert "host-seg" not in failure and "lookup <redacted>: no such host" in failure
+    monkeypatch.delenv("https_proxy")
+    for benign in (
+        'Get "https://registry.example/v2/": dial tcp: lookup registry.example: no such host',
+        f'got "{updater._IDENTITY}0.7.0"',
+        "get https://registry.example:5000/image@sha256:1 failed",
+        "error: contact admin@support.example",
+    ):
+        assert str(updater._failure("pull", "podman", 1, benign.encode())).endswith(f"status 1: {benign}")
+
+
 def test_a_digest_that_had_its_attempt_names_the_command(host, capsys, monkeypatch) -> None:
     monkeypatch.setattr("sys.argv", ["/synthetic/updater"])
     with host.files.open() as storage:
@@ -553,6 +595,7 @@ FAILED = updater.UpdaterError("facts: podman failed with status 1")
     ("new", FAILED, "facts: podman failed with status 1"),
     *(("new", reply, "0.10.0 gave no usable data") for reply in (
         "", "[]", "{}", "[" * 100_000, After.reply("\x1b[31m"), After.reply(None), After.reply(seen="1"),
+        After.reply(seen=-1),
     )),
 ])  # fmt: skip
 def test_without_the_facts_it_says_once_that_nothing_was_checked(after, capsys, side, reply, reason) -> None:
