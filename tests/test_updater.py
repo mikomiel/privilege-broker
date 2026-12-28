@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from privilege_broker import updater
+from privilege_broker import updater, updater_storage
 
 ROOT = Path(__file__).resolve().parents[1]
 ROOT_OWNER = updater._PIN_OWNER
@@ -84,6 +84,7 @@ def host(tmp_path, monkeypatch) -> Host:
     monkeypatch.setattr(updater, "_PATH", str(fake.tools))
     monkeypatch.setattr(updater, "_COSIGN", str(fake.tools / "cosign"))
     monkeypatch.setattr(updater, "_PIN_OWNER", os.getuid())
+    monkeypatch.setattr(updater_storage, "_STATE_DIRECTORY", str(tmp_path / "updater-state"))
     return fake
 
 
@@ -114,6 +115,16 @@ def test_a_newer_attested_release_waits(host, capsys, monkeypatch) -> None:
         assert set(environment) - {"LC_CTYPE"} <= allowed
         assert environment["HTTPS_PROXY"] == "http://proxy.example:3128"
         assert environment["PATH"] == str(host.tools)
+
+
+def test_check_pins_home_to_state_directory(host, tmp_path, monkeypatch) -> None:
+    state = str(tmp_path / "state")
+    monkeypatch.setattr(updater_storage, "_STATE_DIRECTORY", state)
+    for caller_home in ("/synthetic-caller-home", None):
+        monkeypatch.setenv("HOME", caller_home) if caller_home else monkeypatch.delenv("HOME", raising=False)
+        assert host.check() == 3
+        assert {environment["HOME"] for _, _, environment in host.calls()} == {state}
+        assert os.environ.get("HOME") == caller_home
 
 
 def test_lowercase_proxy_variables_reach_tools(host, monkeypatch) -> None:
@@ -153,8 +164,75 @@ def test_a_pin_that_others_can_write_is_refused(host, capsys, mode) -> None:
 
 def test_a_pin_of_another_owner_is_refused(host, capsys, monkeypatch) -> None:
     assert ROOT_OWNER == 0
-    monkeypatch.setattr(updater, "_PIN_OWNER", os.getuid() + 1)
+    fstat, ino, uid = os.fstat, host.pin.stat().st_ino, os.getuid() + 1
+    monkeypatch.setattr(
+        updater.os, "fstat", lambda fd: os.stat_result((*s[:4], uid, *s[5:])) if (s := fstat(fd)).st_ino == ino else s
+    )
     refused(host, capsys, "consent: the pin file must belong to root")
+
+
+def test_a_pin_symlink_or_hard_link_is_refused(host, capsys, tmp_path) -> None:
+    target = tmp_path / "target"
+    target.write_text(f"{LINE}\n", encoding="utf-8")
+    target.chmod(0o644)
+    host.pin.unlink()
+    host.pin.symlink_to(target)
+    refused(host, capsys, "consent: the pin file cannot be read")
+    host.pin.unlink()
+    host.approve(f"{LINE}\n")
+    os.link(host.pin, tmp_path / "second-name")
+    refused(host, capsys, "consent: the pin file has more than one hard link")
+
+
+@pytest.mark.parametrize(("case", "expected"), [
+    ("leaf-group", "consent: its directory must belong to root"),
+    ("leaf-sticky", "consent: its directory must belong to root"),
+    ("ancestor-group", "consent: its directory must belong to root"),
+    ("dir-link", "consent: "), ("ancestor-link", "consent: "),
+    ("owner", "consent: its directory must belong to root"),
+])  # fmt: skip
+def test_a_pin_in_an_unsafe_directory_or_ancestor_is_refused(host, capsys, tmp_path, monkeypatch, case, expected):
+    ancestor = tmp_path / "ancestor"
+    consent_dir = ancestor / "consent"
+    consent_dir.mkdir(parents=True)
+    host.pin = consent_dir / "pin"
+    host.approve(f"{LINE}\n")
+    if case in ("leaf-group", "leaf-sticky"):
+        consent_dir.chmod(0o775 if case == "leaf-group" else 0o1777)
+    elif case == "ancestor-group":
+        ancestor.chmod(0o775)
+    elif case in ("dir-link", "ancestor-link"):
+        target = consent_dir if case == "dir-link" else ancestor
+        moved = target.with_name(f"real-{target.name}")
+        target.rename(moved)
+        target.symlink_to(moved)
+    else:
+        monkeypatch.setattr(updater, "_PIN_OWNER", os.getuid() + 1)
+    refused(host, capsys, expected)
+    assert host.calls() == []
+
+
+@pytest.mark.parametrize("case", ["link", "writable", "sticky", "ancestor", "owner"])
+def test_check_refuses_unsafe_state_directory_before_running_tools(host, capsys, tmp_path, monkeypatch, case) -> None:
+    ancestor, state = tmp_path / "state-parent", tmp_path / "state-parent/state"
+    state.mkdir(parents=True, mode=0o700)
+    monkeypatch.setattr(updater_storage, "_STATE_DIRECTORY", str(state))
+    if case == "link":
+        state.rename(moved := ancestor / "real")
+        state.symlink_to(moved)
+    elif case in ("writable", "sticky"):
+        state.chmod(0o770 if case == "writable" else 0o1777)
+    elif case == "ancestor":
+        ancestor.chmod(0o775)
+    else:
+        fstat, ino, uid = os.fstat, state.stat().st_ino, os.geteuid() + 1
+        monkeypatch.setattr(
+            updater_storage.os,
+            "fstat",
+            lambda fd: os.stat_result((*s[:4], uid, *s[5:])) if (s := fstat(fd)).st_ino == ino else s,
+        )
+    refused(host, capsys, "lock: ")
+    assert host.calls() == []
 
 
 @pytest.mark.parametrize("seen", [-1, -100])

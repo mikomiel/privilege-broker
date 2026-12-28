@@ -33,7 +33,7 @@ import urllib.request
 import zipfile
 import zlib
 from collections.abc import Callable, Collection, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 from . import updater, updater_storage
@@ -238,6 +238,7 @@ def _copied_bundles(directory: int, digest: str, path: Path) -> list:
 
 def _verify(path: Path, version: str, get_bundles: Callable[[str, Path], list], options: list[str]) -> None:
     """Fail unless cosign accepts one statement of the release workflow for this file and name."""
+    home = updater_storage.ensure_state_directory(create=False)
     with path.open("rb") as file:
         digest = hashlib.file_digest(file, "sha256").hexdigest()
     reply, candidate = path.with_name("attestations"), path.with_name("bundle.json")
@@ -248,24 +249,28 @@ def _verify(path: Path, version: str, get_bundles: Callable[[str, Path], list], 
     if len(bundles) > _STATEMENT_LIMIT:
         raise UpdaterError(f"attestation: {path.name} has more than {_STATEMENT_LIMIT} statements")
     failures = []
-    for bundle in bundles:
-        # In its old format, cosign checks other fields and ignores a false dsseEnvelope. With
-        # only these keys, only the new format can pass. It refuses unknown fields at each level.
-        if not isinstance(bundle, dict) or set(bundle) != _BUNDLE_KEYS:
-            failures.append("attestation: the statement does not have the expected format")
-            continue
-        candidate.write_text(json.dumps(bundle), encoding="utf-8")
-        arguments = ["verify-blob-attestation", "--type", "slsaprovenance1", *updater._identity(version)]
-        arguments += [*options, "--bundle", str(candidate), str(path)]
-        try:
-            updater._tool("attestation", updater._COSIGN, arguments, updater._COSIGN_SECONDS)
-            _require_name(bundle, path.name, digest)
-            break
-        except UpdaterError as exc:
-            failures.append(str(exc))
-    else:
-        reasons = "; ".join(failures) or "there is no statement"
-        raise UpdaterError(f"attestation: {path.name} has no accepted provenance: {reasons}")
+    home_ctx = nullcontext(home) if home is not None else tempfile.TemporaryDirectory(prefix="home-", dir=path.parent)
+    with home_ctx as cosign_home:
+        for bundle in bundles:
+            # In its old format, cosign checks other fields and ignores a false dsseEnvelope. With
+            # only these keys, only the new format can pass. It refuses unknown fields at each level.
+            if not isinstance(bundle, dict) or set(bundle) != _BUNDLE_KEYS:
+                failures.append("attestation: the statement does not have the expected format")
+                continue
+            candidate.write_text(json.dumps(bundle), encoding="utf-8")
+            arguments = ["verify-blob-attestation", "--type", "slsaprovenance1", *updater._identity(version)]
+            arguments += [*options, "--bundle", str(candidate), str(path)]
+            try:
+                updater._tool(
+                    "attestation", updater._COSIGN, arguments, updater._COSIGN_SECONDS, variables={"HOME": cosign_home}
+                )
+                _require_name(bundle, path.name, digest)
+                break
+            except UpdaterError as exc:
+                failures.append(str(exc))
+        else:
+            reasons = "; ".join(failures) or "there is no statement"
+            raise UpdaterError(f"attestation: {path.name} has no accepted provenance: {reasons}")
     reply.unlink()
     candidate.unlink()
 

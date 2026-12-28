@@ -116,7 +116,10 @@ class Host:
         for name in ("podman", "systemctl", "sync", "cosign"):
             (self.tools / name).write_text(FAKE)
             (self.tools / name).chmod(0o755)
-        self.pin = path / "pin"
+        consent = path / "consent"
+        consent.mkdir()
+        consent.chmod(0o755)
+        self.pin = consent / "pin"
         self.pin.write_text(f"{IMAGE}:0.10.0@{DIGEST}\n")
         self.pin.chmod(0o644)
         monkeypatch.setattr(updater, "_PATH", str(self.tools))
