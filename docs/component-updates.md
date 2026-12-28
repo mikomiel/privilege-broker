@@ -245,3 +245,17 @@ systemctl start privilege-broker-worker.service
 Remove `upgrade.json` if it exists: with it, the next run can remove a version that you installed or
 used. Remove `exchange.json` last, and if you started the worker, only when it runs. While it is there,
 the next `upgrade` or `return` goes back to the version that it names.
+
+## Trial of the components on a disposable host
+
+[`scripts/component_trial.sh`](../scripts/component_trial.sh) tries `upgrade`, `return` and `self-upgrade`
+with real systemd, the sample worker unit and the sample dispatcher wrapper. **Run it only on a new host
+that you delete after it.** From a clone, as root:
+
+```sh
+scripts/component_trial.sh --this-host-is-disposable
+```
+
+It passed only if the last line is `TRIAL PASSED`. It uses files that it builds from the clone, a script
+in place of the MCP server and a substitute for cosign, which checks no signature. The worker has no
+broker, and no SSH session starts the dispatcher.

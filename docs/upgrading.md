@@ -1,24 +1,27 @@
 # Upgrade
 
-This page is for a person who runs release 0.7.0, 0.8.0, 0.9.0, 0.10.0, 0.11.0
-or 0.12.0. Releases 0.7.0 to 0.9.0 do not have `privilege-broker-state`, so make the
+This page is for a person who runs release 0.7.0, 0.8.0, 0.9.0, 0.10.0, 0.11.0,
+0.12.0 or 0.13.0. Releases 0.7.0 to 0.9.0 do not have `privilege-broker-state`, so make the
 backup with [`sqlite3`](database.md#upgrade). With 0.10.0 or later, you can use its
 [`backup` command](database.md#check-for-work-and-make-a-backup).
 
-You do not need to install the releases between your release and 0.13.0, because the
+You do not need to install the releases between your release and 0.14.0, because the
 first start runs all missing database steps. In each row, correct the settings before
-the start and use the files of 0.13.0. The schema is then step 15. From 0.11.0 or
+the start and use the files of 0.14.0. The schema is then step 15. From 0.12.0 or
 earlier, you skip a minor release: upgrade the components directly after the broker,
-also if a section says that you can do it later.
+also if a section says that you can do it later. Where a section installs or approves
+0.13.0, use 0.14.0. For the updater, follow
+[step 4 of From 0.13.0 to 0.14.0](#from-0130-to-0140), also before the service.
 
-| Upgrade to 0.13.0 from | Read |
+| Upgrade to 0.14.0 from | Read |
 | --- | --- |
-| 0.12.0 | [From 0.12.0 to 0.13.0](#from-0120-to-0130). The schema does not change. |
-| 0.11.0 | The changes in [0.12.0](#changes-in-0120) and [0.13.0](#changes-in-0130). Then [From 0.11.0 to 0.12.0](#from-0110-to-0120). The schema changes from step 14. |
-| 0.10.0 | The changes in [0.11.0](#changes-in-0110), [0.12.0](#changes-in-0120) and [0.13.0](#changes-in-0130). Then [From 0.10.0 to 0.11.0](#from-0100-to-0110). The schema changes from step 14. |
-| 0.9.0 | The changes in [0.11.0](#changes-in-0110), [0.12.0](#changes-in-0120) and [0.13.0](#changes-in-0130). Then [From 0.9.0 to 0.10.0](#from-090-to-0100). The schema changes from step 8. |
-| 0.8.0 | The changes in [0.10.0](#changes-in-0100), [0.11.0](#changes-in-0110), [0.12.0](#changes-in-0120) and [0.13.0](#changes-in-0130). Then [From 0.8.0 to 0.9.0](#from-080-to-090). The schema changes from step 7. |
-| 0.7.0 | The changes in [0.9.0](#changes-in-090), [0.10.0](#changes-in-0100), [0.11.0](#changes-in-0110), [0.12.0](#changes-in-0120) and [0.13.0](#changes-in-0130). Then [From 0.7.0 to 0.8.0](#from-070-to-080). |
+| 0.13.0 | [From 0.13.0 to 0.14.0](#from-0130-to-0140). The schema does not change. |
+| 0.12.0 | The changes in [0.13.0](#changes-in-0130) and [0.14.0](#changes-in-0140). Then [From 0.12.0 to 0.13.0](#from-0120-to-0130). The schema does not change. |
+| 0.11.0 | The changes in [0.12.0](#changes-in-0120), [0.13.0](#changes-in-0130) and [0.14.0](#changes-in-0140). Then [From 0.11.0 to 0.12.0](#from-0110-to-0120). The schema changes from step 14. |
+| 0.10.0 | The changes in [0.11.0](#changes-in-0110), [0.12.0](#changes-in-0120), [0.13.0](#changes-in-0130) and [0.14.0](#changes-in-0140). Then [From 0.10.0 to 0.11.0](#from-0100-to-0110). The schema changes from step 14. |
+| 0.9.0 | The changes in [0.11.0](#changes-in-0110), [0.12.0](#changes-in-0120), [0.13.0](#changes-in-0130) and [0.14.0](#changes-in-0140). Then [From 0.9.0 to 0.10.0](#from-090-to-0100). The schema changes from step 8. |
+| 0.8.0 | The changes in [0.10.0](#changes-in-0100), [0.11.0](#changes-in-0110), [0.12.0](#changes-in-0120), [0.13.0](#changes-in-0130) and [0.14.0](#changes-in-0140). Then [From 0.8.0 to 0.9.0](#from-080-to-090). The schema changes from step 7. |
+| 0.7.0 | The changes in [0.9.0](#changes-in-090), [0.10.0](#changes-in-0100), [0.11.0](#changes-in-0110), [0.12.0](#changes-in-0120), [0.13.0](#changes-in-0130) and [0.14.0](#changes-in-0140). Then [From 0.7.0 to 0.8.0](#from-070-to-080). |
 
 For an upgrade to an earlier release, use the upgrade page of that release.
 
@@ -26,7 +29,7 @@ For an upgrade to an earlier release, use the upgrade page of that release.
 
 Update the broker first. A broker of release X.Y works with the worker, the bridge, the
 MCP server and the dispatcher of release X.Y and of the previous minor release. For
-example, a broker of 0.13 works with components of 0.12.
+example, a broker of 0.14 works with components of 0.13.
 
 - Only one earlier minor release is supported. If your update of the broker skips a
   minor release, update the components directly after the broker.
@@ -40,6 +43,77 @@ server to the result and its report. "Previous" is relative to the version in th
 so the components of the newest release are tested first in the pull request of the next
 minor release. It does not test each operation or option, and it does not test a UniFi
 executor.
+
+## From 0.13.0 to 0.14.0
+
+1. Read the [changes in 0.14.0](#changes-in-0140). No setting of the service changed,
+   and 0.14.0 refuses no value that 0.13.0 accepts.
+2. Upgrade the service in one of these ways:
+   - With the [updater](updater.md): run [`approve 0.14.0`](updater.md#approve-an-update).
+     The updater of 0.13.0 is sufficient for this. It makes the backup. With status 3,
+     work is in progress and 0.13.0 still runs: an active timer tries again. The updater
+     of 0.13.0 can then report a failed update and status 1 instead. Read
+     `journalctl -u privilege-broker-updater.service` to see which it is.
+   - By hand: follow the steps by hand in
+     [step 3 of From 0.12.0 to 0.13.0](#from-0120-to-0130).
+3. You can upgrade the bridge, the worker and the MCP server now or later, when 0.14.0
+   of the service runs. Their behavior did not change, except that the MCP server has
+   `--version`. The behavior of the dispatcher did not change, so a node needs no action.
+   Upgrade them as before, or with the
+   [component update](component-updates.md) of the updater.
+4. Upgrade the updater once by hand. The updater of 0.13.0 or earlier has no
+   `self-upgrade`. On a host with such an updater, follow
+   [First use of self-upgrade](updater.md#first-use-of-self-upgrade) with the wheel of
+   0.14.0. It moves the updater into version directories. For later releases, use
+   [`self-upgrade`](updater.md#update-the-updater). You do not need to install the units
+   again, because the sample files did not change.
+5. Do the [checks after the upgrade](#after-the-upgrade). The console then shows
+   `Version 0.14.0` to a signed-in admin.
+
+### Changes in 0.14.0
+
+| Change | Action |
+| --- | --- |
+| A broker of 0.14 [supports components](#supported-versions-of-the-components) of 0.14 and 0.13, not of 0.12. | Upgrade a component of 0.12.0 or earlier directly after the service. |
+| The updater is now installed in [version directories](updater.md#install-the-updater), with a link to the current one. | On a host with an earlier updater, do [First use of self-upgrade](updater.md#first-use-of-self-upgrade) once. After it, do not run `pip` in the directory of the updater. |
+| [`check`](updater.md#check-first) now asks `api.github.com` for the newest release and prints one line if there is a newer one, or if the lookup fails. GitHub sees the address of the host. The exit status does not change. | If the host must not or cannot reach GitHub, add `--no-release-notice`. If you read the output with a script, accept the extra line. |
+| `approve` of 0.13.0 can report a failed update although work is only in progress. `approve` of 0.14.0 reports status 3 then. If the consent changed during the run and another version runs, its message says so, with status 1. | None. |
+| [`doctor`](updater.md#check-the-host) has a new line, `settings check before an update`. `not checked` there does not change the status. | None. If it says `not checked`, you can [check the settings by hand](database.md#check-the-settings) before you approve. |
+
+New and optional:
+
+- [`privilege-broker-updater upgrade`](component-updates.md) installs a release of the
+  bridge, the worker and the MCP server on their host, and checks a
+  [dispatcher](component-updates.md#update-a-node). Install the
+  [updater](updater.md#install-the-updater) and cosign on that host first, and do the
+  [first use](component-updates.md#first-use) once. The target must be 0.14.0 or later:
+  releases up to 0.13.0 do not have the
+  [wheel archives](releases.md), so `upgrade 0.13.0` fails.
+- [`privilege-broker-updater self-upgrade`](updater.md#update-the-updater) installs a
+  later release of the updater.
+- `privilege-broker-updater --version` and `privilege-broker-mcp --version` print the
+  version.
+- A node can [install from a wheel archive](node-installation.md#install). A dispatcher
+  that was installed another way can be
+  [replaced](node-installation.md#replace-a-dispatcher-that-was-installed-another-way).
+
+### Return to 0.13.0
+
+The database schema is step 15 in both releases, so 0.13.0 starts with the database of
+0.14.0. You do not need the backup, and there is no setting to undo.
+
+1. Stop the bridge, the worker and the executor. If you upgraded the bridge, the worker or
+   the MCP server, put 0.13.0 of them back. After the first use of `upgrade`,
+   [`return`](component-updates.md#return-to-the-other-version) has no 0.13.0 to go to.
+   [Give the old directory its name back](component-updates.md#first-use), or install
+   0.13.0 again. On a node, keep the claim database.
+2. Start 0.13.0 of the service. If the updater made the upgrade, use the steps in
+   [Return to the earlier version after an update](updater.md#return-to-the-earlier-version-after-an-update)
+   and keep the database.
+3. Start the bridge, the worker and the executor.
+
+The updater can stay at 0.14.0. After its first use, `self-upgrade --return` has no 0.13.0
+to go to. A return of the service or the components to 0.13.0 was not run as a test.
 
 ## From 0.12.0 to 0.13.0
 
@@ -474,7 +548,7 @@ older service is [not supported](#supported-versions-of-the-components).
 
 Stop the bridge and the worker first. Then follow
 [Return to an earlier release](database.md#return-to-an-earlier-release). Release
-0.7.0 starts with the database of 0.8.0 to 0.13.0, so you do not need the backup. After
+0.7.0 starts with the database of 0.8.0 to 0.14.0, so you do not need the backup. After
 the return:
 
 - `execution_state` is always `not_executed` again, and the reports are not visible.

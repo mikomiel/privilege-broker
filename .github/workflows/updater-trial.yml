@@ -2,7 +2,8 @@ name: Updater trial
 
 # The updater with real systemd and Podman. The runner is a new virtual machine that
 # GitHub deletes after the job, so the script may change it. A job ends when its host
-# restarts, so the second job restarts a virtual machine in the runner.
+# restarts, so the second job restarts a virtual machine in the runner. The third job
+# tries the update of the components and of the updater itself.
 on:
   pull_request:
     paths:
@@ -10,6 +11,11 @@ on:
       - 'privilege_broker/core/state_command.py'
       - 'privilege_broker/pve/state_command.py'
       - 'examples/updater/**'
+      - 'privilege_broker/pve/dispatcher.py'
+      - 'privilege_broker/pve/worker_command.py'
+      - 'examples/node/**'
+      - 'examples/worker/**'
+      - 'scripts/component_trial.sh'
       - 'scripts/updater_trial.sh'
       - '.github/workflows/updater-trial.yml'
   workflow_dispatch:
@@ -102,3 +108,29 @@ jobs:
           "$RUNNER_TEMP/vm/vm" 'journalctl --no-pager --lines 200 --unit privilege-broker.service \
             --unit privilege-broker-updater.service; podman ps --all' || true
           sudo tail -n 60 "$RUNNER_TEMP/vm/console.log" || true
+
+  component-trial:
+    name: component-trial (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Try the updates of the components and of the updater
+        run: sudo scripts/component_trial.sh --this-host-is-disposable
+      - name: Show the logs and the versions after a failure
+        if: failure()
+        run: |
+          sudo journalctl --no-pager --lines 200 --unit privilege-broker-worker.service
+          sudo journalctl --no-pager --lines 50 --identifier systemd
+          sudo ls -la /usr/local/lib /usr/local/lib/privilege-broker-releases || true
