@@ -635,3 +635,82 @@ def test_first_use_refuses_invalid_worker_unit(person, capsys, bad_unit, command
     out, err = capsys.readouterr()
     assert out == "" and "worker: the name of the unit is not valid" in err
     assert not any(s in err for s in ("systemctl", "touch", "\x1b"))
+
+
+def test_sample_worker_unit_directives_are_checked_and_repeated(person) -> None:
+    sample = Path(__file__).parents[1] / "examples/worker/privilege-broker-worker.service"
+    keys = {"ProtectSystem", "ProtectHome", "PrivateTmp", "StateDirectory", "StateDirectoryMode"}
+    props = dict(
+        line.split("=", 1) for line in sample.read_text().splitlines() if "=" in line and line.split("=", 1)[0] in keys
+    )
+    person.reset(**props, PrivateUsers="no", CacheDirectoryMode="0755", RuntimeDirectoryPreserve="no")
+    assert person.upgrade() == 0
+    arguments = set(json.loads((person.bin / "check").read_text())[0])
+    assert {
+        "--property=ProtectSystem=strict", "--property=ProtectHome=yes", "--property=PrivateTmp=yes",
+        "--property=ReadWritePaths=-/var/lib/privilege-broker-agent",
+    } <= arguments
+    skip = ("PrivateUsers", "StateDirectory", "StateDirectoryMode", "CacheDirectoryMode", "RuntimeDirectoryPreserve")
+    assert not any(arg.startswith(f"--property={name}=") for arg in arguments for name in skip)
+
+
+def test_restarting_return_uses_optional_read_write_paths_for_absent_runtime_dir(two, monkeypatch) -> None:
+    real_lexists = os.path.lexists
+    monkeypatch.setattr(os.path, "lexists", lambda p: False if p == "/run/pb-run" else real_lexists(p))
+    two.reset(**RESTARTING, ProtectSystem="strict", RuntimeDirectory="pb-run", RuntimeDirectoryMode="0700")
+    assert two.go_to_other() == 0
+    arguments = set(json.loads((two.bin / "check").read_text())[0])
+    assert {"--property=ProtectSystem=strict", "--property=ReadWritePaths=-/run/pb-run"} <= arguments
+    skip = ("RuntimeDirectory", "RuntimeDirectoryMode", "RuntimeDirectoryPreserve")
+    assert not any(arg.startswith(f"--property={name}=") for arg in arguments for name in skip)
+
+
+@pytest.mark.parametrize(("extra", "reason"), [
+    ({"ReadWritePaths": "/var/lib/example"}, "ReadWritePaths"), ({"ReadOnlyPaths": "/etc/example"}, "ReadOnlyPaths"),
+    ({"InaccessiblePaths": "/root"}, "InaccessiblePaths"), ({"PrivateUsers": "yes"}, "PrivateUsers"),
+    ({"ProtectSystem": "strict", "StateDirectory": "a:b"}, "StateDirectory"),
+    ({**STOPPED, "RuntimeDirectory": "pb-run", "RuntimeDirectoryPreserve": "restart"}, "RuntimeDirectoryPreserve"),
+])
+def test_unrepeatable_sandbox_directives_skip_worker_check(person, capsys, extra, reason) -> None:
+    person.reset(**extra)
+    assert person.upgrade() == 0 and not (person.bin / "check").exists()
+    assert f"does NOT run, because it cannot repeat these settings of {UNIT}: {reason}\n" in capsys.readouterr().out
+
+
+def test_unset_no_sandbox_directives_are_ignored(person) -> None:
+    names = ("ProtectSystem", "ProtectHome", "PrivateTmp", "PrivateUsers")
+    person.reset(**dict.fromkeys(names, "no"), StateDirectoryMode="0755", RuntimeDirectoryPreserve="no")
+    assert person.upgrade() == 0
+    args = json.loads((person.bin / "check").read_text())[0]
+    skip = (*names, "StateDirectoryMode", "RuntimeDirectoryPreserve")
+    assert not any(a.startswith(f"--property={n}=") for a in args for n in skip)
+
+
+def test_stopped_directory_directives_modes_and_runtime_preserve(person, capsys, monkeypatch) -> None:
+    real_lexists = os.path.lexists
+    monkeypatch.setattr(os.path, "lexists", lambda p: p == "/run/existing" or real_lexists(p))
+    person.reset(**STOPPED, RuntimeDirectory="existing", RuntimeDirectoryPreserve="no")
+    assert person.upgrade() == 0 and not (person.bin / "check").exists()
+    assert f"cannot repeat these settings of {UNIT}: RuntimeDirectory\n" in capsys.readouterr().out
+    person.reset(**STOPPED, RuntimeDirectory="fresh", RuntimeDirectoryMode="0700", RuntimeDirectoryPreserve="no")
+    assert person.upgrade() == 0
+    fresh_args = set(json.loads((person.bin / "check").read_text())[0])
+    assert {"--property=RuntimeDirectory=fresh", "--property=RuntimeDirectoryMode=0700"} <= fresh_args
+    assert not any(arg.startswith("--property=RuntimeDirectoryPreserve=") for arg in fresh_args)
+    dirs = {
+        "RuntimeDirectory": "pb-run", "RuntimeDirectoryMode": "0700", "RuntimeDirectoryPreserve": "yes",
+        "CacheDirectory": "pb-cache", "CacheDirectoryMode": "0750", "LogsDirectory": "pb-logs",
+        "LogsDirectoryMode": "0750", "ConfigurationDirectory": "pb-conf", "ConfigurationDirectoryMode": "0750",
+    }
+    person.reset(**STOPPED, **dirs, StateDirectoryMode="0755")
+    assert person.upgrade() == 0
+    arguments = set(json.loads((person.bin / "check").read_text())[0])
+    assert {f"--property={k}={v}" for k, v in dirs.items()} <= arguments
+    assert not any(arg.startswith("--property=StateDirectoryMode=") for arg in arguments)
+
+
+@pytest.mark.parametrize("bad_env_file", [f"/etc/{SECRET}.env", f"/etc/{SECRET}.env (ignore_errors=maybe)"])
+def test_malformed_environment_files_fails_closed(person, capsys, bad_env_file) -> None:
+    person.reset(EnvironmentFiles=bad_env_file)
+    refused(person, capsys, "EnvironmentFiles")
+    assert not (person.bin / "check").exists()
