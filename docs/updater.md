@@ -478,7 +478,8 @@ The state file `/var/lib/privilege-broker-updater/state.json` is JSON:
 | `phase` | `idle`: no update is open. `open`: the image in `image` must run. `trial`: the new version was not accepted |
 | `image` | In the phase `open`: the ID of the image that must run |
 | `previous` | In the phase `trial`: the ID of the earlier image. The tag `localhost/privilege-broker:previous` names it too |
-| `backup_sha256`, `backup_inode` | In the phase `trial`: the SHA-256 and the inode number of `update-backup` |
+| `backup_sha256`, `backup_inode` | In the phase `trial`, or kept when a live database stays: the SHA-256 and the inode number of `update-backup` |
+| `database_uid`, `database_gid` | In the phase `trial`, or kept when a live database stays: the owner UID and GID of the database |
 | `failed` | The digest of the last attempt without success |
 | `database` | The path of the database |
 
@@ -508,17 +509,13 @@ The state file `/var/lib/privilege-broker-updater/state.json` is JSON:
    `podman image inspect --format '{{.Id}}' ghcr.io/mikomiel/privilege-broker@FAILED`
    gives the ID of the new image. Replace `FAILED` with the value of `failed`.
 
-   **If `closed-by-updater` is missing in the phase `trial`,** the new version was
-   possibly open, and only the present database has its decisions. Prefer to keep
-   the database and the new image. If you use the backup, you lose these decisions.
-
-   **If `closed-by-updater` disappeared during a return, after the tag moved,** the
-   next run starts the earlier version on the database of the new version. If the
-   schema is newer, this version does not start. The service then stays down, and
-   each run fails, until a person acts. The phase is `open` or `idle`, and both
-   `current` and `previous` name the earlier image. The present database is then
-   the one of the new version: use the image of `failed` with it, or the earlier
-   image with `update-backup`. The state no longer has the SHA-256 of the backup.
+   **If `closed-by-updater` is missing in the phase `trial`, or if the new version
+   becomes ready and open during the trial,** only the present database has its
+   decisions. The updater keeps the live database, the running version and the
+   backup metadata (`previous`, `backup_sha256`, `backup_inode`) in the state so a
+   person can decide whether to keep the new version or restore `update-backup`.
+   When `closed-by-updater` is still on disk, it stays there so later runs keep
+   failing until a person acts.
 
 3. Only if you replace the database: set `backup` to the path of the backup. The
    present files go to the evidence, because an old `-wal` file can damage the

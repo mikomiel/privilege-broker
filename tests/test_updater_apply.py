@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import hashlib
 import io
 import itertools
 import json
@@ -23,7 +24,7 @@ import pytest
 pytest.importorskip("fcntl")
 
 from test_updater_steps import CURRENT, DIGEST, FAKE, IMAGE, NEW, OLD, OLD_DIGEST, Host  # noqa: E402
-from test_updater_storage import Calls, Stop  # noqa: E402
+from test_updater_storage import Calls, Stop, assert_outside_intact, corrupt_database  # noqa: E402
 
 from privilege_broker import updater, updater_storage  # noqa: E402
 from privilege_broker.updater_storage import State  # noqa: E402
@@ -61,7 +62,7 @@ def assert_new_runs(host: Host) -> None:
 def assert_returned(host: Host) -> None:
     assert host.state() == State(failed=DIGEST)
     assert (host.now()["container"], host.now()["tags"][CURRENT]) == (OLD, OLD)
-    assert host.files.files() == ["broker.sqlite3"]
+    assert host.files.files() == ["broker.sqlite3", "update-backup"]
     assert host.files.database.read_text() == host.world["copy"][0]
 
 
@@ -154,6 +155,7 @@ def test_a_version_that_is_ready_but_open_ends_the_trial_at_once(host, monkeypat
     def start(service: updater.Service) -> None:
         real(service)
         if host.now()["container"] == NEW:
+            host.files.database.write_text("live decision")
             if removed:
                 (host.files.data / "closed-by-updater").unlink(missing_ok=True)
             else:
@@ -166,11 +168,26 @@ def test_a_version_that_is_ready_but_open_ends_the_trial_at_once(host, monkeypat
     assert apply(host) == 1
     error = capsys.readouterr().err
     assert "trial: the new version is ready but not closed; " in error
+    assert (host.now()["container"], host.now()["tags"][CURRENT]) == (NEW, NEW)
+    assert host.files.database.read_text() == "live decision"
+    backup = host.files.data / "update-backup"
+    assert backup.exists()
+    state = host.state()
+    assert (state.phase, state.failed, state.previous) == ("idle", DIGEST, OLD)
+    assert (state.backup_sha256, state.backup_inode) == (
+        hashlib.sha256(backup.read_bytes()).hexdigest(),
+        backup.stat().st_ino,
+    )
     if removed:
         assert "closed-by-updater was missing" in error
-        assert host.now()["container"] == NEW
+        assert "closed-by-updater" not in host.files.files()
     else:
-        assert_returned(host)
+        assert "closed-by-updater stays" in error
+        assert "closed-by-updater" in host.files.files()
+        assert apply(host) == 1
+        assert "closed: closed-by-updater next to the database" in capsys.readouterr().err
+        assert (host.now()["container"], host.now()["tags"][CURRENT]) == (NEW, NEW)
+        assert host.files.database.read_text() == "live decision"
 
 
 def test_a_version_that_becomes_ready_between_two_checks_is_not_open(host, monkeypatch) -> None:
@@ -496,8 +513,6 @@ def test_no_order_of_two_events_loses_a_decision(tmp_path, capsys, bad) -> None:
                 capsys.readouterr()
                 content = machine.files.database.read_text()
                 assert [line for line in machine.decisions if line not in content] == [], machine.events
-                if machine.removed and SCHEMA in content and machine.now()["tags"][CURRENT] == OLD:
-                    continue  # Removed in the return, after the tag moved: only a person can continue.
                 machine.assert_whole()
                 kept += machine.removed and machine.now()["container"] == NEW
                 returned += machine.now()["container"] == OLD
@@ -515,7 +530,16 @@ def test_a_trial_whose_closed_file_disappears_keeps_the_database_and_the_version
     assert "synthetic; closed-by-updater was missing" in (error := capsys.readouterr().err)
     assert "a person must decide" in error
     assert host.files.database.read_text() == "new decision"
-    assert host.state() == State(failed=DIGEST)
+    backup = host.files.data / "update-backup"
+    db_stat = host.files.database.lstat()
+    assert host.state() == State(
+        previous=OLD,
+        backup_sha256=hashlib.sha256(backup.read_bytes()).hexdigest(),
+        backup_inode=backup.stat().st_ino,
+        database_uid=db_stat.st_uid,
+        database_gid=db_stat.st_gid,
+        failed=DIGEST,
+    )
     assert (host.now()["container"], host.now()["tags"][CURRENT]) == (NEW, NEW)
 
 
@@ -548,18 +572,20 @@ def test_a_return_waits_while_somebody_runs_the_service(host, capsys) -> None:
 def test_a_start_after_the_stop_of_a_return_keeps_the_database(host, monkeypatch, capsys) -> None:
     host.set(unready=NEW)
     trial_of(host)
-    content, real = host.files.database.read_text(), updater._set_tag
+    content, real = host.files.database.read_text(), updater._systemctl
 
-    def set_tag(image: str, name: str) -> None:
-        real(image, name)
-        host.set(container=image)  # A person starts the unit.
+    def systemctl(verb: str, service: updater.Service) -> None:
+        real(verb, service)
+        if verb == "stop":
+            host.set(container=NEW)  # A person starts the unit before restore_backup runs.
 
     with monkeypatch.context() as patch:
-        patch.setattr(updater, "_set_tag", set_tag)
+        patch.setattr(updater, "_systemctl", systemctl)
         assert apply(host) == 1
     assert "return: a container of the service still exists" in capsys.readouterr().err
     assert host.state().phase == "trial"
     assert host.files.database.read_text() == content
+    assert host.now()["tags"][CURRENT] == NEW
     assert apply(host) == 1
     assert_returned(host)
 
@@ -620,3 +646,90 @@ def test_a_return_starts_only_in_the_trial(host) -> None:
     with host.files.open() as storage, pytest.raises(updater.UpdaterError, match="return: it only starts in"):
         updater.give_back(storage, host.service)
     assert host.calls() == []
+
+
+def test_a_recovery_retry_does_not_roll_back_an_open_new_version(host, capsys) -> None:
+    trial_of(host)
+    before = host.state()
+    host.files.database.write_text("live decision")
+    host.set(fail={"exec ready --closed": "fail"})
+    assert apply(host) == 1
+    assert "closed-by-updater stays" in capsys.readouterr().err
+    assert (host.now()["container"], host.now()["tags"][CURRENT]) == (NEW, NEW)
+    assert host.files.database.read_text() == "live decision"
+    assert {"closed-by-updater", "update-backup"} <= set(host.files.files())
+    state = host.state()
+    assert (state.phase, state.failed, state.previous, state.backup_sha256, state.backup_inode) == (
+        "idle", DIGEST, OLD, before.backup_sha256, before.backup_inode,
+    )
+
+
+def test_return_moves_current_tag_only_after_database_restore_succeeds(host, monkeypatch, capsys) -> None:
+    host.set(unready=NEW)
+    trial_of(host)
+    order, real_restore, real_tag = [], updater_storage.Storage.restore_backup, updater._set_tag
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            updater_storage.Storage, "restore_backup",
+            lambda *_: (_ for _ in ()).throw(updater.UpdaterError("return: synthetic restore failure")),
+        )
+        assert apply(host) == 1
+    assert "synthetic restore failure" in capsys.readouterr().err
+    assert (host.now()["tags"][CURRENT], host.state().phase) == (NEW, "trial")
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            updater_storage.Storage, "restore_backup",
+            lambda s, cb: real_restore(s, cb) or order.append("restore"),
+        )
+        patch.setattr(
+            updater,
+            "_set_tag",
+            lambda i, n: (order.append("tag_old") if (i, n) == (OLD, CURRENT) else None) or real_tag(i, n),
+        )
+        assert apply(host) == 1
+    capsys.readouterr()
+    assert order.index("restore") < order.index("tag_old") and (host.files.data / "update-backup").exists()
+
+
+def test_missing_closed_file_on_recovery_retry_preserves_backup_metadata(host, monkeypatch, capsys) -> None:
+    host.set(unready=NEW)
+    trial_of(host)
+    before = host.state()
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            updater_storage.Storage, "restore_backup",
+            lambda *_: (_ for _ in ()).throw(updater.UpdaterError("return: interrupted")),
+        )
+        assert apply(host) == 1
+    capsys.readouterr()
+    (host.files.data / "closed-by-updater").unlink()
+    host.files.database.write_text("live decision")
+    host.set(unready=None, fail={"start": "fail"})
+    assert apply(host) == 1
+    capsys.readouterr()
+    mid = host.state()
+    assert (mid.phase, mid.image, mid.previous, mid.backup_sha256, mid.backup_inode) == (
+        "open", NEW, OLD, before.backup_sha256, before.backup_inode,
+    )
+    host.set(fail={})
+    assert apply(host) == 0
+    capsys.readouterr()
+    after = host.state()
+    assert (after.phase, after.failed, after.previous, after.backup_sha256, after.backup_inode) == (
+        "idle", DIGEST, OLD, before.backup_sha256, before.backup_inode,
+    )
+    assert host.files.database.read_text() == "live decision"
+    assert (host.now()["container"], host.now()["tags"][CURRENT]) == (NEW, NEW)
+
+
+@pytest.mark.parametrize("kind", ["missing", "symlink", "hardlink"])
+def test_apply_recovers_from_trial_when_database_is_corrupted(host, tmp_path, capsys, kind) -> None:
+    host.set(unready=NEW)
+    trial_of(host)
+    outside = tmp_path.resolve() / "outside"
+    before_outside = corrupt_database(host.files.database, outside, kind)
+    assert apply(host) == 1
+    assert "the earlier version runs again with its database" in capsys.readouterr().err
+    assert_returned(host)
+    assert host.files.database.lstat().st_nlink == 1
+    assert_outside_intact(outside, before_outside)

@@ -182,9 +182,16 @@ def host(tmp_path, monkeypatch) -> Host:
 def test_the_steps_stop_the_closed_service_and_keep_a_backup(host) -> None:
     result = host.update()
     backup = host.files.data / "update-backup"
+    db_stat = host.files.database.lstat()
     assert backup.read_text() == COPY
     assert result == updater.Exchange(
-        updater.Release("0.10.0", DIGEST), OLD, NEW, hashlib.sha256(COPY.encode()).hexdigest(), backup.stat().st_ino
+        updater.Release("0.10.0", DIGEST),
+        OLD,
+        NEW,
+        hashlib.sha256(COPY.encode()).hexdigest(),
+        backup.stat().st_ino,
+        db_stat.st_uid,
+        db_stat.st_gid,
     )
     assert host.state() == State("open", image=OLD, failed=DIGEST)
     assert host.now()["container"] is None
