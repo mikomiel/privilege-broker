@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.14.0](https://github.com/mikomiel/privilege-broker/compare/v0.13.0...v0.14.0) (2026-12-28)
+
+
+### Features
+
+* **release:** attach the wheels for an installation without an index ([#341](https://github.com/mikomiel/privilege-broker/issues/341)) ([0a2e9db](https://github.com/mikomiel/privilege-broker/commit/0a2e9dbc1477477b1bc970cb8a9b867fb087420f))
+* **updater:** build one directory for each version ([#350](https://github.com/mikomiel/privilege-broker/issues/350)) ([8e18593](https://github.com/mikomiel/privilege-broker/commit/8e18593dae72b17e3533769a9f05bef0cd4e9ab2)), refs [#327](https://github.com/mikomiel/privilege-broker/issues/327)
+* **updater:** check that the programs of a new version start ([#351](https://github.com/mikomiel/privilege-broker/issues/351)) ([90d7a81](https://github.com/mikomiel/privilege-broker/commit/90d7a817ca7c78bb560539fea9be61c8dfa6a9f7)), refs [#327](https://github.com/mikomiel/privilege-broker/issues/327)
+* **updater:** check the dispatcher of a node before an update ([#355](https://github.com/mikomiel/privilege-broker/issues/355)) ([073d0f6](https://github.com/mikomiel/privilege-broker/commit/073d0f6722cbb53a86f6318d8b0da229272bb8d7)), refs [#327](https://github.com/mikomiel/privilege-broker/issues/327)
+* **updater:** exchange the version of the components and go back ([#352](https://github.com/mikomiel/privilege-broker/issues/352)) ([118f2fc](https://github.com/mikomiel/privilege-broker/commit/118f2fc63abfb0360fe2571c95fa64ea91a0c171)), refs [#327](https://github.com/mikomiel/privilege-broker/issues/327)
+* **updater:** install another version of the updater with self-upgrade ([#357](https://github.com/mikomiel/privilege-broker/issues/357)) ([2fe13bd](https://github.com/mikomiel/privilege-broker/commit/2fe13bd6ae0e16e5695352bff54b2d878fd06ebf)), refs [#327](https://github.com/mikomiel/privilege-broker/issues/327)
+* **updater:** return to the other version and use copied files ([#354](https://github.com/mikomiel/privilege-broker/issues/354)) ([3b03ea5](https://github.com/mikomiel/privilege-broker/commit/3b03ea5fb06c444424973575b69cd553a76be63d)), refs [#327](https://github.com/mikomiel/privilege-broker/issues/327)
+* **updater:** take release files from a directory and unpack them ([#349](https://github.com/mikomiel/privilege-broker/issues/349)) ([e3849a9](https://github.com/mikomiel/privilege-broker/commit/e3849a993836679e458bee90cb1e07fbed3fa6f0)), refs [#327](https://github.com/mikomiel/privilege-broker/issues/327)
+* **updater:** tell about a newer release in check ([#347](https://github.com/mikomiel/privilege-broker/issues/347)) ([9d6c4de](https://github.com/mikomiel/privilege-broker/commit/9d6c4decd7b7f59715ffd145d853c016d5a562e4)), refs [#327](https://github.com/mikomiel/privilege-broker/issues/327)
+* **updater:** update the components with upgrade ([#353](https://github.com/mikomiel/privilege-broker/issues/353)) ([3aadf31](https://github.com/mikomiel/privilege-broker/commit/3aadf3148c0257c26ea724a7baafac36079197a3)), refs [#327](https://github.com/mikomiel/privilege-broker/issues/327)
+
+
+### Bug Fixes
+
+* **updater:** check the server, the worker unit and the wrapper first ([#361](https://github.com/mikomiel/privilege-broker/issues/361)) ([2b5f08a](https://github.com/mikomiel/privilege-broker/commit/2b5f08a62495af28a418be3396e2a735f7eff825)), refs [#327](https://github.com/mikomiel/privilege-broker/issues/327)
+* **updater:** complete an interrupted update of the components ([#359](https://github.com/mikomiel/privilege-broker/issues/359)) ([075342d](https://github.com/mikomiel/privilege-broker/commit/075342d00fcd8e57f1bf7e244b179e0ef9d4260b)), refs [#327](https://github.com/mikomiel/privilege-broker/issues/327)
+* **updater:** report an update that waits without a timer ([#360](https://github.com/mikomiel/privilege-broker/issues/360)) ([4c9db7c](https://github.com/mikomiel/privilege-broker/commit/4c9db7cbef0ab381ed6e9bb8909ad9578580285b)), refs [#327](https://github.com/mikomiel/privilege-broker/issues/327)
+
 ## [0.13.0](https://github.com/mikomiel/privilege-broker/compare/v0.12.0...v0.13.0) (2026-12-27)
 
 
