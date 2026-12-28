@@ -30,10 +30,13 @@ ordinary = [
   "README.md",
   "CHANGELOG.md",
   "docs/*.md",
+  "docs/images/approval-page.png",
   "openspec/changes/*/proposal.md",
   "openspec/changes/*/design.md",
   "openspec/changes/*/tasks.md",
   "openspec/changes/*/.openspec.yaml",
   "openspec/changes/*/specs/*/spec.md",
+  "tests/schemas/*.sql",
+  "tests/vectors/*.json",
 ]
 dependency_update_exemption = false

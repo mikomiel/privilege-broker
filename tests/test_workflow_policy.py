@@ -239,11 +239,14 @@ def test_the_merge_guard_policy_is_exactly_the_intended_one() -> None:
                     "README.md",
                     "CHANGELOG.md",
                     "docs/*.md",
+                    "docs/images/approval-page.png",
                     "openspec/changes/*/proposal.md",
                     "openspec/changes/*/design.md",
                     "openspec/changes/*/tasks.md",
                     "openspec/changes/*/.openspec.yaml",
                     "openspec/changes/*/specs/*/spec.md",
+                    "tests/schemas/*.sql",
+                    "tests/vectors/*.json",
                 ],
                 "dependency_update_exemption": False,
             },
@@ -395,17 +398,35 @@ def test_merge_policy_admits_only_the_intended_ordinary_areas() -> None:
     assert policy.GATE_CONTEXT == "review"
     assert policy.sensitive("README.md") is False
     assert policy.sensitive("CHANGELOG.md") is False
+    assert policy.sensitive("docs/architecture.md") is False
+    assert policy.sensitive("docs/images/approval-page.png") is False
+    assert policy.sensitive("docs/maintenance/repository-standards.md") is True
+    assert policy.sensitive("docs/nested/policy.md") is True
+    assert policy.sensitive("docs/execute.py") is True
+    assert policy.sensitive("tests/schemas/step-1.sql") is False
+    assert policy.sensitive("tests/schemas/test_evil.py") is True
+    assert policy.sensitive("tests/schemas/run.sh") is True
+    assert policy.sensitive("tests/vectors/bridge_frames.json") is False
+    assert policy.sensitive("tests/vectors/test_evil.py") is True
+    assert policy.sensitive("tests/vectors/run.sh") is True
+    assert policy.sensitive("privilege_broker/core/signing.py") is True
     assert policy.sensitive("privilege_broker/pve/authorization.py") is True
-    assert policy.sensitive("privilege_broker/service.py") is True
-    assert policy.sensitive("tests/test_api.py") is True
+    assert policy.sensitive("privilege_broker/unifi.py") is True
+    assert policy.sensitive("privilege_broker/__init__.py") is True
+    assert policy.sensitive("mcp-server/cmd/privilege-broker-mcp/main.go") is True
+    assert policy.sensitive("examples/demo.py") is True
+    assert policy.sensitive("tests/test_pve_authorization.py") is True
+    assert policy.sensitive("tests/test_workflow_policy.py") is True
+    assert policy.sensitive("tests/test_pr_policy.py") is True
+    assert policy.sensitive("tests/test_pve_policy.py") is True
+    assert policy.sensitive("tests/conftest.py") is True
+    assert policy.sensitive("tests/node/Containerfile") is True
+    assert policy.sensitive("tests/node/check.py") is True
     assert policy.sensitive("scripts/pr_policy.py") is True
     assert policy.sensitive(".github/workflows/ci.yml") is True
     assert policy.sensitive("pyproject.toml") is True
     assert policy.sensitive("LICENSE") is True
     assert policy.sensitive("AGENTS.md") is True
-    assert policy.sensitive("docs/architecture.md") is False
-    assert policy.sensitive("docs/execute.py") is True
-    assert policy.sensitive("docs/nested/policy.md") is True
 
 
 def test_the_release_workflow_is_called_only_when_the_merge_landed() -> None:

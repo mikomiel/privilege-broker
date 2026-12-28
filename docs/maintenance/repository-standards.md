@@ -53,8 +53,10 @@ it, and `Co-authored-by` lines are left out. Release-please reads that commit, s
 put a footer such as `BREAKING CHANGE:` at the start of a line in the
 description. A merge by a person uses the text from the repository settings.
 
-Only root README/CHANGELOG, direct `docs/*.md` and the named OpenSpec change
-documents can be ordinary. Broker code, tests, scripts, dependencies, workflows,
+Only root README/CHANGELOG, direct `docs/*.md`, `docs/images/approval-page.png`,
+the named OpenSpec change documents, `tests/schemas/*.sql` and `tests/vectors/*.json`
+can be ordinary. All executable broker code, `mcp-server/`, `examples/`,
+executable tests, scripts, `skills/`, dependencies, `Containerfile`, workflows,
 licences, agent instructions and every unknown path are sensitive. The automated
 merge workflow never merges them. A person merges them, unless the delegation
 below applies. A rename does not remove sensitivity from its old path. This page

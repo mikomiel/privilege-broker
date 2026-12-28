@@ -18,6 +18,7 @@ DECISIVE = {"APPROVED", "CHANGES_REQUESTED", "DISMISSED"}
 REVIEW_STATES = DECISIVE | {"COMMENTED", "PENDING"}
 ORDINARY_ROOT_DOCS = {"README.md", "CHANGELOG.md"}
 ORDINARY_CHANGE_DOCS = {"proposal.md", "design.md", "tasks.md", ".openspec.yaml"}
+ORDINARY_EXACT_PATHS = frozenset({"docs/images/approval-page.png"})
 
 
 class Unusable(ValueError):
@@ -194,15 +195,22 @@ def changed_paths(comparison, declared, base):
 def sensitive(path):
     """Unknown areas are human-only, not implicitly safe for automation.
 
-    Ordinary: root README/CHANGELOG, direct docs Markdown and named OpenSpec files. Everything else,
-    including workflows, scripts, tests, dependency manifests, the licence and
-    agent instructions, needs a human merge; a new ordinary area requires a
-    reviewed policy change and tests.
+    Mirrors ``.github/merge-guard.toml``: only non-executable documentation
+    (root README/CHANGELOG, direct ``docs/*.md``, ``docs/images/approval-page.png``,
+    and named OpenSpec change documents) and static test fixtures
+    (``tests/schemas/*.sql`` and ``tests/vectors/*.json``). All executable broker
+    code, ``mcp-server/``, ``examples/``, ``tests/``,
+    ``docs/maintenance/repository-standards.md``, workflows, scripts, dependency
+    manifests, licences and agent instructions stay human-merge-only.
     """
-    if path in ORDINARY_ROOT_DOCS:
+    if path in ORDINARY_ROOT_DOCS or path in ORDINARY_EXACT_PATHS:
         return False
     parts = PurePosixPath(path).parts
     if len(parts) == 2 and parts[0] == "docs" and parts[1].endswith(".md"):
+        return False
+    if len(parts) == 3 and parts[:2] == ("tests", "schemas") and parts[2].endswith(".sql"):
+        return False
+    if len(parts) == 3 and parts[:2] == ("tests", "vectors") and parts[2].endswith(".json"):
         return False
     if parts[:2] == ("openspec", "changes"):
         if len(parts) == 4 and parts[3] in ORDINARY_CHANGE_DOCS:
@@ -217,6 +225,9 @@ def merge_decision(pr, reviews, runs, statuses, comparison, maintainers=()):
     try:
         if not pull_scope(pr) or pr["draft"]:
             return False, "pull_not_ready"
+        head_repo = pr["head"].get("repo")
+        if not isinstance(head_repo, dict) or head_repo.get("full_name") != REPOSITORY:
+            return False, "pull_request_from_fork"
         if pr.get("mergeable") is not True or pr.get("mergeable_state") != "clean":
             return False, "mergeability_not_clean"
         state, reason = review_verdict(reviews, pr["head"]["sha"], pr["user"]["login"], maintainers)

@@ -64,11 +64,14 @@ git diff --check
 - `scripts/pr_policy.py` owns the merge policy. When the repository variable
   `MERGE_GUARD_ACTIVE` is `true`, `.github/merge-guard.toml` owns it instead, and
   an approval must end with the line `Reviewed-Head: <full head SHA>`; see
-  `docs/maintenance/repository-standards.md` "Review and merge". Only the root README and
-  CHANGELOG, direct `docs/*.md` files and the named OpenSpec change documents
-  can be ordinary paths. Every other path is sensitive: broker code,
-  identity, policy, cryptography, execution, workflows, scripts, tests,
-  dependencies, packaging, licences, these instructions and every unknown
+  `docs/maintenance/repository-standards.md` "Review and merge". Ordinary paths
+  are non-executable files only: the root README and CHANGELOG, direct
+  `docs/*.md` files, `docs/images/approval-page.png`, the named OpenSpec change
+  documents, `tests/schemas/*.sql` and `tests/vectors/*.json`. Every other path is
+  sensitive: all executable broker code (`privilege_broker/**`, `mcp-server/`,
+  `examples/`), identity, policy, cryptography, execution, workflows, scripts,
+  `docs/maintenance/repository-standards.md`, executable tests, dependencies,
+  packaging, `Containerfile`, licences, these instructions and every unknown
   path. A person merges it, or a delegated maintainer session that is not the
   author. `docs/maintenance/repository-standards.md` "Review and merge" owns the
   conditions and the paths that always stay with a person.
