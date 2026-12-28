@@ -437,6 +437,7 @@ class After:
     def __init__(self, host, monkeypatch) -> None:
         self.now, self.old, self.new = START, self.reply(seen=START - 10), lambda: self.reply()
         self.host, self.tool, self.interrupt = host, updater._tool, False
+        self.duration, self.late, self.polls = 0, 0, []
         monkeypatch.setattr(updater, "_tool", self.call)
         clock = SimpleNamespace(monotonic=lambda: self.now, time=lambda: self.now, sleep=self.sleep)
         monkeypatch.setattr(updater, "time", clock)
@@ -448,12 +449,18 @@ class After:
     def sleep(self, seconds: float) -> None:
         if self.interrupt:
             raise KeyboardInterrupt
-        self.now += seconds or 1
+        self.now += (seconds or 1) + self.late
 
     def call(self, step, program, arguments, *args, **options):
         if arguments[-1] != "facts":
             return self.tool(step, program, arguments, *args, **options)
-        reply = self.old if self.host.now()["container"] == OLD else self.new()
+        old = self.host.now()["container"] == OLD
+        if not old:
+            self.polls.append((self.now, args[0]))
+            self.now += min(self.duration, args[0])
+            if self.duration > args[0]:
+                raise updater.UpdaterError(f"facts: podman did not end in {args[0]} seconds")
+        reply = self.old if old else self.new()
         if isinstance(reply, updater.UpdaterError):
             raise reply
         status = reply if isinstance(reply, int) else 0
@@ -483,7 +490,43 @@ def test_after_the_update_the_key_is_the_same_and_the_worker_calls_again(after, 
 def test_a_worker_that_does_not_call_ends_the_wait(after, capsys) -> None:
     text = after.approve(capsys)
     assert "No worker called 0.10.0 yet." in text and "journalctl -u privilege-broker-worker.service" in text
-    assert after.now == START + 60
+    # The last call starts so that it has 5 seconds to end.
+    assert after.now == after.polls[-1][0] == START + 55 and after.polls[-1][1] == 5
+
+
+@pytest.mark.parametrize("last", ["fails", "works", "finds a call"])
+def test_only_a_failure_of_the_last_poll_makes_the_result_unknown(after, capsys, last) -> None:
+    def reply():
+        if len(after.polls) == 1:
+            return after.reply()
+        if last == "fails" or len(after.polls) == 2:
+            return FAILED
+        return after.reply(seen=START if last == "finds a call" else 0)
+
+    after.new = reply
+    text = after.approve(capsys)
+    unknown = "It is not known whether a worker called 0.10.0: facts: podman failed with status 1.\n"
+    end = {"fails": unknown, "works": "on its host.\n", "finds a call": "A worker called 0.10.0.\n"}[last]
+    assert text.startswith("The lease key is unchanged.\n") and text.endswith(end)
+    assert (unknown in text, "No worker called" in text) == (last == "fails", last == "works")
+    assert "were not checked" not in text
+
+
+@pytest.mark.parametrize(("duration", "late"), [(0.7, 0), (3, 0), (19, 0), (100, 0), (3, 1.5), (0, 58.5), (0, 90)])
+def test_the_wait_starts_no_command_that_can_pass_its_limit(after, capsys, monkeypatch, duration, late) -> None:
+    monkeypatch.setattr(updater, "_RETRY_SECONDS", 2)
+    # The first read works in each case; the later ones take *duration*.
+    call = after.call
+
+    def timed(step, program, arguments, *args, **options):
+        after.duration, after.late = (duration, late) if after.polls else (0, late)
+        return call(step, program, arguments, *args, **options)
+
+    monkeypatch.setattr(updater, "_tool", timed)
+    after.approve(capsys)
+    assert all(started + seconds <= START + 60 for started, seconds in after.polls)
+    if late < 50:  # A last call is near the end, also when the calls are slow.
+        assert after.now <= START + 60 and after.now >= START + 55
 
 
 def test_a_changed_lease_key_is_a_clear_warning(after, capsys) -> None:

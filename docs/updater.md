@@ -60,7 +60,8 @@ stays 0, because the new version runs.
 - **Worker.** If a worker called the earlier version in the last 5 minutes, `approve` waits
   at most 60 seconds for its first call to the new version. Ctrl-C ends only this wait. **A
   worker calls only while it has a request or a report**, so no call is often normal. If
-  it has one, read `journalctl -u privilege-broker-worker.service` on its host. The version
+  it has one, read `journalctl -u privilege-broker-worker.service` on its host. If the last
+  look at the service in this time fails, the line says that the result is not known. The version
   that a component names is its own claim, not a proof.
 
 If one of the versions does not have the command, as 0.14.0 and earlier, or gives no usable

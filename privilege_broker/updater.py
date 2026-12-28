@@ -79,6 +79,7 @@ _STABLE_SECONDS = 30
 _RETRY_SECONDS = 2
 _FACTS_SECONDS = 20
 _WORKER_SECONDS = 60  # The longest wait for a call of the worker after an update.
+_LAST_POLL_SECONDS = 5  # Kept for the last call in this wait, so that it has the time to end.
 _RECENT_SECONDS = 300
 _UPDATE_SECONDS = 4 * 3600 + 300  # Longer than TimeoutStartSec of the sample unit.
 _MARGIN = 16 * 1024 * 1024
@@ -927,12 +928,20 @@ def _check_after(service: Service, version: str, before: tuple[str, bool] | Upda
             return
         if not seen:
             _report(f"Wait for a call of the worker, at most {_WORKER_SECONDS} seconds. Ctrl-C ends only this wait.")
-        while not seen and (rest := deadline - time.monotonic()) > 0:
+        failure = None  # Of the last call. Without its data, it is not known whether a worker called.
+        while not seen and (rest := deadline - time.monotonic() - _LAST_POLL_SECONDS) > 0:
             time.sleep(min(_RETRY_SECONDS, rest))
-            with suppress(UpdaterError):
-                seen = _facts(service, version, max(1, min(_FACTS_SECONDS, deadline - time.monotonic())))[1]
+            left = int(deadline - time.monotonic())
+            if left < 1:  # The sleep can take longer, for example on a suspended host.
+                break
+            try:
+                seen, failure = _facts(service, version, min(_FACTS_SECONDS, left))[1], None
+            except UpdaterError as exc:
+                failure = exc
         if seen:
             _report(f"A worker called {version}.")
+        elif failure is not None:
+            _report(f"It is not known whether a worker called {version}: {failure}.")
         else:
             _report(
                 f"No worker called {version} yet. This is normal while it has no request and no report. If it has "
