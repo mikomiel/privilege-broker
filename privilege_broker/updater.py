@@ -106,6 +106,10 @@ class WorkInProgress(UpdaterError):
     """Somebody waits for a decision, a pickup or a grant, so the update waits."""
 
 
+class _TrialOpened(UpdaterError):
+    """The new version became ready and open during the trial, so a return would lose decisions."""
+
+
 @dataclass(frozen=True)
 class Release:
     version: str
@@ -136,6 +140,8 @@ class Exchange:
     image: str  # The ID of the new image.
     backup_sha256: str
     backup_inode: int
+    database_uid: int
+    database_gid: int
 
 
 def approved_release(pin: str) -> Release:
@@ -496,6 +502,17 @@ def _start(service: Service) -> None:
     _systemctl("start", service)
 
 
+def _preserved_backup(state: State) -> dict[str, object]:
+    """Return backup metadata kept in the state when the live database stays instead of restoring."""
+    return {
+        "previous": state.previous,
+        "backup_sha256": state.backup_sha256,
+        "backup_inode": state.backup_inode,
+        "database_uid": state.database_uid,
+        "database_gid": state.database_gid,
+    }
+
+
 def open_service(storage: Storage, service: Service) -> State:
     """Open: give access to the version that the state names, and write "idle".
 
@@ -512,7 +529,7 @@ def open_service(storage: Storage, service: Service) -> State:
     _start(service)
     _wait(lambda: _require_running(container, state.image))
     storage.remove_closed_file()
-    idle = State(failed=state.failed)
+    idle = State(failed=state.failed, **_preserved_backup(state))
     storage.save_state(idle)
     _wait(lambda: _ready(container))
     return idle
@@ -646,12 +663,13 @@ def _check_settings(service: Service, image: str) -> None:
 
 
 def _require_space(storage: Storage) -> int:
-    """Fail without the free space for a backup and the state. Return the size limit of the backup."""
-    needed = storage.database_bytes() + _MARGIN
+    """Fail without space for the backup, a staged restore and the state. Return the backup size limit."""
+    size = storage.database_bytes()
+    limit, needed = size + _MARGIN, 2 * size + _MARGIN
     beside, state = storage.free_bytes()
     if beside < needed or state < _MARGIN:
         raise UpdaterError(f"free space: {needed} bytes next to the database and {_MARGIN} for the state are needed")
-    return needed
+    return limit
 
 
 def _check_work(storage: Storage, service: Service, running: str) -> int:
@@ -703,8 +721,9 @@ def back_up(storage: Storage, service: Service, pin: str, *, retry: bool = False
         _ready(service.container, closed=True)
         _systemctl("stop", service)
         _require_stopped(service, "backup")  # Step 7.
+        database = storage.database_status()
         sha256, inode = storage.write_backup(copy)
-    return Exchange(release, running, image, sha256, inode)
+    return Exchange(release, running, image, sha256, inode, database.st_uid, database.st_gid)
 
 
 def _is_open(container: str) -> bool:
@@ -740,7 +759,7 @@ def _try(service: Service, image: str) -> None:
         except UpdaterError as exc:
             found, failure = None, exc
             if _is_open(service.container):
-                raise UpdaterError("trial: the new version is ready but not closed") from exc
+                raise _TrialOpened("trial: the new version is ready but not closed") from exc
         now = time.monotonic()
         if found != seen:
             seen, since = found, now
@@ -751,7 +770,28 @@ def _try(service: Service, image: str) -> None:
         time.sleep(_RETRY_SECONDS)
 
 
-def give_back(storage: Storage, service: Service) -> str:
+def _container_image(container: str) -> str | None:
+    """Return the running container's image ID if inspectable, else None."""
+    with suppress(UpdaterError):
+        found = _inspect("container", container, "return").get("Image")
+        if isinstance(found, str):
+            return found
+    return None
+
+
+def _keep_open_service(storage: Storage, service: Service, state: State) -> str:
+    """Keep the running open version and live database without restoring the backup."""
+    running = _container_image(service.container)
+    with suppress(UpdaterError):
+        if running and _inspect("image", _CURRENT, "return").get("Id") != running:
+            _set_tag(running, _CURRENT)
+    storage.save_state(State(failed=state.failed, **_preserved_backup(state)))
+    if not storage.has_closed_file():
+        return "closed-by-updater was missing, so the database and the version stay; a person must decide about them"
+    return "the database and the version stay, and closed-by-updater stays; a person must decide about them"
+
+
+def give_back(storage: Storage, service: Service, *, check_open: bool = True) -> str:
     """Return: go back from the phase "trial" to the earlier version and database. Say what runs now.
 
     A failure before the phase "open" leaves the service closed in the phase
@@ -760,20 +800,31 @@ def give_back(storage: Storage, service: Service) -> str:
     state = storage.load_state()
     if state.phase != "trial":
         raise UpdaterError("return: it only starts in the phase trial")
+    if check_open and _is_open(service.container):
+        return _keep_open_service(storage, service, state)
+    running = None if storage.has_closed_file() else _container_image(service.container)
     _systemctl("stop", service)
-    _require_stopped(service, "return")
     if storage.has_closed_file():
-        # The tag first: the failed version must not start on the restored database.
-        _set_tag(state.previous, _CURRENT)
         storage.restore_backup(lambda: _require_stopped(service, "return"))
-        image, result = state.previous, "the earlier version runs again with its database"
-    else:
-        # Somebody opened the service, so its database can have new decisions.
-        image = _image_id(_inspect("image", _CURRENT, "return").get("Id"), "return")
-        result = "closed-by-updater was missing, so the database and the version stay; a person must decide about them"
-    storage.save_state(State("open", image=image, failed=state.failed))
+        # Move the tag only after the database matches the earlier version.
+        _set_tag(state.previous, _CURRENT)
+        try:
+            _require_stopped(service, "return")
+        except UpdaterError:
+            started = _container_image(service.container)
+            if started and started != state.previous:
+                with suppress(UpdaterError):
+                    _set_tag(started, _CURRENT)
+            raise
+        storage.save_state(State("open", image=state.previous, failed=state.failed))
+        open_service(storage, service)
+        return "the earlier version runs again with its database"
+    _require_stopped(service, "return")
+    # Somebody opened the service, so its database can have new decisions.
+    image = running or _image_id(_inspect("image", _CURRENT, "return").get("Id"), "return")
+    storage.save_state(State("open", image=image, failed=state.failed, **_preserved_backup(state)))
     open_service(storage, service)
-    return result
+    return "closed-by-updater was missing, so the database and the version stay; a person must decide about them"
 
 
 def exchange(storage: Storage, service: Service, update: Exchange) -> None:
@@ -788,15 +839,26 @@ def exchange(storage: Storage, service: Service, update: Exchange) -> None:
         # A new file would hide that the service was open after the backup.
         if not storage.has_closed_file():
             raise UpdaterError("trial: somebody removed closed-by-updater")
-        backup = {"backup_sha256": update.backup_sha256, "backup_inode": update.backup_inode}
+        backup = {
+            "backup_sha256": update.backup_sha256,
+            "backup_inode": update.backup_inode,
+            "database_uid": update.database_uid,
+            "database_gid": update.database_gid,
+        }
         storage.save_state(State("trial", previous=update.previous, failed=failed, **backup))
     try:
         _set_tag(update.image, _CURRENT)  # Step 9.
         _start(service)
         _try(service, update.image)
+    except _TrialOpened as failure:
+        try:
+            result = _keep_open_service(storage, service, storage.load_state())
+        except UpdaterError as second:
+            raise UpdaterError(f"{failure}; then {second}") from failure
+        raise UpdaterError(f"{failure}; {result}") from failure
     except Exception as failure:
         try:
-            result = give_back(storage, service)
+            result = give_back(storage, service, check_open=False)
         except UpdaterError as second:
             raise UpdaterError(f"{failure}; then {second}") from failure
         raise UpdaterError(f"{failure}; {result}") from failure

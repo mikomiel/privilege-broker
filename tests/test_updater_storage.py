@@ -13,6 +13,7 @@ import json
 import os
 import sqlite3
 import stat
+import tempfile
 from contextlib import closing
 from pathlib import Path
 
@@ -25,7 +26,20 @@ from privilege_broker.updater_storage import State, UpdaterError, open_storage  
 
 OLD, NEW = "a" * 64, "b" * 64
 DIGEST = "sha256:" + "c" * 64
-SERVICE = 65534 if os.geteuid() == 0 else os.geteuid()
+def _can_chown() -> bool:
+    if os.geteuid() != 0:
+        return False
+    try:
+        with tempfile.TemporaryDirectory() as directory:
+            os.chown(directory, 65534, 65534)
+            os.chown(directory, 65533, -1)
+        return True
+    except OSError:
+        return False
+
+
+CAN_CHOWN = _can_chown()
+SERVICE = 65534 if CAN_CHOWN else os.geteuid()
 ORIGINAL = b"database of the earlier version"
 COPY = b"checked copy of the database"
 OPEN = State("open", image=OLD, failed=DIGEST)
@@ -43,10 +57,10 @@ class Host:
         self.database = self.data / "broker.sqlite3"
         self.database.write_bytes(ORIGINAL)
         for item in (self.data, self.database):
-            os.chown(item, SERVICE, SERVICE if os.geteuid() == 0 else -1)
+            os.chown(item, SERVICE, SERVICE if CAN_CHOWN else -1)
         self.database.chmod(0o600)
         monkeypatch.setattr(updater_storage, "_STATE_DIRECTORY", str(self.state))
-        if os.geteuid() != 0:
+        if not CAN_CHOWN:
             # The account of the tests owns the database, so it cannot be "root".
             monkeypatch.setattr(updater_storage, "_ROOT_UID", -1)
 
@@ -104,13 +118,38 @@ class _Module:
         return lambda *args, **kwargs: self._calls.call(name, value, args, kwargs)
 
 
-def take_backup(storage) -> None:
+def take_backup(storage, *, with_owner: bool = False) -> None:
     """The writes of an update until the phase "trial"."""
     storage.remove_temporary_files()
     storage.save_state(OPEN)
     storage.create_closed_file()
+    owner = {}
+    if with_owner:
+        db = storage.database_status()
+        owner = {"database_uid": db.st_uid, "database_gid": db.st_gid}
     sha256, inode = storage.write_backup(lambda descriptor: os.write(descriptor, COPY))
-    storage.save_state(State("trial", previous=OLD, backup_sha256=sha256, backup_inode=inode, failed=DIGEST))
+    storage.save_state(State("trial", previous=OLD, backup_sha256=sha256, backup_inode=inode, failed=DIGEST, **owner))
+
+
+def corrupt_database(database: Path, outside: Path, kind: str) -> os.stat_result:
+    """Replace *database* with missing, symlink, or hardlink targeting *outside*."""
+    outside.write_bytes(b"of somebody else")
+    outside.chmod(0o644)
+    before = outside.stat()
+    database.unlink()
+    if kind == "symlink":
+        database.symlink_to(outside)
+    elif kind == "hardlink":
+        os.link(outside, database)
+    return before
+
+
+def assert_outside_intact(outside: Path, before: os.stat_result, *, nlink: int = 1) -> None:
+    after = outside.stat()
+    assert outside.read_bytes() == b"of somebody else"
+    assert (after.st_mode, after.st_uid, after.st_ino, after.st_nlink) == (
+        before.st_mode, before.st_uid, before.st_ino, nlink,
+    )
 
 
 def new_version_writes(host: Host) -> None:
@@ -195,10 +234,17 @@ def test_each_change_is_synced_before_the_next_one(host, monkeypatch) -> None:
         take_backup(storage)
         new_version_writes(host)
         removed = [f"unlink {name}" for name in SIDECARS]
-        replaced = ["fchown update-backup", "fsync update-backup", "rename update-backup broker.sqlite3", "fsync data"]
-        assert changes(lambda: storage.restore_backup(lambda: None)) == loaded + removed + ["fsync data"] + replaced
-        # The rename of an earlier run can still be only in memory.
-        assert changes(lambda: storage.restore_backup(lambda: None)) == loaded + ["fsync data"]
+        staged = ["fsync broker.sqlite3.tmp"]
+        replaced = [
+            "fchown broker.sqlite3.tmp",
+            "fsync broker.sqlite3.tmp",
+            "rename broker.sqlite3.tmp broker.sqlite3",
+            "fsync data",
+        ]
+        expected = loaded + staged + removed + ["fsync data"] + replaced
+        assert changes(lambda: storage.restore_backup(lambda: None)) == expected
+        # A retry restores cleanly again from the intact update-backup.
+        assert changes(lambda: storage.restore_backup(lambda: None)) == loaded + staged + ["fsync data"] + replaced
         storage.save_state(OPEN)
         assert changes(storage.remove_closed_file) == loaded + ["unlink closed-by-updater", "fsync data"]
 
@@ -228,6 +274,7 @@ def test_the_files_are_private_and_the_database_keeps_its_owner(host, mask) -> N
         ("state/state.json.tmp", None),
         ("data", "database:"),
         ("data/broker.sqlite3", "database: it is not a regular file"),
+        ("data/broker.sqlite3.tmp", None),
         ("data/update-backup", None),
         ("data/update-backup.tmp", None),
         ("data/closed-by-updater", None),
@@ -279,7 +326,7 @@ def test_an_unusable_database_is_refused(host, change, refusal) -> None:
 
 
 def test_a_database_that_belongs_to_root_is_refused(host, monkeypatch) -> None:
-    if os.geteuid() == 0:
+    if CAN_CHOWN:
         os.chown(host.database, 0, 0)
     else:
         monkeypatch.setattr(updater_storage, "_ROOT_UID", os.geteuid())
@@ -318,7 +365,12 @@ def test_a_state_directory_that_others_can_write_is_refused(host) -> None:
 
 def test_old_temporary_files_are_removed(host) -> None:
     host.state.mkdir(mode=0o700)
-    temporary = [host.state / "state.json.tmp", host.data / "update-backup.tmp", host.data / "closed-by-updater.tmp"]
+    temporary = [
+        host.state / "state.json.tmp",
+        host.data / "update-backup.tmp",
+        host.data / "closed-by-updater.tmp",
+        host.data / "broker.sqlite3.tmp",
+    ]
     for path in temporary:
         path.write_bytes(b"incomplete")
     with host.open() as storage:
@@ -374,7 +426,7 @@ def test_a_path_that_makes_the_state_file_unreadable_is_refused(host) -> None:
         lambda path: os.link(path, path.with_name("other")),
         pytest.param(
             lambda path: os.chown(path, 65534, -1),
-            marks=pytest.mark.skipif(os.geteuid() != 0, reason="only root can give a file another owner"),
+            marks=pytest.mark.skipif(not CAN_CHOWN, reason="needs root with mapped secondary UIDs"),
         ),
     ],
     ids=["directory", "FIFO", "link", "group write", "hard link", "owner"],
@@ -405,7 +457,7 @@ def another_file(backup: Path) -> None:
         pytest.param(
             lambda backup: os.chown(backup, 65533, -1),
             "not the backup of this update",
-            marks=pytest.mark.skipif(os.geteuid() != 0, reason="only root can give a file another owner"),
+            marks=pytest.mark.skipif(not CAN_CHOWN, reason="needs root with mapped secondary UIDs"),
         ),
     ],
     ids=["changed", "deleted", "replaced", "hard link", "FIFO", "third account"],
@@ -435,6 +487,7 @@ def test_a_running_container_keeps_the_database_and_its_files(host) -> None:
 
 
 def test_a_repeat_keeps_the_changes_of_the_closed_service(host) -> None:
+    """Legacy fallback: if an earlier updater already renamed update-backup onto the database, repeat is a no-op."""
     def produce(descriptor: int) -> None:
         with closing(sqlite3.connect(":memory:")) as copy:
             copy.execute("CREATE TABLE rows (value)")
@@ -446,7 +499,9 @@ def test_a_repeat_keeps_the_changes_of_the_closed_service(host) -> None:
         sha256, inode = storage.write_backup(produce)
         assert sha256 == hashlib.sha256((host.data / "update-backup").read_bytes()).hexdigest()
         storage.save_state(State("trial", previous=OLD, backup_sha256=sha256, backup_inode=inode))
-        storage.restore_backup(lambda: None)
+        # Simulate an earlier updater that renamed update-backup onto broker.sqlite3.
+        os.chown(host.data / "update-backup", SERVICE, -1)
+        (host.data / "update-backup").rename(host.database)
         assert host.database.stat().st_ino == inode
         with closing(sqlite3.connect(host.database)) as service:
             service.execute("PRAGMA journal_mode=WAL")
@@ -527,10 +582,77 @@ def test_a_file_that_changes_its_place_during_a_write_is_refused(host) -> None:
 
 def test_a_backup_that_changes_its_place_during_a_return_is_reported(host) -> None:
     def swap() -> None:
-        another_file(host.data / "update-backup")
-        os.chown(host.data / "update-backup", SERVICE, -1)
+        another_file(host.data / "broker.sqlite3.tmp")
+        os.chown(host.data / "broker.sqlite3.tmp", SERVICE, -1)
 
     with host.open() as storage:
         take_backup(storage)
+        new_version_writes(host)
         with pytest.raises(UpdaterError, match="another file is in the place of the database"):
             storage.restore_backup(swap)
+    assert host.database.read_bytes() == b"data of the new version"
+    assert set(SIDECARS) <= set(host.files())
+
+
+def test_restore_backup_keeps_update_backup_intact_and_clears_sidecars(host) -> None:
+    with host.open() as storage:
+        take_backup(storage)
+        state = storage.load_state()
+        for _ in range(2):
+            new_version_writes(host)
+            storage.restore_backup(lambda: None)
+            backup = host.data / "update-backup"
+            assert host.database.read_bytes() == COPY
+            assert backup.lstat().st_ino == state.backup_inode != host.database.lstat().st_ino
+            assert hashlib.sha256(backup.read_bytes()).hexdigest() == state.backup_sha256
+            assert not (set(SIDECARS) & set(host.files())) and not [n for n in host.files() if n.endswith(".tmp")]
+
+
+def test_state_loads_legacy_format_and_rejects_invalid_database_ids(host) -> None:
+    host.state.mkdir(mode=0o700)
+    legacy = {
+        "phase": "trial", "image": None, "previous": OLD, "backup_sha256": "e" * 64,
+        "backup_inode": 1, "failed": DIGEST, "database": str(host.database),
+    }
+    state_file = host.state / "state.json"
+    state_file.write_text(json.dumps(legacy))
+    state_file.chmod(0o600)
+    with host.open() as storage:
+        loaded = storage.load_state()
+        assert (loaded.phase, loaded.database_uid, loaded.database_gid) == ("trial", None, None)
+    bad_cases = (
+        {"database_uid": 10001}, {"database_gid": 10001}, {"database_uid": True, "database_gid": 10001},
+        {"database_uid": -1, "database_gid": 10001}, {"database_uid": 10001, "database_gid": -1},
+        {"database_uid": updater_storage._ROOT_UID, "database_gid": 10001},
+    )
+    for extra in bad_cases:
+        state_file.write_text(json.dumps(legacy | extra))
+        with host.open() as storage, pytest.raises(UpdaterError, match="state: the state file cannot be read"):
+            storage.load_state()
+
+
+@pytest.mark.parametrize("with_owner", [True, False], ids=["persisted owner", "legacy state"])
+@pytest.mark.parametrize("kind", ["missing", "symlink", "hardlink"])
+def test_trial_recovery_with_corrupted_database(host, tmp_path, monkeypatch, with_owner, kind) -> None:
+    outside, before_db = tmp_path.resolve() / "outside", host.database.lstat()
+    with host.open() as storage:
+        take_backup(storage, with_owner=with_owner)
+    before_outside = corrupt_database(host.database, outside, kind)
+    if not with_owner:
+        with pytest.raises(UpdaterError, match="database:"), host.open():
+            pass
+    else:
+        chowned, real_fchown = [], os.fchown
+        monkeypatch.setattr(
+            updater_storage.os, "fchown", lambda fd, u, g: chowned.append((u, g)) or real_fchown(fd, u, g)
+        )
+        with host.open() as storage:
+            storage.restore_backup(lambda: None)
+        assert chowned == [(before_db.st_uid, before_db.st_gid)]
+        restored = host.database.lstat()
+        assert host.database.read_bytes() == COPY
+        assert (restored.st_uid, restored.st_gid, stat.S_IMODE(restored.st_mode), restored.st_nlink) == (
+            before_db.st_uid, before_db.st_gid, 0o600, 1,
+        )
+    assert (host.data / "update-backup").exists()
+    assert_outside_intact(outside, before_outside, nlink=2 if not with_owner and kind == "hardlink" else 1)
