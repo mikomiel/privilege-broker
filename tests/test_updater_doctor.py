@@ -74,7 +74,7 @@ def not_ok(lines: dict[str, str], start: str) -> list[str]:
 
 def snapshot(host: Doctor) -> dict:
     """Each file of the host except the substitutes and their log."""
-    root = host.pin.parent
+    root = host.files.state.parent
     return {
         path: (path.lstat().st_mode, path.lstat().st_mtime_ns, path.is_file() and path.read_bytes())
         for path in root.rglob("*")

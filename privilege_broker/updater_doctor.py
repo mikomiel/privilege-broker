@@ -199,6 +199,11 @@ def diagnose(pin: str, service: updater.Service, unit: str) -> int:
 
     def consent_file() -> None:
         nonlocal approved
+        if "root" in passed:
+            try:
+                os.close(updater_storage.open_consent_directory(os.path.dirname(pin), owner=updater._PIN_OWNER))
+            except UpdaterError:
+                raise _Skipped("consent directory") from None
         with _corrects(f"write {pin} as root with mode 0644 and the one line {image}:X.Y.Z@sha256:DIGEST"):
             approved = updater.approved_release(pin)
 
@@ -210,8 +215,11 @@ def diagnose(pin: str, service: updater.Service, unit: str) -> int:
 
     def consent_directory() -> None:
         parent = os.path.dirname(pin)
-        with _corrects(f"install -d -o root -g root -m 0755 {parent}"):
-            os.close(updater_storage.open_consent_directory(parent))
+        try:
+            os.close(updater_storage.open_consent_directory(parent, owner=updater._PIN_OWNER))
+        except UpdaterError as exc:
+            target = found[1] if (found := re.search(r" \((/.+)\)$", str(exc))) else parent
+            raise _Failed(str(exc), f"install -d -o root -g root -m 0755 {target}") from None
 
     def updater_unit() -> None:
         loaded(unit, f"install -o root -g root -m 0644 examples/updater/{unit} {_UNITS}/{unit}")

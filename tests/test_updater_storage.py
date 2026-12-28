@@ -656,3 +656,55 @@ def test_trial_recovery_with_corrupted_database(host, tmp_path, monkeypatch, wit
         )
     assert (host.data / "update-backup").exists()
     assert_outside_intact(outside, before_outside, nlink=2 if not with_owner and kind == "hardlink" else 1)
+
+
+def _refuse_private_dirs(leaf: Path, offending: Path | None = None) -> None:
+    for call, prefix in (
+        (lambda: updater_storage.open_consent_directory(str(leaf)), "consent: its directory must belong to root"),
+        (updater_storage.check_state_directory, "lock: the state directory must belong to root"),
+        (updater_storage._open_state_directory, "lock: the state directory must belong to root"),
+    ):
+        with pytest.raises(UpdaterError, match=prefix) as exc:
+            call()
+        assert str(exc.value).endswith(f"({offending})") if offending else "(" not in str(exc.value)
+
+
+@pytest.mark.parametrize("mode", [0o775, 0o777])
+def test_state_and_consent_directories_refuse_writable_ancestors(tmp_path, monkeypatch, mode) -> None:
+    ancestor = tmp_path.resolve() / "ancestor"
+    leaf = ancestor / "leaf"
+    leaf.mkdir(parents=True, mode=0o700)
+    ancestor.chmod(mode)
+    monkeypatch.setattr(updater_storage, "_STATE_DIRECTORY", str(leaf))
+    _refuse_private_dirs(leaf, ancestor)
+
+
+def test_state_and_consent_directories_refuse_sticky_leaf_and_foreign_ancestor(tmp_path, monkeypatch) -> None:
+    ancestor = tmp_path.resolve() / "ancestor"
+    leaf = ancestor / "leaf"
+    leaf.mkdir(parents=True, mode=0o700)
+    monkeypatch.setattr(updater_storage, "_STATE_DIRECTORY", str(leaf))
+    leaf.chmod(0o1777)
+    _refuse_private_dirs(leaf)
+    leaf.chmod(0o700)
+    real_fstat, inode = os.fstat, ancestor.stat().st_ino
+    monkeypatch.setattr(
+        updater_storage.os,
+        "fstat",
+        lambda fd: os.stat_result((*s[:4], os.geteuid() + 1, *s[5:])) if (s := real_fstat(fd)).st_ino == inode else s,
+    )
+    for ancestor_mode in (0o755, 0o1777):
+        ancestor.chmod(ancestor_mode)
+        _refuse_private_dirs(leaf, ancestor)
+
+
+def test_check_state_directory_validates_ancestors_when_leaf_absent(tmp_path, monkeypatch) -> None:
+    ancestor = tmp_path.resolve() / "ancestor"
+    ancestor.mkdir(mode=0o755)
+    leaf = ancestor / "state"
+    monkeypatch.setattr(updater_storage, "_STATE_DIRECTORY", str(leaf))
+    assert updater_storage.check_state_directory() is False and not leaf.exists()
+    ancestor.chmod(0o775)
+    with pytest.raises(UpdaterError, match="lock: the state directory must belong to root") as exc:
+        updater_storage.check_state_directory()
+    assert str(exc.value).endswith(f"({ancestor})") and not leaf.exists()
