@@ -339,6 +339,7 @@ after() { # [WHAT WAS NOT TESTED]
     echo "TRIAL PASSED${1:+ ($1)}"
 }
 
+if [ "${BASH_SOURCE[0]}" != "$0" ]; then return; fi # component_trial.sh uses only the functions.
 if [ "$#" != 2 ] || [ "$1" != --this-host-is-disposable ]; then
     fail "read the first lines of this script. It replaces a broker, so it needs --this-host-is-disposable"
 fi
