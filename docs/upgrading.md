@@ -70,7 +70,7 @@ executor.
 | --- | --- |
 | A broker of 0.15 [supports components](#supported-versions-of-the-components) of 0.15 and 0.14, not of 0.13. | Upgrade a component of 0.13.0 or earlier directly after the service. |
 | The [worker command](configuration.md#agent-bridge-and-worker) also calls `GET /v1/broker/lease-public-key` at the start and then about every 30 seconds. If the call fails, the worker logs one warning and continues. | None with the example frontends. If your TLS frontend permits only listed paths, permit this one on the agent port. Expect about two more lines per minute in its access log. |
-| After a successful update, `approve` [compares the lease key and waits for a call of the worker](updater.md#the-check-after-the-update), at most 60 seconds. The status does not change. Both versions of the service must be 0.15.0 or later. The update from 0.14.0 thus says that nothing was checked. | None. The first update from 0.15.0 to a later release makes the check, with an updater of 0.15.0 or later. |
+| After a successful update, `approve` [compares the lease key and waits for a call of the worker](updater.md#the-check-after-the-update), at most 60 seconds. The status does not change. This needs an updater of 0.15.0 or later, and both versions of the service must be 0.15.0 or later. The update from 0.14.0 thus makes no check, and only an updater of 0.15.0 says so. | None. The first update from 0.15.0 to a later release makes the check. |
 
 New and optional:
 
@@ -86,7 +86,9 @@ The database schema is step 15 in both releases, so 0.14.0 starts with the datab
 0.15.0. You do not need the backup, and there is no setting to undo.
 
 1. Stop the bridge, the worker and the executor. If you upgraded the components, put 0.14.0 of
-   them back, for example with [`return`](component-updates.md#return-to-the-other-version).
+   them back, for example with [`return`](component-updates.md#return-to-the-other-version). If `upgrade 0.15.0`
+   was the first use of `upgrade`, `return` has no 0.14.0 to go to:
+   [give the old directory its name back](component-updates.md#first-use).
 2. Start 0.14.0 of the service. If the updater made the upgrade, use the steps in
    [Return to the earlier version after an update](updater.md#return-to-the-earlier-version-after-an-update)
    and keep the database.
