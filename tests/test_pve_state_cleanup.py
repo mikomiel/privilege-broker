@@ -7,6 +7,7 @@ import logging
 import os
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -136,7 +137,8 @@ def test_the_worker_continues_after_a_failed_deletion_and_cleans_once_per_day(st
     monkeypatch.setattr(os, "unlink", fail)
     monkeypatch.setattr(worker, "remove_leftovers", cleanup)
     monkeypatch.setattr(worker, "process_pending_once", lambda *args, **kwargs: polls.append(1))
-    worker.run(None, config, stopping=lambda: len(polls) >= 3)
+    broker = SimpleNamespace(request=lambda *args, **kwargs: {})
+    worker.run(broker, config, stopping=lambda: len(polls) >= 3)
 
     assert key.exists() and not other.exists()
     assert rounds == [1] and len(polls) == 3
