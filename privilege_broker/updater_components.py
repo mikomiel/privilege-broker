@@ -38,17 +38,25 @@ _DISPATCHER = "privilege-broker-dispatcher"
 _WRAPPER = "/usr/local/libexec/pve-typed-dispatcher"
 _ACCOUNT = "pve-ai-ops"
 _WRAPPER_LIMIT = 16384
-_SHELL = re.compile(r"#! ?((?:/usr)?/bin/(?:ba|da)?sh)\n")
+_SHELL = re.compile(r"#![ \t]*((?:/usr)?/bin/(?:ba|da)?sh)(?:[ \t]+(-[efuvx]+))?[ \t]*\n")
 _ARCHITECTURES = {"x86_64": "amd64", "aarch64": "arm64"}
 _CHECK_SECONDS = 60
-# The check repeats the account and the environment files of the unit. With one of the others, its result
-# could be wrong, and an inline value would also be in a second unit.
-_REPEATED = ("User", "Group", "SupplementaryGroups")
-_NOT_REPEATED = ("Environment", "PassEnvironment", "UnsetEnvironment", "DynamicUser", "PAMName", "AmbientCapabilities")
-_NOT_REPEATED += ("RootDirectory", "RootImage", "BindPaths", "BindReadOnlyPaths", "TemporaryFileSystem")
-# systemd makes this directory at the start, so before the first start the check would miss it. Not for a
-# worker that runs: it has the directory, and systemd could give it to another account at this time.
-_REPEATED_IF_STOPPED = ("StateDirectory", "StateDirectoryMode")
+# The check repeats the account, sandbox settings and environment files of the unit. With one of the others,
+# its result could be wrong, and an inline value would also be in a second unit.
+_REPEATED = ("User", "Group", "SupplementaryGroups", "ProtectSystem", "ProtectHome", "PrivateTmp")
+_NOT_REPEATED = (
+    "Environment", "PassEnvironment", "UnsetEnvironment", "DynamicUser", "PAMName", "AmbientCapabilities",
+    "RootDirectory", "RootImage", "BindPaths", "BindReadOnlyPaths", "TemporaryFileSystem",
+    "ReadWritePaths", "ReadOnlyPaths", "InaccessiblePaths", "PrivateUsers",
+)
+# "no" is also a valid account or group name, so skip "no" only for directives where it means unset.
+_NO_MEANS_UNSET = frozenset({"DynamicUser", "ProtectSystem", "ProtectHome", "PrivateTmp", "PrivateUsers"})
+# systemd makes these directories at the start, so before the first start the check would miss them. Not for a
+# worker that runs: it has them already, and systemd could clean up RuntimeDirectory or change ownership.
+_REPEATED_IF_STOPPED = (
+    "StateDirectory", "StateDirectoryMode",
+    "RuntimeDirectory", "CacheDirectory", "LogsDirectory", "ConfigurationDirectory",
+)
 # The answer of argparse in a worker without --check. A message about a setting starts with its name.
 _NO_CHECK = "error: unrecognized arguments: --check"
 # systemd-run gives this and the text of an error number, and then no program ran.
@@ -85,6 +93,7 @@ def upgrade(version: str, source: str | None, unit: str | None, with_mcp_server:
     source = source if source is None else os.path.abspath(source)
     if source is not None and not source.isprintable():  # The messages show it, also in a command to copy.
         raise UpdaterError("upgrade: the path of --from has a character that a terminal cannot show")
+    _reject_source_in_staging(_BASE, source)
     words = [version, *([] if source is None else ["--from", source])]
     again = shlex.join(words + ["--with-mcp-server"] * with_mcp_server)  # For the steps of a first use.
     with _open(unit, again) as versions:
@@ -191,6 +200,8 @@ def _done(result: str, version: str, mcp_server: bool, host: _Host) -> int:
 @contextmanager
 def _open(unit: str | None, again: str = "X.Y.Z") -> Iterator[Versions]:
     """Open the versions. For a first use, show the steps with *again*, the words after ``upgrade``."""
+    if unit is not None and re.fullmatch(updater._UNIT, unit) is None:
+        raise UpdaterError("worker: the name of the unit is not valid")
     try:
         with open_versions(_BASE, _LINK) as versions:
             yield versions
@@ -281,8 +292,7 @@ def _check_options(versions: Versions, unit: str, ran: bool) -> tuple[tuple[str,
     names = ",".join(("ExecStart", "EnvironmentFiles", *repeated, *_NOT_REPEATED))
     for line in updater_exchange._systemctl(versions, seconds, "show", f"--property={names}", "--", unit).splitlines():
         name, _, value = line.partition("=")
-        # "no" is also a valid name of an account or a group. Only for DynamicUser it means "not set".
-        if value and (name, value) != ("DynamicUser", "no"):
+        if value and not (value == "no" and name in _NO_MEANS_UNSET):
             found.setdefault(name, []).append(value)
     programs = found.get("ExecStart", [])
     if not programs or not all(value.startswith(f"{{ path={_LINK}/") for value in programs):
@@ -294,16 +304,108 @@ def _check_options(versions: Versions, unit: str, ran: bool) -> tuple[tuple[str,
         reasons.append("credentials")
     options = [f"--property={name}={found[name][0]}" for name in repeated if name in found]
     for value in found.get("EnvironmentFiles", []):
-        path, _, optional = value.rpartition(" (ignore_errors=")
+        path, sep, optional = value.rpartition(" (ignore_errors=")
+        if not sep or not path or optional not in ("yes)", "no)"):
+            raise UpdaterError(f"worker: systemd returned an unreadable EnvironmentFiles setting for {unit}")
         options.append(f"--property=EnvironmentFile={'-' if optional == 'yes)' else ''}{path}")
     if reasons:
         return (), f"it cannot repeat these settings of {unit}: {', '.join(reasons)}"
     return tuple(options), None
 
 
-def _dispatcher_command() -> str:
-    """Return the pattern of the program as one word of a command, not quoted and not in a comment."""
-    return rf"(?m)^((?:[^#\n]*\s)?){re.escape(f'{_LINK}/bin/{_DISPATCHER}')}(?=\s)"
+_HEREDOC_DELIM = re.compile(r"""((?:[^\s;()&|<>#$`'"\\]|'[^']*'|"[^"$`\\]*"|\\[^\n])+)""")
+_HEREDOC_UNQUOTE = re.compile(r"""'([^']*)'|"([^"]*)"|\\(.)""")
+
+
+def _scan_wrapper(text: str, program: str) -> tuple[str, list[tuple[int, int]], bool]:
+    """Scan a shell wrapper, stripping comments and locating unquoted executable *program* spans.
+
+    Returns ``(non_comment_text, spans, ambiguous)`` and fails closed on unclosed quotes,
+    unterminated or dynamic heredocs, or command substitutions.
+    """
+    n, i, out, spans, heredocs = len(text), 0, [], [], []
+    word_start, cmd_boundary, redirect = True, True, 0  # redirect: 0=none, 1=expect target, 2=in target
+    while i < n:
+        ch = text[i]
+        if ch == "\n":
+            out.append("\n")
+            i += 1
+            word_start, cmd_boundary, redirect = True, True, 0
+            for delim, strip_tabs in heredocs:
+                while True:
+                    if i >= n:
+                        return "".join(out), spans, True
+                    nl = text.find("\n", i)
+                    line, end = (text[i:], n) if nl == -1 else (text[i:nl], nl + 1)
+                    out.append(text[i:end])
+                    i = end
+                    if (line.lstrip("\t") if strip_tabs else line) == delim:
+                        break
+            heredocs.clear()
+        elif ch == "#" and word_start:
+            i = n if (nl := text.find("\n", i)) == -1 else nl
+        elif ch == "\\" and i + 1 < n and text[i + 1] == "\n":
+            out.append("\\\n")
+            i += 2
+        elif text.startswith("$(", i) or ch == "`":
+            return "".join(out), spans, True
+        elif text.startswith("<<", i) and not text.startswith("<<<", i):
+            j = i + 2
+            strip_tabs = j < n and text[j] == "-"
+            j += strip_tabs
+            while j < n and text[j] in " \t":
+                j += 1
+            match = _HEREDOC_DELIM.match(text, j)
+            if not match or (match.end() < n and text[match.end()] not in " \t\n;()&|<>#"):
+                return "".join(out), spans, True
+            delim = _HEREDOC_UNQUOTE.sub(lambda m: next(g for g in m.groups() if g is not None), match[1])
+            if not delim:
+                return "".join(out), spans, True
+            heredocs.append((delim, strip_tabs))
+            out.append(text[i : match.end()])
+            i, word_start, cmd_boundary, redirect = match.end(), False, False, 0
+        elif ch in " \t":
+            out.append(ch)
+            i, word_start, cmd_boundary, redirect = i + 1, True, True, 0 if redirect == 2 else redirect
+        elif ch in ";()&|<>":
+            out.append(ch)
+            i += 1
+            word_start = True
+            cmd_boundary, redirect = (False, 1) if ch in "<>" else (ch != ")", 0)
+        else:
+            if ch == "\\":
+                if i + 1 >= n:
+                    return "".join(out), spans, True
+                end = i + 2
+            elif ch == "'":
+                if (close := text.find("'", i + 1)) == -1:
+                    return "".join(out), spans, True
+                end = close + 1
+            elif ch == '"':
+                j = i + 1
+                while j < n and text[j] != '"':
+                    if text[j] == "\\":
+                        j += 2
+                    elif text.startswith("$(", j) or text[j] == "`":
+                        return "".join(out), spans, True
+                    else:
+                        j += 1
+                if j >= n:
+                    return "".join(out), spans, True
+                end = j + 1
+            elif cmd_boundary and redirect == 0 and text.startswith(program, i):
+                end = after = i + len(program)
+                while text.startswith("\\\n", after):
+                    after += 2
+                if after == n or text[after] in " \t\n;)&|<>":
+                    spans.append((i, end))
+                else:
+                    end = i + 1
+            else:
+                end = i + 1
+            out.append(text[i:end])
+            i, word_start, cmd_boundary, redirect = end, False, False, 2 if redirect == 1 else redirect
+    return "".join(out), spans, bool(heredocs)
 
 
 def _read_wrapper() -> tuple[str | None, str | None]:
@@ -321,15 +423,17 @@ def _read_wrapper() -> tuple[str | None, str | None]:
         raise UpdaterError(f"dispatcher: {_WRAPPER} is larger than {_WRAPPER_LIMIT} bytes")
     text = content.decode(errors="replace")
     program = f"{_LINK}/bin/{_DISPATCHER}"
-    # Without the program and the comment lines. All forms of it go: the reasons below are about them.
-    rest = re.sub(r"(?m)^[^\S\n]*#.*", "", text).replace(program, "")
+    non_comment, spans, ambiguous = _scan_wrapper(text, program)
+    # Without the program and the comments. Fall back to full-line comment stripping if scanning was ambiguous.
+    checked = re.sub(r"(?m)^[^\S\n]*#.*", "", text) if ambiguous else non_comment
+    rest = checked.replace(program, "")
     if re.search(rf"(?:{re.escape(_LINK)}|{re.escape(_BASE)})(?![\w.-])", rest):
         reason = f"{_WRAPPER} names a path in the directory of a version. Nothing else of the wrapper than the program"
         reason += " can be there, for example the claim database: an update changes and removes these directories"
         raise UpdaterError(f"dispatcher: {reason}")
     if _SHELL.match(text) is None or "\0" in text or "\ufffd" in text:
         return text, f"{_WRAPPER} is not a script of sh or bash"
-    if text.count(program) != 1 or re.search(_dispatcher_command(), text) is None:
+    if ambiguous or text.count(program) != 1 or len(spans) != 1:
         return text, f"{_WRAPPER} does not have the command {program} exactly once"
     return text, None
 
@@ -348,9 +452,25 @@ def _ask(command: str, host: _Host, unit: str, trial: str, rule: str, question: 
         raise UpdaterError(f"{command}: no consent, so nothing was changed; the current version is {current}")
 
 
+def _reject_source_in_staging(base: str, source: str | None) -> None:
+    if source is None:
+        return
+    pairs = ((os.path.realpath(base), os.path.realpath(source)), (os.path.abspath(base), os.path.abspath(source)))
+    for root, target in pairs:
+        try:
+            rel = os.path.relpath(target, root)
+        except ValueError:
+            continue
+        if rel.split(os.sep, 1)[0].startswith("files-"):
+            raise UpdaterError(
+                f"files: --from cannot be at or inside {base}/files-*, because the updater removes those directories"
+            )
+
+
 def _build(versions: Versions, version: str, wanted: list[str], source: str | None) -> None:
     """Get, verify and build *version* from the *wanted* files. Also for ``self-upgrade``."""
     base = versions._base
+    _reject_source_in_staging(base, source)
     for name in os.listdir(base):
         if name.startswith("files-"):  # Of a run that was killed.
             shutil.rmtree(f"{base}/{name}", ignore_errors=True)
@@ -382,12 +502,19 @@ def _check_dispatcher(versions: Versions, version: str, host: _Host) -> None:
     """
     if host.wrapper is None or host.dispatcher_unchecked is not None:
         return
+    old_program = f"{_LINK}/bin/{_DISPATCHER}"
+    _, spans, ambiguous = _scan_wrapper(host.wrapper, old_program)
+    match = _SHELL.match(host.wrapper)
+    if ambiguous or len(spans) != 1 or match is None:
+        raise UpdaterError(f"dispatcher: {_WRAPPER} does not have the command {old_program} exactly once")
+    start, end = spans[0]
     program = f"{_BASE}/{version}/bin/{_DISPATCHER} --check"
-    text = re.sub(_dispatcher_command(), lambda found: found[1] + program, host.wrapper)
+    text = host.wrapper[:start] + program + host.wrapper[end:]
     reason = f"{_ACCOUNT} cannot read and execute {_WRAPPER}; correct the mode, for example with chmod 0755"
     text = f'[ -r "$0" ] && [ -x "$0" ] || {{ echo "{_DISPATCHER}: {reason}" >&2; exit 1; }}\n{text}'
     # systemd replaces variables in an argument, and "$$" gives "$". The last argument is "$0" of the shell.
-    command = [_SHELL.match(host.wrapper)[1], "-c", text.replace("$", "$$"), _WRAPPER]
+    flags = [match[2]] if match[2] else []
+    command = [match[1], *flags, "-c", text.replace("$", "$$"), _WRAPPER]
     # Without a description, the journal gets the complete text.
     options = (f"--property=User={_ACCOUNT}", f"--description=Check of {_DISPATCHER} {version}")
     _run_check(versions, version, _DISPATCHER, _WRAPPER, options, command)

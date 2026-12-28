@@ -54,9 +54,11 @@ person must act. If the build itself failed, an incomplete directory stays until
 broker.** Read `journalctl -u privilege-broker-worker.service` after the update.
 
 The question says if the check cannot run, for example because the unit has
-`Environment=` or a credential. The check also does not repeat the sandbox of the unit.
-A stopped worker stays stopped and has no trial. Its check makes the `StateDirectory` of the
-unit, as a start does.
+`Environment=`, a credential, `ReadWritePaths`, `ReadOnlyPaths`, `InaccessiblePaths`, or
+`PrivateUsers`. The check repeats `ProtectSystem`, `ProtectHome`, and `PrivateTmp`, but does not
+repeat other sandbox settings of the unit. A stopped worker stays stopped and has no trial; its
+check also repeats `StateDirectory`, `RuntimeDirectory`, `CacheDirectory`, `LogsDirectory`, and
+`ConfigurationDirectory`, as a start does.
 
 If the updater or the host stops in step 2 or 3, run the command again. It only goes back to
 the earlier version and ends with a failure. Then run it again for the update.

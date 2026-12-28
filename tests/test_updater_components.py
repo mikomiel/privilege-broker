@@ -611,3 +611,83 @@ def test_only_an_update_with_a_way_back_has_a_record(person) -> None:
     person.versions.link.unlink()
     assert person.upgrade() == 0 and person.host.current() == NEW
     assert found == [True, False] and not record.exists()
+
+
+def test_sample_worker_unit_directives_are_checked_and_repeated(person) -> None:
+    sample = Path(__file__).parents[1] / "examples/worker/privilege-broker-worker.service"
+    keys = {"ProtectSystem", "ProtectHome", "PrivateTmp", "StateDirectory", "StateDirectoryMode"}
+    props = dict(
+        line.split("=", 1) for line in sample.read_text().splitlines() if "=" in line and line.split("=", 1)[0] in keys
+    )
+    assert (props["ProtectSystem"], props["ProtectHome"], props["PrivateTmp"]) == ("strict", "yes", "yes")
+    person.reset(**props, PrivateUsers="no")
+    assert person.upgrade() == 0
+    arguments = set(json.loads((person.bin / "check").read_text())[0])
+    assert {"--property=ProtectSystem=strict", "--property=ProtectHome=yes", "--property=PrivateTmp=yes"} <= arguments
+    assert not any(arg.startswith("--property=PrivateUsers=") for arg in arguments)
+
+
+@pytest.mark.parametrize(("prop", "value"), [
+    ("ReadWritePaths", "/var/lib/example"), ("ReadOnlyPaths", "/etc/example"),
+    ("InaccessiblePaths", "/root"), ("PrivateUsers", "yes"),
+])
+def test_unrepeatable_sandbox_directives_skip_worker_check(person, capsys, prop, value) -> None:
+    person.reset(**{prop: value})
+    assert person.upgrade() == 0
+    assert f"does NOT run, because it cannot repeat these settings of {UNIT}: {prop}\n" in capsys.readouterr().out
+    assert not (person.bin / "check").exists()
+
+
+def test_unset_no_sandbox_directives_are_ignored(person) -> None:
+    names = ("ProtectSystem", "ProtectHome", "PrivateTmp", "PrivateUsers")
+    person.reset(**dict.fromkeys(names, "no"))
+    assert person.upgrade() == 0
+    arguments = json.loads((person.bin / "check").read_text())[0]
+    assert not any(arg.startswith(f"--property={name}=") for arg in arguments for name in names)
+
+
+@pytest.mark.parametrize("ran", [True, False])
+def test_directory_directives_repeated_only_when_stopped(person, ran) -> None:
+    dirs = {
+        "RuntimeDirectory": "pb-run", "CacheDirectory": "pb-cache",
+        "LogsDirectory": "pb-logs", "ConfigurationDirectory": "pb-conf",
+    }
+    person.reset(**dirs, **({} if ran else STOPPED))
+    assert person.upgrade() == 0
+    arguments = set(json.loads((person.bin / "check").read_text())[0])
+    expected = {f"--property={k}={v}" for k, v in dirs.items()}
+    assert (expected & arguments) == (set() if ran else expected)
+
+
+@pytest.mark.parametrize("bad_env_file", [f"/etc/{SECRET}.env", f"/etc/{SECRET}.env (ignore_errors=maybe)"])
+def test_malformed_environment_files_fails_closed(person, capsys, bad_env_file) -> None:
+    person.reset(EnvironmentFiles=bad_env_file)
+    refused(person, capsys, "EnvironmentFiles")
+    assert not (person.bin / "check").exists()
+
+
+def test_from_inside_staging_files_directory_is_refused_without_deletion(person, capsys, tmp_path) -> None:
+    staging = person.versions.base / "files-operator"
+    sub = staging / "sub"
+    sub.mkdir(parents=True)
+    sentinel = sub / "keep"
+    sentinel.write_text("do not delete")
+    link = tmp_path / "from-link"
+    link.symlink_to(staging)
+    for candidate in (staging, sub, link):
+        assert person.upgrade(NEW, "--from", str(candidate)) == 1
+        assert "files-*" in capsys.readouterr().err and not person.asked and sentinel.exists()
+    with person.versions.open() as versions, pytest.raises(updater.UpdaterError, match=r"files-\*"):
+        updater_components._build(versions, NEW, [updater_files.PACKAGE], str(staging))
+    assert sentinel.exists()
+
+
+@pytest.mark.parametrize("bad_unit", ["bad; touch /tmp/x\n", "bad\x1b[2J", ""])
+@pytest.mark.parametrize("command", [("upgrade", NEW), ("return",)])
+def test_first_use_refuses_invalid_worker_unit(person, capsys, bad_unit, command) -> None:
+    person.versions.link.unlink()
+    person.versions.link.mkdir()
+    assert updater.main([*command, "--worker-unit", bad_unit]) == 1
+    out, err = capsys.readouterr()
+    assert "worker: the name of the unit is not valid" in err
+    assert out == "" and "systemctl" not in err and "touch" not in err and "\x1b" not in err
