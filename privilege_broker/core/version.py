@@ -23,6 +23,8 @@ COMPONENT_HEADER = "Component-Version"
 MCP_SERVER_HEADER = "Mcp-Server-Version"
 #: The components that name themselves in ``COMPONENT_HEADER``.
 COMPONENTS = frozenset({"bridge", "worker"})
+#: The components accepted in ``COMPONENT_HEADER`` by ``ComponentVersions.note()``.
+REPORTED_COMPONENTS = COMPONENTS | frozenset({"unifi-mcp", "unifi-executor"})
 _MCP_SERVER = "MCP server"
 #: The label of each component in the metrics.
 _LABELS = {"worker": "worker", "bridge": "bridge", _MCP_SERVER: "mcp_server"}
@@ -61,7 +63,7 @@ class ComponentVersions:
     admin, and never use it for a decision. A bad value never raises an error.
     """
 
-    #: One identity has at most four entries.
+    #: One identity has at most six entries.
     MAX_ENTRIES = 200
 
     def __init__(self) -> None:
@@ -72,7 +74,7 @@ class ComponentVersions:
     def note(self, identity: str, headers: Any) -> None:
         """Record one call with the headers of its request. The caller must have verified *identity*."""
         component, _, reported = _single(headers.getlist(COMPONENT_HEADER)).partition("/")
-        if component not in COMPONENTS:
+        if component not in REPORTED_COMPONENTS:
             component = reported = UNKNOWN_VERSION
         found = {component: plain_version(reported)}
         if servers := headers.getlist(MCP_SERVER_HEADER):

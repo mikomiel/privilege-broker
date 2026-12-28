@@ -825,21 +825,22 @@ and empty or overlong labels fail closed at startup.
 
 ### Versions of the components
 
-The worker, the bridge and the MCP server report their version when they contact the
-broker. A signed-in admin sees them in the console under `Components`: for each agent
-identity, the last version of each component and the time of its last call.
+The worker, the bridge, the MCP server, and companion UniFi clients can report their
+version when they contact the broker. A signed-in admin sees them in the console under
+`Components`: for each agent identity, the last version of each component and the time
+of its last call.
 
 | Header | Sent by | Value |
 | --- | --- | --- |
-| `Component-Version` | Worker and bridge command, with each call | `worker/` or `bridge/` and the version, for example `worker/1.2.3` |
+| `Component-Version` | Worker, bridge command, or companion UniFi client, with each call | `worker/`, `bridge/`, `unifi-mcp/`, or `unifi-executor/` and the version, for example `worker/1.2.3` |
 | `Mcp-Server-Version` | Bridge command, when an MCP server started it and gave its version | The version, for example `1.2.3` |
 
 - A version is a claim of the component. The broker does not verify it, and it has no
   effect on a permission, a limit or a reply. It is not in the audit log or the metrics,
-  which have only the time of the last call of each component.
+  which have only the time of the last call of `worker`, `bridge`, or `mcp_server`.
 - `unknown` means that the header was missing or its value was not usable. A usable
-  version has 1 to 64 letters, digits or characters of `.+!_-`. An older component and a
-  client that is not from this project, for example a UniFi executor, are `unknown`.
+  version has 1 to 64 letters, digits or characters of `.+!_-`. An older component or an
+  unrecognized client name is `unknown`.
 - Only a verified agent identity makes an entry. The service keeps the last 200 entries
   in memory. After a restart, a component is missing until its next call. The worker
   command also calls without a request, [about every 30 seconds](#agent-bridge-and-worker).
@@ -1067,8 +1068,10 @@ already picked up: check its result on the target.
 ## UniFi firewall approvals
 
 The optional UniFi provider uses the broker's enrolled passkeys and durable
-database. Set `UNIFI_BROKER_POLICY_FILE` to a JSON file with the following
-fields.
+database. The companion UniFi Network MCP server and executor live in
+[`mikomiel/unifi-agent-mcp`](https://github.com/mikomiel/unifi-agent-mcp), which
+reports `unifi-mcp/` and `unifi-executor/` component versions. Set
+`UNIFI_BROKER_POLICY_FILE` to a JSON file with the following fields.
 
 - `requesters` maps requester certificate subjects to an address or an array
   of observed addresses.

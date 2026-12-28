@@ -25,6 +25,7 @@ from privilege_broker.ui.operator import _component_list
 MARKER = "987.654.321+marker"
 TOKEN = "synthetic-monitoring-token-000000"
 MONITORING = {"Authorization": f"Bearer {TOKEN}"}
+UNIFI_EXECUTOR = {"x-pve-broker-mtls-identity": "unifi-exec", "x-pve-broker-mtls-source-ip": "192.0.2.11"}
 
 
 @pytest.fixture
@@ -270,3 +271,93 @@ def test_the_contact_of_an_idle_worker_is_noted_and_a_closed_service_notes_nothi
         assert noted in app.get("/").text
     finally:
         store.close()
+
+
+def test_unifi_reported_versions_are_shown_to_admin_only_and_never_stored(tmp_path) -> None:
+    calls = [
+        ("/v1/unifi/requests", UNIFI_REQ, f"unifi-mcp/{MARKER}"),
+        ("/v1/unifi/work", UNIFI_EXECUTOR, f"unifi-executor/{MARKER}"),
+    ]
+    results = []
+    for folder, with_header in (("without", False), ("with", True)):
+        (tmp_path / folder).mkdir()
+        store, client = _make_app(tmp_path / folder, monitoring_token=TOKEN)
+        try:
+            decisions = []
+            for path, identity, value in calls:
+                headers = {**identity, COMPONENT: value} if with_header else identity
+                reply = client.get(path, headers=headers)
+                assert MARKER not in f"{reply.text}{reply.headers}"
+                decisions.append((reply.status_code, reply.json()))
+            results.append(decisions)
+            stored = "\n".join(store.connection.iterdump())
+            assert "INSERT INTO" in stored
+            assert MARKER not in stored and "unifi-mcp" not in stored and "unifi-executor" not in stored
+            if with_header:
+                assert MARKER not in client.get("/").text
+                assert MARKER not in client.get("/health").text
+                text = client.get("/metrics", headers=MONITORING).text
+                pattern = r'^privilege_broker_component_last_call\w+\{component="(.+)"\} (\d+)$'
+                assert dict(re.findall(pattern, text, re.M)) == {"worker": "0", "bridge": "0", "mcp_server": "0"}
+                for path in ("/", "/health", "/openapi.json", "/v1/operator/requests", "/metrics"):
+                    reply = client.get(path, headers=MONITORING)
+                    assert MARKER not in reply.text, path
+                    assert "unifi-req" not in reply.text and "unifi-exec" not in reply.text, path
+            _sign_in(client)
+            page = client.get("/").text
+        finally:
+            store.close()
+    assert results[0] == results[1]
+    assert [status for status, _ in results[0]] == [200, 200]
+    assert f"<li>unifi-req: unifi-mcp {MARKER}, last call 20" in page
+    assert f"<li>unifi-exec: unifi-executor {MARKER}, last call 20" in page
+
+
+@pytest.mark.parametrize(
+    ("path", "identity", "extra", "expected_identity", "expected_component"),
+    [
+        ("/v1/unifi/requests", UNIFI_REQ, [(COMPONENT, "unifi-mcp/<b>hostile</b>")], "unifi-req", "unifi-mcp"),
+        ("/v1/unifi/requests", UNIFI_REQ, [(COMPONENT, "unifi-mcp/")], "unifi-req", "unifi-mcp"),
+        ("/v1/unifi/work", UNIFI_EXECUTOR, [(COMPONENT, "unifi-executor/")], "unifi-exec", "unifi-executor"),
+        (
+            "/v1/unifi/requests",
+            UNIFI_REQ,
+            [(COMPONENT, f"unifi-mcp/{MARKER}"), (COMPONENT, "unifi-mcp/2hostile")],
+            "unifi-req",
+            "unknown",
+        ),
+        (
+            "/v1/unifi/work",
+            UNIFI_EXECUTOR,
+            [(COMPONENT, f"unifi-executor/{MARKER}"), (COMPONENT, "unifi-executor/2hostile")],
+            "unifi-exec",
+            "unknown",
+        ),
+    ],
+    ids=["mcp_markup", "mcp_empty", "exec_empty", "mcp_repeated", "exec_repeated"],
+)
+def test_unifi_hostile_reported_versions_collapse_to_unknown(
+    tmp_path, path, identity, extra, expected_identity, expected_component
+) -> None:
+    store, client = _make_app(tmp_path)
+    try:
+        reply = client.get(path, headers=[*identity.items(), *extra])
+        assert reply.status_code == 200
+        assert "hostile" not in reply.text and MARKER not in reply.text
+        stored = "\n".join(store.connection.iterdump())
+        assert "INSERT INTO" in stored
+        assert "hostile" not in stored and MARKER not in stored
+        _sign_in(client)
+        page = client.get("/").text
+    finally:
+        store.close()
+    assert "hostile" not in page and MARKER not in page and "<b>" not in page
+    assert f"<li>{expected_identity}: {expected_component} unknown, last call 20" in page
+
+
+@pytest.mark.parametrize("component", ["unifi-mcp", "unifi-executor"])
+def test_pve_broker_client_rejects_unifi_components(component: str) -> None:
+    assert version.COMPONENTS == frozenset({"bridge", "worker"})
+    assert version.REPORTED_COMPONENTS == frozenset({"bridge", "worker", "unifi-mcp", "unifi-executor"})
+    with pytest.raises(ValueError, match="component must be one of"):
+        BrokerClientConfig("https://broker.example.test", "cert", "key", component=component)
