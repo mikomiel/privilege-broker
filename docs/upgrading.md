@@ -51,8 +51,8 @@ executor.
 2. Upgrade the service in one of these ways:
    - With the [updater](updater.md): run [`approve 0.14.0`](updater.md#approve-an-update).
      The updater of 0.13.0 is sufficient for this. It makes the backup. With status 3,
-     work is in progress and 0.13.0 still runs: the timer tries again. The updater of
-     0.13.0 can then report a failed update and status 1 instead. Read
+     work is in progress and 0.13.0 still runs: an active timer tries again. The updater
+     of 0.13.0 can then report a failed update and status 1 instead. Read
      `journalctl -u privilege-broker-updater.service` to see which it is.
    - By hand: follow the steps by hand in
      [step 3 of From 0.12.0 to 0.13.0](#from-0120-to-0130).
