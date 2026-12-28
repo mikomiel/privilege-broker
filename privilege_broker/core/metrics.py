@@ -17,7 +17,7 @@ from .maintenance import Maintenance
 from .monitoring import NOT_REQUIRED, OK, Readiness, free_bytes
 from .replies import HttpReplies
 from .store import Store
-from .version import package_version
+from .version import ComponentVersions, package_version
 
 CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8"
 #: A name that only another release writes. The name itself is not shown.
@@ -29,7 +29,11 @@ _Sample = tuple[Mapping[str, str], int]
 
 
 def metrics_reply(
-    store: Store, readiness: Readiness, replies: HttpReplies, maintenance: Maintenance
+    store: Store,
+    readiness: Readiness,
+    replies: HttpReplies,
+    maintenance: Maintenance,
+    components: ComponentVersions | None = None,
 ) -> Response:
     """Write all metrics. Without an answer of the database, the event totals are left out."""
     lines = _metric(
@@ -70,6 +74,13 @@ def metrics_reply(
         "Failed maintenance runs since the start of the process.",
         [({}, maintenance.failures)],
     )
+    if components is not None:
+        lines += _metric(
+            "privilege_broker_component_last_call_timestamp_seconds",
+            "gauge",
+            "Time of the last call that named this component, or 0 before the first one since the start.",
+            [({"component": label}, seen) for label, seen in components.last_calls().items()],
+        )
     totals = _totals(store)
     if totals is not None:
         lines += _metric(

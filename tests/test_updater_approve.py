@@ -8,6 +8,7 @@ import json
 import os
 import re
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 
@@ -424,3 +425,99 @@ def test_only_a_complete_update_is_a_success(host, monkeypatch, capsys, end, mes
     output = capsys.readouterr()
     assert message in output.err and "Updated" not in output.out
     assert f"read journalctl -u {UNIT}" in output.err
+
+
+KEY, OTHER_KEY = "SHA256:" + "A" * 43, "SHA256:" + "B" * 43
+START = 1_800_000_000
+
+
+class After:
+    """The replies of ``facts`` before and after the update, and a clock that only a sleep moves."""
+
+    def __init__(self, host, monkeypatch) -> None:
+        self.now, self.old, self.new = START, self.reply(seen=START - 10), lambda: self.reply()
+        self.host, self.tool, self.interrupt = host, updater._tool, False
+        monkeypatch.setattr(updater, "_tool", self.call)
+        clock = SimpleNamespace(monotonic=lambda: self.now, time=lambda: self.now, sleep=self.sleep)
+        monkeypatch.setattr(updater, "time", clock)
+
+    @staticmethod
+    def reply(key: str = KEY, seen: int = 0) -> str:
+        return json.dumps({"lease_key": key, "last_calls": {"worker": seen, "bridge": 0, "mcp_server": 0}})
+
+    def sleep(self, seconds: float) -> None:
+        if self.interrupt:
+            raise KeyboardInterrupt
+        self.now += seconds or 1
+
+    def call(self, step, program, arguments, *args, **options):
+        if arguments[-1] != "facts":
+            return self.tool(step, program, arguments, *args, **options)
+        reply = self.old if self.host.now()["container"] == OLD else self.new()
+        if isinstance(reply, updater.UpdaterError):
+            raise reply
+        status = reply if isinstance(reply, int) else 0
+        assert status in options["statuses"] and options["quiet"]
+        return subprocess.CompletedProcess(arguments, status, b"" if status else reply.encode(), b"")
+
+    def approve(self, capsys) -> str:
+        """Each result of the check keeps the status 0, and the line of the success comes first."""
+        assert self.host.approve() == 0
+        output = capsys.readouterr()
+        assert output.err == ""
+        return output.out.split("Updated: 0.10.0 runs.\n")[1]
+
+
+@pytest.fixture
+def after(host, monkeypatch) -> After:
+    return After(host, monkeypatch)
+
+
+def test_after_the_update_the_key_is_the_same_and_the_worker_calls_again(after, capsys) -> None:
+    after.new = lambda: after.reply(seen=after.now if after.now >= START + 7 else 0)
+    text = after.approve(capsys)
+    assert text.startswith("The lease key is unchanged.\nWait for a call of the worker, at most 60 seconds.")
+    assert text.endswith("\nA worker called 0.10.0.\n") and START + 7 <= after.now < START + 60
+
+
+def test_a_worker_that_does_not_call_ends_the_wait(after, capsys) -> None:
+    text = after.approve(capsys)
+    assert "No worker called 0.10.0 yet." in text and "journalctl -u privilege-broker-worker.service" in text
+    assert after.now == START + 60
+
+
+def test_a_changed_lease_key_is_a_clear_warning(after, capsys) -> None:
+    after.new = lambda: after.reply(OTHER_KEY, START)
+    text = after.approve(capsys)
+    assert f"WARNING: THE LEASE KEY CHANGED from {KEY} to {OTHER_KEY}. Each dispatcher" in text
+    assert "unchanged" not in text and "A worker called 0.10.0." in text
+
+
+@pytest.mark.parametrize("seen", [0, START - 301])
+def test_a_worker_without_a_recent_call_is_not_awaited(after, capsys, seen) -> None:
+    after.old = after.reply(seen=seen)
+    assert "The worker was not checked: it made no call" in after.approve(capsys)
+    assert after.now == START
+
+
+FAILED = updater.UpdaterError("facts: podman failed with status 1")
+
+
+@pytest.mark.parametrize(("side", "reply", "reason"), [
+    ("old", 2, "the earlier version does not have this check"),
+    ("new", 2, "0.10.0 does not have this check"),
+    ("old", FAILED, "facts: podman failed with status 1"),
+    ("new", FAILED, "facts: podman failed with status 1"),
+    *(("new", reply, "0.10.0 gave no usable data") for reply in (
+        "", "[]", "{}", "[" * 100_000, After.reply("\x1b[31m"), After.reply(None), After.reply(seen="1"),
+    )),
+])  # fmt: skip
+def test_without_the_facts_it_says_once_that_nothing_was_checked(after, capsys, side, reply, reason) -> None:
+    setattr(after, side, reply if side == "old" else lambda: reply)
+    assert after.approve(capsys) == f"The lease key and the worker were not checked: {reason}.\n"
+    assert after.now == START
+
+
+def test_an_interrupt_ends_only_the_wait(after, capsys) -> None:
+    after.interrupt = True
+    assert after.approve(capsys).endswith("The check was stopped. The update is complete.\n")

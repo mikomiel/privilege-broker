@@ -71,8 +71,9 @@ the following:
 
 `privilege-broker-state` runs on the broker host. It only reads the database
 file and never migrates it, so it can run while the service runs. Releases 0.9.0
-and earlier do not have it. [`ready`](#check-that-the-service-is-ready) calls the
-running service, and [`check-config`](#check-the-settings) reads only the settings.
+and earlier do not have it. [`ready`](#check-that-the-service-is-ready) and
+[`facts`](#show-the-lease-key-and-the-last-calls) call the running service, and
+[`check-config`](#check-the-settings) reads only the settings.
 
 | Command | Result |
 | --- | --- |
@@ -134,6 +135,19 @@ container of the service:
 ```sh
 docker exec BROKER privilege-broker-state ready
 ```
+
+### Show the lease key and the last calls
+
+`privilege-broker-state facts` prints one line of JSON. It runs in the container of the
+service and gets the times from its [metrics](configuration.md#metrics), with the token and
+port of `ready`. Releases 0.14.0 and earlier do not have it:
+
+```json
+{"lease_key": "SHA256:...", "last_calls": {"worker": 1800000000, "bridge": 0, "mcp_server": 0}}
+```
+
+`lease_key` is the fingerprint of the public half of the key file in the settings, as
+`ssh-keygen -lf lease.pub` shows it. The output has no secret and no identity.
 
 ### Check the settings
 

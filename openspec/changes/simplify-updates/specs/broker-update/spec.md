@@ -68,6 +68,21 @@ Without `--later`, `approve` MUST start the updater unit, wait for it and report
 - **WHEN** the person adds `--later`
 - **THEN** the updater writes the consent and leaves the start to the timer
 
+### Requirement: Approval checks the lease key and the worker after the update
+After a successful update, `approve` MUST say whether the public lease key is unchanged. If a worker called the earlier version in the last minutes, it MUST wait a bounded time for a call of a worker to the new version, and say whether it came. The result MUST NOT change the status of the update. The data MUST NOT contain a secret or an identity.
+
+#### Scenario: Lease key changed
+- **WHEN** the fingerprint of the public lease key differs after the update
+- **THEN** `approve` warns, names both fingerprints and what to correct, and ends with status 0
+
+#### Scenario: Worker does not call
+- **WHEN** no worker calls the new version within the limit
+- **THEN** `approve` says so and where to look, and ends with status 0
+
+#### Scenario: Version without the data
+- **WHEN** one of the versions gives no usable data
+- **THEN** `approve` says once that nothing was checked, and ends with status 0
+
 ### Requirement: Settings check of an image
 `privilege-broker-state check-config` MUST use the same settings code as the service start. It MUST NOT open a database, use the network or print the value of a setting.
 

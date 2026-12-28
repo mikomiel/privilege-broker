@@ -212,6 +212,7 @@ needs the same token as `/ready`, and hides itself in the same way.
 | `privilege_broker_audit_events_total` | Counter | Audit events for each `event` name |
 | `privilege_broker_maintenance_last_success_timestamp_seconds` | Gauge | Time of the last complete [maintenance](#maintenance) run, or 0 before the first one |
 | `privilege_broker_maintenance_failures_total` | Counter | Failed maintenance runs |
+| `privilege_broker_component_last_call_timestamp_seconds` | Gauge | Time of the last call of a verified identity that named this `component` (`worker`, `bridge` or `mcp_server`), or 0 before the first one since the start. The name is a [claim](#versions-of-the-components). An idle component makes no call, so an old time is not a failure |
 
 A request for the metrics also runs the readiness check, so the monitoring
 system does not need to call `/ready`. If the database does not answer, the
@@ -834,7 +835,8 @@ identity, the last version of each component and the time of its last call.
 | `Mcp-Server-Version` | Bridge command, when an MCP server started it and gave its version | The version, for example `1.2.3` |
 
 - A version is a claim of the component. The broker does not verify it, and it has no
-  effect on a permission, a limit or a reply. It is not in the audit log or the metrics.
+  effect on a permission, a limit or a reply. It is not in the audit log or the metrics,
+  which have only the time of the last call of each component.
 - `unknown` means that the header was missing or its value was not usable. A usable
   version has 1 to 64 letters, digits or characters of `.+!_-`. An older component and a
   client that is not from this project, for example a UniFi executor, are `unknown`.

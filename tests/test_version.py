@@ -182,6 +182,10 @@ def test_only_an_admin_sees_the_reported_versions_and_only_a_known_identity_make
         client.post("/v1/operator/logout", headers={"origin": ORIGIN})
 
         client.get("/v1/broker/lease-public-key", headers=PVE_REQ | {COMPONENT: f"bridge/{MARKER}"})
+        text = client.get("/metrics", headers=MONITORING).text
+        calls = dict(re.findall(r'^privilege_broker_component_last_call\w+\{component="(.+)"\} (\d+)$', text, re.M))
+        # The calls without a verified identity named a worker and an MCP server.
+        assert (calls["worker"], calls["mcp_server"]) == ("0", "0") and int(calls["bridge"]) > 1_700_000_000
         for path in ("/", "/health", "/openapi.json", "/v1/operator/requests", "/metrics"):
             reply = client.get(path, headers=MONITORING)
             assert MARKER not in reply.text and "pve-agent" not in reply.text, path
@@ -189,6 +193,18 @@ def test_only_an_admin_sees_the_reported_versions_and_only_a_known_identity_make
         assert f"<li>pve-agent: bridge {MARKER}, last call 20" in client.get("/").text
     finally:
         store.close()
+
+
+def test_the_last_calls_have_only_fixed_labels(monkeypatch) -> None:
+    versions = version.ComponentVersions()
+    now = iter((10, 20, 30, 40))
+    monkeypatch.setattr(version.time, "time", lambda: next(now))
+    assert versions.last_calls() == {"worker": 0, "bridge": 0, "mcp_server": 0}
+    versions.note("CN=one", Headers({COMPONENT: f"worker/{MARKER}"}))
+    versions.note("CN=two", Headers({COMPONENT: "worker/1"}))
+    versions.note("CN=two", Headers({COMPONENT: f"bridge/{MARKER}", "Mcp-Server-Version": MARKER}))
+    versions.note("CN=two", Headers({COMPONENT: f"{MARKER}/1"}))
+    assert versions.last_calls() == {"worker": 20, "bridge": 30, "mcp_server": 30}
 
 
 def test_entries_are_limited_and_escaped(monkeypatch) -> None:

@@ -1796,7 +1796,7 @@ def create_broker_app(
             token=monitoring_token,
             pages={
                 "/ready": readiness.reply,
-                "/metrics": lambda: metrics_reply(store, readiness, replies, maintenance),
+                "/metrics": lambda: metrics_reply(store, readiness, replies, maintenance, component_versions),
             },
         )
         app.add_middleware(ReplyCounterLayer, replies=replies)

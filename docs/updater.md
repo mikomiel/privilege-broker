@@ -32,6 +32,7 @@ Status 0 means that the version runs and is ready, status 3 that work is in prog
 status 1 a refusal, no consent, a failed update, or a consent that changed during the run
 so that another version runs.
 An update can also fail after the new version started; the message names the version that runs.
+After a successful update, it also [checks the lease key and the worker](#the-check-after-the-update).
 After status 3 the timer tries again. If the timer is not active, nothing does: the message
 says to start the timer, or to start `privilege-broker-updater.service` again later.
 
@@ -45,6 +46,25 @@ says to start the timer, or to start `privilege-broker-updater.service` again la
 
 The command needs a terminal. This only prevents an accident, for example a call from a
 timer. It does not stop a process of root, which can open a terminal or write the file.
+
+### The check after the update
+
+`approve` reads the [facts of the service](database.md#show-the-lease-key-and-the-last-calls)
+before the update and after it, and prints the result. This is only information: the status
+stays 0, because the new version runs.
+
+- **Lease key.** It is unchanged, or a warning shows both fingerprints. Each dispatcher and
+  each UniFi executor trusts the earlier key and refuses the operations. Give the service the
+  earlier key file and restart it, or install the new public key for each of them. The check
+  does not see a key file that was replaced before the update without a restart.
+- **Worker.** If a worker called the earlier version in the last 5 minutes, `approve` waits
+  at most 60 seconds for its first call to the new version. Ctrl-C ends only this wait. **A
+  worker calls only while it has a request or a report**, so no call is often normal. If
+  it has one, read `journalctl -u privilege-broker-worker.service` on its host. The version
+  that a component names is its own claim, not a proof.
+
+If one of the versions does not have the command, as 0.14.0 and earlier, or gives no usable
+data, one line says that nothing was checked, and why.
 
 ## Consent
 
