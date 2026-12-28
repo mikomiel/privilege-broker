@@ -105,6 +105,9 @@ def test_the_guide_uses_the_cosign_of_the_tests() -> None:
     version = re.search(r"download/(v[\d.]+)/cosign-linux-amd64", workflow).group(1)
     digest = re.search(r"'([0-9a-f]{64})' \\", workflow).group(1)
     assert f"download/{version}/cosign-linux-amd64" in GUIDE and digest in GUIDE
+    trial = (ROOT / "scripts/release_trial.sh").read_text()
+    pins = dict(re.findall(r"arch=(\w+) hash=([0-9a-f]{64}) ", trial))
+    assert f"download/{version}/cosign-linux-$arch" in trial and pins["amd64"] == digest and pins["arm64"] in GUIDE
 
 
 def test_the_guide_checks_with_the_values_of_the_unit(monkeypatch) -> None:

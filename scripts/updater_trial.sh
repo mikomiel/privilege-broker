@@ -103,6 +103,18 @@ build_release() { # VERSION [LINES OF A CONTAINERFILE]
         "$IMAGE" "${digest#sha256:}" | base64 --wrap 0)" >"$TRIAL/statement-$1"
 }
 
+build_never_ready() { # VERSION
+    # It changes the schema at its start. It listens on another port, so it runs but "ready" never succeeds.
+    build_release "$1" "$(
+        cat <<'LINES'
+USER 0
+RUN echo 'STEPS = (*STEPS, lambda execute: execute("CREATE TABLE updater_trial (x)"))' >> "$(python -c 'import privilege_broker.core.migrations as m; print(m.__file__)')"
+USER 10001:10001
+ENTRYPOINT ["uvicorn", "privilege_broker.pve.service:create_broker_app_from_env", "--factory", "--port", "8941"]
+LINES
+    )"
+}
+
 approve_in_terminal() { # VERSION ANSWER
     script --quiet --return --command "$LIB/bin/privilege-broker-updater approve $1" /dev/null <<<"$2" |
         tee "$TRIAL/message"
@@ -113,11 +125,11 @@ approve() { # VERSION. The alternative: a person writes the consent.
     chmod 0644 "$PIN"
 }
 
-set_up() {
+write_settings() { # IMAGE
     install -d -o root -g root -m 0755 /etc/privilege-broker
     install -d -o 10001 -g 10001 -m 0700 /var/lib/privilege-broker /etc/privilege-broker/service
     podman run -i --rm --user 0 --volume /etc/privilege-broker/service:/config --entrypoint python \
-        localhost/updater-trial:base - <<'PY'
+        "$1" - <<'PY'
 import json, os, secrets, subprocess
 from privilege_broker.pve.authorization import LeaseSigner
 
@@ -142,21 +154,27 @@ PVE_BROKER_RP_ID=broker.example.test
 PVE_BROKER_ORIGIN=https://broker.example.test
 PVE_BROKER_ENROLLMENT_KEY=synthetic-enrollment-key-for-the-trial
 ENV
-    local first
-    first="$IMAGE@$(cat "$TRIAL/digest-90.0.1")"
-    podman pull --quiet "$first"
-    podman tag "$first" localhost/privilege-broker:current
-    install -D -m 0644 "$SOURCE/examples/updater/privilege-broker.container" -t /etc/containers/systemd/
-    python3 -m venv "$TRIAL/venv"
-    "$TRIAL/venv/bin/pip" wheel --quiet --no-deps --wheel-dir "$TRIAL" "$SOURCE"
-    python3 -m venv "$LIB"
-    "$LIB/bin/pip" install --quiet --no-deps --no-index "$TRIAL"/privilege_broker-*.whl
-    install -m 0644 "$SOURCE/examples/updater/$UPDATER" "$SOURCE/examples/updater/$TIMER" /etc/systemd/system/
+}
+
+start_service() { # IMAGE DIRECTORY OF THE SAMPLE FILES. The updater is installed.
+    podman pull --quiet "$1"
+    podman tag "$1" localhost/privilege-broker:current
+    install -D -m 0644 "$2/privilege-broker.container" -t /etc/containers/systemd/
+    install -m 0644 "$2/$UPDATER" "$2/$TIMER" /etc/systemd/system/
     systemd-analyze verify "/etc/systemd/system/$UPDATER" "/etc/systemd/system/$TIMER"
     systemctl daemon-reload
     systemctl start "$SERVICE"
     wait_for 60 ready
     schema >"$TRIAL/schema"
+}
+
+set_up() {
+    write_settings localhost/updater-trial:base
+    python3 -m venv "$TRIAL/venv"
+    "$TRIAL/venv/bin/pip" wheel --quiet --no-deps --wheel-dir "$TRIAL" "$SOURCE"
+    python3 -m venv "$LIB"
+    "$LIB/bin/pip" install --quiet --no-deps --no-index "$TRIAL"/privilege_broker-*.whl
+    start_service "$IMAGE@$(cat "$TRIAL/digest-90.0.1")" "$SOURCE/examples/updater"
 }
 
 ready() { podman exec privilege-broker privilege-broker-state ready 2>/dev/null; }
@@ -185,6 +203,17 @@ expect_failure() { # TEXT OF THE MESSAGE. It also waits for a run that already s
     journalctl --output cat "_SYSTEMD_INVOCATION_ID=$(systemctl show --property InvocationID --value "$UPDATER")" \
         >"$TRIAL/message"
     grep -F -- "$1" "$TRIAL/message" || fail "another message than '$1': $(cat "$TRIAL/message")"
+}
+
+expect_refused_setting() { # RUNNING VERSION. The consent names another one.
+    cp -p /etc/privilege-broker/broker.env "$TRIAL/broker.env"
+    echo 'PVE_BROKER_NOTIFY_BACKEND=synthetic-value' >>/etc/privilege-broker/broker.env
+    container=$(podman container inspect --format '{{.Id}}' privilege-broker)
+    expect_failure "settings: the new version refuses PVE_BROKER_NOTIFY_BACKEND;"
+    if grep -F synthetic-value "$TRIAL/message"; then fail "the message has the value of a setting"; fi
+    expect_open "$1"
+    [ "$(podman container inspect --format '{{.Id}}' privilege-broker)" = "$container" ] || fail "the service stopped"
+    cp -p "$TRIAL/broker.env" /etc/privilege-broker/broker.env
 }
 
 enter_trial() { # Put the version with the new schema on trial again.
@@ -239,15 +268,7 @@ TEXT
     build_release 90.0.1
     build_release 90.0.2
     build_release 90.0.3 'ENTRYPOINT ["false"]'
-    # It changes the schema at its start. It listens on another port, so it runs but "ready" never succeeds.
-    build_release 90.0.4 "$(
-        cat <<'LINES'
-USER 0
-RUN echo 'STEPS = (*STEPS, lambda execute: execute("CREATE TABLE updater_trial (x)"))' >> "$(python -c 'import privilege_broker.core.migrations as m; print(m.__file__)')"
-USER 10001:10001
-ENTRYPOINT ["uvicorn", "privilege_broker.pve.service:create_broker_app_from_env", "--factory", "--port", "8941"]
-LINES
-    )"
+    build_never_ready 90.0.4
     build_release 90.0.5
     start_registry
     set_up
@@ -272,14 +293,7 @@ LINES
 
     step "An invalid setting: the service does not stop, and the attempt stays"
     approve 90.0.5
-    cp -p /etc/privilege-broker/broker.env "$TRIAL/broker.env"
-    echo 'PVE_BROKER_NOTIFY_BACKEND=synthetic-value' >>/etc/privilege-broker/broker.env
-    container=$(podman container inspect --format '{{.Id}}' privilege-broker)
-    expect_failure "settings: the new version refuses PVE_BROKER_NOTIFY_BACKEND;"
-    if grep -F synthetic-value "$TRIAL/message"; then fail "the message has the value of a setting"; fi
-    expect_open 90.0.2
-    [ "$(podman container inspect --format '{{.Id}}' privilege-broker)" = "$container" ] || fail "the service stopped"
-    cp -p "$TRIAL/broker.env" /etc/privilege-broker/broker.env
+    expect_refused_setting 90.0.2
 
     step "A version that changes the schema and is never ready, with a return (5 minutes)"
     if approve_in_terminal 90.0.4 n; then fail "a decline was a success"; fi
@@ -339,7 +353,7 @@ after() { # [WHAT WAS NOT TESTED]
     echo "TRIAL PASSED${1:+ ($1)}"
 }
 
-if [ "${BASH_SOURCE[0]}" != "$0" ]; then return; fi # component_trial.sh uses only the functions.
+if [ "${BASH_SOURCE[0]}" != "$0" ]; then return; fi # The other trials use only the functions.
 if [ "$#" != 2 ] || [ "$1" != --this-host-is-disposable ]; then
     fail "read the first lines of this script. It replaces a broker, so it needs --this-host-is-disposable"
 fi

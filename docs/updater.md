@@ -9,7 +9,8 @@ release workflow of this project attested it. Its command `upgrade`
 > **It needs release 0.10.0 or later on both sides of an update.** The
 > [trial](#trial-on-a-disposable-host) passed with Podman 4.9 and systemd 255 on
 > Ubuntu 24.04 (amd64), with a restart of the host during an update. It used local
-> images. An update between two public releases, SELinux, arm64 and a loss of power
+> images. CI also tries the update from the newest public release to a local image, on amd64
+> and arm64. An update between two public releases, SELinux and a loss of power
 > were not tried. Keep your own [backup](database.md#upgrade), and read the
 > [manual recovery](#manual-recovery) before the first update.
 
@@ -337,7 +338,8 @@ mv -T /usr/local/lib/privilege-broker-updater.new /usr/local/lib/privilege-broke
 ## Install cosign
 
 The updater runs `/usr/local/bin/cosign`. The tests use version 3.1.7. This is
-the file for `linux/amd64`; `arm64` is not tested. Run as root, and install
+the file for `linux/amd64`. For `linux/arm64`, use `cosign-linux-arm64` with the SHA-256
+`c84ae4e7cf6e53144927a255cc74f160d737d916332d2e78eec681ec33b90977`. Run as root, and install
 the file only if the check passes:
 
 ```sh
@@ -598,3 +600,16 @@ kills the updater and restarts the service in place of the host, and says so.
 The trial uses local images, a local registry, a wheel from the clone and a
 substitute for cosign, which checks no signature. A CI job checks the real cosign
 with a public release.
+
+[`scripts/release_trial.sh`](../scripts/release_trial.sh) tries the update that you do: from the
+newest public release to the source of the clone. It also needs a new host that you delete after it:
+
+```sh
+scripts/release_trial.sh --this-host-is-disposable
+```
+
+It checks the attestations of the image, the wheel and the sample files of the public release with the
+real cosign, installs them, and writes an admin, a passkey and a request. A setting that the new version
+refuses, a forced return and a good update must then keep each stored value. Only the new version is a local
+image with a substitute for its signature. The trial does not update the updater and does not
+restart the host.

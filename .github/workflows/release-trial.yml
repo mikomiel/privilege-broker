@@ -1,0 +1,53 @@
+name: Release trial
+
+# The update from the newest public release to this source tree, with a database that the
+# public release wrote. The runner is a new virtual machine that GitHub deletes after the
+# job, so the script may change it. It needs the public registry, the GitHub release and
+# the public trust root, so it runs only for a change that can break an update.
+on:
+  pull_request:
+    paths:
+      - 'privilege_broker/**'
+      - 'Containerfile'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - 'examples/updater/**'
+      - 'scripts/release_trial.sh'
+      - 'scripts/updater_trial.sh'
+      - '.github/workflows/release-trial.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: release-trial-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  release-trial:
+    name: release-trial (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Try the return to the public release and the update from it
+        run: sudo scripts/release_trial.sh --this-host-is-disposable
+      - name: Show the logs of the units after a failure
+        if: failure()
+        run: |
+          sudo journalctl --no-pager --lines 200 --unit privilege-broker.service \
+            --unit privilege-broker-updater.service --unit privilege-broker-trial-registry.service
+          sudo podman ps --all
+          sudo cat /var/lib/privilege-broker-updater/state.json || true

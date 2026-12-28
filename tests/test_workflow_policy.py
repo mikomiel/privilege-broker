@@ -757,6 +757,23 @@ def test_the_attestation_check_uses_the_updater_with_a_pinned_tool_and_no_token(
     assert "secrets." not in str(job) and "github.token" not in str(job)
 
 
+def test_each_change_that_can_break_an_update_starts_the_release_trial() -> None:
+    document = workflow("release-trial.yml")
+    paths = set(triggers(document)["pull_request"]["paths"])
+    # A release pull request changes pyproject.toml and uv.lock.
+    assert paths >= {"privilege_broker/**", "Containerfile", "pyproject.toml", "uv.lock", "examples/updater/**"}
+    assert paths >= {"scripts/release_trial.sh", "scripts/updater_trial.sh", ".github/workflows/release-trial.yml"}
+    assert document["permissions"] == {"contents": "read"}
+    (job,) = document["jobs"].values()
+    assert job["strategy"]["matrix"] == workflow("container.yml")["jobs"]["smoke"]["strategy"]["matrix"]
+    assert not {"permissions", "env", "if", "continue-on-error"} & set(job)
+    checkout, trial, _ = job["steps"]
+    assert PINNED_ACTION.match(checkout["uses"]) and checkout["with"]["persist-credentials"] is False
+    assert trial["run"] == "sudo scripts/release_trial.sh --this-host-is-disposable"
+    assert not {"if", "env", "continue-on-error"} & set(trial)
+    assert "secrets." not in str(job) and "github.token" not in str(job)
+
+
 def test_both_published_platforms_are_built_on_their_own_hardware() -> None:
     for file, name in (("container.yml", "smoke"), ("image-vulnerabilities.yml", "image-vulnerabilities")):
         job = workflow(file)["jobs"][name]
