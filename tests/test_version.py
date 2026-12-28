@@ -173,7 +173,9 @@ def test_a_reported_version_changes_no_decision_and_is_not_stored(tmp_path, name
     assert "hostile" not in page
     if name == "normal":
         assert f"<li>pve-agent: worker {MARKER}, last call 20" in page
-        assert f"<li>unifi-req: MCP server {MARKER}, last call 20" in page
+        assert "<li>unifi-req: unknown unknown, last call 20" in page
+        assert "MCP server" not in page
+        assert "unifi-req: worker" not in page
     else:
         assert re.search(r"<li>pve-agent: (unknown|worker|bridge) unknown, last call 20", page)
 
@@ -361,3 +363,123 @@ def test_pve_broker_client_rejects_unifi_components(component: str) -> None:
     assert version.REPORTED_COMPONENTS == frozenset({"bridge", "worker", "unifi-mcp", "unifi-executor"})
     with pytest.raises(ValueError, match="component must be one of"):
         BrokerClientConfig("https://broker.example.test", "cert", "key", component=component)
+
+
+def test_note_enforces_allowed_components_and_bridge_for_mcp_server(monkeypatch) -> None:
+    now = iter(range(10, 200, 10))
+    monkeypatch.setattr(version.time, "time", lambda: next(now))
+
+    pve = version.ComponentVersions()
+    pve.note("pve-a", Headers({COMPONENT: "unifi-mcp/1.0"}), allowed_components=version.COMPONENTS)
+    pve.note("pve-b", Headers({COMPONENT: "unifi-executor/1.0"}), allowed_components=version.COMPONENTS)
+    pve.note("pve-c", Headers({COMPONENT: "worker/1.0", SERVER: "2.0"}), allowed_components=version.COMPONENTS)
+    assert pve.last_calls() == {"worker": 30, "bridge": 0, "mcp_server": 0}
+    assert [(i, c, r) for i, c, r, _ in pve.entries()] == [
+        ("pve-a", "unknown", "unknown"),
+        ("pve-b", "unknown", "unknown"),
+        ("pve-c", "worker", "1.0"),
+    ]
+    pve.note("pve-d", Headers({COMPONENT: "bridge/1.0", SERVER: "2.0"}), allowed_components=version.COMPONENTS)
+    assert pve.last_calls() == {"worker": 30, "bridge": 40, "mcp_server": 40}
+
+    for allowed, good, bad in (
+        (version.UNIFI_REQUESTER_COMPONENTS, "unifi-mcp", ("worker", "bridge", "unifi-executor")),
+        (version.UNIFI_EXECUTOR_COMPONENTS, "unifi-executor", ("worker", "bridge", "unifi-mcp")),
+    ):
+        versions = version.ComponentVersions()
+        for name in bad:
+            versions.note(name, Headers({COMPONENT: f"{name}/1.0", SERVER: "2.0"}), allowed_components=allowed)
+        assert versions.last_calls() == {"worker": 0, "bridge": 0, "mcp_server": 0}
+        assert [(c, r) for _, c, r, _ in versions.entries()] == [("unknown", "unknown")] * len(bad)
+        versions.note("ok", Headers({COMPONENT: f"{good}/1.0", SERVER: "2.0"}), allowed_components=allowed)
+        assert versions.last_calls() == {"worker": 0, "bridge": 0, "mcp_server": 0}
+        assert ("ok", good, "1.0") in {(i, c, r) for i, c, r, _ in versions.entries()}
+        assert not [entry for entry in versions.entries() if entry[1] == "MCP server"]
+
+
+def _metric_last_calls(client) -> dict[str, str]:
+    text = client.get("/metrics", headers=MONITORING).text
+    return dict(re.findall(r'^privilege_broker_component_last_call\w+\{component="(.+)"\} (\d+)$', text, re.M))
+
+
+def test_non_authorized_and_unmatched_routes_do_not_record_versions(tmp_path) -> None:
+    missing_id = "00000000-0000-4000-8000-000000000099"
+    store, client = _make_app(tmp_path, monitoring_token=TOKEN)
+    try:
+        pve_headers = [*PVE_REQ.items(), (COMPONENT, f"worker/{MARKER}"), (SERVER, MARKER)]
+        unifi_req_headers = {**UNIFI_REQ, COMPONENT: f"unifi-mcp/{MARKER}"}
+        unifi_exec_headers = {**UNIFI_EXECUTOR, COMPONENT: f"unifi-executor/{MARKER}"}
+        policy_denied = {
+            "action": "ct.reboot",
+            "ct_id": 9999,
+            "reason": "x",
+            "requester": "demo",
+            "ssh_public_key": _ssh_pubkey(),
+        }
+        calls = [
+            ("GET", "/health", pve_headers, None, 200),
+            ("GET", "/no-such-route", pve_headers, None, 404),
+            ("GET", "/v1/operator/requests", pve_headers, None, 401),
+            ("GET", f"/v1/broker/requests/{missing_id}/status", pve_headers, None, 403),
+            ("GET", f"/v1/broker/requests/{missing_id}", pve_headers, None, 409),
+            ("GET", "/v1/unifi/requests", pve_headers, None, 403),
+            ("POST", "/v1/broker/requests", pve_headers, policy_denied, 409),
+            ("GET", f"/v1/unifi/requests/{missing_id}", unifi_req_headers, None, 404),
+            ("POST", f"/v1/unifi/requests/{missing_id}/claim", unifi_exec_headers, None, 404),
+        ]
+        for method, path, headers, body, expected_status in calls:
+            reply = client.request(method, path, headers=headers, json=body)
+            assert reply.status_code == expected_status, (method, path, reply.status_code)
+        assert _metric_last_calls(client) == {"worker": "0", "bridge": "0", "mcp_server": "0"}
+        _sign_in(client)
+        page = client.get("/").text
+        assert "No call since the start of the service" in page and MARKER not in page
+    finally:
+        store.close()
+
+
+def test_cross_role_headers_do_not_advance_other_components(tmp_path) -> None:
+    store, client = _make_app(tmp_path, monitoring_token=TOKEN)
+    try:
+        # UniFi clients cannot record PVE components on the unauthenticated lease-key route.
+        for identity in (UNIFI_REQ, UNIFI_EXECUTOR):
+            headers = [*identity.items(), (COMPONENT, f"worker/{MARKER}"), (SERVER, MARKER)]
+            assert client.get("/v1/broker/lease-public-key", headers=headers).status_code == 200
+        assert _metric_last_calls(client) == {"worker": "0", "bridge": "0", "mcp_server": "0"}
+        _sign_in(client)
+        assert "No call since the start of the service" in client.get("/").text
+        client.post("/v1/operator/logout", headers={"origin": ORIGIN})
+
+        # Authorized UniFi calls cannot record worker or MCP server versions.
+        for path, identity in (("/v1/unifi/requests", UNIFI_REQ), ("/v1/unifi/work", UNIFI_EXECUTOR)):
+            headers = [*identity.items(), (COMPONENT, f"worker/{MARKER}"), (SERVER, MARKER)]
+            assert client.get(path, headers=headers).status_code == 200
+        assert _metric_last_calls(client) == {"worker": "0", "bridge": "0", "mcp_server": "0"}
+
+        # PVE role ignores UniFi component names, and Mcp-Server-Version requires bridge/.
+        pve_unifi_header = PVE_REQ | {COMPONENT: f"unifi-mcp/{MARKER}"}
+        assert client.get("/v1/broker/lease-public-key", headers=pve_unifi_header).status_code == 200
+        _sign_in(client)
+        page = client.get("/").text
+        assert "<li>unifi-req: unknown unknown, last call 20" in page
+        assert "<li>unifi-exec: unknown unknown, last call 20" in page
+        assert "<li>pve-agent: unknown unknown, last call 20" in page
+        assert MARKER not in page
+        client.post("/v1/operator/logout", headers={"origin": ORIGIN})
+
+        worker_headers = [*PVE_REQ.items(), (COMPONENT, f"worker/{MARKER}"), (SERVER, MARKER)]
+        assert client.get("/v1/broker/lease-public-key", headers=worker_headers).status_code == 200
+        calls = _metric_last_calls(client)
+        assert int(calls["worker"]) > 1_700_000_000
+        assert (calls["bridge"], calls["mcp_server"]) == ("0", "0")
+
+        bridge_headers = [*PVE_REQ.items(), (COMPONENT, f"bridge/{MARKER}"), (SERVER, MARKER)]
+        assert client.get("/v1/broker/lease-public-key", headers=bridge_headers).status_code == 200
+        calls = _metric_last_calls(client)
+        assert int(calls["bridge"]) > 1_700_000_000 and int(calls["mcp_server"]) > 1_700_000_000
+        _sign_in(client)
+        page = client.get("/").text
+        assert f"<li>pve-agent: bridge {MARKER}, last call 20" in page
+        assert f"<li>pve-agent: MCP server {MARKER}, last call 20" in page
+    finally:
+        store.close()

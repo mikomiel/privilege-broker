@@ -21,10 +21,13 @@ _PLAIN = re.compile(r"[0-9A-Za-z.+!_-]{1,64}")
 COMPONENT_HEADER = "Component-Version"
 #: Sent by the bridge for the MCP server that started it: only the version.
 MCP_SERVER_HEADER = "Mcp-Server-Version"
-#: The components that name themselves in ``COMPONENT_HEADER``.
+#: The PVE components that name themselves in ``COMPONENT_HEADER``.
 COMPONENTS = frozenset({"bridge", "worker"})
-#: The components accepted in ``COMPONENT_HEADER`` by ``ComponentVersions.note()``.
-REPORTED_COMPONENTS = COMPONENTS | frozenset({"unifi-mcp", "unifi-executor"})
+#: The UniFi components accepted for requester and executor roles.
+UNIFI_REQUESTER_COMPONENTS = frozenset({"unifi-mcp"})
+UNIFI_EXECUTOR_COMPONENTS = frozenset({"unifi-executor"})
+#: All components recognized in ``COMPONENT_HEADER`` by ``ComponentVersions.note()``.
+REPORTED_COMPONENTS = COMPONENTS | UNIFI_REQUESTER_COMPONENTS | UNIFI_EXECUTOR_COMPONENTS
 _MCP_SERVER = "MCP server"
 #: The label of each component in the metrics.
 _LABELS = {"worker": "worker", "bridge": "bridge", _MCP_SERVER: "mcp_server"}
@@ -71,13 +74,19 @@ class ComponentVersions:
         self._last_calls = dict.fromkeys(_LABELS.values(), 0)
         self._lock = Lock()
 
-    def note(self, identity: str, headers: Any) -> None:
-        """Record one call with the headers of its request. The caller must have verified *identity*."""
+    def note(
+        self,
+        identity: str,
+        headers: Any,
+        *,
+        allowed_components: frozenset[str] = REPORTED_COMPONENTS,
+    ) -> None:
+        """Record one authorized call with the headers of its request. The caller must have verified *identity*."""
         component, _, reported = _single(headers.getlist(COMPONENT_HEADER)).partition("/")
-        if component not in REPORTED_COMPONENTS:
+        if component not in allowed_components:
             component = reported = UNKNOWN_VERSION
         found = {component: plain_version(reported)}
-        if servers := headers.getlist(MCP_SERVER_HEADER):
+        if component == "bridge" and (servers := headers.getlist(MCP_SERVER_HEADER)):
             found[_MCP_SERVER] = plain_version(_single(servers))
         now = int(time.time())
         with self._lock:

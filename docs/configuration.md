@@ -841,10 +841,11 @@ of its last call.
 - `unknown` means that the header was missing or its value was not usable. A usable
   version has 1 to 64 letters, digits or characters of `.+!_-`. An older component or an
   unrecognized client name is `unknown`.
-- Only a verified agent identity makes an entry. The service keeps the last 200 entries
-  in memory. After a restart, a component is missing until its next call. The worker
-  command also calls without a request, [about every 30 seconds](#agent-bridge-and-worker).
-  The bridge calls only when it is used.
+- Only an authorized call from a verified agent identity with a component name matching its
+  role makes an entry; `Mcp-Server-Version` is recorded only with `Component-Version: bridge/`.
+  The service keeps the last 200 entries in memory. After a restart, a component is missing until
+  its next call. The worker command also calls without a request,
+  [about every 30 seconds](#agent-bridge-and-worker). The bridge calls only when it is used.
 
 The TLS frontend must pass both headers on the agent port. The
 [nginx example](../examples/frontend/nginx.conf) and the
@@ -1282,9 +1283,11 @@ the start and then about every 30 seconds, so that the broker
 after the requests and reports of the poll. The worker does not use the reply. The call
 is made once and waits at most 2 seconds for each step of the connection, or the
 timeout of the client when that is shorter. A failure does not stop the worker: it logs
-one warning when the contact is lost and one line when it is back. A closed service
-answers 503 and does not record the call. `process_pending_once` and `--check` do not
-make this call.
+one warning when the contact is lost and one line when it is back. Because this route
+requires no mTLS identity, an mTLS or source-IP rejection still returns 200 OK: the
+worker logs no warning while `last_calls["worker"]` stays `0` (or does not advance).
+A closed service answers 503 and does not record the call. `process_pending_once` and
+`--check` do not make this call.
 A request past its deadline plus `expiry_grace` is
 expired locally without asking the broker, which bounds all retries. Do not set
 `expiry_grace` below the 60-second minimum pickup time, or the worker can drop a
