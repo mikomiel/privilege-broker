@@ -212,7 +212,7 @@ needs the same token as `/ready`, and hides itself in the same way.
 | `privilege_broker_audit_events_total` | Counter | Audit events for each `event` name |
 | `privilege_broker_maintenance_last_success_timestamp_seconds` | Gauge | Time of the last complete [maintenance](#maintenance) run, or 0 before the first one |
 | `privilege_broker_maintenance_failures_total` | Counter | Failed maintenance runs |
-| `privilege_broker_component_last_call_timestamp_seconds` | Gauge | Time of the last call of a verified identity that named this `component` (`worker`, `bridge` or `mcp_server`), or 0 before the first one since the start. The name is a [claim](#versions-of-the-components). An idle component makes no call, so an old time is not a failure |
+| `privilege_broker_component_last_call_timestamp_seconds` | Gauge | Time of the last call of a verified identity that named this `component` (`worker`, `bridge` or `mcp_server`), or 0 before the first one since the start. The name is a [claim](#versions-of-the-components). The bridge, the MCP server and a worker of 0.14.0 or earlier make no call while idle, so an old time of one of them is not a failure. A running [worker command](#worker-command) of a later version calls about every 30 seconds |
 
 A request for the metrics also runs the readiness check, so the monitoring
 system does not need to call `/ready`. If the database does not answer, the
@@ -841,8 +841,9 @@ identity, the last version of each component and the time of its last call.
   version has 1 to 64 letters, digits or characters of `.+!_-`. An older component and a
   client that is not from this project, for example a UniFi executor, are `unknown`.
 - Only a verified agent identity makes an entry. The service keeps the last 200 entries
-  in memory. After a restart, a component is missing until its next call. A worker
-  without a request does not contact the broker.
+  in memory. After a restart, a component is missing until its next call. The worker
+  command also calls without a request, [about every 30 seconds](#agent-bridge-and-worker).
+  The bridge calls only when it is used.
 
 The TLS frontend must pass both headers on the agent port. The
 [nginx example](../examples/frontend/nginx.conf) and the
@@ -1271,6 +1272,16 @@ Run exactly one poller per state directory, including calls to
 `process_pending_once`. The library has no singleton lock or multi-poller
 coordination; the worker command locks its state directory. The worker polls `input/` once per
 `process_pending_once(client, worker_config)` call (or forever via `run`).
+
+`run`, and thus the worker command, also reads `GET /v1/broker/lease-public-key` at
+the start and then about every 30 seconds, so that the broker
+[sees the worker](#versions-of-the-components) when it has no request. This call comes
+after the requests and reports of the poll. The worker does not use the reply. The call
+is made once and waits at most 2 seconds for each step of the connection, or the
+timeout of the client when that is shorter. A failure does not stop the worker: it logs
+one warning when the contact is lost and one line when it is back. A closed service
+answers 503 and does not record the call. `process_pending_once` and `--check` do not
+make this call.
 A request past its deadline plus `expiry_grace` is
 expired locally without asking the broker, which bounds all retries. Do not set
 `expiry_grace` below the 60-second minimum pickup time, or the worker can drop a
@@ -1640,7 +1651,8 @@ starts no further request and exits with status 0. An operation in progress ends
 first, and its real result is stored. A stop can thus take as long as
 `PVE_WORKER_SSH_TIMEOUT` plus the broker calls around it. The command then sends at
 most one more report; the others go after the next start. An idle worker exits within
-one second. A broker call in progress ends first. Ctrl-C does not wait: it ends the
+one second. A broker call in progress ends first, also the call that only shows that the
+worker runs. Ctrl-C does not wait: it ends the
 command with status 130.
 
 The unit must have `KillMode=mixed`, or systemd also ends `ssh` and the result stays

@@ -944,8 +944,8 @@ def _check_after(service: Service, version: str, before: tuple[str, bool] | Upda
             _report(f"It is not known whether a worker called {version}: {failure}.")
         else:
             _report(
-                f"No worker called {version} yet. This is normal while it has no request and no report. If it has "
-                "one, read journalctl -u privilege-broker-worker.service on its host."
+                f"No worker called {version} yet. This is normal only for a worker of 0.14.0 or earlier without a "
+                "request or report. Else read journalctl -u privilege-broker-worker.service on its host."
             )
     except UpdaterError as exc:
         _report(f"The lease key and the worker were not checked: {exc}.")

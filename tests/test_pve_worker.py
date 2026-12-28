@@ -16,9 +16,11 @@ import socket
 import ssl
 import subprocess
 import sys
+import time
 from dataclasses import replace
 from pathlib import Path
 from subprocess import CompletedProcess
+from types import SimpleNamespace
 
 import pytest
 
@@ -1400,3 +1402,77 @@ def test_a_stop_request_starts_no_further_operation(config: WorkerConfig, during
     assert len(ssh.calls) == len(results) == (1 if during == "ssh" else 0)
     assert all(json.loads(path.read_text())["status"] == "succeeded" for path in results)
     assert len(list((config.state_dir / "input").iterdir())) == 2 - len(results)
+
+
+CONTACT = "/v1/broker/lease-public-key"
+
+
+@pytest.fixture
+def clock(monkeypatch) -> list[float]:
+    """Replace the clock of the worker: only a sleep moves it, one second at most."""
+    now = [0.0]
+
+    def sleep(seconds: float) -> None:
+        now[0] += seconds
+
+    monkeypatch.setattr(worker, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=sleep, time=time.time))
+    monkeypatch.setattr(worker, "_STOP_CHECK_SECONDS", 1.0)
+    return now
+
+
+class ContactBroker:
+    """Record the time of each contact, and fail the contacts that have an error in ``errors``."""
+
+    def __init__(self, clock: list[float], *errors: Exception | None) -> None:
+        self.clock, self.errors, self.times = clock, list(errors), []
+
+    def request(self, method: str, path: str, payload: dict | None = None, **options: object) -> dict:
+        assert (method, path, payload, options) == ("GET", CONTACT, None, {"timeout": 2.0})
+        self.times.append(self.clock[0])
+        if self.errors and (error := self.errors.pop(0)) is not None:
+            raise error
+        return {"public_key": "synthetic-reply-text"}
+
+
+@pytest.mark.parametrize("poll_interval", [5, 100])
+def test_an_idle_worker_contacts_the_broker_at_the_start_and_every_30_seconds(config, clock, poll_interval) -> None:
+    broker = ContactBroker(clock)
+    worker.run(broker, replace(config, poll_interval=poll_interval), stopping=lambda: clock[0] >= 65)
+    assert broker.times == [0, 30, 60]
+
+
+def test_the_requests_and_reports_come_before_the_contact(config: WorkerConfig, clock) -> None:
+    paths: list[str] = []
+
+    class Broker(FakeBroker):
+        def request(self, method: str, path: str, payload: dict | None = None, **options: object) -> dict:
+            paths.append(path.rpartition("/")[2])
+            return {} if path == CONTACT else super().request(method, path, payload, **options)
+
+    _write_input(config, expires_at=int(time.time()) + 300)
+    ssh = ScriptedSsh([(0, _reply())])
+    # The clock ends the run when no contact comes.
+    stopping = lambda: "lease-public-key" in paths or clock[0] >= 10  # noqa: E731
+    worker.run(Broker("approved"), config, ssh_runner=ssh, stopping=stopping)
+    assert paths == ["req-1", "lease", "certificate", "result", "lease-public-key"]
+
+
+def test_a_lost_contact_and_its_return_are_logged_once(config, clock, caplog) -> None:
+    caplog.set_level(logging.INFO, logger="privilege_broker.pve.worker")
+    down = BrokerUnavailable("synthetic-reply-text", 503)
+    refused = BrokerHTTPError(403, "synthetic-reply-text")
+    broker = ContactBroker(clock, down, refused, OSError("synthetic-reply-text"), None, None, down)
+    worker.run(broker, config, stopping=lambda: clock[0] >= 160)
+    assert broker.times == [0, 30, 60, 90, 120, 150]
+    lines = [r.getMessage() for r in caplog.records if "contact" in r.getMessage()]
+    lost = "contact with the broker lost: BrokerUnavailable, HTTP status 503"
+    assert lines == [lost, "contact with the broker is back", lost]
+    assert "synthetic-reply-text" not in caplog.text
+
+
+def test_a_stop_during_the_poll_makes_no_contact(config, clock, monkeypatch) -> None:
+    polls: list[int] = []
+    monkeypatch.setattr(worker, "process_pending_once", lambda *args, **kwargs: polls.append(1))
+    broker = ContactBroker(clock)
+    worker.run(broker, config, stopping=lambda: bool(polls))
+    assert polls == [1] and broker.times == []

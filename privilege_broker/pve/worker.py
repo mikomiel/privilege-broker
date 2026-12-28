@@ -38,6 +38,10 @@ requests; a failed report never changes the result or repeats an operation. The 
 of ``run`` can ask for a stop: the operation in progress then ends with its real result,
 and no further request starts.
 
+``run`` also calls the broker at the start and then about every 30 seconds, after the requests
+and reports, so that the broker sees that the worker runs. It does not use the reply, and a
+failed call changes nothing.
+
 ``run`` also deletes private keys that no input names and temporary files, once they
 are one day old: after the first poll and then once per day.
 
@@ -87,6 +91,10 @@ _TEST_TIMEOUT = 5.0
 _TEST_PERIOD = 30.0
 #: Longest single sleep between two polls, so that a stop request is seen soon.
 _STOP_CHECK_SECONDS = 0.2
+#: Seconds between the calls of ``run`` that show the broker that the worker runs.
+_CONTACT_PERIOD = 30.0
+#: Timeout of that call for each step of the connection, short so that it holds up no poll.
+_CONTACT_TIMEOUT = 2.0
 
 #: Subdirectories of the state directory. The bridge does not use ``reports``.
 STATE_DIRECTORIES: tuple[str, ...] = ("input", "results", "keys", "reports")
@@ -561,6 +569,24 @@ def _process_input(
         _finish(config, request_id, input_file, key_id, deadline, {"status": status}, log)
 
 
+def _contact(client: BrokerClient, reached: bool, log: logging.Logger) -> bool:
+    """Call the broker once, so that it sees this worker, and return whether it answered.
+
+    The reply is not used. ``reached`` is the result of the call before, so only a change is logged.
+    """
+    try:
+        client.request("GET", "/v1/broker/lease-public-key", timeout=_CONTACT_TIMEOUT)
+    except Exception as exc:  # No failure of this call may stop the worker.
+        if reached:
+            # Only the class and the status: the text can contain the reply of the broker.
+            status = getattr(exc, "status", None)
+            log.warning("contact with the broker lost: %s, HTTP status %s", type(exc).__name__, status)
+        return False
+    if not reached:
+        log.info("contact with the broker is back")
+    return True
+
+
 def run(
     client: BrokerClient,
     config: WorkerConfig,
@@ -579,7 +605,8 @@ def run(
     for name in STATE_DIRECTORIES:
         (config.state_dir / name).mkdir(mode=0o700, parents=True, exist_ok=True)
     log.info("polling every %ss; targets %s", config.poll_interval, ", ".join(config.targets))
-    next_cleanup = time.monotonic()
+    next_cleanup = next_contact = time.monotonic()
+    reached = True
     while not stopping():
         process_pending_once(client, config, ssh_runner=ssh_runner, logger=log, stopping=stopping)
         # After the requests, so that it delays no operation that is due.
@@ -587,6 +614,12 @@ def run(
             remove_leftovers(config.state_dir, time.time(), log)
             next_cleanup = time.monotonic() + LEFTOVER_AGE
         wake = time.monotonic() + config.poll_interval
-        while not stopping() and (left := wake - time.monotonic()) > 0:
+        while not stopping():
+            # Also while the worker waits: a long poll interval must not delay the contact.
+            if time.monotonic() >= next_contact:
+                next_contact = time.monotonic() + _CONTACT_PERIOD
+                reached = _contact(client, reached, log)
+            if (left := wake - time.monotonic()) <= 0:
+                break
             time.sleep(min(left, _STOP_CHECK_SECONDS))
     log.info("stopped on request")

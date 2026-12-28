@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import io
+import itertools
 import re
+import ssl
+import urllib.error
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as installed_version
+from unittest.mock import Mock
 
 import pytest
 from starlette.datastructures import Headers
@@ -12,6 +17,8 @@ from test_operator_ui import ORIGIN, PVE_REQ, UNIFI_REQ, _make_app, _sign_in, _s
 
 from privilege_broker.core import version
 from privilege_broker.core.closed import CLOSED_FILES
+from privilege_broker.pve.client import BrokerClient, BrokerClientConfig
+from privilege_broker.pve.worker import WorkerConfig, run
 from privilege_broker.ui.operator import _component_list
 
 #: No static text of a page can contain this by chance.
@@ -223,3 +230,43 @@ def test_entries_are_limited_and_escaped(monkeypatch) -> None:
     versions.note('CN=<b>"&', Headers({COMPONENT: "bridge/1.2.3"}))
     text = _component_list(versions)
     assert "<li>CN=&lt;b&gt;&quot;&amp;: bridge 1.2.3, last call 1970-01-01" in text and "<b>" not in text
+
+
+def test_the_contact_of_an_idle_worker_is_noted_and_a_closed_service_notes_nothing(tmp_path, caplog) -> None:
+    store, app = _make_app(tmp_path)
+    paths: list[str] = []
+
+    def open_in_the_app(request, timeout):
+        """Do the part of the TLS front end: pass the call on with the verified identity."""
+        paths.append(request.selector)
+        reply = app.get(request.selector, headers={**request.headers, **PVE_REQ})
+        if reply.status_code != 200:
+            raise urllib.error.HTTPError(request.full_url, reply.status_code, "", reply.headers, io.BytesIO())
+        body = io.BytesIO(reply.content)
+        body.headers = {}
+        return body
+
+    config = BrokerClientConfig("https://broker.example.test", "cert", "key", component="worker")
+    broker = BrokerClient(config, ssl_context=ssl.create_default_context(), opener=Mock(open=open_in_the_app))
+    worker_config = WorkerConfig(tmp_path / "state", ("ops@node-a",), 22, "/known")
+
+    def stop_after_a_call():
+        # The count ends the run when no call comes.
+        checks = itertools.count()
+        return lambda: bool(paths) or next(checks) > 20
+
+    try:
+        (store.directory / CLOSED_FILES[1]).touch()
+        run(broker, worker_config, stopping=stop_after_a_call())
+        assert "BrokerUnavailable, HTTP status 503" in caplog.text
+        (store.directory / CLOSED_FILES[1]).unlink()
+        _sign_in(app)
+        assert "No call since the start of the service" in app.get("/").text
+
+        paths.clear()
+        run(broker, worker_config, stopping=stop_after_a_call())
+        assert paths == ["/v1/broker/lease-public-key"]
+        noted = f"<li>pve-agent: worker {version.package_version()}, last call 20"
+        assert noted in app.get("/").text
+    finally:
+        store.close()

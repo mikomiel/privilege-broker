@@ -58,9 +58,10 @@ stays 0, because the new version runs.
   earlier key file and restart it, or install the new public key for each of them. The check
   does not see a key file that was replaced before the update without a restart.
 - **Worker.** If a worker called the earlier version in the last 5 minutes, `approve` waits
-  at most 60 seconds for its first call to the new version. Ctrl-C ends only this wait. **A
-  worker calls only while it has a request or a report**, so no call is often normal. If
-  it has one, read `journalctl -u privilege-broker-worker.service` on its host. If the last
+  at most 60 seconds for its first call to the new version. Ctrl-C ends only this wait. A
+  running worker calls about every 30 seconds, but **a worker of 0.14.0 or earlier calls only
+  while it has a request or a report**. No call is normal only for such a worker without one.
+  Else read `journalctl -u privilege-broker-worker.service` on its host. If the last
   look at the service in this time fails, the line says that the result is not known. The version
   that a component names is its own claim, not a proof.
 
