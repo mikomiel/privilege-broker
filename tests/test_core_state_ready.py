@@ -20,6 +20,7 @@ from test_core_maintenance import TOKEN, _app
 from test_server_extra import BLOCK
 
 from privilege_broker.core import state_command
+from privilege_broker.core.identity import TrustedProxyMtlsExtractor
 from privilege_broker.core.migrations import migrate
 from privilege_broker.core.state_command import main
 from privilege_broker.pve import state_command as command
@@ -178,7 +179,8 @@ def real_service(tmp_path, monkeypatch):
     store = BrokerStore(tmp_path / "broker.sqlite")
     migrate(store)
     listener = socket.create_server(("127.0.0.1", 0))
-    server = uvicorn.Server(uvicorn.Config(_app(store), log_config=None))
+    extractor = TrustedProxyMtlsExtractor({"pve-example": "192.0.2.20"})
+    server = uvicorn.Server(uvicorn.Config(_app(store, extractor=extractor), log_config=None))
     thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]})
     thread.start()
     monkeypatch.setattr(state_command, "_SERVICE", listener.getsockname())
@@ -355,8 +357,8 @@ def test_facts_of_the_running_service_have_no_identity_and_no_secret(real_servic
 
     before = int(time.time())
     connection = http.client.HTTPConnection(*state_command._SERVICE)
-    identity = {"x-pve-broker-mtls-identity": "agent-example", "x-pve-broker-mtls-source-ip": "192.0.2.10"}
-    connection.request("GET", "/health", headers=identity | {"Component-Version": "worker/6.6.6"})
+    identity = {"x-pve-broker-mtls-identity": "pve-example", "x-pve-broker-mtls-source-ip": "192.0.2.20"}
+    connection.request("GET", "/v1/broker/lease-public-key", headers=identity | {"Component-Version": "worker/6.6.6"})
     connection.getresponse().read()
     connection.close()
     assert command.main(["facts"]) == 0

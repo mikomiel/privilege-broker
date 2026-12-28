@@ -44,8 +44,10 @@ Protect the backup in the same way as the database.
 
 The [updater](updater.md) makes its own backup before each exchange: the file
 `update-backup` next to the database. It belongs to root and stays until the next
-update, or until a return puts it in the place of the database. Do not remove it while
-an update is not complete, because it is then the only way back.
+update: a return verifies it, writes a staging copy next to the database and renames
+that copy into place, keeping `update-backup` intact (with a fallback if an earlier
+updater already renamed it onto the database). Do not remove it while an update is
+not complete, because it is then the only way back.
 
 After an accepted update, the updater never restores this file. A person can, but
 **its use after the opening is dangerous:** it does not have the decisions, sign-ins
@@ -139,8 +141,9 @@ docker exec BROKER privilege-broker-state ready
 ### Show the lease key and the last calls
 
 `privilege-broker-state facts` prints one line of JSON. It runs in the container of the
-service and gets the times from its [metrics](configuration.md#metrics), with the token and
-port of `ready`. Releases 0.14.0 and earlier do not have it:
+service and gets the times from its [metrics](configuration.md#metrics), with the token of
+`ready` and the port of `UVICORN_PORT` (else 8940); it does not accept `--port`. Releases
+0.14.0 and earlier do not have it:
 
 ```json
 {"lease_key": "SHA256:...", "last_calls": {"worker": 1800000000, "bridge": 0, "mcp_server": 0}}
