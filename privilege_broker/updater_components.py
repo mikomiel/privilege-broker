@@ -41,14 +41,23 @@ _WRAPPER_LIMIT = 16384
 _SHELL = re.compile(r"#! ?((?:/usr)?/bin/(?:ba|da)?sh)\n")
 _ARCHITECTURES = {"x86_64": "amd64", "aarch64": "arm64"}
 _CHECK_SECONDS = 60
-# The check repeats the account and the environment files of the unit. With one of the others, its result
-# could be wrong, and an inline value would also be in a second unit.
-_REPEATED = ("User", "Group", "SupplementaryGroups")
-_NOT_REPEATED = ("Environment", "PassEnvironment", "UnsetEnvironment", "DynamicUser", "PAMName", "AmbientCapabilities")
-_NOT_REPEATED += ("RootDirectory", "RootImage", "BindPaths", "BindReadOnlyPaths", "TemporaryFileSystem")
-# systemd makes this directory at the start, so before the first start the check would miss it. Not for a
-# worker that runs: it has the directory, and systemd could give it to another account at this time.
-_REPEATED_IF_STOPPED = ("StateDirectory", "StateDirectoryMode")
+# The check repeats the account, sandbox settings and environment files of the unit. With one of the others,
+# its result could be wrong, and an inline value would also be in a second unit.
+_REPEATED = ("User", "Group", "SupplementaryGroups", "ProtectSystem", "ProtectHome", "PrivateTmp")
+_NOT_REPEATED = (
+    "Environment", "PassEnvironment", "UnsetEnvironment", "DynamicUser", "PAMName", "AmbientCapabilities",
+    "RootDirectory", "RootImage", "BindPaths", "BindReadOnlyPaths", "TemporaryFileSystem",
+    "ReadWritePaths", "ReadOnlyPaths", "InaccessiblePaths", "PrivateUsers",
+)
+# "no" is also a valid account or group name, so skip "no" only for directives where it means unset.
+_NO_MEANS_UNSET = frozenset({"DynamicUser", "ProtectSystem", "ProtectHome", "PrivateTmp", "PrivateUsers"})
+# Managed directory directives: base path on disk and matching *DirectoryMode property.
+_DIRECTORIES = {
+    "StateDirectory": ("/var/lib", "StateDirectoryMode"), "RuntimeDirectory": ("/run", "RuntimeDirectoryMode"),
+    "CacheDirectory": ("/var/cache", "CacheDirectoryMode"), "LogsDirectory": ("/var/log", "LogsDirectoryMode"),
+    "ConfigurationDirectory": ("/etc", "ConfigurationDirectoryMode"),
+}
+_DIR_TOKEN = re.compile(r"[A-Za-z0-9._/@+-]+")
 # The answer of argparse in a worker without --check. A message about a setting starts with its name.
 _NO_CHECK = "error: unrecognized arguments: --check"
 # systemd-run gives this and the text of an error number, and then no program ran.
@@ -271,18 +280,23 @@ def _look(versions: Versions, unit: str | None, *, returns: bool = False) -> _Ho
     return _Host(current, others, current in having, bool(having), ran, *checks)
 
 
+def _dir_paths(base: str, raw: str) -> list[str] | None:
+    tokens = raw.split()
+    bad = any(any(p in ("", ".", "..") for p in t.split("/")) or not _DIR_TOKEN.fullmatch(t) for t in tokens)
+    return None if not tokens or bad else [f"{base}/{t}" for t in tokens]
+
+
 def _check_options(versions: Versions, unit: str, ran: bool) -> tuple[tuple[str, ...], str | None]:
     """Return the options that repeat the account and settings of the loaded unit, or why this is not possible.
 
     The replies of systemd can have values of settings, so no message has a text from them.
     """
     seconds, found = updater._COMMAND_SECONDS, {}
-    repeated = _REPEATED if ran else _REPEATED + _REPEATED_IF_STOPPED
-    names = ",".join(("ExecStart", "EnvironmentFiles", *repeated, *_NOT_REPEATED))
+    dir_props = (*_DIRECTORIES, *(mode for _, mode in _DIRECTORIES.values()), "RuntimeDirectoryPreserve")
+    names = ",".join(("ExecStart", "EnvironmentFiles", *_REPEATED, *_NOT_REPEATED, *dir_props))
     for line in updater_exchange._systemctl(versions, seconds, "show", f"--property={names}", "--", unit).splitlines():
         name, _, value = line.partition("=")
-        # "no" is also a valid name of an account or a group. Only for DynamicUser it means "not set".
-        if value and (name, value) != ("DynamicUser", "no"):
+        if value and not (value == "no" and name in _NO_MEANS_UNSET):
             found.setdefault(name, []).append(value)
     programs = found.get("ExecStart", [])
     if not programs or not all(value.startswith(f"{{ path={_LINK}/") for value in programs):
@@ -292,9 +306,34 @@ def _check_options(versions: Versions, unit: str, ran: bool) -> tuple[tuple[str,
     text = updater_exchange._systemctl(versions, seconds, "cat", "--", unit)
     if re.search(r"^\s*(Load|Set|Import)Credential", text, re.MULTILINE):
         reasons.append("credentials")
-    options = [f"--property={name}={found[name][0]}" for name in repeated if name in found]
+    options = [f"--property={name}={found[name][0]}" for name in _REPEATED if name in found]
+    for name, (base, mode_prop) in _DIRECTORIES.items():
+        if name not in found:
+            continue
+        if ran:
+            if "ProtectSystem" in found:
+                if (paths := _dir_paths(base, found[name][0])) is None:
+                    reasons.append(name)
+                else:
+                    options.extend(f"--property=ReadWritePaths=-{p}" for p in paths)
+            continue
+        preserve = found.get("RuntimeDirectoryPreserve", ["no"])[0] if name == "RuntimeDirectory" else None
+        if preserve not in (None, "yes", "no"):
+            reasons.append("RuntimeDirectoryPreserve")
+        elif preserve == "no" and (
+            (paths := _dir_paths(base, found[name][0])) is None or any(map(os.path.lexists, paths))
+        ):
+            reasons.append(name)
+        else:
+            options.append(f"--property={name}={found[name][0]}")
+            if mode_prop in found:
+                options.append(f"--property={mode_prop}={found[mode_prop][0]}")
+            if preserve == "yes":
+                options.append("--property=RuntimeDirectoryPreserve=yes")
     for value in found.get("EnvironmentFiles", []):
-        path, _, optional = value.rpartition(" (ignore_errors=")
+        path, sep, optional = value.rpartition(" (ignore_errors=")
+        if not sep or not path or optional not in ("yes)", "no)"):
+            raise UpdaterError(f"worker: systemd returned an unreadable EnvironmentFiles setting for {unit}")
         options.append(f"--property=EnvironmentFile={'-' if optional == 'yes)' else ''}{path}")
     if reasons:
         return (), f"it cannot repeat these settings of {unit}: {', '.join(reasons)}"
