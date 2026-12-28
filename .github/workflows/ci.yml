@@ -117,6 +117,48 @@ jobs:
           asyncio.run(verify())
           PY
 
+  # The wheel archive of a release, from this source, installed without an index on each
+  # supported Python version. Each runner builds both archives and installs its own.
+  wheel-archive:
+    name: wheel-archive
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: |
+            3.11
+            3.13
+            3.14
+            3.12
+      - name: Install pinned uv
+        run: python -m pip install --disable-pip-version-check uv==0.13.7
+      - name: Build the archives
+        run: |
+          uv build --wheel --out-dir "$RUNNER_TEMP/dist"
+          python3 scripts/build_wheel_archives.py --wheel "$RUNNER_TEMP"/dist/*.whl --out "$RUNNER_TEMP/archives"
+      - name: Install from the archive without an index
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          python3 -I -m zipfile -e archives/*_linux_"$(dpkg --print-architecture)".zip wheels
+          version="$(basename dist/*.whl | cut -d- -f2)"
+          for python in 3.11 3.12 3.13 3.14; do
+            "python$python" -m venv "venv-$python"
+            "venv-$python/bin/pip" install --isolated --no-cache-dir --no-index --find-links wheels \
+              "privilege-broker==$version"
+            "venv-$python/bin/privilege-broker-worker" --help
+            "venv-$python/bin/privilege-broker-dispatcher" --help
+          done
+
   go:
     name: go
     runs-on: ubuntu-24.04

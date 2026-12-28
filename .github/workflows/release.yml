@@ -1,5 +1,5 @@
 # The version tag that release-please creates starts this workflow. It checks the
-# tag, builds the wheel and the MCP server, publishes the image and only then
+# tag, builds the wheel, the wheel archives and the MCP server, publishes the image and only then
 # publishes the draft GitHub Release with the files, so a visible release means
 # that the image can be pulled. docs/releases.md has the rules of a release and
 # how to continue a failed one.
@@ -56,6 +56,39 @@ jobs:
         with:
           command: privilege-broker-worker --help
 
+  # Puts the released wheel and its dependencies into one archive for each architecture.
+  # It holds no write grant.
+  wheels:
+    needs: [verify, python]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install pinned uv
+        run: python -m pip install --disable-pip-version-check uv==0.13.7
+      # The artifact of the python job, so the archive holds the released file, not a second build.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-python
+          path: ${{ runner.temp }}/package
+      - name: Build the archives
+        run: python3 scripts/build_wheel_archives.py --wheel "$RUNNER_TEMP"/package/*.whl --out "$RUNNER_TEMP/wheels"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          # The finalize job attaches every artifact with a name that starts with release-.
+          name: release-wheels
+          path: ${{ runner.temp }}/wheels/*.zip
+          if-no-files-found: error
+          overwrite: true
+
   # Builds the Go archives. It holds no write grant.
   mcp-server:
     needs: verify
@@ -97,7 +130,7 @@ jobs:
   # Writes the image digest into the notes of the draft, then attaches the files and
   # SHA256SUMS, attests them and publishes the release.
   finalize:
-    needs: [verify, image, python, mcp-server]
+    needs: [verify, image, python, wheels, mcp-server]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
