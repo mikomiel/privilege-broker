@@ -40,12 +40,33 @@ database. A second node does not know that the lease was used.
 If the node has a dispatcher already, do not start here. Read
 [replace a dispatcher](#replace-a-dispatcher-that-was-installed-another-way).
 
-First collect the wheels on a build machine, in a clone of this repository.
-Start with an empty `wheels` directory, because pip can select an old wheel. Pip
-selects wheels for the system on which it runs, so the build machine must be a
-Linux system with glibc and the node's processor architecture. Its glibc must not
-be newer than the node's. If the node's Python is not 3.11, change the version in
-the `pip download` command. Pip checks each dependency against the hash in `uv.lock`.
+Work on another machine, in a new clone of the release tag, because the clone has
+the sample files of that version. The commands replace its directory `wheels`.
+
+```sh
+git clone --branch vX.Y.Z --depth 1 https://github.com/mikomiel/privilege-broker.git
+cd privilege-broker
+```
+
+First get the wheels. A release after 0.13.0 has one archive for each processor
+architecture, `amd64` or `arm64`, with all wheels for Python 3.11 to 3.14 and
+glibc 2.17 or newer. With the GitHub CLI, download the archive for the node's
+architecture, verify it as [releases](releases.md) describes, and unpack it only
+when the check passes:
+
+```sh
+file=privilege-broker-wheels_X.Y.Z_linux_amd64.zip
+gh release download vX.Y.Z --repo mikomiel/privilege-broker --pattern "$file"
+gh attestation verify "$file" --repo mikomiel/privilege-broker \
+    --signer-workflow mikomiel/privilege-broker/.github/workflows/release.yml \
+    --source-ref refs/tags/vX.Y.Z &&
+    rm -rf wheels && python3 -m zipfile -e "$file" wheels
+```
+
+Releases up to 0.13.0 have no archive. For them, this machine must have the node's
+architecture and a glibc that is not newer than the node's. Collect the wheels
+there. If the node's Python is not 3.11, change the version in the `pip download`
+command.
 
 ```sh
 rm -rf wheels
@@ -158,8 +179,8 @@ permission. Remove it too.
 [`privilege-broker-updater upgrade`](component-updates.md#update-a-node) does this with a check and an
 explicit way back. After its first use, do not run `pip` as below.
 
-Upgrade when no request is pending. Collect the wheels of the version that you
-want in an empty directory, as for the installation. Then name that version and
+Upgrade when no request is pending. Get the wheels of the version that you want
+in an empty directory, as for the installation. Then name that version and
 make pip replace the installed files:
 
 ```sh
