@@ -182,9 +182,16 @@ def host(tmp_path, monkeypatch) -> Host:
 def test_the_steps_stop_the_closed_service_and_keep_a_backup(host) -> None:
     result = host.update()
     backup = host.files.data / "update-backup"
+    db_stat = host.files.database.lstat()
     assert backup.read_text() == COPY
     assert result == updater.Exchange(
-        updater.Release("0.10.0", DIGEST), OLD, NEW, hashlib.sha256(COPY.encode()).hexdigest(), backup.stat().st_ino
+        updater.Release("0.10.0", DIGEST),
+        OLD,
+        NEW,
+        hashlib.sha256(COPY.encode()).hexdigest(),
+        backup.stat().st_ino,
+        db_stat.st_uid,
+        db_stat.st_gid,
     )
     assert host.state() == State("open", image=OLD, failed=DIGEST)
     assert host.now()["container"] is None
@@ -493,6 +500,19 @@ def test_the_size_of_the_database_counts_its_wal_file(host) -> None:
         (host.files.data / "broker.sqlite3-wal").write_bytes(b"x" * 1000)
         assert (alone, storage.database_bytes()) == (host.files.database.stat().st_size, alone + 1000)
         assert all(free > 0 for free in storage.free_bytes())
+
+
+def test_free_space_accounts_for_backup_and_staged_restore(host, monkeypatch) -> None:
+    mib = 1 << 20
+    monkeypatch.setattr(updater, "_MARGIN", 16 * mib)
+    monkeypatch.setattr(updater_storage.Storage, "database_bytes", lambda _: 32 * mib)
+    with host.files.open() as storage:
+        for free in (52 * mib, 80 * mib - 1):
+            monkeypatch.setattr(storage, "free_bytes", lambda free=free: (free, 16 * mib))
+            with pytest.raises(UpdaterError, match=f"free space: {80 * mib} bytes"):
+                updater._require_space(storage)
+        monkeypatch.setattr(storage, "free_bytes", lambda: (80 * mib, 16 * mib))
+        assert updater._require_space(storage) == 48 * mib
 
 
 SECRET = "synthetic-secret"
