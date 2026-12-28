@@ -145,8 +145,14 @@ def get(path):
         return json.load(reply)
 
 
-show("admins", database.execute("SELECT admin_id, display_name FROM broker_admins").fetchall())
-show("passkeys", database.execute("SELECT credential_id, operator, hex(public_key) FROM broker_passkeys").fetchall())
+# As ACTIVE_PASSKEYS in core/passkeys.py: a passkey without its record or its admin has no authority.
+query = """
+    SELECT p.credential_id, p.operator, a.admin_id, a.display_name, hex(a.user_handle), hex(p.public_key)
+    FROM broker_passkeys p
+    JOIN broker_passkey_records r ON r.credential_id = p.credential_id AND r.revoked_at IS NULL
+    JOIN broker_admins a ON a.admin_id = r.admin_id AND a.removed_at IS NULL
+"""
+show("active passkeys", database.execute(query).fetchall())
 ((request,),) = database.execute("SELECT request_id FROM broker_requests").fetchall()
 query = "SELECT created_at, event, summary FROM broker_audit_events WHERE request_id = ? ORDER BY rowid"
 show("audit", database.execute(query, (request,)).fetchall())
