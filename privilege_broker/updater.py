@@ -140,17 +140,27 @@ class Exchange:
 
 def approved_release(pin: str) -> Release:
     """Return the release that has consent. The pin file is the only source."""
+    parent, name = os.path.split(pin)
+    if name in ("", ".", ".."):
+        raise UpdaterError("consent: the pin file cannot be read: invalid file name")
+    directory = updater_storage.open_consent_directory(parent, owner=_PIN_OWNER)
     try:
         # O_NONBLOCK: the open of a FIFO must not wait for a writer.
-        with open(pin, "rb", opener=lambda path, flags: os.open(path, flags | os.O_NONBLOCK | os.O_CLOEXEC)) as file:
+        # O_NOFOLLOW: a link in the place of the pin file is refused.
+        flags = os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+        with open(name, "rb", opener=lambda path, mode: os.open(path, mode | flags, dir_fd=directory)) as file:
             status = os.fstat(file.fileno())
             if not stat.S_ISREG(status.st_mode):
                 raise UpdaterError("consent: the pin file is not a regular file")
+            if status.st_nlink != 1:
+                raise UpdaterError("consent: the pin file has more than one hard link")
             if status.st_uid != _PIN_OWNER or status.st_mode & 0o022:
                 raise UpdaterError("consent: the pin file must belong to root, without group or other write access")
             content = file.read(_PIN_LIMIT)
     except OSError as exc:
         raise UpdaterError(f"consent: the pin file cannot be read: {exc.strerror}") from exc
+    finally:
+        os.close(directory)
     match = _PIN.fullmatch(content.decode("ascii", errors="replace"))
     if match is None:
         raise UpdaterError(f"consent: the pin file must be one line {_IMAGE}:X.Y.Z@sha256:DIGEST")
@@ -383,9 +393,21 @@ def _release_notice(known: str, pin: str, container: str) -> None:
         print(f"Newer release: {latest}. Notes: {_NOTES}{latest}{hint} Approve it with: {approve}")
 
 
+@contextmanager
+def _pinned_home(directory: str) -> Iterator[None]:
+    """Pin HOME for child tools without leaking the change to in-process callers."""
+    previous = os.environ.get("HOME")
+    os.environ["HOME"] = directory
+    try:
+        yield
+    finally:
+        os.environ.pop("HOME", None) if previous is None else os.environ.__setitem__("HOME", previous)
+
+
 def check(pin: str, container: str, notice: bool) -> int:
     """Return 0 when the approved version runs and 3 when an attested update waits."""
-    version, _, release = find_update(pin, container)
+    with _pinned_home(updater_storage.ensure_state_directory()):
+        version, _, release = find_update(pin, container)
     if release is None:
         print(f"The approved version {version} runs.")
     else:
