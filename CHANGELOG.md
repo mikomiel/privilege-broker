@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.15.0](https://github.com/mikomiel/privilege-broker/compare/v0.14.0...v0.15.0) (2026-12-28)
+
+
+### Features
+
+* **updater:** check the lease key and the worker after an update ([#365](https://github.com/mikomiel/privilege-broker/issues/365)) ([1f51ea7](https://github.com/mikomiel/privilege-broker/commit/1f51ea7cdf879838414a174cf95520e97276ac92)), refs [#327](https://github.com/mikomiel/privilege-broker/issues/327)
+* **version:** recognize unifi-mcp and unifi-executor in Component-Version ([#374](https://github.com/mikomiel/privilege-broker/issues/374)) ([1616a64](https://github.com/mikomiel/privilege-broker/commit/1616a64ea7f0a4355f148c6602d48596b5be1ed3)), refs [#369](https://github.com/mikomiel/privilege-broker/issues/369)
+* **worker:** contact the broker regularly also without a request ([#367](https://github.com/mikomiel/privilege-broker/issues/367)) ([ff09426](https://github.com/mikomiel/privilege-broker/commit/ff09426a90ca52cba45e1d73669344e56aaf6034)), refs [#327](https://github.com/mikomiel/privilege-broker/issues/327)
+
+
+### Bug Fixes
+
+* **dispatcher,updater:** keep --check side-effect-free and harden wrapper/input checks ([#383](https://github.com/mikomiel/privilege-broker/issues/383)) ([7afbe70](https://github.com/mikomiel/privilege-broker/commit/7afbe70ade07de5ff9929f0b617928adb478532e))
+* **updater:** align systemd unit sandbox and managed-directory checks ([#389](https://github.com/mikomiel/privilege-broker/issues/389)) ([ad6928f](https://github.com/mikomiel/privilege-broker/commit/ad6928fe85bc8df990ff17ae968f19088a9b48f7))
+* **updater:** forward lowercase proxy env, harden redaction, and reject negative seen ([#385](https://github.com/mikomiel/privilege-broker/issues/385)) ([81906da](https://github.com/mikomiel/privilege-broker/commit/81906da3ae17e3cb4209c0eae43a096ebbc57b80))
+* **updater:** keep database and backup consistent during trial recovery ([#382](https://github.com/mikomiel/privilege-broker/issues/382)) ([74359b3](https://github.com/mikomiel/privilege-broker/commit/74359b331de7b8968a198432d27a5610ab2a2396)), refs [#327](https://github.com/mikomiel/privilege-broker/issues/327)
+* **updater:** validate consent paths and tool HOME before running tools ([#390](https://github.com/mikomiel/privilege-broker/issues/390)) ([a49c7e8](https://github.com/mikomiel/privilege-broker/commit/a49c7e886ac783c13079eb784895fe34a678379e)), refs [#375](https://github.com/mikomiel/privilege-broker/issues/375) [#327](https://github.com/mikomiel/privilege-broker/issues/327)
+* **version:** record Component-Version only on authorized provider calls ([#379](https://github.com/mikomiel/privilege-broker/issues/379)) ([7c89011](https://github.com/mikomiel/privilege-broker/commit/7c890115c18bfa86aab8d037040f855a2a9c8c36)), refs [#327](https://github.com/mikomiel/privilege-broker/issues/327)
+
 ## [0.14.0](https://github.com/mikomiel/privilege-broker/compare/v0.13.0...v0.14.0) (2026-12-28)
 
 
