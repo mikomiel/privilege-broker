@@ -54,6 +54,7 @@ from .core.pickup import (
 from .core.refusals import Refusal
 from .core.request_body import InputError, JsonObject
 from .core.signing import SigningKey
+from .core.version import UNIFI_EXECUTOR_COMPONENTS, UNIFI_REQUESTER_COMPONENTS, ComponentVersions
 from .notifications import unifi_approval_message
 from .ui.labels import UniFiDisplayLabels
 from .ui.pages import html_page
@@ -1202,6 +1203,7 @@ def install_unifi_routes(
     template: str,
     notify: Callable[[str, str], None] | None,
     plain_notices: bool = False,
+    component_versions: ComponentVersions | None = None,
 ) -> tuple[TrustedProxyMtlsExtractor, ...]:
     """Bind the provider to the shared passkey and audit database.
 
@@ -1320,6 +1322,18 @@ def install_unifi_routes(
 
     requester = Depends(requester_client)
     worker_client = Depends(executor_client)
+
+    def note_requester_version(client: VerifiedClient, request: Request) -> None:
+        if component_versions is not None:
+            component_versions.note(
+                client.identity, request.headers, allowed_components=UNIFI_REQUESTER_COMPONENTS
+            )
+
+    def note_executor_version(client: VerifiedClient, request: Request) -> None:
+        if component_versions is not None:
+            component_versions.note(
+                client.identity, request.headers, allowed_components=UNIFI_EXECUTOR_COMPONENTS
+            )
 
     def _operator(request: Request, *, changing: bool = False) -> None:
         tokens = request.headers.getlist("x-unifi-broker-operator")
@@ -1457,6 +1471,7 @@ def install_unifi_routes(
             _scope_ref(body),
             requires_reorder=_proposal_requires_reorder(body),
         )
+        replay_reply: dict[str, Any] | None = None
         with store.lock:
             with store.transaction():
                 if key is not None:
@@ -1468,44 +1483,50 @@ def install_unifi_routes(
                         if (first["digest"], first["source"]) != (digest, client.source_ip):
                             raise Refusal(409, Code.IDEMPOTENCY_CONFLICT, IDEMPOTENCY_CONFLICT)
                         response.status_code = 200
-                        return _create_reply(dict(first), now)
-                    _authorize_proposal(body, policy)
-                pending = table.execute(
-                    """
-                    SELECT COUNT(*) FROM unifi_broker_requests
-                    WHERE status = 'pending' AND expires_at > ? AND requester = ?
-                    """,
-                    (now, client.identity),
-                ).fetchone()[0]
-                if pending >= MAX_PENDING_REQUESTS_PER_IDENTITY:
-                    raise Refusal(429, Code.PENDING_LIMIT_REACHED, str(PendingLimitError()))
-                table.execute(
-                    """
-                    INSERT INTO unifi_broker_requests
-                        (request_id, proposal, digest, requester, source, status, expires_at, scope_key, created_at,
-                         idempotency_key)
-                    VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)
-                    """,
-                    (
+                        replay_reply = _create_reply(dict(first), now)
+                if replay_reply is None:
+                    if key is not None:
+                        _authorize_proposal(body, policy)
+                    pending = table.execute(
+                        """
+                        SELECT COUNT(*) FROM unifi_broker_requests
+                        WHERE status = 'pending' AND expires_at > ? AND requester = ?
+                        """,
+                        (now, client.identity),
+                    ).fetchone()[0]
+                    if pending >= MAX_PENDING_REQUESTS_PER_IDENTITY:
+                        raise Refusal(429, Code.PENDING_LIMIT_REACHED, str(PendingLimitError()))
+                    table.execute(
+                        """
+                        INSERT INTO unifi_broker_requests
+                            (request_id, proposal, digest, requester, source, status, expires_at, scope_key,
+                             created_at, idempotency_key)
+                        VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)
+                        """,
+                        (
+                            request_id,
+                            proposal,
+                            digest,
+                            client.identity,
+                            client.source_ip,
+                            now + REQUEST_TTL,
+                            scope_key,
+                            now,
+                            key,
+                        ),
+                    )
+                    append_event(
+                        store,
                         request_id,
-                        proposal,
-                        digest,
-                        client.identity,
-                        client.source_ip,
-                        now + REQUEST_TTL,
-                        scope_key,
+                        "unifi_request_created",
+                        f"{body.operation} by {client.identity}, digest {digest}",
                         now,
-                        key,
-                    ),
-                )
-                append_event(
-                    store,
-                    request_id,
-                    "unifi_request_created",
-                    f"{body.operation} by {client.identity}, digest {digest}",
-                    now,
-                )
-            reply = _create_reply(_row(UUID(request_id)), now)
+                    )
+            if replay_reply is None:
+                reply = _create_reply(_row(UUID(request_id)), now)
+        if replay_reply is not None:
+            note_requester_version(client, request)
+            return replay_reply
         if notify is not None:
             target_summary, change_summary = summarize_unifi_notification(
                 body.model_dump(mode="json"), policy.labels
@@ -1520,6 +1541,7 @@ def install_unifi_routes(
                 plain=plain_notices,
             )
             background_tasks.add_task(notify, request_id, content)
+        note_requester_version(client, request)
         return reply
 
     @app.get(API_PREFIX)
@@ -1542,7 +1564,9 @@ def install_unifi_routes(
                     _LIST_REQUESTS_BY_STATUS_SQL,
                     (client.identity, client.source_ip, now, status, limit),
                 ).fetchall()
-            return {"requests": [_summary(dict(row), now) for row in rows]}
+            payload = {"requests": [_summary(dict(row), now) for row in rows]}
+        note_requester_version(client, request)
+        return payload
 
     @app.get(API_PREFIX + "/{request_id}")
     @agent_limit(limiter, "300/minute")
@@ -1556,7 +1580,9 @@ def install_unifi_routes(
             row = _row(request_id)
             if (row["requester"], row["source"]) != (client.identity, client.source_ip):
                 raise Refusal(404, Code.REQUEST_NOT_FOUND, "request not found")
-            return _status_reply(row, int(time.time()))
+            reply = _status_reply(row, int(time.time()))
+        note_requester_version(client, request)
+        return reply
 
     @app.get(API_PREFIX + "/{request_id}/approval", response_class=HTMLResponse, dependencies=operator_only)
     @limiter.limit("30/minute", key_func=identity_key)
@@ -1699,22 +1725,25 @@ def install_unifi_routes(
     ) -> dict[str, list[str]]:
         scopes = _scopes_for_capabilities(policy, _executor_capabilities(request))
         if not scopes:
-            return {"request_ids": [], "recover_ids": []}
-        scope_count = len(scopes)
-        with store.lock:
-            now = int(time.time())
-            rows = table.execute(
-                _work_approved_sql(scope_count),
-                (*scopes, now),
-            ).fetchall()
-            recover = table.execute(
-                _work_recover_sql(scope_count),
-                (worker.identity, *scopes, GRANT_TTL, now),
-            ).fetchall()
-        return {
-            "request_ids": [row["request_id"] for row in rows],
-            "recover_ids": [row["request_id"] for row in recover],
-        }
+            payload: dict[str, list[str]] = {"request_ids": [], "recover_ids": []}
+        else:
+            scope_count = len(scopes)
+            with store.lock:
+                now = int(time.time())
+                rows = table.execute(
+                    _work_approved_sql(scope_count),
+                    (*scopes, now),
+                ).fetchall()
+                recover = table.execute(
+                    _work_recover_sql(scope_count),
+                    (worker.identity, *scopes, GRANT_TTL, now),
+                ).fetchall()
+            payload = {
+                "request_ids": [row["request_id"] for row in rows],
+                "recover_ids": [row["request_id"] for row in recover],
+            }
+        note_executor_version(worker, request)
+        return payload
 
     @app.get(API_PREFIX + "/{request_id}/recovery")
     @agent_limit(limiter, "120/minute")
@@ -1740,7 +1769,9 @@ def install_unifi_routes(
             _authorize_scope(capability, scope, policy, requires_reorder=requires_reorder)
             if capability not in caps:
                 raise Refusal(409, Code.CAPABILITY_MISSING, "executor does not advertise required capability")
-            return {"proposal": proposal_dict}
+            reply = {"proposal": proposal_dict}
+        note_executor_version(worker, request)
+        return reply
 
     @app.post(API_PREFIX + "/{request_id}/claim")
     @agent_limit(limiter, "120/minute")
@@ -1791,6 +1822,7 @@ def install_unifi_routes(
                 f"executor {client.identity}, digest {row['digest']}",
                 now,
             )
+        note_executor_version(client, request)
         return {"grant": grant, "signature": b64encode(signature), "proposal": proposal.model_dump(mode="json")}
 
     @app.post(API_PREFIX + "/{request_id}/result")
@@ -1845,7 +1877,9 @@ def install_unifi_routes(
                 append_event(store, str(request_id), "unifi_execution_result", f"{body.state}: {body.code}", now)
                 if body.state == "uncertain":
                     open_case(store, "unifi", str(request_id), f"the executor reported {body.code}", now)
-            return _view(_row(request_id), now)
+            reply = _view(_row(request_id), now)
+        note_executor_version(client, request)
+        return reply
 
     return requesters, executor
 

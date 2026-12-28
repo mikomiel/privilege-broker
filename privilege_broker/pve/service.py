@@ -109,7 +109,7 @@ from ..core.registrations import (
 )
 from ..core.replies import HttpReplies, ReplyCounterLayer
 from ..core.request_body import InputError, JsonObject, install_request_body_rules
-from ..core.version import ComponentVersions
+from ..core.version import COMPONENTS, ComponentVersions
 from ..identity_notices import IdentityNotices
 from ..notifications import (
     DiscordNotifier,
@@ -1339,6 +1339,9 @@ def create_broker_app(
     agent_extractors = [extractor]
     component_versions = ComponentVersions()
 
+    def note_pve_version(client: VerifiedClient, request: Request) -> None:
+        component_versions.note(client.identity, request.headers, allowed_components=COMPONENTS)
+
     @app.middleware("http")
     async def attach_mtls_identity(request: Request, call_next: Any) -> Any:
         """Expose the verified identity of an agent, of any provider, to the checks and limits."""
@@ -1348,7 +1351,6 @@ def create_broker_app(
             except PermissionError:
                 continue
             bind_identity(request, client)
-            component_versions.note(client.identity, request.headers)
             break
         return await call_next(request)
 
@@ -1425,6 +1427,7 @@ def create_broker_app(
                 plain=notifier.backend == "ntfy",
             )
             background_tasks.add_task(_notify, notifier, store, request_id, content)
+        note_pve_version(client, request)
         return {
             "request_id": request_id,
             "status": view["status"],
@@ -1450,9 +1453,11 @@ def create_broker_app(
         if row["mtls_identity"] != client.identity or row["observed_source_ip"] != client.source_ip:
             raise Refusal(403, Code.ACCESS_DENIED, "access denied")
         try:
-            return _agent_status_view(row)
+            view = _agent_status_view(row)
         except ValueError as exc:
             raise _http_error(exc) from exc
+        note_pve_version(client, request)
+        return view
 
     @app.get("/v1/broker/requests/{request_id}/lease")
     @agent_limit(limiter, "120/minute")
@@ -1466,6 +1471,7 @@ def create_broker_app(
             lease = store.fetch_lease(request_id, client)
         except ValueError as exc:
             raise _http_error(exc) from exc
+        note_pve_version(client, request)
         return lease
 
     @app.post("/v1/broker/requests/{request_id}/certificate")
@@ -1490,6 +1496,7 @@ def create_broker_app(
         except ValueError as exc:
             raise _http_error(exc) from exc
 
+        note_pve_version(client, request)
         if certificate == "not_ready":
             return {
                 "status": "not_ready",
@@ -1514,13 +1521,21 @@ def create_broker_app(
         client: VerifiedClient = mtls_client,
     ) -> dict[str, Any]:
         try:
-            return _agent_status_view(store.report_result(request_id, client, body.state, body.code))
+            view = _agent_status_view(store.report_result(request_id, client, body.state, body.code))
         except ValueError as exc:
             raise _http_error(exc) from exc
+        note_pve_version(client, request)
+        return view
 
     @app.get("/v1/broker/lease-public-key")
     @agent_limit(limiter, "60/minute")
     def lease_public_key(request: Request, response: Response) -> dict[str, str]:
+        try:
+            client = extractor.extract(request)
+        except PermissionError:
+            client = None
+        if client is not None:
+            note_pve_version(client, request)
         return {"public_key": signer.public_key_openssh(), "format": "openssh"}
 
     @app.post("/v1/broker/requests/{request_id}/cancel")
@@ -1535,6 +1550,7 @@ def create_broker_app(
             store.cancel(request_id, client)
         except ValueError as exc:
             raise _http_error(exc) from exc
+        note_pve_version(client, request)
         return {"status": "cancelled"}
 
     # ===================================================================
@@ -1754,6 +1770,7 @@ def create_broker_app(
             app, store, signer, verifier, limiter, refuse, unifi_policy, unifi_operator_token,
             rp_id, origin, APPROVAL_HTML_TEMPLATE, notify_unifi,
             plain_notices=notifier is not None and notifier.backend == "ntfy",
+            component_versions=component_versions,
         )
     install_operator_ui(
         app,
