@@ -37,6 +37,8 @@ _NEW = os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
 _HEX = r"[0-9a-f]{64}"
 _PATTERNS = {"image": _HEX, "previous": _HEX, "backup_sha256": _HEX, "failed": f"sha256:{_HEX}"}
 _REQUIRED = {"idle": (), "open": ("image",), "trial": ("previous", "backup_sha256", "backup_inode")}
+_LEGACY_OMITTED = frozenset({"database_uid", "database_gid"})
+_MAX_ID = 0xFFFFFFFE  # 0xFFFFFFFF is the (uid_t)-1 no-change sentinel in chown.
 
 
 class UpdaterError(RuntimeError):
@@ -53,6 +55,8 @@ class State:
     backup_sha256: str | None = None
     backup_inode: int | None = None
     failed: str | None = None  # The last digest that was tried without success.
+    database_uid: int | None = None
+    database_gid: int | None = None
 
     def __post_init__(self) -> None:
         valid = isinstance(self.phase, str) and self.phase in _REQUIRED
@@ -61,7 +65,12 @@ class State:
             value = getattr(self, name)
             valid = valid and (value is None or (isinstance(value, str) and re.fullmatch(pattern, value) is not None))
         inode = self.backup_inode
-        if not valid or not (inode is None or (type(inode) is int and inode > 0)):
+        valid = valid and (inode is None or (type(inode) is int and inode > 0))
+        uid, gid = self.database_uid, self.database_gid
+        ids_valid = (uid is None and gid is None) or (
+            type(uid) is int and type(gid) is int and 0 <= uid <= _MAX_ID and 0 <= gid <= _MAX_ID and uid != _ROOT_UID
+        )
+        if not valid or not ids_valid:
             raise ValueError("not a state of the updater")
 
 
@@ -160,6 +169,12 @@ def _sha256(descriptor: int) -> str:
     while chunk := os.read(descriptor, _CHUNK):
         digest.update(chunk)
     return digest.hexdigest()
+
+
+def _copy_all(source: int, target: int) -> None:
+    os.lseek(source, 0, os.SEEK_SET)
+    while chunk := os.read(source, _CHUNK):
+        write_all(target, chunk)
 
 
 def _write_file(directory: int, name: str, fill: Callable[[int], None], mode: int = 0o600) -> int:
@@ -301,7 +316,8 @@ class Storage:
     def remove_temporary_files(self) -> None:
         """Remove the incomplete files of an earlier run."""
         with _step("temporary files"):
-            for directory, name in ((self._state, _STATE), (self._data, _CLOSED), (self._data, _BACKUP)):
+            targets = ((self._state, _STATE), (self._data, _CLOSED), (self._data, _BACKUP), (self._data, self._name))
+            for directory, name in targets:
                 _remove(directory, name + _TEMPORARY)
                 os.fsync(directory)
 
@@ -348,49 +364,96 @@ class Storage:
             inode = _write_file(self._data, _BACKUP, fill)
         return digests[0], inode
 
+    def _can_recover_database(self) -> bool:
+        """Return whether an active trial has persisted owner IDs and closed-by-updater for recovery."""
+        with suppress(UpdaterError):
+            state = self.load_state()
+            return (
+                state.phase == "trial"
+                and state.database_uid is not None
+                and state.database_gid is not None
+                and self.has_closed_file()
+            )
+        return False
+
+    def _target_owner(self, state: State) -> tuple[int, int]:
+        if state.database_uid is not None and state.database_gid is not None:
+            if state.database_uid == _ROOT_UID:
+                raise UpdaterError("database: it belongs to root")
+            return state.database_uid, state.database_gid
+        database = self.database_status()
+        return database.st_uid, database.st_gid
+
+    def _install_backup_copy(
+        self, source: int, expected_sha256: str, uid: int, gid: int, check_stopped: Callable[[], None]
+    ) -> None:
+        staging = self._name + _TEMPORARY
+        _remove(self._data, staging)
+        staged = os.open(staging, _NEW, 0o600, dir_fd=self._data)
+        try:
+            os.fchmod(staged, 0o600)  # The umask does not count.
+            _copy_all(source, staged)
+            if _sha256(staged) != expected_sha256:
+                raise UpdaterError("return: the backup was changed")
+            os.fsync(staged)
+            staged_inode = os.fstat(staged).st_ino
+            check_stopped()
+            if not self.has_closed_file():
+                raise UpdaterError("return: the backup is only used in the phase trial, with closed-by-updater")
+            entry = _lstat(self._data, staging)
+            if entry is None or entry.st_ino != staged_inode:
+                raise UpdaterError("return: another file is in the place of the database")
+            for suffix in _SIDECARS:
+                _remove(self._data, self._name + suffix)
+            os.fsync(self._data)
+            os.fchown(staged, uid, gid)
+            os.fchmod(staged, 0o600)
+            os.fsync(staged)
+            os.rename(staging, self._name, src_dir_fd=self._data, dst_dir_fd=self._data)
+            if self.database_status().st_ino != staged_inode:
+                raise UpdaterError("return: another file is in the place of the database")
+            os.fsync(self._data)
+        except BaseException:
+            with suppress(OSError):
+                _remove(self._data, staging)
+                os.fsync(self._data)
+            raise
+        finally:
+            os.close(staged)
+
     def restore_backup(self, check_stopped: Callable[[], None]) -> None:
-        """Put the backup in the place of the database.
+        """Put a verified copy of the backup in the place of the database, keeping the backup intact.
 
         The caller stopped the service before. *check_stopped* raises if a
-        container of the service exists. A call after the rename changes no
-        file, also when the closed service then started on the database.
+        container of the service exists.
         """
         state = self.load_state()
         if state.phase != "trial" or not self.has_closed_file():
             raise UpdaterError("return: the backup is only used in the phase trial, with closed-by-updater")
         with _step("return"):
-            database = self.database_status()
+            uid, gid = self._target_owner(state)
             try:
                 descriptor = os.open(_BACKUP, _READ, dir_fd=self._data)
             except FileNotFoundError:
-                # A rename keeps the inode. A -wal file now belongs to the restored database.
-                if database.st_ino != state.backup_inode:
-                    raise UpdaterError("return: the backup is lost") from None
-                os.fsync(self._data)
-                return
+                # Legacy fallback: an earlier updater renamed update-backup onto the database.
+                with suppress(UpdaterError):
+                    if self.database_status().st_ino == state.backup_inode:
+                        os.fsync(self._data)
+                        return
+                raise UpdaterError("return: the backup is lost") from None
             try:
                 status = os.fstat(descriptor)
-                # An earlier run can have stopped after it gave the backup to the owner of the database.
+                # An earlier updater can have stopped after giving the backup to the owner of the database.
                 if (
                     not stat.S_ISREG(status.st_mode)
                     or status.st_nlink != 1
                     or status.st_ino != state.backup_inode
-                    or status.st_uid not in (os.geteuid(), database.st_uid)
+                    or status.st_uid not in (os.geteuid(), uid)
                 ):
                     raise UpdaterError(f"return: {_BACKUP} is not the backup of this update")
                 if _sha256(descriptor) != state.backup_sha256:
                     raise UpdaterError("return: the backup was changed")
-                check_stopped()
-                for suffix in _SIDECARS:
-                    _remove(self._data, self._name + suffix)
-                os.fsync(self._data)
-                os.fchown(descriptor, database.st_uid, database.st_gid)
-                os.fchmod(descriptor, 0o600)
-                os.fsync(descriptor)
-                os.rename(_BACKUP, self._name, src_dir_fd=self._data, dst_dir_fd=self._data)
-                if self.database_status().st_ino != state.backup_inode:
-                    raise UpdaterError("return: another file is in the place of the database")
-                os.fsync(self._data)
+                self._install_backup_copy(descriptor, state.backup_sha256, uid, gid, check_stopped)
             finally:
                 os.close(descriptor)
 
@@ -404,7 +467,13 @@ def _read_state(directory: int) -> tuple[State, str | None]:
     try:
         values = json.loads(content)
         names = {field.name for field in fields(State)} | {"database"}
-        if len(content) > _STATE_LIMIT or not isinstance(values, dict) or set(values) != names:
+        keys = set(values) if isinstance(values, dict) else set()
+        if (
+            len(content) > _STATE_LIMIT
+            or not isinstance(values, dict)
+            or not (names - _LEGACY_OMITTED <= keys <= names)
+            or (keys & _LEGACY_OMITTED) not in (set(), _LEGACY_OMITTED)
+        ):
             raise ValueError
         database = values.pop("database")
         return State(**values), database
@@ -481,7 +550,11 @@ def open_storage(database: str) -> Iterator[Storage]:
         with _step("database"):
             descriptors.append(_open_directory(directory))
         storage = Storage(*descriptors, database)
-        storage.database_status()
+        try:
+            storage.database_status()
+        except UpdaterError:
+            if not storage._can_recover_database():
+                raise
         yield storage
     finally:
         for descriptor in descriptors:

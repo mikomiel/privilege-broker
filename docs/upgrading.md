@@ -78,7 +78,10 @@ New and optional:
   `privilege_broker_component_last_call_timestamp_seconds`. With a worker of 0.15.0, you can use it
   for an alert when the worker makes no calls. It is 0 after a restart of the service, until the first call.
 - [`privilege-broker-state facts`](database.md#show-the-lease-key-and-the-last-calls) shows the
-  fingerprint of the lease key and the time of the last call of each component.
+  fingerprint of the lease key and the time of the last call of `worker`, `bridge`, and
+  `mcp_server` (from the metrics; UniFi clients are not included).
+- `Component-Version` now also recognizes `unifi-mcp` and `unifi-executor` for the signed-in
+  admin console under `Components`.
 
 ### Return to 0.14.0
 
