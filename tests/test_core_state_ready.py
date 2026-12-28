@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import re
 import socket
@@ -21,6 +22,8 @@ from test_server_extra import BLOCK
 from privilege_broker.core import state_command
 from privilege_broker.core.migrations import migrate
 from privilege_broker.core.state_command import main
+from privilege_broker.pve import state_command as command
+from privilege_broker.pve.authorization import LeaseSigner
 from privilege_broker.pve.service import BrokerStore
 
 ROOT = Path(__file__).parents[1]
@@ -331,3 +334,48 @@ def test_command_needs_no_server_package(token_file) -> None:
         )
     assert (result.returncode, result.stdout, result.stderr) == (0, "", "")
     assert calls == ["/ready", "/health"]
+
+
+@pytest.fixture
+def lease_key(tmp_path, monkeypatch) -> LeaseSigner:
+    signer = LeaseSigner.generate()
+    (tmp_path / "lease.pem").write_bytes(signer.to_pem())
+    monkeypatch.setenv("PVE_BROKER_LEASE_KEY_PATH", str(tmp_path / "lease.pem"))
+    return signer
+
+
+def test_facts_of_the_running_service_have_no_identity_and_no_secret(real_service, lease_key, capfd) -> None:
+    """The complete output: the fingerprint of ``ssh-keygen`` and one time for each fixed component."""
+    (real_service / "lease.pub").write_text(lease_key.public_key_openssh())
+    shown = subprocess.run(["ssh-keygen", "-lf", real_service / "lease.pub"], capture_output=True, text=True)
+    fingerprint = shown.stdout.split()[1]
+    assert command.main(["facts"]) == 0
+    nothing = {"worker": 0, "bridge": 0, "mcp_server": 0}
+    assert capfd.readouterr() == (json.dumps({"lease_key": fingerprint, "last_calls": nothing}) + "\n", "")
+
+    before = int(time.time())
+    connection = http.client.HTTPConnection(*state_command._SERVICE)
+    identity = {"x-pve-broker-mtls-identity": "agent-example", "x-pve-broker-mtls-source-ip": "192.0.2.10"}
+    connection.request("GET", "/health", headers=identity | {"Component-Version": "worker/6.6.6"})
+    connection.getresponse().read()
+    connection.close()
+    assert command.main(["facts"]) == 0
+    facts = json.loads(capfd.readouterr().out)
+    assert before <= facts["last_calls"].pop("worker") <= time.time()
+    assert facts == {"lease_key": fingerprint, "last_calls": {"bridge": 0, "mcp_server": 0}}
+
+
+@pytest.mark.parametrize(("status", "body"), [(404, b""), (200, b"synthetic-secret 1\n")])
+def test_facts_without_the_metric_is_a_failure_without_a_text_of_the_reply(
+    service, lease_key, capfd, status, body
+) -> None:
+    assert service({"/metrics": _reply(status, body)}) == [] and command.main(["facts"]) == 1
+    assert capfd.readouterr() == ("", "privilege-broker-state: the service gave no times of its components\n")
+
+
+def test_facts_does_not_show_the_content_of_an_unusable_key(service, tmp_path, lease_key, capfd) -> None:
+    calls = service({})
+    (tmp_path / "lease.pem").write_text("synthetic-secret")
+    assert command.main(["facts"]) == 1
+    expected = "privilege-broker-state: PVE_BROKER_LEASE_KEY_PATH names no usable lease key\n"
+    assert (capfd.readouterr(), calls) == (("", expected), [])

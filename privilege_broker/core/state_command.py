@@ -1,8 +1,9 @@
 """Command for the broker host: find work in progress, copy the database, check the service and its settings.
 
 It only reads the database, also while the service runs, and never migrates it.
-``ready`` does not open the database. It calls the running service.
-``check-config`` does neither. ``pve.state_command`` gives it, because the settings belong to the providers.
+``ready`` and ``facts`` do not open the database. They call the running service.
+``check-config`` does neither. ``pve.state_command`` gives it and the lease key of ``facts``, because the
+settings belong to the providers.
 ``docs/database.md`` describes the commands and their status codes.
 """
 
@@ -12,6 +13,7 @@ import argparse
 import http.client
 import json
 import os
+import re
 import signal
 import sqlite3
 import sys
@@ -37,6 +39,11 @@ _PORT_SETTING = "UVICORN_PORT"
 _READY_SECONDS = 15.0
 #: More than the refusal of a closed service needs.
 _REPLY_BYTES = 1024
+#: More than the metrics need.
+_METRICS_BYTES = 1024 * 1024
+_LAST_CALL = re.compile(
+    rb'^privilege_broker_component_last_call_timestamp_seconds\{component="([a-z_]{1,32})"\} ([0-9]{1,12})$', re.M
+)
 
 
 class StateCommandError(RuntimeError):
@@ -153,12 +160,14 @@ def _service_address(port: int | None) -> tuple[str, int]:
         raise StateCommandError(f"{_PORT_SETTING} must be a port in 1-65535") from None
 
 
-def _get(address: tuple[str, int], path: str, headers: Mapping[str, str]) -> tuple[int, bytes]:
+def _get(
+    address: tuple[str, int], path: str, headers: Mapping[str, str], limit: int = _REPLY_BYTES
+) -> tuple[int, bytes]:
     """Call the service directly: ``http.client`` uses no proxy and follows no redirect."""
     with closing(http.client.HTTPConnection(*address)) as connection:
         connection.request("GET", path, headers=headers)
         with connection.getresponse() as reply:
-            return reply.status, reply.read(_REPLY_BYTES)
+            return reply.status, reply.read(limit)
 
 
 def _is_closed_refusal(status: int, body: bytes) -> bool:
@@ -169,8 +178,9 @@ def _is_closed_refusal(status: int, body: bytes) -> bool:
     return status == 503 and isinstance(reply, dict) and reply.get("code") == Code.SERVICE_CLOSED
 
 
-def ready(*, closed: bool, port: int | None = None) -> None:
-    """Return only when the service is ready and, with *closed*, also refuses calls.
+@contextmanager
+def _monitoring(port: int | None = None) -> Iterator[tuple[tuple[str, int], dict[str, str]]]:
+    """Give the address of the service and the header with the token, for calls within the time limit.
 
     No message contains the token or a text that the service sent.
     """
@@ -184,21 +194,43 @@ def ready(*, closed: bool, port: int | None = None) -> None:
                 token = load_token(Path(token_file))
             except ValueError as exc:
                 raise StateCommandError(f"{_TOKEN_SETTING} is invalid: {exc}") from None
-            status, _ = _get(address, "/ready", {"Authorization": f"Bearer {token}"})
-            if status != 200:
-                raise StateCommandError(f"/ready replied with status {status}, not 200")
-            if closed and not _is_closed_refusal(*_get(address, "/health", {})):
-                raise StateCommandError("the service is not closed")
+            yield address, {"Authorization": f"Bearer {token}"}
     except TimeoutError:
         raise StateCommandError("the service did not answer in time") from None
     except (OSError, http.client.HTTPException):
         raise StateCommandError("the service did not give a usable reply") from None
 
 
-def main(argv: list[str] | None = None, *, check_config: Callable[[], None] | None = None) -> int:
+def ready(*, closed: bool, port: int | None = None) -> None:
+    """Return only when the service is ready and, with *closed*, also refuses calls."""
+    with _monitoring(port) as (address, headers):
+        status, _ = _get(address, "/ready", headers)
+        if status != 200:
+            raise StateCommandError(f"/ready replied with status {status}, not 200")
+        if closed and not _is_closed_refusal(*_get(address, "/health", {})):
+            raise StateCommandError("the service is not closed")
+
+
+def last_calls() -> dict[str, int]:
+    """Return the time of the last call of each component from the metrics of the running service."""
+    with _monitoring() as (address, headers):
+        status, body = _get(address, "/metrics", headers, _METRICS_BYTES)
+    found = {name.decode(): int(seen) for name, seen in _LAST_CALL.findall(body)}
+    if status != 200 or not found:
+        raise StateCommandError("the service gave no times of its components")
+    return found
+
+
+def main(
+    argv: list[str] | None = None,
+    *,
+    check_config: Callable[[], None] | None = None,
+    lease_key: Callable[[], str] | None = None,
+) -> int:
     """Return 0 for success, 1 when the command cannot do its work, 3 with work in progress.
 
-    *check_config* raises ``StateCommandError`` for an invalid setting.
+    *check_config* raises ``StateCommandError`` for an invalid setting. *lease_key* does the same, and
+    returns the fingerprint of the public lease key.
     """
     parser = argparse.ArgumentParser(
         prog="privilege-broker-state",
@@ -217,11 +249,17 @@ def main(argv: list[str] | None = None, *, check_config: Callable[[], None] | No
     command.add_argument("--port", type=tcp_port, help=f"port of the service; default: {_PORT_SETTING}, else 8940")
     if check_config is not None:
         commands.add_parser("check-config", help="check all settings of the service in the environment")
+    if lease_key is not None:
+        text = "write the fingerprint of the public lease key and the last calls of the components as JSON"
+        commands.add_parser("facts", help=text)
     arguments = parser.parse_args(argv)
     try:
         if arguments.command == "check-config":
             check_config()
             print("the settings are valid")
+            return 0
+        if arguments.command == "facts":
+            print(json.dumps({"lease_key": lease_key(), "last_calls": last_calls()}))
             return 0
         if arguments.command == "ready":
             ready(closed=arguments.closed, port=arguments.port)
