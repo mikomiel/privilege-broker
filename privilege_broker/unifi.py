@@ -1724,24 +1724,26 @@ def install_unifi_routes(
         request: Request, response: Response, worker: VerifiedClient = worker_client
     ) -> dict[str, list[str]]:
         scopes = _scopes_for_capabilities(policy, _executor_capabilities(request))
-        note_executor_version(worker, request)
         if not scopes:
-            return {"request_ids": [], "recover_ids": []}
-        scope_count = len(scopes)
-        with store.lock:
-            now = int(time.time())
-            rows = table.execute(
-                _work_approved_sql(scope_count),
-                (*scopes, now),
-            ).fetchall()
-            recover = table.execute(
-                _work_recover_sql(scope_count),
-                (worker.identity, *scopes, GRANT_TTL, now),
-            ).fetchall()
-        return {
-            "request_ids": [row["request_id"] for row in rows],
-            "recover_ids": [row["request_id"] for row in recover],
-        }
+            payload: dict[str, list[str]] = {"request_ids": [], "recover_ids": []}
+        else:
+            scope_count = len(scopes)
+            with store.lock:
+                now = int(time.time())
+                rows = table.execute(
+                    _work_approved_sql(scope_count),
+                    (*scopes, now),
+                ).fetchall()
+                recover = table.execute(
+                    _work_recover_sql(scope_count),
+                    (worker.identity, *scopes, GRANT_TTL, now),
+                ).fetchall()
+            payload = {
+                "request_ids": [row["request_id"] for row in rows],
+                "recover_ids": [row["request_id"] for row in recover],
+            }
+        note_executor_version(worker, request)
+        return payload
 
     @app.get(API_PREFIX + "/{request_id}/recovery")
     @agent_limit(limiter, "120/minute")

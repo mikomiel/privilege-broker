@@ -397,6 +397,20 @@ def test_note_enforces_allowed_components_and_bridge_for_mcp_server(monkeypatch)
         assert not [entry for entry in versions.entries() if entry[1] == "MCP server"]
 
 
+def test_bare_component_header_without_slash_does_not_advance_last_calls(monkeypatch) -> None:
+    now = iter((10, 20))
+    monkeypatch.setattr(version.time, "time", lambda: next(now))
+
+    versions = version.ComponentVersions()
+    versions.note("a", Headers({COMPONENT: "bridge", SERVER: "1.2.3"}), allowed_components=version.COMPONENTS)
+    versions.note("b", Headers({COMPONENT: "worker"}), allowed_components=version.COMPONENTS)
+    assert versions.last_calls() == {"worker": 0, "bridge": 0, "mcp_server": 0}
+    assert [(i, c, r) for i, c, r, _ in versions.entries()] == [
+        ("a", "unknown", "unknown"),
+        ("b", "unknown", "unknown"),
+    ]
+
+
 def _metric_last_calls(client) -> dict[str, str]:
     text = client.get("/metrics", headers=MONITORING).text
     return dict(re.findall(r'^privilege_broker_component_last_call\w+\{component="(.+)"\} (\d+)$', text, re.M))

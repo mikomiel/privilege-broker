@@ -82,8 +82,8 @@ class ComponentVersions:
         allowed_components: frozenset[str] = REPORTED_COMPONENTS,
     ) -> None:
         """Record one authorized call with the headers of its request. The caller must have verified *identity*."""
-        component, _, reported = _single(headers.getlist(COMPONENT_HEADER)).partition("/")
-        if component not in allowed_components:
+        component, sep, reported = _single(headers.getlist(COMPONENT_HEADER)).partition("/")
+        if not sep or component not in allowed_components:
             component = reported = UNKNOWN_VERSION
         found = {component: plain_version(reported)}
         if component == "bridge" and (servers := headers.getlist(MCP_SERVER_HEADER)):
