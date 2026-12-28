@@ -16,6 +16,12 @@ uv run python scripts/previous_release.py /tmp/previous
 PRIVILEGE_BROKER_PREVIOUS=/tmp/previous uv run python -m pytest -q tests/test_previous_release.py
 ```
 
+The CI job `release-trial` updates the newest public release to the source of the pull
+request, on amd64 and arm64, with a database that the public release wrote. It runs for each
+change of the package, the image or the sample files of the updater, so also for a release PR.
+It fails if the update or the return loses data. See
+[the trial](updater.md#trial-on-a-disposable-host).
+
 Release-please is the single owner of version and changelog updates. It uses
 `release-please-config.json` and `.release-please-manifest.json` to propose
 one release PR after release-relevant conventional commits. That PR bumps
