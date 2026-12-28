@@ -515,7 +515,12 @@ The state file `/var/lib/privilege-broker-updater/state.json` is JSON:
    backup metadata (`previous`, `backup_sha256`, `backup_inode`) in the state so a
    person can decide whether to keep the new version or restore `update-backup`.
    When `closed-by-updater` is still on disk, it stays there so later runs keep
-   failing until a person acts.
+   failing until a person acts. Prefer keeping the live database: restoring
+   `update-backup` after possible live access can re-enable revoked passkeys or
+   ended sessions, so complete steps 3 to 6 of
+   [Restore a backup](database.md#restore-a-backup) while closed (wait 5 minutes,
+   sign out all sessions, check and revoke passkeys, rotate audit export) before
+   reopening; see [The backup of the updater](database.md#the-backup-of-the-updater).
 
 3. Only if you replace the database: set `backup` to the path of the backup. The
    present files go to the evidence, because an old `-wal` file can damage the

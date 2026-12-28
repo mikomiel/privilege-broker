@@ -663,12 +663,13 @@ def _check_settings(service: Service, image: str) -> None:
 
 
 def _require_space(storage: Storage) -> int:
-    """Fail without the free space for a backup and the state. Return the size limit of the backup."""
-    needed = storage.database_bytes() + _MARGIN
+    """Fail without space for the backup, a staged restore and the state. Return the backup size limit."""
+    size = storage.database_bytes()
+    limit, needed = size + _MARGIN, 2 * size + _MARGIN
     beside, state = storage.free_bytes()
     if beside < needed or state < _MARGIN:
         raise UpdaterError(f"free space: {needed} bytes next to the database and {_MARGIN} for the state are needed")
-    return needed
+    return limit
 
 
 def _check_work(storage: Storage, service: Service, running: str) -> int:
