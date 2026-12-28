@@ -76,10 +76,12 @@ The operations that exist today:
 | UniFi firewall policies | `create`, `update`, `delete`, `reorder`, `policy_batch` |
 | UniFi traffic matching lists | `traffic_list_create`, `traffic_list_update`, `traffic_list_delete` |
 
-For UniFi, this project has the approval part only: you need your own program
-that applies an approved change
+For UniFi, this project has the approval part only. The companion
+[`mikomiel/unifi-agent-mcp`](https://github.com/mikomiel/unifi-agent-mcp)
+repository provides the UniFi Network MCP server (`unifi-agent-mcp`) and
+executor (`unifi-firewall-executor`) that apply approved changes
 ([UniFi firewall approvals](docs/configuration.md#unifi-firewall-approvals)).
-The MCP tools cover Proxmox VE only.
+This repository's built-in MCP server covers Proxmox VE only.
 
 ## Try it in a few minutes
 
