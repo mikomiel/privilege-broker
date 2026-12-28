@@ -36,7 +36,7 @@ ordinary = [
   "openspec/changes/*/tasks.md",
   "openspec/changes/*/.openspec.yaml",
   "openspec/changes/*/specs/*/spec.md",
-  "tests/schemas/**",
-  "tests/vectors/**",
+  "tests/schemas/*.sql",
+  "tests/vectors/*.json",
 ]
 dependency_update_exemption = false

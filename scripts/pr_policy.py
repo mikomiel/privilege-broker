@@ -19,10 +19,6 @@ REVIEW_STATES = DECISIVE | {"COMMENTED", "PENDING"}
 ORDINARY_ROOT_DOCS = {"README.md", "CHANGELOG.md"}
 ORDINARY_CHANGE_DOCS = {"proposal.md", "design.md", "tasks.md", ".openspec.yaml"}
 ORDINARY_EXACT_PATHS = frozenset({"docs/images/approval-page.png"})
-ORDINARY_PREFIXES = (
-    ("tests", "schemas"),
-    ("tests", "vectors"),
-)
 
 
 class Unusable(ValueError):
@@ -202,17 +198,19 @@ def sensitive(path):
     Mirrors ``.github/merge-guard.toml``: only non-executable documentation
     (root README/CHANGELOG, direct ``docs/*.md``, ``docs/images/approval-page.png``,
     and named OpenSpec change documents) and static test fixtures
-    (``tests/schemas/**`` and ``tests/vectors/**``). All executable broker code,
-    ``mcp-server/``, ``examples/``, ``tests/``, ``docs/maintenance/repository-standards.md``,
-    workflows, scripts, dependency manifests, licences and agent instructions
-    stay human-merge-only.
+    (``tests/schemas/*.sql`` and ``tests/vectors/*.json``). All executable broker
+    code, ``mcp-server/``, ``examples/``, ``tests/``,
+    ``docs/maintenance/repository-standards.md``, workflows, scripts, dependency
+    manifests, licences and agent instructions stay human-merge-only.
     """
     if path in ORDINARY_ROOT_DOCS or path in ORDINARY_EXACT_PATHS:
         return False
     parts = PurePosixPath(path).parts
     if len(parts) == 2 and parts[0] == "docs" and parts[1].endswith(".md"):
         return False
-    if any(parts[: len(prefix)] == prefix for prefix in ORDINARY_PREFIXES):
+    if len(parts) == 3 and parts[:2] == ("tests", "schemas") and parts[2].endswith(".sql"):
+        return False
+    if len(parts) == 3 and parts[:2] == ("tests", "vectors") and parts[2].endswith(".json"):
         return False
     if parts[:2] == ("openspec", "changes"):
         if len(parts) == 4 and parts[3] in ORDINARY_CHANGE_DOCS:

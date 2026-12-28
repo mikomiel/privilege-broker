@@ -54,7 +54,7 @@ put a footer such as `BREAKING CHANGE:` at the start of a line in the
 description. A merge by a person uses the text from the repository settings.
 
 Only root README/CHANGELOG, direct `docs/*.md`, `docs/images/approval-page.png`,
-the named OpenSpec change documents, `tests/schemas/**` and `tests/vectors/**`
+the named OpenSpec change documents, `tests/schemas/*.sql` and `tests/vectors/*.json`
 can be ordinary. All executable broker code, `mcp-server/`, `examples/`,
 executable tests, scripts, `skills/`, dependencies, `Containerfile`, workflows,
 licences, agent instructions and every unknown path are sensitive. The automated

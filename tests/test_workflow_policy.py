@@ -245,8 +245,8 @@ def test_the_merge_guard_policy_is_exactly_the_intended_one() -> None:
                     "openspec/changes/*/tasks.md",
                     "openspec/changes/*/.openspec.yaml",
                     "openspec/changes/*/specs/*/spec.md",
-                    "tests/schemas/**",
-                    "tests/vectors/**",
+                    "tests/schemas/*.sql",
+                    "tests/vectors/*.json",
                 ],
                 "dependency_update_exemption": False,
             },
@@ -404,7 +404,11 @@ def test_merge_policy_admits_only_the_intended_ordinary_areas() -> None:
     assert policy.sensitive("docs/nested/policy.md") is True
     assert policy.sensitive("docs/execute.py") is True
     assert policy.sensitive("tests/schemas/step-1.sql") is False
+    assert policy.sensitive("tests/schemas/test_evil.py") is True
+    assert policy.sensitive("tests/schemas/run.sh") is True
     assert policy.sensitive("tests/vectors/bridge_frames.json") is False
+    assert policy.sensitive("tests/vectors/test_evil.py") is True
+    assert policy.sensitive("tests/vectors/run.sh") is True
     assert policy.sensitive("privilege_broker/core/signing.py") is True
     assert policy.sensitive("privilege_broker/pve/authorization.py") is True
     assert policy.sensitive("privilege_broker/unifi.py") is True

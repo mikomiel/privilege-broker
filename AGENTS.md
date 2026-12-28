@@ -67,7 +67,7 @@ git diff --check
   `docs/maintenance/repository-standards.md` "Review and merge". Ordinary paths
   are non-executable files only: the root README and CHANGELOG, direct
   `docs/*.md` files, `docs/images/approval-page.png`, the named OpenSpec change
-  documents, `tests/schemas/**` and `tests/vectors/**`. Every other path is
+  documents, `tests/schemas/*.sql` and `tests/vectors/*.json`. Every other path is
   sensitive: all executable broker code (`privilege_broker/**`, `mcp-server/`,
   `examples/`), identity, policy, cryptography, execution, workflows, scripts,
   `docs/maintenance/repository-standards.md`, executable tests, dependencies,
