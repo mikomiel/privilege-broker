@@ -24,6 +24,8 @@ MCP_SERVER_HEADER = "Mcp-Server-Version"
 #: The components that name themselves in ``COMPONENT_HEADER``.
 COMPONENTS = frozenset({"bridge", "worker"})
 _MCP_SERVER = "MCP server"
+#: The label of each component in the metrics.
+_LABELS = {"worker": "worker", "bridge": "bridge", _MCP_SERVER: "mcp_server"}
 
 
 def plain_version(value: object) -> str:
@@ -64,6 +66,7 @@ class ComponentVersions:
 
     def __init__(self) -> None:
         self._seen: dict[tuple[str, str], tuple[str, int]] = {}
+        self._last_calls = dict.fromkeys(_LABELS.values(), 0)
         self._lock = Lock()
 
     def note(self, identity: str, headers: Any) -> None:
@@ -80,6 +83,8 @@ class ComponentVersions:
                 # Delete first, so that the order of the entries is the order of the last call.
                 self._seen.pop((identity, name), None)
                 self._seen[identity, name] = (reported, now)
+                if name in _LABELS:
+                    self._last_calls[_LABELS[name]] = now
             while len(self._seen) > self.MAX_ENTRIES:
                 del self._seen[next(iter(self._seen))]
 
@@ -87,6 +92,11 @@ class ComponentVersions:
         """Return identity, component, version and time of the last call, sorted."""
         with self._lock:
             return sorted((*key, *value) for key, value in self._seen.items())
+
+    def last_calls(self) -> dict[str, int]:
+        """Return the time of the last call for each label of a component, or 0 before the first one."""
+        with self._lock:
+            return dict(self._last_calls)
 
 
 def _single(values: list[str]) -> str:

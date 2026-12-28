@@ -77,6 +77,10 @@ _OPEN_SECONDS = 60  # How long an opening waits for the container and for readin
 _TRIAL_SECONDS = 300  # How long the new version has to become ready and stay ready.
 _STABLE_SECONDS = 30
 _RETRY_SECONDS = 2
+_FACTS_SECONDS = 20
+_WORKER_SECONDS = 60  # The longest wait for a call of the worker after an update.
+_LAST_POLL_SECONDS = 5  # Kept for the last call in this wait, so that it has the time to end.
+_RECENT_SECONDS = 300
 _UPDATE_SECONDS = 4 * 3600 + 300  # Longer than TimeoutStartSec of the sample unit.
 _MARGIN = 16 * 1024 * 1024
 _PIN_OWNER = 0  # Root. Also the only account that can run ``apply``.
@@ -879,11 +883,82 @@ def _leave_to_timer(updater: str) -> None:
         print(f"The consent stays, but the timer is not active, so no timer starts the update. Run: {again}")
 
 
+def _facts(service: Service, version: str, seconds: float = _FACTS_SECONDS) -> tuple[str, int]:
+    """Return the fingerprint of the lease key, and the time of the last call of a worker to this process or 0."""
+    command = ["exec", service.container, _STATE_COMMAND, "facts"]
+    try:
+        result = _tool("facts", "podman", command, seconds, statuses=(0, 2), quiet=True)
+        if result.returncode == 2:  # The status for an unknown command.
+            raise UpdaterError(f"{version} does not have this check")
+        facts = json.loads(result.stdout)
+        key, seen = facts["lease_key"], facts["last_calls"]["worker"]
+        if not re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}", key) or type(seen) is not int:
+            raise ValueError
+    except (ValueError, KeyError, TypeError, RecursionError):
+        raise UpdaterError(f"{version} gave no usable data") from None
+    return key, seen
+
+
+def _facts_before(service: Service) -> tuple[str, bool] | UpdaterError:
+    """Return the fingerprint, and whether a worker called in the last minutes; or why this is not known."""
+    try:
+        key, seen = _facts(service, "the earlier version")
+    except UpdaterError as exc:
+        return exc
+    return key, time.time() - seen <= _RECENT_SECONDS
+
+
+def _check_after(service: Service, version: str, before: tuple[str, bool] | UpdaterError) -> None:
+    """Compare with the facts *before* the update, only for information: the update is already a success."""
+    deadline = time.monotonic() + _WORKER_SECONDS
+    try:
+        if isinstance(before, UpdaterError):
+            raise before
+        key, seen = _facts(service, version)
+        if key == before[0]:
+            _report("The lease key is unchanged.")
+        else:
+            _report(
+                f"WARNING: THE LEASE KEY CHANGED from {before[0]} to {key}. Each dispatcher and each UniFi executor "
+                "trusts the earlier key and refuses the operations. Give the service the earlier key file again and "
+                "restart it. If you planned the change, install the new public key for each of them."
+            )
+        if not before[1]:
+            _report("The worker was not checked: it made no call in the last minutes before the update.")
+            return
+        if not seen:
+            _report(f"Wait for a call of the worker, at most {_WORKER_SECONDS} seconds. Ctrl-C ends only this wait.")
+        failure = None  # Of the last call. Without its data, it is not known whether a worker called.
+        while not seen and (rest := deadline - time.monotonic() - _LAST_POLL_SECONDS) > 0:
+            time.sleep(min(_RETRY_SECONDS, rest))
+            left = int(deadline - time.monotonic())
+            if left < 1:  # The sleep can take longer, for example on a suspended host.
+                break
+            try:
+                seen, failure = _facts(service, version, min(_FACTS_SECONDS, left))[1], None
+            except UpdaterError as exc:
+                failure = exc
+        if seen:
+            _report(f"A worker called {version}.")
+        elif failure is not None:
+            _report(f"It is not known whether a worker called {version}: {failure}.")
+        else:
+            _report(
+                f"No worker called {version} yet. This is normal while it has no request and no report. If it has "
+                "one, read journalctl -u privilege-broker-worker.service on its host."
+            )
+    except UpdaterError as exc:
+        _report(f"The lease key and the worker were not checked: {exc}.")
+    except KeyboardInterrupt:
+        _report("The check was stopped. The update is complete.")
+
+
 def _start_update(pin: str, service: Service, updater: str, release: Release) -> int:
     """Start the unit of the updater, wait, and report from the running release."""
     journal = f"read journalctl -u {updater}"
     # A run that is active now can have read the earlier consent. The first start only waits for it.
     starts = 1 if _unit_property(updater, "ActiveState") in ("inactive", "failed") else 2
+    before = _facts_before(service)
     print("The update runs. Wait for its result; it can take some minutes.")
     for _ in range(starts):
         try:
@@ -906,6 +981,7 @@ def _start_update(pin: str, service: Service, updater: str, release: Release) ->
             raise UpdaterError(f"result: {version} runs, but without a proven success: {failure}; {journal}")
         _require_ready(service, version, image)
         print(f"Updated: {version} runs.")
+        _check_after(service, version, before)
         return 0
     # A start without a failure ended with status 0 or 3, and 0 means that the consent of the run is installed.
     # Do not ask systemd for the status: it unloads a unit that nothing needs, and the status then reads 0.
