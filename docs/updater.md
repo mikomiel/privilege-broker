@@ -493,7 +493,7 @@ The state file `/var/lib/privilege-broker-updater/state.json` is JSON:
    systemctl stop privilege-broker.service
    podman container exists privilege-broker || echo "the service is stopped"
    evidence="$(mktemp -d /root/broker-recovery.XXXXXX)"
-   if [ -f /var/lib/privilege-broker-updater/state.json ]; then cp /var/lib/privilege-broker-updater/state.json "$evidence/"; fi
+   cp /var/lib/privilege-broker-updater/state.json "$evidence/"
    ```
 
 2. Choose the image and the database that belong together:
@@ -529,7 +529,7 @@ The state file `/var/lib/privilege-broker-updater/state.json` is JSON:
    `doctor` reports the file. Confirm that the running image and live database
    belong together (if `backup_sha256` and `backup_inode` remain in
    `state.json`, treat it as a preserved live database from an earlier trial),
-   then continue with steps 4 and 5 using the running image as `image` (and step 3 only if you replace the database).
+   then continue with steps 4 and 5 using the running image as `image` (and step 3 only if you replace the database; if `state.json` is missing, skip its `cp` and `rm` commands).
 
 3. Only if you replace the database: set `backup` to the path of the backup. The
    present files go to the evidence, because an old `-wal` file can damage the
@@ -566,7 +566,7 @@ The state file `/var/lib/privilege-broker-updater/state.json` is JSON:
    rm -f /var/lib/privilege-broker/closed-by-updater
    rm /var/lib/privilege-broker/closed
    podman exec privilege-broker privilege-broker-state ready
-   rm -f /var/lib/privilege-broker-updater/state.json
+   rm /var/lib/privilege-broker-updater/state.json
    ```
 
 Without the state file, the updater no longer knows which digest failed. Before you
