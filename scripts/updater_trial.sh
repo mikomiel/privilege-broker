@@ -232,7 +232,7 @@ recover() { # IMAGE BACKUP: the commands of "Manual recovery" in docs/updater.md
     podman container exists privilege-broker || echo "the service is stopped"
     if podman container exists privilege-broker; then fail "the service is not stopped"; fi
     evidence="$(mktemp -d /root/broker-recovery.XXXXXX)"
-    cp /var/lib/privilege-broker-updater/state.json "$evidence/"
+    if [ -e /var/lib/privilege-broker-updater/state.json ]; then cp /var/lib/privilege-broker-updater/state.json "$evidence/"; fi
 
     database=/var/lib/privilege-broker/broker.sqlite3
     owner="$(stat -c %u "$database")" group="$(stat -c %g "$database")"
@@ -250,7 +250,7 @@ recover() { # IMAGE BACKUP: the commands of "Manual recovery" in docs/updater.md
     rm -f /var/lib/privilege-broker/closed-by-updater
     rm /var/lib/privilege-broker/closed
     podman exec privilege-broker privilege-broker-state ready
-    rm /var/lib/privilege-broker-updater/state.json
+    rm -f /var/lib/privilege-broker-updater/state.json
 }
 
 before() {
