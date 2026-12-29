@@ -1,6 +1,6 @@
 ## Context
 
-One Python package has the worker, the bridge, the dispatcher and the updater. The MCP server is one Go binary. The guides install the package in `/usr/local/lib/privilege-broker`, and the sample unit and wrappers name programs in its `bin` directory. Phase 2 of [issue #327](https://github.com/mikomiel/privilege-broker/issues/327) adds the rule which versions work together to [`docs/upgrading.md`](../../../docs/upgrading.md): the broker first, and it works with components of the previous minor release. This design needs that rule. An older bridge also refuses the version field of a newer MCP server, and the server then repeats the frame without it.
+One Python package has the worker, the bridge, the dispatcher and the updater. The MCP server is one Go binary. The guides install the package in `/usr/local/lib/privilege-broker`, and the sample unit and wrappers name programs in its `bin` directory. Phase 2 of [issue #327](https://github.com/mikomiel/privilege-broker/issues/327) adds the rule which versions work together to [`docs/upgrading.md`](../../../../docs/upgrading.md): the broker first, and it works with components of the previous minor release. This design needs that rule. An older bridge also refuses the version field of a newer MCP server, and the server then repeats the frame without it.
 
 ## Decisions
 
@@ -138,7 +138,7 @@ Checked on 2026-12-27 with `cosign` 3.1.7 and the public files of 0.12.0:
 - **Two versions use more disk space.** The updater checks the free space first.
 - **The API of GitHub limits calls without a login.** One update needs at most three. `--from` works without it.
 
-## Open question
+## Answered question
 
 **How the updater finds the account and settings of the dispatcher check.** Decided: the wrapper gets no argument, because through it the check would run the current version, and an SSH client must have no way to a new option. The updater reads the wrapper, which only root can write. It runs the same command with the path of the new version and `--check`, as the dispatcher account. If the path of the program is not in the wrapper exactly once, as a command of a `sh` or `bash` script, the check does not run, and the person sees this before the question.
 

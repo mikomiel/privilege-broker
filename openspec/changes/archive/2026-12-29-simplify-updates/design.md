@@ -1,6 +1,6 @@
 ## Context
 
-[`docs/updater.md`](../../../docs/updater.md) and the [`broker-update`](../../specs/broker-update/spec.md) specification describe the present updater. The consent stays one line in a file of root. This change adds a way to write that line and ways to find failures earlier. The exchange, the trial and the return stay.
+[`docs/updater.md`](../../../../docs/updater.md) and the [`broker-update`](../../../specs/broker-update/spec.md) specification describe the present updater. The consent stays one line in a file of root. This change adds a way to write that line and ways to find failures earlier. The exchange, the trial and the return stay.
 
 ## Decisions
 
