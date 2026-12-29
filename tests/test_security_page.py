@@ -285,10 +285,16 @@ def test_change_goes_from_the_proposal_to_the_event_and_the_notice(
         who, _, field = value.partition(".")
         return getattr({"first": first, "second": second}[who], field)[:length] if field else value
 
+    def _session_time(session_id: str) -> str:
+        row = store.connection.execute(
+            "SELECT created_at FROM broker_operator_sessions WHERE session_id = ?", (session_id,)
+        ).fetchone()
+        assert row is not None
+        return time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(row[0]))
+
     params = {name: fill(value) for name, value in params.items()}
-    started = store.connection.execute("SELECT created_at FROM broker_operator_sessions").fetchone()[0]
     details = {
-        label: time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(started)) if value == "time"
+        label: _session_time(params["session"]) if value == "time"
         else fill(value, 16 if label == "Passkey reference" else 8)
         for label, value in details.items()
     }
@@ -323,6 +329,22 @@ def test_change_goes_from_the_proposal_to_the_event_and_the_notice(
     text = target.partition(" ")[0] + " " + fill(target.partition(" ")[2], 16)
     lines = notice.replace("\\", "").splitlines()
     assert lines[:3] == [f"🔑 Identity change: {kind}", "Actor: admin first-demo", f"Target: {text}"]
+
+
+def test_session_end_proposal_uses_target_session_created_at(admins) -> None:
+    store, first, second, _ = admins
+    first_created_at = store.connection.execute(
+        "SELECT created_at FROM broker_operator_sessions WHERE session_id = ?", (first.session,)
+    ).fetchone()[0]
+    target_created_at = first_created_at + 120
+    store.connection.execute(
+        "UPDATE broker_operator_sessions SET created_at = ? WHERE session_id = ?",
+        (target_created_at, second.session),
+    )
+    proposal = first.propose("session.end", session=second.session).json()
+    expected = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(target_created_at))
+    assert _details(proposal)["Signed in"] == expected
+    assert _details(proposal)["Signed in"] != time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(first_created_at))
 
 
 @pytest.mark.parametrize("kind", ["admin.bootstrap", "admin.recover", "unknown", ""])
