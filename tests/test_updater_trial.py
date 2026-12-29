@@ -60,7 +60,9 @@ def test_the_trial_follows_the_manual_recovery_of_the_guide() -> None:
     blocks = re.findall(r"^ *```sh\n(.*?)^ *```$", RECOVERY, re.MULTILINE | re.DOTALL)
     commands = [line.strip() for block in blocks for line in block.splitlines()]
     assert commands[0] == "systemctl disable --now privilege-broker-updater.timer"
-    assert commands[-1] == f"rm {updater_storage._STATE_DIRECTORY}/{updater_storage._STATE}"
+    state_file = f"{updater_storage._STATE_DIRECTORY}/{updater_storage._STATE}"
+    assert f'if [ -e {state_file} ]; then cp {state_file} "$evidence/"; fi' in commands
+    assert commands[-1] == f"rm -f {state_file}"
     body = SCRIPT.split("\nrecover() {")[1].split("\n}\n")[0]
     # The script repeats this one command until it succeeds.
     lines = [re.sub(r"^wait_for \d+ ", "", line.strip()) for line in body.splitlines()]
