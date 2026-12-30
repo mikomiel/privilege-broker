@@ -81,7 +81,7 @@ and earlier do not have it. [`ready`](#check-that-the-service-is-ready) and
 | --- | --- |
 | `in-progress --database FILE` | Status 3 while a request waits for its decision or its pickup, or a UniFi grant has no result, each only until its deadline. Else status 0. It prints both numbers |
 | `backup --database FILE` | Writes a copy to the standard output, also of the changes that are only in the `-wal` file. Status 0 only for a complete copy that passed the integrity check of SQLite |
-| `schema --database FILE` | One line of JSON, for example `{"database": 14, "release": 15}`: the last schema step of the database, and the last step that this release knows. Status 0 also for the database of a newer release, whose number is then higher |
+| `schema --database FILE` | One line of JSON, for example `{"database": 15, "release": 16}`: the last schema step of the database, and the last step that this release knows. Status 0 also for the database of a newer release, whose number is then higher |
 
 Status 1 means that the command cannot do its work, and status 2 that the
 command line is wrong. Each case that `in-progress` counts ends within minutes.
@@ -239,6 +239,17 @@ listing (`requester`, `source`, `created_at DESC`, `request_id DESC`).
 Release 0.7.0 and earlier ignore the schema number and keep the index without
 using it for listing. A release that knows only 14 steps does not start on this
 database.
+
+Schema step 16 adds nine nullable pull-execution columns (`execution_mode`,
+`target_kind`, `target_id`, `proposal_json`, `arguments_digest`, `claimed_at`,
+`claimed_by`, `grant_expires_at`, `result_verified`) and four indexes on
+`broker_requests` (`idx_broker_requests_pull_work`,
+`idx_broker_requests_pull_recover`, `idx_broker_requests_requester_created`,
+`idx_broker_requests_pull_outcome_due`). Existing rows keep `execution_mode = NULL`
+and continue to be treated as legacy SSH rows; they are never reinterpreted.
+Release 0.7.0 and earlier ignore the schema number and keep the columns and
+indexes without using them. A release that knows only 15 steps does not start on
+this database.
 
 The table `broker_enrollments` stays for earlier releases. This release does not
 use it, so an enrollment that was open during the upgrade must start again.

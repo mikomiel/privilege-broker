@@ -14,6 +14,10 @@ from typing import Any
 #: Minimum time to pick up a PVE approval. The packaged worker keeps a request
 #: for 60 seconds after its decision deadline, so more could not be used.
 PVE_PICKUP_WINDOW_SECONDS = 60
+#: Minimum time to claim a pull-mode PVE approval. Matches UniFi pickup window.
+PVE_PULL_PICKUP_WINDOW_SECONDS = 90
+#: Time after a pull-mode PVE claim in which the executor can use its grant.
+PVE_GRANT_SECONDS = 90
 #: Longer than the slowest supported UniFi executor poll interval, 60 seconds.
 UNIFI_PICKUP_WINDOW_SECONDS = 90
 #: Time after a UniFi claim in which the executor can use its grant.
@@ -38,6 +42,17 @@ def pve_pickup_deadline(decision_deadline: int, now: int, lease_expires_at: int)
 def pve_expired(status: str, expires_at: int, now: int, *, picked_up: bool) -> bool:
     """Return whether the decision or the pickup of a PVE request is over, after its last second."""
     return expires_at < now and (status == "pending" or (status == "approved" and not picked_up))
+
+
+def pve_pull_expired(status: str, expires_at: int, now: int, *, claimed: bool) -> bool:
+    """Return whether the decision or pickup of a pull-mode PVE request is over, from its last second on."""
+    return not claimed and status in ("pending", "approved") and now >= expires_at
+
+
+def pve_pull_grant_deadline(expires_at: int, claimed_at: int, *, pickup_deadline: int | None = None) -> int:
+    """Return when the grant of a pull-mode PVE claim ends."""
+    deadline = claimed_at + PVE_GRANT_SECONDS
+    return min(expires_at, deadline) if pickup_deadline is None else deadline
 
 
 def unifi_expired(status: str, expires_at: int, now: int, *, claimed: bool) -> bool:
@@ -82,7 +97,7 @@ def poll_after_seconds(
     report can stay missing, so the client does not have to wait. The value is
     advice for a client. It changes no deadline and no request limit.
     """
-    if execution_state == "executing" or (execution_state == "awaiting_report" and report_expected):
+    if execution_state in ("executing", "claimed") or (execution_state == "awaiting_report" and report_expected):
         return POLL_EXECUTING_SECONDS
     if status == "pending" or (status == "approved" and not picked_up):
         return POLL_WAITING_SECONDS

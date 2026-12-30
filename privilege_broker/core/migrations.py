@@ -554,6 +554,29 @@ def _step_15(execute: Execute) -> None:
     )
 
 
+def _step_16(execute: Execute) -> None:
+    """Add nullable pull-execution columns and partial indexes to PVE requests."""
+    for column in (
+        "execution_mode TEXT", "target_kind TEXT", "target_id INTEGER",
+        "proposal_json TEXT", "arguments_digest TEXT", "claimed_at INTEGER",
+        "claimed_by TEXT", "grant_expires_at INTEGER", "result_verified INTEGER",
+    ):
+        execute(f"ALTER TABLE broker_requests ADD COLUMN {column}")
+    for statement in (
+        "CREATE INDEX idx_broker_requests_pull_work ON broker_requests (status, claimed_at, expires_at, request_id) "
+        "WHERE execution_mode = 'pull' AND claimed_at IS NULL AND status = 'approved'",
+        "CREATE INDEX idx_broker_requests_pull_recover "
+        "ON broker_requests (claimed_by, result_state, grant_expires_at, claimed_at, request_id) "
+        "WHERE execution_mode = 'pull' AND claimed_at IS NOT NULL AND result_state IS NULL",
+        "CREATE INDEX idx_broker_requests_requester_created "
+        "ON broker_requests (mtls_identity, observed_source_ip, created_at DESC, request_id DESC)",
+        "CREATE INDEX idx_broker_requests_pull_outcome_due ON broker_requests (grant_expires_at, request_id) "
+        "WHERE execution_mode = 'pull' AND claimed_at IS NOT NULL AND outcome_unknown_at IS NULL "
+        "AND (result_state IS NULL OR result_state = 'uncertain')",
+    ):
+        execute(statement)
+
+
 #: Step 1 is the first entry. Only append: a released step never changes.
 STEPS: tuple[Callable[[Execute], None], ...] = (
     _step_1,
@@ -571,6 +594,7 @@ STEPS: tuple[Callable[[Execute], None], ...] = (
     _step_13,
     _step_14,
     _step_15,
+    _step_16,
 )
 
 
