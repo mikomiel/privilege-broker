@@ -108,6 +108,9 @@ creates such a request yet:
 | Claimed | None, and the grant ended | `awaiting_report` |
 | Claimed | One | The reported state |
 
+For a request in pull mode, `execution_report` also has `execution_source: "executor"`,
+and `verified` is true only for a result of the executor that claimed the request.
+
 A worker reports with `POST /v1/broker/requests/{request_id}/result` and a body
 such as `{"state": "succeeded", "code": "OPERATION_SUCCEEDED"}`. The broker
 accepts a report only from the original mTLS identity and source address, and
