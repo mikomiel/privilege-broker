@@ -58,8 +58,12 @@ release.
 
 | Change | Action |
 | --- | --- |
-| The approval of a sensitive operation starts with a [hold](configuration.md#hold-after-an-approval) of 15 seconds, for PVE and UniFi. Nobody can pick up the request in that time, and an admin can [withdraw](configuration.md#withdraw-an-approval) the approval. So each such operation starts at least 15 seconds later. The agent reads `pending` until the end of the hold. The bridge, the worker and the MCP server of 0.16 work without a change. | None. To turn the hold off, set `PVE_BROKER_APPROVAL_HOLD_SECONDS=0`. If you set a poll interval of more than 10 seconds for the worker, make it shorter. |
+| The approval of a sensitive operation starts with a [hold](configuration.md#hold-after-an-approval) of 15 seconds, for PVE and UniFi. Nobody can pick up the request in that time, and an admin can [withdraw](configuration.md#withdraw-an-approval) the approval. So each such operation starts at least 15 seconds later. The agent reads `pending` until the end of the hold. The bridge, the worker and the MCP server of 0.16 work without a change. | None. To turn the hold off, set `PVE_BROKER_APPROVAL_HOLD_SECONDS=0`. If you set a poll interval of more than 5 seconds for the worker, make it shorter. |
 | The database schema changes from step 16 to [step 17](database.md#return-to-an-earlier-release). It adds one column to each request table and changes one index. An approval that exists at the upgrade has no hold. Release 0.16.0 does not start with the upgraded database. | Keep the backup from before the upgrade until you are sure that you do not return. |
+| An admin can [withdraw](configuration.md#withdraw-an-approval) an approval until its pickup. The agent then reads the `status` `cancelled` with the `pickup_state` `withdrawn`. For a UniFi request, the `status` `cancelled` is new. | If you have a program of your own that reads the status, make sure that it accepts these values. |
+| The service does not start if `PVE_BROKER_MTLS_CLIENTS_JSON` has an empty identity name. Before, a call without an identity header from an address of that entry counted as verified. | Remove such an entry before the upgrade. |
+| `PVE_BROKER_NOTIFY_BACKEND` also takes [`apprise`](configuration.md#apprise). | None. Release 0.16.0 and 0.15.0 do not start with this value, so change it before a return to one of them. |
+| In a message for ntfy, the limit of each text applies after the replacements such as `[.]`. A text with many dots is thus cut earlier. | None. |
 
 ## From 0.15.0 to 0.16.0
 
