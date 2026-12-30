@@ -139,7 +139,10 @@ def _guest_status(policy: Policy, request: ReadRequest, get: _Get) -> tuple[str,
         if found == (kind, guest) and not policy.is_denied(kind, guest):
             node = _text(row.get("node"))
             path = ReadPath.CT_STATUS if kind == "ct" else ReadPath.VM_STATUS
-            return node, _members(_GUEST, get(path, node=node, guest=guest), ("status",))
+            status = _members(_GUEST | {"vmid": _integer}, get(path, node=node, guest=guest), ("vmid", "status"))
+            if status.pop("vmid") != guest:
+                raise ReadError(ReadCode.UNAVAILABLE)  # It can be the status of a denied guest.
+            return node, status
     # The guest does not exist, or the policy denies it.
     raise ReadError(ReadCode.REFUSED)
 

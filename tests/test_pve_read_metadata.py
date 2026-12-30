@@ -11,6 +11,7 @@ import ssl
 import threading
 import time
 import traceback
+import tracemalloc
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -246,6 +247,12 @@ def test_a_denied_guest_and_an_unknown_guest_give_the_same_result(server) -> Non
         assert failed[0][1] == ("PVE_READ_UNAVAILABLE",) and failed == failed[:1] * 4
 
 
+@pytest.mark.parametrize("wrong", [{"vmid": 7099}, {}], ids=["other", "missing"])
+def test_the_status_of_another_guest_is_not_shown(server, wrong) -> None:
+    server.replies[f"{BASE}/lxc/7001/status/current"] = {**CT, **wrong}
+    _unavailable(server.client, ReadRequest("guest.status", "ct", 7001))
+
+
 def test_a_failure_for_a_permitted_guest_stays_unavailable(server) -> None:
     del server.replies[f"{BASE}/lxc/7001/status/current"]
     _unavailable(server.client, ReadRequest("guest.status", "ct", 7001))
@@ -351,6 +358,17 @@ def test_the_time_limit_covers_a_reply_of_single_bytes(server, start) -> None:
     _unavailable(server.client, policy=replace(POLICY, limits={**POLICY.limits, "read_timeout_seconds": 1}))
     assert 0.9 < time.monotonic() - started < 3
     assert len(sent) > 5
+
+
+def test_a_large_chunk_size_reserves_no_memory_for_it(server) -> None:
+    server.raw = [CHUNKED + b"40000000\r\n" + b" " * 1000]  # Declares 1 GiB.
+    tracemalloc.start()
+    try:
+        _unavailable(server.client)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 4 * _MAX_BODY_BYTES
 
 
 def test_the_time_limit_covers_a_slow_handshake(server) -> None:
