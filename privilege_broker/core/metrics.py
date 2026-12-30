@@ -35,6 +35,7 @@ def metrics_reply(
     maintenance: Maintenance,
     components: ComponentVersions | None = None,
     pve_claims: Iterable[_Sample] | None = None,
+    pve_results: Iterable[_Sample] | None = None,
 ) -> Response:
     """Write all metrics. Without an answer of the database, the event totals are left out."""
     lines = _metric(
@@ -88,6 +89,13 @@ def metrics_reply(
             "counter",
             "Claim calls of PVE executors since the start of the process.",
             pve_claims,
+        )
+    if pve_results is not None:
+        lines += _metric(
+            "privilege_broker_pve_results_total",
+            "counter",
+            "Result calls of PVE executors since the start of the process.",
+            pve_results,
         )
     totals = _totals(store)
     if totals is not None:

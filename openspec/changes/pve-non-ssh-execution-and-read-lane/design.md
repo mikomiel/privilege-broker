@@ -63,7 +63,7 @@ This protocol directly reuses the claim/grant/recovery structure of `privilege_b
 `GET /v1/pve/work`:
 
 - Reads the optional header `X-PVE-Executor-Capabilities` (comma-separated closed capability tokens, e.g. `ct.lifecycle`, `ct.snapshot`, `vm.lifecycle`, `vm.snapshot`, `node.service`). Duplicate headers, unknown tokens, or malformed values fail closed with `400` (`Code.INVALID_REQUEST`). An absent header defaults to baseline `{"ct.lifecycle"}` (mirroring UniFi's absent-capability baseline).
-- Capability headers **only filter work discovery**. Both the broker (at `claim` and `recovery`) and the executor (before dispatch) independently enforce Policy v3 and capability checks.
+- Capability headers **only filter work discovery**. Both the broker (at `claim`) and the executor (before dispatch) independently enforce Policy v3 and capability checks. At `recovery` the broker evaluates both checks but never refuses because of them: the operation can already have run, and a refusal after a policy change would hide an unknown outcome from the only executor that can report it. The reply is `{"proposal": <canonical proposal object>, "read_back_permitted": <bool>}`; with `false`, the executor must not read the target and reports from its `ClaimStore` and the status of its own UPID, or `uncertain`. `result` depends on neither check.
 - Returns JSON:
 
 ```json

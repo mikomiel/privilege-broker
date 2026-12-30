@@ -332,6 +332,7 @@ def test_the_pages_know_the_mode_of_a_request(broker) -> None:
         assert re.search(rf'"execution_mode": ?"{mode}"', page)
     # The mode, and not the provider, decides what the pages show.
     assert "'approved' && view.execution_mode === 'ssh') {\n    addKvRow(dl, 'Certificate'" in page
+    assert "view.execution_mode === 'pull' ? 'Executor report' : 'Worker report'" in page
     assert "item.execution_mode === 'ssh' ? 'worker' : 'executor'" in client.get("/").text
 
 

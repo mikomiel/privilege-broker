@@ -1,10 +1,12 @@
-"""Pull execution of approved PVE requests: an executor finds work and claims it once.
+"""Pull execution of approved PVE requests: an executor finds work, claims it once and reports the result.
 
 A claim gives one signed ``pve-grant-v1`` with the proposal, and the broker never gives a second one. After a
-lost reply, the executor must not claim again.
+lost reply, the executor must not claim again. When the grant ended without a result, the executor can read the
+proposal again to find out what happened. That gives no authority. Only the executor that claimed the request can
+report its result.
 
-Not there yet: ``/recovery`` and ``/result`` for the executor, the creation of pull requests, the withdrawal of an
-approval, and the executor program. Until then, no route creates a request that an executor can claim.
+Not there yet: the creation of pull requests, the withdrawal of an approval, and the executor program. Until then,
+no route creates a request that an executor can claim.
 """
 
 from __future__ import annotations
@@ -31,6 +33,7 @@ from ..core.signing import SigningKey
 from ..core.version import PVE_EXECUTOR_COMPONENTS, ComponentVersions
 from .common import Policy
 from .grant import PveGrant, sign_grant
+from .results import CONFLICT_TEXT, ExecutionReport, record_result
 
 if TYPE_CHECKING:
     from .service import BrokerStore
@@ -69,24 +72,31 @@ _CLAIM_SQL = """
 """
 
 
-class ClaimOutcomes:
-    """The outcomes of the claim calls of executors since the start of the process."""
+class CallCounter:
+    """The calls of executors to one route since the start of the process, by the fixed values of one label."""
 
-    _BY_CODE = {Code.REQUEST_STATE_CONFLICT: "conflict", Code.REQUEST_EXPIRED: "expired"}
+    def __init__(self, label: str, values: tuple[str, ...]) -> None:
+        self._label, self._lock = label, Lock()
+        self._totals = dict.fromkeys(values, 0)
 
-    def __init__(self) -> None:
-        self._lock = Lock()
-        self._totals = dict.fromkeys(("claimed", "conflict", "expired", "refused"), 0)
-
-    def add(self, refusal: Code | None) -> None:
-        """Count one call by the code of its refusal, or as a claim without one."""
-        outcome = "claimed" if refusal is None else self._BY_CODE.get(refusal, "refused")
+    def add(self, value: str) -> None:
         with self._lock:
-            self._totals[outcome] += 1
+            self._totals[value] += 1
 
     def samples(self) -> list[tuple[Mapping[str, str], int]]:
         with self._lock:
-            return [({"outcome": outcome}, total) for outcome, total in self._totals.items()]
+            return [({self._label: value}, total) for value, total in self._totals.items()]
+
+
+def claim_counter() -> CallCounter:
+    return CallCounter("outcome", ("claimed", "conflict", "expired", "refused"))
+
+
+def result_counter() -> CallCounter:
+    return CallCounter("state", ("succeeded", "failed", "refused", "uncertain", "conflict"))
+
+
+_CLAIM_REFUSALS = {Code.REQUEST_STATE_CONFLICT: "conflict", Code.REQUEST_EXPIRED: "expired"}
 
 
 def _capable_actions(request: Request) -> frozenset[str]:
@@ -120,6 +130,14 @@ def _stored_proposal(row: Mapping[str, Any], operation: Mapping[str, Any]) -> di
     ):
         raise Refusal(409, Code.DIGEST_MISMATCH, "stored proposal does not match its digest or its request")
     return proposal
+
+
+def _proposal_reply(content: dict[str, Any]) -> JSONResponse:
+    """Return a reply with a stored proposal, or refuse one that JSON cannot carry unchanged."""
+    try:
+        return JSONResponse(content)
+    except (ValueError, RecursionError):
+        raise Refusal(409, Code.DIGEST_MISMATCH, "stored proposal is not valid JSON for a reply") from None
 
 
 def _claim(
@@ -161,21 +179,73 @@ def _claim(
                 ),
                 signer,
             )
-            try:
-                # Also inside: a proposal that JSON cannot carry unchanged must not use up the only grant.
-                reply = JSONResponse(grant.to_envelope() | {"proposal": proposal})
-            except (ValueError, RecursionError):
-                raise Refusal(409, Code.DIGEST_MISMATCH, "stored proposal is not valid JSON for a reply") from None
+            # Also inside: a proposal that JSON cannot carry unchanged must not use up the only grant.
+            reply = _proposal_reply(grant.to_envelope() | {"proposal": proposal})
     if expired:
         # After the commit: the read above stored the expiry and its event.
         raise Refusal(409, Code.REQUEST_EXPIRED, "request has expired")
     return reply
 
 
+def _own_claim(store: BrokerStore, request_id: str, executor: str, refusal: Refusal) -> Mapping[str, Any]:
+    """Return the request that *executor* claimed. Without a claim and with a foreign one, *refusal* is the same."""
+    query = "SELECT * FROM broker_requests WHERE request_id = ?"
+    row = store.connection.execute(query, (request_id,)).fetchone()
+    if row is None:
+        raise Refusal(404, Code.REQUEST_NOT_FOUND, "request not found")
+    if not pve_is_pull(row):
+        raise Refusal(409, Code.EXECUTION_MODE_MISMATCH, "this request is not for an executor")
+    if row["claimed_at"] is None or row["claimed_by"] != executor:
+        raise refusal
+    return dict(row)
+
+
+def _recovery(
+    store: BrokerStore, policy: Policy, request_id: str, executor: str, actions: frozenset[str]
+) -> JSONResponse:
+    """Return what *executor* needs to find out the result of its claim. This writes nothing.
+
+    The operation can already have run. So a changed policy or a missing capability does not refuse the call, which
+    would hide an unknown outcome from the only caller that can report it. The reply gives no authority, and says if
+    the executor may still read the target.
+    """
+    unavailable = Refusal(409, Code.REQUEST_STATE_CONFLICT, "recovery is unavailable")
+    with store.lock:
+        now = int(time.time())
+        row = _own_claim(store, request_id, executor, unavailable)
+    if row["result_state"] is not None:
+        raise unavailable
+    if now < row["grant_expires_at"]:
+        raise Refusal(409, Code.REQUEST_STATE_CONFLICT, "the grant of this claim has not ended")
+    operation = _operation(row)
+    proposal = _stored_proposal(row, operation)
+    permitted = operation["action"] in actions and policy.allows_mutation(**operation)
+    return _proposal_reply({"proposal": proposal, "read_back_permitted": permitted})
+
+
+def _result(
+    store: BrokerStore, request_id: str, executor: str, report: ExecutionReport, results: CallCounter
+) -> dict[str, Any]:
+    """Store the result of the claim of *executor* and count the call. This has no deadline."""
+    no_claim = Refusal(409, Code.RESULT_CONFLICT, "this executor has no claim for the result")
+    with store.transaction():
+        row = _own_claim(store, request_id, executor, no_claim)
+        conflict = record_result(store, row, report.state, report.code, int(time.time()))
+        row = _own_claim(store, request_id, executor, no_claim)
+    results.add("conflict" if conflict else report.state)
+    if conflict:
+        # After the commit, which stored the conflict.
+        raise Refusal(409, Code.RESULT_CONFLICT, CONFLICT_TEXT)
+    return {
+        "request_id": request_id, "state": row["result_state"], "code": row["result_code"],
+        "reported_at": row["reported_at"],
+    }
+
+
 def install_pull_routes(
     app: FastAPI, store: BrokerStore, signer: SigningKey, policy: Policy, extractor: MtlsIdentityExtractor,
     limiter: Limiter, refuse: Callable[[Request, str], NoReturn], component_versions: ComponentVersions,
-    outcomes: ClaimOutcomes,
+    claims: CallCounter, results: CallCounter,
 ) -> None:
     """Add the routes for the executors that *extractor* knows."""
 
@@ -217,8 +287,25 @@ def install_pull_routes(
         try:
             reply = _claim(store, signer, policy, str(request_id), client.identity, _capable_actions(request))
         except Refusal as exc:
-            outcomes.add(exc.code)
+            claims.add(_CLAIM_REFUSALS.get(exc.code, "refused"))
             raise
-        outcomes.add(None)
+        claims.add("claimed")
+        note_version(client, request)
+        return reply
+
+    @app.get("/v1/pve/requests/{request_id}/recovery")
+    @agent_limit(limiter, "120/minute")
+    def pve_recovery(request_id: UUID, request: Request, client: VerifiedClient = executor_only) -> JSONResponse:
+        reply = _recovery(store, policy, str(request_id), client.identity, _capable_actions(request))
+        note_version(client, request)
+        return reply
+
+    @app.post("/v1/pve/requests/{request_id}/result")
+    @agent_limit(limiter, "120/minute")
+    def pve_result(
+        request_id: UUID, body: ExecutionReport, request: Request, response: Response,
+        client: VerifiedClient = executor_only,
+    ) -> dict[str, Any]:
+        reply = _result(store, str(request_id), client.identity, body, results)
         note_version(client, request)
         return reply
