@@ -39,7 +39,7 @@ def test_base_package_has_only_cryptography() -> None:
 
 
 def test_node_and_agent_modules_need_no_server_package() -> None:
-    modules = "bridge_command, client, dispatcher, policy_command, worker_command"
+    modules = "bridge_command, client, dispatcher, policy_command, read_command, worker_command"
     result = _python(f"from privilege_broker import updater; from privilege_broker.pve import {modules}")
     assert result.returncode == 0, result.stderr
 

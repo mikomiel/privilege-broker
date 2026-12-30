@@ -88,7 +88,7 @@ PLAIN_ERRORS = {
     "core/algorithms.py": {"check_new_key"},
     "core/authenticator_data.py": {"_check_authenticator_data", "_response_bytes", "_scan", "check_registration"},
     "core/canonical.py": {"unique_names"},
-    "core/identity.py": {"__init__", "extract"},
+    "core/identity.py": {"__init__", "extract", "extractor_from_json"},
     "core/monitoring.py": {"_require_token", "load_token"},
     "core/state_command.py": {"tcp_port"},
     "pve/service.py": {"_new_public_key", "create_broker_app", "read_settings", "verify"},

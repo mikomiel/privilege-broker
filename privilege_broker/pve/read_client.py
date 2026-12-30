@@ -102,12 +102,8 @@ class PveReadClient:
     def _get(self, path: ReadPath, deadline: float, parameters: dict[str, int | str]) -> Any:
         segments = {name: _segment(name, value) for name, value in parameters.items()}
         target = "/api2/json" + ReadPath(path).value.format(**segments)
-        headers = {"Authorization": f"PVEAPIToken={self._token()}", "Accept": "application/json"}
-        # Not create_default_context: without a CA file that function trusts the certificates of the system.
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        context.minimum_version = ssl.TLSVersion.TLSv1_2
-        context.load_verify_locations(cafile=self.ca_path)
-        context.sslsocket_class = _DeadlineSocket
+        headers = {"Authorization": f"PVEAPIToken={self.token()}", "Accept": "application/json"}
+        context = self.tls_context()
         connection = http.client.HTTPSConnection(self.host, self.port, context=context)
         with contextlib.closing(connection), self._connect(deadline) as raw:
             raw.settimeout(_remaining(deadline))
@@ -142,7 +138,15 @@ class PveReadClient:
                 return socket.create_connection(address[:2], _remaining(deadline))
         raise OSError("no address accepts a connection")
 
-    def _token(self) -> str:
+    def tls_context(self) -> ssl.SSLContext:
+        # Not create_default_context: without a CA file that function trusts the certificates of the system.
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.load_verify_locations(cafile=self.ca_path)
+        context.sslsocket_class = _DeadlineSocket
+        return context
+
+    def token(self) -> str:
         descriptor = os.open(self.token_path, _TOKEN_FLAGS)
         try:
             state = os.fstat(descriptor)
