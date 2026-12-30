@@ -151,6 +151,7 @@ find it there, and the lines of that logger appear twice.
 | `PVE_BROKER_NOTIFY_TOKEN_FILE` | Optional private file containing an [ntfy](#ntfy) access token. Only with the `ntfy` backend |
 | `PVE_BROKER_LABELS_FILE` | Optional version-1 JSON file mapping positive container ID strings to deployer-owned display labels (never grants authority; PVE `policy.json` remains unchanged) |
 | `PVE_BROKER_OPERATOR_SESSION_TTL_SECONDS` | Optional integer lifetime for operator console sessions on `/` (default `28800` / 8 hours, bounds `300` to `86400`) |
+| `PVE_BROKER_APPROVAL_HOLD_SECONDS` | Optional integer from `0` to `30`, default `15`: the [hold](#hold-after-an-approval) after the approval of a sensitive operation, for PVE and UniFi. `0` turns it off |
 | `PVE_BROKER_REQUEST_RETENTION_SECONDS` | Optional time in seconds, at least `172800` (2 days), after which the service deletes [old PVE requests](#retention-of-pve-requests). Without it, no PVE request is deleted |
 | `PVE_BROKER_AUDIT_RETENTION_SECONDS` | Optional age in seconds, at least `7776000` (90 days), after which the service deletes [audit rows](#audit-retention) that no request needs. Without it, no row is deleted |
 | `PVE_BROKER_ADMIN_MANAGEMENT_ENABLED` | On or off (see below), default off. On enables the [Security page](#security-page-security). Read [before you enable it](#before-you-enable-it) |
@@ -683,8 +684,8 @@ worker, which asks for the status of each request every 5 seconds:
 
 The status limit is enough for 10 active requests of one identity, if the client
 waits for `poll_after_seconds` between two status calls of a request. A PVE
-worker with the same identity is included. An active request waits for a decision
-or for its pickup. The limit of 10 pending requests does not count an approved
+worker with the same identity is included. An active request waits for a decision,
+for the end of a [hold](#hold-after-an-approval) or for its pickup. The limit of 10 pending requests does not count an approved
 one, so an identity can have more active requests. A client then needs a longer
 interval, or some calls can get 429.
 
@@ -715,8 +716,8 @@ The PVE approval page, its options and status, the approval and the denial are
 for the browser of an operator. The broker refuses a caller with a configured
 mTLS identity, of either provider, on these five routes with HTTP 403. It does
 this before it reads the request. An agent reads
-`GET /v1/broker/requests/{request_id}` and withdraws its own pending request with
-`POST /v1/broker/requests/{request_id}/cancel`. The three routes of the recovery page
+`GET /v1/broker/requests/{request_id}` and withdraws its own pending request, also during a
+[hold](#hold-after-an-approval), with `POST /v1/broker/requests/{request_id}/cancel`. The three routes of the recovery page
 and the six routes of the Security page refuse such a caller in the same way. An
 operator must thus not use a browser with a client certificate of an agent. This
 rule separates roles; it is not a barrier. A caller without a certificate that can
@@ -844,9 +845,55 @@ it. After the approval, a denial is not possible, but an admin can
 [withdraw the approval](#withdraw-an-approval). Protect these URLs against unwanted cancellation and metadata disclosure. There is no
 authenticated generic execution-outcome API yet.
 
+### Hold after an approval
+
+A worker or an executor picks up an approval after some seconds. So that an admin has time to
+[withdraw](#withdraw-an-approval) a wrong approval, the approval of a sensitive operation starts
+with a hold. During the hold, nobody can pick up the request: the broker gives no lease, no
+certificate and no grant, and the work lists do not have the request.
+
+`PVE_BROKER_APPROVAL_HOLD_SECONDS` gives the length, for both providers. The default is 15
+seconds and the maximum is 30. With `0`, there is no hold. The service reads the setting at its
+start. The approval stores the end of its hold, so a later change of the setting does not change
+it. The broker counts whole seconds and never makes the hold shorter than the setting, so the
+hold can be up to one second longer.
+
+The severity that the approval page shows for the operation decides:
+
+| Operation | Hold |
+| --- | --- |
+| PVE: `ct.start`, `ct.snapshot` | No |
+| PVE: `ct.reboot`, `ct.shutdown`, `ct.stop`, `ct.snapshot_prune` and each action that the page does not know | Yes |
+| UniFi: a new rule, which is always disabled, a new traffic list, and each other update of a rule | No |
+| UniFi: an update that enables a rule, removes a filter or has a warning of the level `danger`, a reorder, a change of a traffic list, and each deletion | Yes |
+| UniFi batch: if a step deletes or enables a rule, removes a filter or has a warning of the level `danger`, or if the batch changes the order | Yes |
+
+**For the operator:** the approval page says before the approval that a hold applies and how long
+it is. After the approval, it shows the time that is left next to **Withdraw approval**, and then
+the usual text about the pickup. The [console](#operator-history-console-) shows `On hold until`
+with the time. No control ends the hold early. The event of the approval in the audit log has
+`on hold until` with the time in Unix seconds. The end of the hold has no event.
+
+**For the agent:** the `status` stays `pending` during the hold, and
+`approval_held_until` gives the first second in which a pickup is possible. Then the `status`
+is `approved`. The agent of a PVE request can still
+[cancel](#request-limits) it during the hold. A worker, a bridge or an MCP server of 0.16 needs
+no change.
+
+**The delay:** each held operation starts later by the length of the hold, and up to one more
+interval of the worker or the executor. The time for the pickup begins after the hold:
+
+- UniFi: 90 seconds, as without a hold.
+- PVE: at least 60 seconds, but never later than 60 seconds after the deadline for the decision,
+  because a worker does not ask after that. Only an approval in the last seconds before this
+  deadline has less: at least 30 seconds with a hold of 30 seconds, and 45 seconds with the default.
+  A worker with an interval (`PVE_WORKER_POLL_INTERVAL`) of 25 seconds or less has enough time.
+  The clocks of the broker and the agent host must agree: a worker whose clock is ahead stops
+  earlier, which makes this short time shorter.
+
 ### Withdraw an approval
 
-An admin can withdraw an approval until its pickup. The pickup is the certificate of a
+An admin can withdraw an approval until its pickup, and always during the [hold](#hold-after-an-approval). The pickup is the certificate of a
 worker, or the claim of a PVE or UniFi executor. A worker that has only the lease did not
 pick up the request, and then gets no certificate.
 
@@ -857,7 +904,7 @@ pick up the request, and then gets no certificate.
    confirm. No passkey is necessary, because this only takes authority away. Each admin
    can do it, not only the one who approved.
 
-The control exists only while the request waits for the pickup. It sends `POST` to
+The control exists only during the hold and while the request waits for the pickup. It sends `POST` to
 `/v1/operator/requests/{request_id}/withdrawal` with the `Origin` header, for both providers.
 The limit is 60 calls per minute for each address and URL path. The replies are:
 
@@ -1213,14 +1260,14 @@ service is open.
    not trust. If you cannot, for example because the thief removed you,
    [recover an admin](database.md#recover-an-admin) with `--remove-others`.
 4. **Check the approvals that are not picked up.** The console at `/` shows them as
-   `Waiting for worker` or `Waiting for executor`, with the name of the admin who approved.
+   `On hold until`, `Waiting for worker` or `Waiting for executor`, with the name of the admin who approved.
    A revocation does not end them. [Withdraw](#withdraw-an-approval) each approval that this
    passkey gave, or that you do not trust. Without a withdrawal, each one ends as follows:
 
 | Approval | Ends |
 | --- | --- |
-| PVE | The pickup ends 5 minutes after the request was created, or 60 seconds after the approval, whichever is later. That is at most 5 minutes after the approval |
-| UniFi | The pickup ends 90 seconds after the approval. A grant that was picked up ends 90 seconds after the pickup |
+| PVE | The pickup ends 5 minutes after the request was created, or 60 seconds after the approval or its [hold](#hold-after-an-approval), whichever is later. After a hold, it ends at the latest 6 minutes after the request was created. That is at most 5 minutes after the approval |
+| UniFi | The pickup ends 90 seconds after the approval or its hold. A grant that was picked up ends 90 seconds after the pickup |
 
 A pickup can come before your withdrawal. Only a [closed](#closed-state) or stopped service
 prevents each pickup, but it also refuses the withdrawal. To let the approvals expire, keep
@@ -1284,7 +1331,8 @@ observed source address, newest first, returning `{"requests": [...]}` with only
 non-secret summary fields (`request_id`, `operation`, `status`,
 `execution_state`, `created_at`, `expires_at`, `pickup_deadline`, and `result`).
 It accepts optional `status` (`pending`, `approved`, `denied`, or `expired`,
-matched against effective status including unclaimed expiry) and `limit`
+matched against effective status including unclaimed expiry; a request on
+[hold](#hold-after-an-approval) is `pending`) and `limit`
 (`1` to `100`, default `20`, applied after effective-status filtering);
 invalid query values fail with `422`. A
 [withdrawn](#withdraw-an-approval) request has the status `cancelled`; the list shows it only without
@@ -1310,7 +1358,7 @@ scope keys (`batch:{site}:{src}:{dst}` when `after_order` is `null` and
 claim, and recovery. The claim response contains the proposal, its signed
 Ed25519 grant (`unifi-firewall-approval.v1`, TTL up to 90 seconds), and a
 base64url signature. An approved request can be claimed for 90 seconds after
-approval, and the grant expires 90 seconds after the claim. The claimed
+approval or its [hold](#hold-after-an-approval), and the grant expires 90 seconds after the claim. The claimed
 executor reports an outcome at `/v1/unifi/requests/{id}/result`; repeating the
 same outcome is idempotent. For `policy_batch`, `result.batch` is mutually
 exclusive with `observed_policy_id` and `observed_list_id`, is required on
@@ -1455,8 +1503,8 @@ A closed service answers 503 and does not record the call. `process_pending_once
 `--check` do not make this call.
 A request past its deadline plus `expiry_grace` is
 expired locally without asking the broker, which bounds all retries. Do not set
-`expiry_grace` below the 60-second minimum pickup time, or the worker can drop a
-request that was approved close to its decision deadline. The library accepts a
+`expiry_grace` below 60 seconds, because a pickup can end 60 seconds after the
+decision deadline. With less, the worker can drop a request that was approved close to it. The library accepts a
 smaller value; the worker command refuses it. An input
 file that is not a JSON object ends as `error` when it is older than
 `expiry_grace`, counted from its modification time. Such a file names no key, so
@@ -1739,7 +1787,7 @@ or the state directory. The sample unit then starts it again.
 | `PVE_WORKER_SSH_PORT` | Required SSH port of each target that names none |
 | `PVE_WORKER_KNOWN_HOSTS` | Required absolute path of the pinned host keys |
 | `PVE_WORKER_POLL_INTERVAL`, `PVE_WORKER_SSH_TIMEOUT` | Optional positive seconds; defaults `5` and `240` |
-| `PVE_WORKER_EXPIRY_GRACE` | Optional seconds, at least `60`, the minimum pickup time; default `60` |
+| `PVE_WORKER_EXPIRY_GRACE` | Optional seconds, at least `60`, because a pickup can end 60 seconds after the decision deadline; default `60` |
 
 The command holds a lock on `worker.lock` in the state directory. A second
 worker command for the same directory exits with status 2. The lock does not
