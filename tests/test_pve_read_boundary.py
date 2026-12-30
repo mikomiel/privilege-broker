@@ -5,6 +5,8 @@ from __future__ import annotations
 import ast
 import importlib.util
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -112,3 +114,10 @@ def test_the_check_finds_each_violation(tmp_path, source, expected, through) -> 
     for name, text in files.items():
         (package / "pve" / name).write_text(text)
     assert _violations(package) == ({expected} if expected else set())
+
+
+def test_the_process_does_not_load_the_store_of_the_broker() -> None:
+    code = "import sys, privilege_broker.pve.read_command; print(*sys.modules)"
+    loaded = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout.split()
+    assert "privilege_broker.pve.read_service" in loaded
+    assert not (FORBIDDEN_MODULES | {"privilege_broker.core.store"}) & set(loaded)

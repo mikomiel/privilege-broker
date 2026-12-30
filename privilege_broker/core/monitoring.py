@@ -19,12 +19,12 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .store import Store
-
 if TYPE_CHECKING:
     from starlette.datastructures import Headers
     from starlette.responses import Response
     from starlette.types import ASGIApp, Receive, Scope, Send
+
+    from .store import Store
 
 MIN_TOKEN_LENGTH = 32
 #: A small commit succeeds on a full disk, because it needs no new page.
