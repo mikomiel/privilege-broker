@@ -1,0 +1,362 @@
+"""The R0 reads against a synthetic PVE API with TLS on loopback."""
+
+from __future__ import annotations
+
+import itertools
+import json
+import os
+import ssl
+import threading
+import time
+import traceback
+from dataclasses import replace
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+from test_mcp_server import _certificate
+
+from privilege_broker.pve.common import load_policy
+from privilege_broker.pve.read_client import _MAX_BODY_BYTES, PveReadClient, ReadPath, _DeadlineSocket
+from privilege_broker.pve.read_metadata import read_metadata
+from privilege_broker.pve.read_policy import ReadError, ReadRequest
+
+# This policy denies the container 7099 and the virtual machine 8099.
+POLICY = load_policy(Path(__file__).parents[1] / "examples" / "pve-policy-v3.json")
+NODE = "pve-a.example.test"
+TOKEN = "reader@pve!lane=00000000-0000-4000-8000-000000000000"
+MARK = "FORBIDDEN-VALUE"
+FREE = dict.fromkeys(["description", "notes", "hookscript", "cipassword", "sshkeys", "env", "config", "new-key"], MARK)
+BASE = f"/api2/json/nodes/{NODE}"
+SIZES = {"total": 9, "used": 4, "free": 5}
+USE = {"uptime": 60, "cpus": 2, "cpu": 0.25, "maxmem": 1024, "mem": 512, "maxdisk": 4096, "disk": 0}
+CT = {"name": "web", "status": "running", "tags": "a;b", "lock": "backup", **USE}
+VM = {"name": "db", "status": "stopped"}
+STORE = {"type": "dir", "content": "iso,backup", "total": 9, "used": 4, "avail": 5}
+VOLUME = "store-a:backup/vzdump-lxc-7001-2026_01_01-00_00_00.tar.zst"
+DENIED_VOLUME = VOLUME.replace("7001", "7099")
+PBS_VOLUME = "store-a:backup/vm/8001/2026-01-01T00:00:00Z"
+REPLIES = {
+    f"{BASE}/status": {
+        "uptime": 60, "cpu": 0, "loadavg": ["0.10", "0.20", "1.00"], "memory": {**SIZES, **FREE}, "swap": SIZES,
+        "rootfs": {**SIZES, "avail": 5}, "cpuinfo": {"sockets": 1, "cores": 4, "cpus": 8, "flags": MARK},
+        "pveversion": "pve-manager/9.0.0", **FREE,
+    },
+    f"{BASE}/lxc": [{"vmid": "7001", **CT, **FREE}, {"vmid": "7099", **CT}, {"vmid": 7099, "status": 5}],
+    f"{BASE}/qemu": [{"vmid": 8001, **VM, **FREE}, {"vmid": 8099, **VM}, {"vmid": "8099", **VM}],
+    "/api2/json/cluster/resources?type=vm": [
+        {"vmid": 8001, "type": "qemu", "node": NODE}, {"vmid": 7001, "type": "lxc", "node": NODE, **FREE},
+    ],
+    f"{BASE}/lxc/7001/status/current": {"vmid": 7001, **CT, **FREE},
+    f"{BASE}/qemu/8001/status/current": {"vmid": 8001, **VM, "running-qemu": MARK, **FREE},
+    f"{BASE}/storage": [
+        {"storage": "store-a", **STORE, "active": 1, "enabled": 1, "shared": 0, **FREE},
+        {"storage": "store-b", **STORE, "active": 0, "enabled": 1, "shared": 1},
+        {"storage": "store-c", **STORE, "content": "images", "active": 1, "enabled": 1, "shared": 1},
+    ],
+    f"{BASE}/storage/store-a/content?content=backup": [
+        {"volid": VOLUME, "vmid": "7001", "subtype": "lxc", "ctime": 1, "size": 2, "format": "tar.zst", "protected": 1,
+         "verification": {"state": "ok", "upid": MARK}, **FREE},
+        {"volid": PBS_VOLUME, "vmid": 8001, "subtype": "qemu"},
+        {"volid": DENIED_VOLUME, "vmid": 7099, "subtype": "lxc"},
+        {"volid": DENIED_VOLUME, "vmid": "7099", "subtype": "lxc"},
+        {"volid": "store-a:backup/vm/8099/2026-01-01T00:00:00Z", "vmid": "8099", "subtype": "qemu"},
+        {"volid": "store-a:backup/free-name-7099.tar"},
+        # The name and the other members do not agree, or the name has another form.
+        {"volid": "store-a:backup/old-2026-copy-vzdump-lxc-7099-2026_01_01-00_00_00.tar.zst", "vmid": "2026",
+         "subtype": "unknown", "size": 5},
+        {"volid": DENIED_VOLUME, "vmid": 7001, "subtype": "lxc"},
+        {"volid": "store-a:backup/ct/7099/2026-01-01T00:00:00Z", "vmid": 7001, "subtype": "lxc"},
+        {"volid": VOLUME.replace(".tar", "-vzdump-lxc-7099.tar"), "vmid": 7001, "subtype": "lxc"},
+        {"volid": VOLUME + "-vzdump-lxc-7099.tar.zst", "vmid": 7001, "subtype": "lxc"},
+        {"volid": VOLUME.replace("store-a:", "store-b:"), "vmid": 7001, "subtype": "lxc"},
+        {"volid": VOLUME, "vmid": 7099, "subtype": "lxc"},
+        {"volid": VOLUME, "vmid": 7001, "subtype": "qemu"},
+        {"volid": VOLUME, "vmid": 7001},
+    ],
+}  # fmt: skip
+NODE_STATUS = ReadRequest("node.status", "node", NODE)
+GUESTS = ReadRequest("guest.list", "node", NODE)
+
+
+class _Handler(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        self.server.seen.append((self.path, self.headers["Authorization"]))
+        raw = self.server.raw
+        if raw is None:
+            body = json.dumps({"data": self.server.replies[self.path]}).encode()
+            raw = b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s" % (len(body), body)
+        try:
+            for part in [raw] if isinstance(raw, bytes) else raw:
+                self.wfile.write(part)
+        except OSError:
+            pass  # The client closed the connection.
+        self.close_connection = True
+
+    def log_message(self, *args: object) -> None:
+        pass
+
+
+@pytest.fixture
+def server(tmp_path):
+    authority = _certificate(tmp_path, "ca")
+    _certificate(tmp_path, "server", authority)  # Its only name is the address 127.0.0.1.
+    _certificate(tmp_path, "other-ca")
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(tmp_path / "server.pem", tmp_path / "server.key")
+    (tmp_path / "token").write_text(TOKEN + "\n")
+    (tmp_path / "token").chmod(0o600)
+    with ThreadingHTTPServer(("127.0.0.1", 0), _Handler) as found:
+        # The handshake then occurs in the thread of the connection.
+        found.socket = context.wrap_socket(found.socket, server_side=True, do_handshake_on_connect=False)
+        found.handle_error = lambda *args: None
+        found.replies, found.raw, found.seen = dict(REPLIES), None, []
+        found.client = PveReadClient("127.0.0.1", found.server_port, str(tmp_path / "ca.pem"), str(tmp_path / "token"))
+        thread = threading.Thread(target=found.serve_forever, kwargs={"poll_interval": 0.01})
+        thread.start()
+        yield found
+        found.shutdown()
+        thread.join()
+
+
+def _unavailable(client, request=NODE_STATUS, policy=POLICY) -> None:
+    with pytest.raises(ReadError) as caught:
+        read_metadata(policy, request, client)
+    error = caught.value
+    assert error.args == (error.code,) == ("PVE_READ_UNAVAILABLE",)
+    # No linked exception can carry the token or remote text to a log.
+    assert error.__cause__ is None and error.__context__ is None
+    text = "".join(traceback.format_exception(error)) + repr(client)
+    assert TOKEN not in text and TOKEN.split("=")[1] not in text and MARK not in text
+
+
+SHOWN_STORE = {**STORE, "active": True, "enabled": True, "shared": False}
+SHOWN_BACKUP = {
+    "storage": "store-a", "vmid": 7001, "kind": "ct", "volid": VOLUME, "ctime": 1, "size": 2, "format": "tar.zst",
+    "protected": True, "verification": {"state": "ok"},
+}  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("action", "kind", "target", "data"),
+    [
+        ("node.status", "node", NODE, {
+            "uptime": 60, "cpu": 0, "loadavg": [0.1, 0.2, 1.0], "memory": SIZES, "swap": SIZES,
+            "rootfs": {**SIZES, "avail": 5}, "cpuinfo": {"sockets": 1, "cores": 4, "cpus": 8},
+            "pveversion": "pve-manager/9.0.0",
+        }),
+        ("guest.list", "node", NODE, {
+            "guests": [{"vmid": 7001, "kind": "ct", **CT}, {"vmid": 8001, "kind": "vm", **VM}],
+        }),
+        ("guest.status", "ct", 7001, CT),
+        ("guest.status", "vm", 8001, VM),
+        ("storage.list", "node", NODE, {"storages": [
+            {"storage": "store-a", **SHOWN_STORE},
+            {"storage": "store-b", **SHOWN_STORE, "active": False, "shared": True},
+            {"storage": "store-c", **SHOWN_STORE, "content": "images", "shared": True},
+        ]}),
+        ("backup.list", "node", NODE, {
+            "backups": [SHOWN_BACKUP, {"storage": "store-a", "vmid": 8001, "kind": "vm", "volid": PBS_VOLUME}],
+            "unread_storages": ["store-b"],
+        }),
+    ],
+)  # fmt: skip
+def test_each_action_gives_only_the_named_members(server, action, kind, target, data) -> None:
+    envelope = read_metadata(POLICY, ReadRequest(action, kind, target), server.client)
+    assert envelope["data"] == data
+    assert (envelope["node"], envelope["risk_tier"], envelope["target_id"]) == (NODE, "R0", target)
+    assert not envelope["truncated"] and envelope["omitted_lines"] == envelope["omitted_bytes"] == 0
+    assert {token for _, token in server.seen} == {f"PVEAPIToken={TOKEN}"}
+
+
+@pytest.mark.parametrize(
+    ("request_", "path", "data"),
+    [
+        (NODE_STATUS, "/status", []),
+        (NODE_STATUS, "/status", {}),
+        (NODE_STATUS, "/status", {"uptime": True}),
+        (NODE_STATUS, "/status", {"uptime": -1}),
+        (NODE_STATUS, "/status", {"uptime": 1, "cpu": float("inf")}),
+        (NODE_STATUS, "/status", {"uptime": 1, "loadavg": ["1"]}),
+        (NODE_STATUS, "/status", {"uptime": 1, "memory": MARK}),
+        (GUESTS, "/lxc", {}),
+        (GUESTS, "/lxc", [MARK]),
+        (GUESTS, "/lxc", [{"status": "running"}]),
+        (GUESTS, "/lxc", [{"vmid": "07099", "status": "running"}]),
+        (GUESTS, "/lxc", [{"vmid": 7001, "status": "running", "name": {"x": MARK}}]),
+        (ReadRequest("storage.list", "node", NODE), "/storage", [{"storage": "a", "content": "", "active": 2}]),
+        (ReadRequest("backup.list", "node", NODE), "/storage", [
+            {"storage": "../../lxc", "content": "backup", "active": 1, "enabled": 1},
+        ]),
+    ],
+)  # fmt: skip
+def test_a_wrong_type_makes_the_read_unavailable(server, request_, path, data) -> None:
+    server.replies[BASE + path] = data
+    _unavailable(server.client, request_)
+
+
+def test_a_refused_read_sends_nothing(server) -> None:
+    targets = [("guest.status", "ct", 7099), ("guest.status", "vm", 8099), ("ct.logs", "ct", 7001)]
+    targets += [("guest.list", "node", name) for name in ("..", "a/b", "a%2fb", "a\nb", "a\n", "")]
+    for target in targets:
+        with pytest.raises(ReadError, match="^PVE_READ_REFUSED$"):
+            read_metadata(POLICY, ReadRequest(*target), server.client)
+    assert server.seen == []
+
+
+def test_the_client_refuses_other_paths_and_parameters(server) -> None:
+    calls = [(ReadPath.BACKUPS, {"node": NODE, "storage": f"a{bad}"}) for bad in ("/..", "%2e", "\n", "?x=1", "#")]
+    calls += [(ReadPath.BACKUPS, {"node": NODE, "storage": ".."}), (ReadPath.NODE_CTS, {"node": "../x"})]
+    calls += [(ReadPath.CT_STATUS, {"node": NODE, "guest": guest}) for guest in ("7001", True, 0, "..")]
+    calls += [("/access/users", {}), (ReadPath.CLUSTER_GUESTS, {"other": "x"})]
+    for path, parameters in calls:
+        with pytest.raises(ReadError, match="^PVE_READ_UNAVAILABLE$"):
+            server.client.get(path, deadline=time.monotonic() + 5, **parameters)
+    assert server.seen == []
+
+
+def test_a_denied_guest_and_an_unknown_guest_give_the_same_result(server) -> None:
+    results = []
+    # Denied, denied, not in the cluster, and in the cluster but of the other kind.
+    for kind, guest in (("ct", 7099), ("vm", 8099), ("ct", 7500), ("vm", 7001)):
+        with pytest.raises(ReadError) as caught:
+            read_metadata(POLICY, ReadRequest("guest.status", kind, guest), server.client)
+        error = caught.value
+        results.append((type(error), error.args, vars(error), error.__cause__, error.__context__))
+    assert results == [(ReadError, ("PVE_READ_REFUSED",), {"code": "PVE_READ_REFUSED"}, None, None)] * 4
+    assert len(server.seen) == 2  # Only the guests that the policy does not deny need a network call.
+
+
+def test_a_failure_for_a_permitted_guest_stays_unavailable(server) -> None:
+    del server.replies[f"{BASE}/lxc/7001/status/current"]
+    _unavailable(server.client, ReadRequest("guest.status", "ct", 7001))
+    server.replies["/api2/json/cluster/resources?type=vm"] = [{"vmid": MARK}]
+    _unavailable(server.client, ReadRequest("guest.status", "ct", 7500))
+
+
+OK = b"HTTP/1.1 200 OK\r\n"
+CHUNKED = OK + b"Transfer-Encoding: chunked\r\n\r\n"
+GOOD = b'{"data": {"uptime": 1}}'
+PADDING = b" " * _MAX_BODY_BYTES
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b"HTTP/1.1 302 Found\r\nLocation: /api2/json/version\r\nContent-Length: 0\r\n\r\n",
+        b"HTTP/1.1 500 " + MARK.encode() + b"\r\n\r\n" + GOOD,
+        OK + b"Content-Length: %d\r\n\r\n" % (_MAX_BODY_BYTES + 1),
+        OK + b"\r\n" + GOOD + PADDING,
+        OK + b"Transfer-Encoding: chunked\r\n\r\n%x\r\n%s\r\n0\r\n\r\n" % (len(GOOD + PADDING), GOOD + PADDING),
+        OK + b"Content-Length: 100\r\n\r\n" + GOOD,
+        OK + b"\r\n" + MARK.encode(),
+        OK + b"\r\n" + b"[" * 200_000,
+        OK + b'\r\n{"data": {"uptime": 1}, "data": {"uptime": 2}}',
+        OK + b'\r\n{"errors": {}}',
+        MARK.encode(),
+        CHUNKED + b"-8000000000000001\r\n" + GOOD,
+        CHUNKED + b"f" * 40 + b"\r\n" + GOOD,
+        OK + b'\r\n{"data": {"uptime": ' + b"9" * 5000 + b"}}",
+        OK + b'\r\n{"data": ' + b"[" * 200_000 + b"]" * 200_000 + b"}",
+        OK + b'\r\n{"data": {"uptime": 1, "pveversion": "\xff"}}',
+    ],
+    ids=[
+        "redirect", "status", "declared", "undeclared", "chunked", "short", "text", "deep", "twice", "none", "http",
+        "negative-chunk", "large-chunk", "long-number", "deep-closed", "utf-8",
+    ],
+)  # fmt: skip
+def test_an_unusable_reply_is_unavailable(server, raw) -> None:
+    server.raw = OK + b"\r\n" + GOOD
+    assert read_metadata(POLICY, NODE_STATUS, server.client)["data"] == {"uptime": 1}
+    server.raw = raw
+    _unavailable(server.client)
+    assert len(server.seen) == 2
+
+
+def test_an_unknown_error_while_the_client_reads_the_reply_is_unavailable(server, monkeypatch) -> None:
+    def fail(*args, **kwargs):
+        raise LookupError(MARK)
+
+    monkeypatch.setattr("privilege_broker.pve.read_client.json.loads", fail)
+    _unavailable(server.client)
+    assert len(server.seen) == 1
+
+
+def test_an_error_of_the_own_code_before_the_call_stays_visible(server) -> None:
+    with pytest.raises(TypeError):
+        server.client.get(ReadPath.NODE_STATUS, deadline=None, node=NODE)
+    with pytest.raises(TypeError):
+        replace(server.client, ca_path=None).get(ReadPath.NODE_STATUS, deadline=time.monotonic() + 5, node=NODE)
+    assert server.seen == []
+
+
+@pytest.mark.parametrize(
+    ("start", "part"),
+    [
+        (OK + b"Transfer-Encoding: chunked\r\n\r\n-1\r\n", b" " * 16384),
+        (OK, b"X-Long: " + b"a" * 60_000 + b"\r\n"),
+        (b"", b"HTTP/1.1 100 Continue\r\n" + b"X-Long: a\r\n" * 50 + b"\r\n"),
+    ],
+    ids=["negative-chunk", "headers", "interim-replies"],
+)
+def test_the_client_stops_an_endless_reply_after_a_fixed_number_of_bytes(server, monkeypatch, start, part) -> None:
+    counts = []
+    receive = ssl.SSLSocket.recv_into
+
+    def counted(self, *args):
+        count = receive(self, *args)
+        if isinstance(self, _DeadlineSocket):
+            counts.append(count)
+        return count
+
+    monkeypatch.setattr(ssl.SSLSocket, "recv_into", counted)
+    server.raw = itertools.chain([start], itertools.repeat(part))
+    _unavailable(server.client, policy=replace(POLICY, limits={**POLICY.limits, "read_timeout_seconds": 5}))
+    assert _MAX_BODY_BYTES < sum(counts) < 1.5 * _MAX_BODY_BYTES
+
+
+@pytest.mark.parametrize("start", [b"", OK + b"\r\n"], ids=["headers", "body"])
+def test_the_time_limit_covers_a_reply_of_single_bytes(server, start) -> None:
+    sent = []
+
+    def slow():
+        yield start
+        for _ in range(100):
+            time.sleep(0.05)
+            sent.append(1)
+            yield b" "
+
+    server.raw = slow()
+    started = time.monotonic()
+    _unavailable(server.client, policy=replace(POLICY, limits={**POLICY.limits, "read_timeout_seconds": 1}))
+    assert 0.9 < time.monotonic() - started < 3
+    assert len(sent) > 5
+
+
+def test_the_server_must_have_the_name_and_the_authority(server, tmp_path) -> None:
+    _unavailable(replace(server.client, host="localhost"))
+    for ca_path in ("other-ca.pem", "missing.pem"):
+        _unavailable(replace(server.client, ca_path=str(tmp_path / ca_path)))
+    _unavailable(replace(server.client, ca_path=""))
+    assert server.seen == []
+
+
+def test_a_proxy_in_the_environment_has_no_effect(server, monkeypatch) -> None:
+    for name in ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.setenv(name, "http://127.0.0.1:1")
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+    assert read_metadata(POLICY, NODE_STATUS, server.client)["data"]["uptime"] == 60
+
+
+def test_the_token_file_must_be_private(server, tmp_path, monkeypatch) -> None:
+    (tmp_path / "link").symlink_to(tmp_path / "token")
+    for name, text, mode in (("open", TOKEN, 0o644), ("lines", f"{TOKEN}\nX-Other: 1", 0o600), ("empty", "", 0o600)):
+        (tmp_path / name).write_text(text)
+        (tmp_path / name).chmod(mode)
+    for name in ("link", "missing", "open", "lines", "empty", "."):
+        _unavailable(replace(server.client, token_path=str(tmp_path / name)))
+    other = os.geteuid() + 1
+    monkeypatch.setattr(os, "geteuid", lambda: other)
+    _unavailable(server.client)  # The file of another account.
+    assert server.seen == []
