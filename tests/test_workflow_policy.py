@@ -636,6 +636,8 @@ def test_each_change_that_can_break_an_update_starts_the_release_trial() -> None
     find, upload = document["jobs"]["newest-release"]["steps"]
     assert find["env"] == {"GH_TOKEN": "${{ github.token }}"} and "uses" not in find
     assert upload["uses"].startswith("actions/upload-artifact@") and PINNED_ACTION.match(upload["uses"])
+    # The files are at the top level of the artifact, and a second attempt of the run replaces them.
+    assert upload["with"]["path"] == "attestations/*.json" and upload["with"]["overwrite"] is True
     job = document["jobs"]["release-trial"]
     assert job["needs"] == "newest-release"
     assert job["strategy"]["matrix"] == workflow("container.yml")["jobs"]["smoke"]["strategy"]["matrix"]
