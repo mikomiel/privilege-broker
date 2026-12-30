@@ -13,10 +13,11 @@ from enum import StrEnum
 from .common import CT_READ_ACTIONS, VM_READ_ACTIONS, Policy, is_excluded_action
 
 #: Each R0 action and the kinds of target that it reads. Node actions name the node as the target.
+#: The status of one guest is not here. This decision alone would show which guests are denied, so that
+#: action needs a reader that gives the same refusal for a guest that does not exist.
 METADATA_ACTIONS: dict[str, frozenset[str]] = {
     "node.status": frozenset({"node"}),
     "guest.list": frozenset({"node"}),
-    "guest.status": frozenset({"ct", "vm"}),
     "storage.list": frozenset({"node"}),
     "backup.list": frozenset({"node"}),
 }
@@ -86,25 +87,18 @@ class ReadRequest:
 
 def _is_permitted(policy: Policy, request: ReadRequest) -> bool:
     kind, target = request.target_kind, request.target_id
-    is_guest = kind in ("ct", "vm") and isinstance(target, int) and target >= 1
     if request.risk_tier is RiskTier.R0:
-        if kind not in METADATA_ACTIONS[request.action]:
-            return False
-        if kind == "node":
-            return isinstance(target, str) and _NODE_NAME.fullmatch(target) is not None
-        return is_guest and not policy.is_denied(kind, target)
+        is_node = isinstance(target, str) and _NODE_NAME.fullmatch(target) is not None
+        return is_node and kind in METADATA_ACTIONS[request.action]
     if request.risk_tier is RiskTier.R1 and policy.version == 3:
         if request.action == HOST_LOG_ACTION:
             return kind == "host_unit" and isinstance(target, str) and policy.allows_host_unit(target)
+        is_guest = kind in ("ct", "vm") and isinstance(target, int) and target >= 1
         return is_guest and policy.allows_read(kind, request.action, target)
     return False
 
 
 def authorize_read(policy: Policy, request: ReadRequest) -> None:
-    """Raise the same ``PVE_READ_REFUSED`` for each reason.
-
-    This function alone does not hide the denied targets: it permits ``guest.status`` for each guest ID
-    that is not denied. The reader must give the same refusal for a guest that does not exist.
-    """
+    """Raise the same ``PVE_READ_REFUSED`` for each reason, so a caller cannot find the denied targets."""
     if not _is_permitted(policy, request):
         raise ReadError(ReadCode.REFUSED)

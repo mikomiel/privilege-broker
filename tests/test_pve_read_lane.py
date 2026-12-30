@@ -86,8 +86,11 @@ def test_diagnostics_need_a_version_3_grant() -> None:
         ("host.logs", "host_unit", "other.service", "R1"),
         ("host.logs", "host_unit", "sshd.service", "R1"),
         ("host.logs", "node", "pveproxy.service", "R1"),
-        ("guest.status", "ct", True, "R0"),
-        ("guest.status", "ct", 0, "R0"),
+        ("ct.logs", "ct", True, "R1"),
+        ("ct.logs", "ct", 0, "R1"),
+        # Without its reader, the status of one guest is refused for each guest, not only for a denied one.
+        ("guest.status", "ct", 7001, "R2"),
+        ("guest.status", "ct", 7099, "R2"),
         ("node.status", "node", "a/../b", "R0"),
         ("node.status", "node", f"{NODE}\n", "R0"),
         ("ct.environment", "ct", 7001, "R2"),
@@ -111,10 +114,9 @@ def test_a_policy_object_cannot_grant_an_excluded_or_unknown_read() -> None:
 
 
 def test_a_denied_target_looks_like_a_target_without_a_grant() -> None:
-    denied = [ReadRequest("guest.status", "ct", 7099), ReadRequest("guest.status", "vm", 8099)]
-    denied.append(ReadRequest("ct.logs", "ct", 7099))
+    denied = [ReadRequest(action, "ct", 7099) for action in sorted(CT_READ_ACTIONS)]
     errors = set()
-    for request in [*denied, ReadRequest("ct.logs", "ct", 7002)]:
+    for request in [*denied, ReadRequest("ct.logs", "ct", 7002), ReadRequest("ct.logs", "ct", 7500)]:
         with pytest.raises(ReadError) as caught:
             authorize_read(V3, request)
         errors.add((type(caught.value), caught.value.args, *vars(caught.value).items()))
@@ -130,8 +132,8 @@ def test_a_denied_target_looks_like_a_target_without_a_grant() -> None:
         (ReadRequest("ct.logs", "ct", ["x" * 5000]), "target_id"),
         (ReadRequest("ct.logs", "ct", 7001.0), "target_id"),
         (ReadRequest("ct.logs", "ct", None), "target_id"),
-        (ReadRequest("guest.status", "ct", True), "target_id"),
-        (ReadRequest("guest.status", "ct", 10**5000), "target_id"),
+        (ReadRequest("ct.logs", "ct", True), "target_id"),
+        (ReadRequest("ct.logs", "ct", 10**5000), "target_id"),
     ],
 )
 def test_a_member_with_a_wrong_type_is_refused_and_recorded(tmp_path, request_, member) -> None:
