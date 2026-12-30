@@ -1939,8 +1939,9 @@ Three other cases get no data, and neither a line nor a count:
 
 So one identity can cause at most 61 lines in one minute of the count, each smaller than
 5 KiB plus the length of the identity. The service does not delete old lines. It opens the
-file for each line, so you can rename the file to rotate it. Monitor the free space: a full
-disk stops all reads.
+file for each line, so you can rename the file to rotate it. Monitor the free space: with
+less than 64 MiB on the disk of the file, the service writes no line and stops all reads, so
+that the file cannot use the last space of another program, such as the broker.
 
 ### Health and metrics of the reads
 

@@ -17,6 +17,8 @@ from .read_policy import ReadCode, ReadError, ReadRequest
 _MAX_NAME_CHARS = 256
 #: The time to wait for the lock. Each waiting call keeps a connection of the service.
 _LOCK_SECONDS = 5.0
+#: The records must not use the last space of the disk. With less than 16 MiB, a broker on it is not ready.
+MIN_FREE_BYTES = 64 * 1024 * 1024
 _FLAGS = os.O_RDWR | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 
 
@@ -104,6 +106,9 @@ class ReadAudit:
             # After the check, so that no other user can hold the lock. The size and the last byte must stay
             # true until the write. The close releases the lock.
             self._lock(descriptor)
+            space = os.fstatvfs(descriptor)
+            if space.f_bavail * space.f_frsize < MIN_FREE_BYTES:
+                raise OSError("the disk of the read audit log has too little free space")
             size = os.fstat(descriptor).st_size
             if not size:
                 # Before the write: after a failure, the file stays empty and the next record tries again.

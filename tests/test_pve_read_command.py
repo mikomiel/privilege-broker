@@ -12,7 +12,7 @@ import subprocess
 import sys
 import threading
 import time
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -23,7 +23,8 @@ from free_ports import free_ports
 from privilege_broker.core.identity import extractor_from_json
 from privilege_broker.pve import read_audit, read_command, read_service
 from privilege_broker.pve.environment import ConfigurationError
-from privilege_broker.pve.read_audit import ReadAudit
+from privilege_broker.pve.read_audit import ReadAudit, ReadOutcome
+from privilege_broker.pve.read_policy import ReadError, ReadRequest
 from privilege_broker.pve.read_service import MAX_CALLS_PER_MINUTE, MAX_READS, ReadServer, ReadService
 
 NODE, POLICY = metadata.NODE, metadata.POLICY
@@ -563,3 +564,15 @@ def test_the_ipv6_loopback_address_works(pve, tmp_path) -> None:
         finally:
             server.shutdown()
             thread.join()
+
+
+def test_the_audit_file_does_not_use_the_last_space_of_the_disk(tmp_path, monkeypatch):
+    path = tmp_path / "reads.jsonl"
+    audit, request = ReadAudit(path), ReadRequest("guest.status", "ct", 7001)
+    record = {"timestamp": 1, "requester": "agent", "outcome": ReadOutcome.COMPLETED, "duration_ms": 1}
+    for free, lines in ((read_audit.MIN_FREE_BYTES - 1, 0), (read_audit.MIN_FREE_BYTES, 1)):
+        space = SimpleNamespace(f_bavail=free, f_frsize=1)
+        monkeypatch.setattr(os, "fstatvfs", lambda _, space=space: space)
+        with nullcontext() if lines else pytest.raises(ReadError):
+            audit.record(request, **record)
+        assert len(path.read_text().splitlines()) == lines
