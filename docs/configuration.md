@@ -887,7 +887,11 @@ interval of the worker or the executor. The time for the pickup begins after the
 - PVE: at least 60 seconds, but never later than 60 seconds after the deadline for the decision,
   because a worker does not ask after that. Only an approval in the last seconds before this
   deadline has less: at least 30 seconds with a hold of 30 seconds, and 45 seconds with the default.
-  A worker with an interval (`PVE_WORKER_POLL_INTERVAL`) of 25 seconds or less has enough time.
+  The worker must ask in this time. The time between two questions is its interval
+  (`PVE_WORKER_POLL_INTERVAL`) and the time of its calls to the broker, at most 15 seconds each.
+  The default interval of 5 seconds is sufficient, also if one call takes its complete limit; use
+  at most 10 seconds. A worker runs one operation at a time, so a long operation for another
+  request can use up this time. Then the request expires and nothing runs, as without a hold.
   The clocks of the broker and the agent host must agree: a worker whose clock is ahead stops
   earlier, which makes this short time shorter.
 
