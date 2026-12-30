@@ -856,7 +856,7 @@ class TestAgentStatusContract:
         # request can never be relabelled as an execution outcome.
         assert svc.APPROVAL_STATES == frozenset({"pending", "approved", "denied", "expired", "cancelled"})
         assert svc.EXECUTION_STATES == frozenset(
-            {"not_executed", "awaiting_report", "executing", "succeeded", "failed", "refused", "uncertain"}
+            {"not_executed", "claimed", "awaiting_report", "executing", "succeeded", "failed", "refused", "uncertain"}
         )
         assert not svc.APPROVAL_STATES & svc.EXECUTION_STATES
 

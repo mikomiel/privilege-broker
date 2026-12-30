@@ -344,7 +344,7 @@ The outcome of an operation is unknown in these cases:
 | Case | PVE | UniFi |
 | --- | --- | --- |
 | The result is `uncertain`. The case opens at once. | The worker reported it, or it sent two different reports | The executor reported it |
-| There is no result. The [maintenance](#maintenance) finds this case. | The worker announced a report, and none arrived until 90000 seconds (25 hours) after the last deadline of the request, `expires_at` | The executor claimed the request, and its grant ended |
+| There is no result. The [maintenance](#maintenance) finds this case. | The worker announced a report, and none arrived until 90000 seconds (25 hours) after the last deadline of the request, `expires_at`. Or an executor claimed the request, and its grant ended | The executor claimed the request, and its grant ended |
 
 A PVE worker tries to send its report until 24 hours after the deadline. A worker that
 does not announce a report, such as one of an early release, opens no case when it
@@ -380,7 +380,7 @@ With it, the [maintenance](#maintenance) deletes a request when its last deadlin
 `expires_at`, is at least this number of seconds ago and one of these is true:
 
 - It was denied or cancelled, or it expired.
-- The worker fetched its certificate.
+- The worker fetched its certificate, or an executor claimed it.
 
 It never deletes these requests:
 
@@ -388,6 +388,8 @@ It never deletes these requests:
   checked first.
 - A request whose announced report did not arrive. The report can still arrive, or the
   request becomes an unknown outcome.
+- A claimed request without a result, until its case is
+  [checked](#unknown-outcomes).
 - A request with a status that this release does not know.
 
 The smallest value is `172800` (2 days). It is longer than the time in which a worker
@@ -627,6 +629,7 @@ Each JSON refusal has a text for a person in `detail` and a `code` for a program
 | `certificate_already_fetched` | 409 | The one certificate of this request is already issued |
 | `connection_closed` | 400 | The client closed the connection before the end of the body |
 | `digest_mismatch` | 409 | The stored proposal does not match its digest |
+| `execution_mode_mismatch` | 409 | The request is for an executor, and this route is only for execution through SSH |
 | `idempotency_conflict` | 409 | The `Idempotency-Key` belongs to a request with different input |
 | `internal_error` | 409 | An error in the broker. The operator of the broker must check it, not the agent. Only the log of the broker has the reason |
 | `invalid_request` | 400, 409, 422 | A value is not valid; `fields` names it, if present |
