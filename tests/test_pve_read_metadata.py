@@ -104,6 +104,7 @@ def server(tmp_path):
     _certificate(tmp_path, "server", authority)  # Its only name is the address 127.0.0.1.
     _certificate(tmp_path, "other-ca")
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(tmp_path / "server.pem", tmp_path / "server.key")
     (tmp_path / "token").write_text(TOKEN + "\n")
     (tmp_path / "token").chmod(0o600)

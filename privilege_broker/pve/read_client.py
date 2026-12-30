@@ -105,6 +105,7 @@ class PveReadClient:
         headers = {"Authorization": f"PVEAPIToken={self._token()}", "Accept": "application/json"}
         # Not create_default_context: without a CA file that function trusts the certificates of the system.
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_verify_locations(cafile=self.ca_path)
         context.sslsocket_class = _DeadlineSocket
         connection = http.client.HTTPSConnection(self.host, self.port, context=context)
