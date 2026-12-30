@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import stat
@@ -350,3 +351,21 @@ def test_a_failed_write_refuses_the_read_and_does_not_damage_the_next_record(tmp
     lines = path.read_text(encoding="ascii").splitlines()
     assert json.loads(lines[0])["duration_ms"] == 12 and json.loads(lines[-1])["duration_ms"] == 99
     assert len(lines) == (2 if failure == "write" else 3)
+
+
+def test_the_name_of_a_new_file_is_durable_before_its_first_record(tmp_path, monkeypatch) -> None:
+    path = tmp_path / "read.jsonl"
+    sync, results = os.fsync, [OSError(errno.EIO, "synthetic"), None]
+
+    def sync_directory_once(descriptor: int) -> None:
+        if stat.S_ISDIR(os.fstat(descriptor).st_mode) and (failure := results.pop(0)):
+            raise failure
+        sync(descriptor)
+
+    monkeypatch.setattr(os, "fsync", sync_directory_once)
+    assert _code(_record, path) == "PVE_READ_UNAVAILABLE"
+    assert path.read_bytes() == b""
+    # The next record tries again, and a later one does not need it.
+    _record(path)
+    _record(path)
+    assert (results, len(path.read_text().splitlines())) == ([], 2)

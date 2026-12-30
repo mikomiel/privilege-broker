@@ -79,10 +79,21 @@ class ReadAudit:
                 or state.st_uid != os.geteuid()
             ):
                 raise OSError("the read audit log must be a private regular file with mode 0600")
-            if state.st_size and os.pread(descriptor, 1, state.st_size - 1) != b"\n":
+            if not state.st_size:
+                # Before the write: after a failure, the file stays empty and the next record tries again.
+                self._sync_directory()
+            elif os.pread(descriptor, 1, state.st_size - 1) != b"\n":
                 line = b"\n" + line  # An earlier write stopped in a line. Do not join this record to it.
             if os.write(descriptor, line) != len(line):
                 raise OSError("the read audit record is incomplete")
             os.fsync(descriptor)
         finally:
             os.close(descriptor)
+
+    def _sync_directory(self) -> None:
+        """Make the name of a new file durable."""
+        directory = os.open(self._path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
