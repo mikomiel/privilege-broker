@@ -248,7 +248,7 @@ def test_a_denied_guest_and_an_unknown_guest_give_the_same_result(server) -> Non
 
 
 @pytest.mark.parametrize(
-    "member", [{}, {"format": "x" * 90}, {"verification": {"state": "x" * 90}}], ids=["names", "format", "state"]
+    "member", [{}, {"format": "x" * 70}, {"verification": {"state": "x" * 70}}], ids=["names", "format", "state"]
 )
 def test_a_backup_list_above_its_cap_stops_the_collection(server, member) -> None:
     names = [f"store-{number}" for number in range(40)]
