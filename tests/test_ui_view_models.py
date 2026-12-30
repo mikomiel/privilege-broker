@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
+from privilege_broker.notifications import inert, unifi_approval_message
 from privilege_broker.pve.service import BROKER_GRANT_TTL_SECONDS
 from privilege_broker.ui.labels import PveDisplayLabels, UniFiDisplayLabels, load_pve_labels
 from privilege_broker.ui.view_models import (
@@ -1205,6 +1206,39 @@ def _policy_proposal(before, after):
         "before": before,
         "after": after,
     }
+
+
+@pytest.mark.parametrize("hostile", ["@" * 90, "a." * 90, "<!" * 90])
+def test_a_new_name_that_grows_in_plain_text_does_not_push_out_the_current_name(hostile):
+    current = "production-database-servers"
+    before = {**_rule(), "name": current}
+    listed = {"name": current, "type": "PORTS", "items": [{"type": "PORT_NUMBER", "value": 443}]}
+    proposals = {
+        "rule": _policy_proposal(before, {**before, "name": hostile}),
+        "list": {
+            "operation": "traffic_list_update",
+            "site_id": SITE,
+            "list_id": TLIST,
+            "before": listed,
+            "after": {**listed, "name": hostile},
+        },
+    }
+    for kind, proposal in proposals.items():
+        target, change = summarize_unifi_notification(proposal, _labels(), form=inert)
+        message = unifi_approval_message(
+            operation="update", target_summary=target, change_summary=change, reason="r",
+            expires_at=1, approval_url="https://broker.example.test/a", plain=True,
+        )
+        line = message.split("Change: ")[1].split("\n")[0]
+        assert f'(was "{current}")' in line and line.endswith(f'; {kind} "{current}"'), line
+
+
+def test_names_that_grow_in_plain_text_still_show_their_difference():
+    before = {**_rule(), "name": "@" * 25 + "a"}
+    after = {**before, "name": "@" * 25 + "b"}
+    _, change = summarize_unifi_notification(_policy_proposal(before, after), _labels(), form=inert)
+    new, old = change.split("; rule ")[0].removeprefix("name is now ").split(" (was ")
+    assert new.endswith('b"') and old.endswith('a")'), change
 
 
 @pytest.mark.parametrize("selector", ["ip-mac", "network-mac"])

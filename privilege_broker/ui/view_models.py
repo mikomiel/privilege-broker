@@ -14,7 +14,7 @@ import json
 import re
 import unicodedata
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from ..core.pickup import pve_execution_state, pve_is_pull, pve_picked_up, pve_row_expired
@@ -231,24 +231,30 @@ def _token(value: Any) -> str:
     return _compact_json(value)
 
 
-def _clip(text: str) -> str:
-    return text if len(text) <= _TEXT_LIMIT else f"{text[: _TEXT_LIMIT - 1]}…"
+def _clip(text: str, form: Callable[[str], str] = str) -> str:
+    """Clip *text* so that *form* of it, which can be longer, is within the limit."""
+    if len(form(text)) <= _TEXT_LIMIT:
+        return text
+    end = min(len(text), _TEXT_LIMIT) - 1
+    while len(form(f"{text[:end]}…")) > _TEXT_LIMIT:
+        end -= 1
+    return f"{text[:end]}…"
 
 
-def _clip_pair(new: str, old: str) -> tuple[str, str]:
+def _clip_pair(new: str, old: str, form: Callable[[str], str] = str) -> tuple[str, str]:
     """Clip two texts. When only the clipped part differs, start both at the word with the first difference."""
-    if new != old and _clip(new) == _clip(old):
+    if new != old and _clip(new, form) == _clip(old, form):
         first = next((i for i, (a, b) in enumerate(zip(new, old)) if a != b), min(len(new), len(old)))
         word = new.rfind(" ", 0, first) + 1
         # A very long word would hide the difference again.
-        start = word if first - word < _TEXT_LIMIT // 2 else first
+        start = word if len(form(new[word:first])) < _TEXT_LIMIT // 2 else first
         new, old = f"…{new[start:]}", f"…{old[start:]}"
-    return _clip(new), _clip(old)
+    return _clip(new, form), _clip(old, form)
 
 
-def _quoted(text: str) -> str:
+def _quoted(text: str, form: Callable[[str], str] = str) -> str:
     """Quote a text of the requester for a notification, so that it cannot look like other text."""
-    return json.dumps(_clip(visible_text(text)), ensure_ascii=False)
+    return json.dumps(_clip(visible_text(text), form), ensure_ascii=False)
 
 
 def _tokens(values: list[Any]) -> str:
@@ -2153,8 +2159,14 @@ def build_unifi_history_item(
     return {**_visible(item), "search_text": item["search_text"]}
 
 
-def summarize_unifi_notification(proposal: Mapping[str, Any], labels: UniFiDisplayLabels) -> tuple[str, str]:
-    """Return (target_summary, change_summary) for a UniFi Discord notification."""
+def summarize_unifi_notification(
+    proposal: Mapping[str, Any], labels: UniFiDisplayLabels, form: Callable[[str], str] = str
+) -> tuple[str, str]:
+    """Return (target_summary, change_summary) for a UniFi notification.
+
+    *form* is what the message does to a text of the requester. The limit of each such text applies after it,
+    so that a new value cannot push the current name out of the message.
+    """
     operation = str(proposal.get("operation", "unknown"))
     if operation == "policy_batch":
         target = proposal.get("target") if isinstance(proposal.get("target"), dict) else {}
@@ -2184,7 +2196,7 @@ def summarize_unifi_notification(proposal: Mapping[str, Any], labels: UniFiDispl
         tlist = _compute_traffic_list_view(operation, proposal.get("before"), proposal.get("after"))
         name = tlist["after_name"] or tlist["before_name"] or _short_id(proposal.get("list_id"))
         # As for a policy, the counts come first and the name of the current list comes last.
-        name = _quoted(str(tlist["before_name"] or name))
+        name = _quoted(str(tlist["before_name"] or name), form)
         target_summary = f"Site {site_ref['label'] or site_ref['short_id']} (site-wide)"
         if operation == "traffic_list_create":
             return target_summary, f"Create {tlist['list_type']} list ({tlist['after_count']} items): {name}"
@@ -2194,7 +2206,8 @@ def summarize_unifi_notification(proposal: Mapping[str, Any], labels: UniFiDispl
         removed = len(tlist["removed"])
         renamed = ""
         if tlist["name_changed"]:
-            names = _clip_pair(visible_text(str(tlist["after_name"])), visible_text(str(tlist["before_name"])))
+            after_name, before_name = (visible_text(str(tlist[key])) for key in ("after_name", "before_name"))
+            names = _clip_pair(after_name, before_name, form)
             new, old = (json.dumps(text, ensure_ascii=False) for text in names)
             renamed = f"; name is now {new} (was {old})"
         return target_summary, f"Update {tlist['list_type']} list (+{added} / -{removed}){renamed}; list {name}"
@@ -2207,7 +2220,7 @@ def summarize_unifi_notification(proposal: Mapping[str, Any], labels: UniFiDispl
     effective = after if after is not None else (before or {})
     # For an update, name the rule that exists now. The proposed name is only a change.
     named = before if operation == "update" and before is not None else effective
-    rule_name = _quoted(str(named.get("name") or _short_id(proposal.get("policy_id"))))
+    rule_name = _quoted(str(named.get("name") or _short_id(proposal.get("policy_id"))), form)
 
     if operation == "create":
         return target_summary, f"Create disabled rule {rule_name}"
@@ -2222,7 +2235,7 @@ def summarize_unifi_notification(proposal: Mapping[str, Any], labels: UniFiDispl
         shown = (visible_text(value if isinstance(value, str) else text) for value, text in zip(values, texts))
         new, old = (
             json.dumps(text, ensure_ascii=False) if isinstance(value, str) else text
-            for value, text in zip(values, _clip_pair(*shown))
+            for value, text in zip(values, _clip_pair(*shown, form=form))
         )
         return f"{_key_text(key)} is now {new} (was {old})"
 

@@ -14,7 +14,7 @@ from typing import Any
 
 from .core.passkeys import BrokerPasskey
 from .core.store import Store
-from .notifications import Notifier, describe_error, identity_message
+from .notifications import Notifier, describe_error, identity_message, uses_plain_text
 
 #: The pause doubles after each attempt, so the last one starts about two hours after the first.
 ATTEMPTS = 7
@@ -95,8 +95,9 @@ class IdentityNotices:
             return row
 
     def _message(self, row: sqlite3.Row) -> str:
-        plain = self._notifier is not None and self._notifier.backend == "ntfy"
-        return identity_message(**describe_change(self._store, row), origin=self._origin, plain=plain)
+        return identity_message(
+            **describe_change(self._store, row), origin=self._origin, plain=uses_plain_text(self._notifier)
+        )
 
 
 def describe_change(store: Store, row: sqlite3.Row) -> dict[str, Any]:

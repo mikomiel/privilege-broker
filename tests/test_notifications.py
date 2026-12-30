@@ -1,5 +1,8 @@
 """Notification content and transport safety without contacting a provider."""
 
+import base64
+import json
+import re
 import threading
 import traceback
 import urllib.error
@@ -102,14 +105,16 @@ def test_transport_errors_never_expose_a_credential_bearing_destination(monkeypa
 
 
 @contextmanager
-def listener():
+def listener(status=200, paths=None):
     """A local topic URL, and the headers and body of each request to it."""
     received: list[tuple] = []
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
+            if paths is not None:
+                paths.append(self.path)
             received.append((self.headers, self.rfile.read(int(self.headers["Content-Length"]))))
-            self.send_response(200)
+            self.send_response(status)
             self.end_headers()
 
         def log_message(self, *_args):
@@ -133,6 +138,77 @@ def test_ntfy_publishes_plain_text_with_fixed_headers(token):
     assert headers["Title"] == "privilege-broker"
     assert headers["Authorization"] == (token and f"Bearer {token}")
     assert headers["Markdown"] is None and headers["Click"] is None
+
+
+@pytest.mark.parametrize(
+    "login", [None, "synthetic-user:synthetic-password", "synthetic-user:synthetic:password"]
+)
+def test_apprise_posts_the_message_as_json_with_a_basic_login(login):
+    paths: list[str] = []
+    with listener(paths=paths) as (url, received):
+        notify.AppriseNotifier(url + "?tag=synthetic-tag", login).send("Reason: Zoë 😀")
+    ((headers, body),) = received
+    assert paths == ["/synthetic-topic?tag=synthetic-tag"]
+    assert json.loads(body) == {
+        "title": "privilege-broker",
+        "body": "Reason: Zoë 😀",
+        "type": "info",
+        "format": "text",
+    }
+    assert headers["Content-Type"] == "application/json"
+    assert headers["Authorization"] == (login and "Basic " + base64.b64encode(login.encode()).decode())
+
+
+@pytest.mark.parametrize("status", [401, 424])
+def test_an_apprise_refusal_is_a_failed_delivery_with_its_status(status):
+    login = "synthetic-user:synthetic-password"
+    with listener(status) as (url, _received):
+        notifier = notify.AppriseNotifier(url, login)
+        with pytest.raises(notify.NotificationError) as raised:
+            notifier.send("message")
+    assert notify.describe_error(raised.value) == f"NotificationError {status}"
+    shown = "".join(traceback.format_exception(raised.value))
+    assert login not in shown and url not in shown
+    assert base64.b64encode(login.encode()).decode() not in shown
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        None,
+        "",
+        "synthetic-secret",
+        ":synthetic-secret",
+        "synthetic-secret:",
+        ":",
+        "synthetic:secret x",
+        "synthetic:secret\nmore",
+        "synthetic:sëcret",
+    ],
+)
+def test_a_login_file_that_cannot_be_used_is_an_error_without_its_content(tmp_path, content):
+    path = tmp_path / "login"
+    if content is not None:
+        path.write_text(content, encoding="utf-8")
+    with pytest.raises(ValueError, match="token file") as raised:
+        notify.read_login_file(str(path))
+    shown = "".join(traceback.format_exception(raised.value))
+    assert "synthetic" not in shown and str(path) not in shown
+
+
+def test_the_login_file_is_optional_and_the_password_can_have_colons(tmp_path):
+    path = tmp_path / "login"
+    path.write_text("synthetic-user:synthetic:password\n")
+    assert notify.read_login_file(str(path)) == "synthetic-user:synthetic:password"
+    assert notify.read_login_file("") is None
+
+
+def test_only_discord_gets_markdown():
+    url = "https://notify.example.test/synthetic-only"
+    assert not notify.uses_plain_text(None)
+    assert not notify.uses_plain_text(notify.DiscordNotifier(url))
+    assert notify.uses_plain_text(notify.NtfyNotifier(url))
+    assert notify.uses_plain_text(notify.AppriseNotifier(url))
 
 
 @pytest.mark.parametrize("content", [None, "", "synthetic x", "synthetic\ntoken", "synthetic-tökèn", "synthetic\0"])
@@ -164,9 +240,10 @@ def test_the_discord_form_is_unchanged():
     )
 
 
-HOSTILE = "https://a.example.test/x www.example.test 192.0.2.1 b。test x@example.test **[y](z)**"
+HOSTILE = "https://a.example.test/x www.example.test 192.0.2.1 b。test x@example.test <!here> **[y](z)**"
 INERT = (
-    "https[:]//a[.]example[.]test/x www[.]example[.]test 192[.]0[.]2[.]1 b[.]test x[@]example[.]test **[y](z)**"
+    "https[:]//a[.]example[.]test/x www[.]example[.]test 192[.]0[.]2[.]1 b[.]test x[@]example[.]test "
+    "<[!]here> **[y](z)**"
 )
 
 
@@ -199,7 +276,41 @@ def test_the_longest_plain_messages_fit_4096_bytes_with_the_whole_address(text):
         assert len(message.encode("utf-8")) <= 4096 and message.endswith(url)
 
 
-@pytest.mark.parametrize("notifier", [notify.DiscordNotifier, notify.NtfyNotifier])
+#: Text that grows in the plain form, and text that already is a code point for each character.
+GROWING = [
+    "a." * 999, "@" * 999, "a://" * 999, "😀." * 999, "a。" * 999, "\u200b" * 999, "a.b@c://d\u200b" * 99, "<!" * 999,
+]
+
+
+@pytest.mark.parametrize("text", GROWING)
+def test_the_longest_plain_messages_fit_1024_characters_with_the_whole_address(text):
+    url = "https://broker.example.test/v1/broker/requests/".ljust(151, "a") + "/approval"
+    assert len(url) == 160
+    common = {"reason": text, "expires_at": 1_800_000_000, "approval_url": url, "plain": True}
+    for message in (
+        notify.approval_message(action=text, ct_id=10**9, ct_label=text, **common),
+        notify.unifi_approval_message(operation=text, target_summary=text, change_summary=text, **common),
+        notify.identity_message(kind=text, actor=text, target=text, owner=text, created_at=1, origin=url, plain=True),
+    ):
+        assert len(message) <= 1024 and message.endswith(url)
+
+
+def test_the_limit_of_plain_text_holds_and_cuts_no_replacement_in_the_middle():
+    text = "a.b@c://d<!\u200b" * 20
+    whole = re.compile(r"(?:[abcd]|\[\.\]|\[@\]|\[:\]//|<\[!\]|⟦U\+200B⟧)*<?…")
+    for limit in range(1, 120):
+        url = "https://broker.example.test/a"
+        message = notify.unifi_approval_message(
+            operation="update", target_summary="A", change_summary="B", reason=text,
+            expires_at=1, approval_url=url, plain=True,
+        )
+        shown = notify._plain(text, limit)
+        assert len(shown) <= limit and whole.fullmatch(shown), (limit, shown)
+    reason = message.split("Reason: ")[1].split("\n")[0]
+    assert len(reason) <= notify.REASON_LIMIT and whole.fullmatch(reason)
+
+
+@pytest.mark.parametrize("notifier", [notify.DiscordNotifier, notify.NtfyNotifier, notify.AppriseNotifier])
 @pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
 def test_a_redirect_is_a_failed_delivery_and_is_not_followed(monkeypatch, status, notifier):
     paths = []

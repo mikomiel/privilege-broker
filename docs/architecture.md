@@ -16,7 +16,7 @@ console import their shared parts from `privilege_broker.core`.
 - `privilege_broker.pve.pull`: the routes with which a PVE executor finds approved work, claims it once for a signed grant, reads its proposal again after the end of the grant, and reports the result. They exist only when the deployment configures executors. No released part creates such a request yet.
 - `privilege_broker.pve.results`: the body of a result report, and the one function that stores the result of an SSH worker or of an executor with its event and its case.
 - `privilege_broker.ui`: optional deployer-owned display labels (`labels`), pure semantic diff and history view models (`view_models`), passkey-gated operator console at `/` (`operator`), the Security page and its routes for changes of the admins, off by default (`admin`), the session, cookie, origin check and passkey options that both use (`session`), page rendering with browser security headers (`pages`), and HTML templates that load nothing else (`templates/approval.html`, `templates/index.html`, `templates/security.html`). `pages` puts the style of `templates/console.css` into the Security, enrollment and registration pages.
-- `privilege_broker.notifications`: server-owned Discord or ntfy delivery with credential-safe errors and inert agent text.
+- `privilege_broker.notifications`: server-owned Discord, ntfy or Apprise API delivery with credential-safe errors and inert agent text.
 - `privilege_broker.identity_notices`: one notice for each identity change, with its delivery state and a limited number of attempts in the database.
 - `privilege_broker.pve.client`: mTLS broker HTTP client; the endpoint and trust material are explicit constructor input and transient failures classify separately from final refusals.
 - `privilege_broker.pve.bridge`: agent-side request creation with an ephemeral Ed25519 key, strict response validation and pending-input publication.
@@ -217,7 +217,7 @@ the client, the policy command and the other `privilege-broker-state` commands n
 | Policy command | `privilege-broker-pve-policy compare` | Compare the effective policy of the broker file and of a dispatcher file; it reads the two files only |
 | Target dispatcher | `privilege-broker-dispatcher` or `python -m privilege_broker.pve.dispatcher` | Verify the lease, claim it durably, run one fixed argv or the policy-bounded prune |
 | Policy and lease helpers | `privilege_broker.pve.common`, `privilege_broker.pve.authorization` | Version 2 and 3 policy, canonical payloads, lease signing and verification, certificate argv |
-| Notifications | `privilege_broker.notifications` | Server-owned Discord or ntfy delivery with credential-safe errors |
+| Notifications | `privilege_broker.notifications` | Server-owned Discord, ntfy or Apprise API delivery with credential-safe errors |
 | Updater command | `privilege-broker-updater check` or `apply` | Report an approved and attested newer release (`check` also names a newer public release) and change nothing, or install it with a backup, a closed trial and a return; `apply` runs as root |
 | Component update | `privilege-broker-updater upgrade X.Y.Z` | Install a release of the bridge, the worker and the MCP server on their host after a question, with a trial of the worker and a return; runs as root in a terminal |
 | Update of the updater | `privilege-broker-updater self-upgrade X.Y.Z` or `--return` | Install a verified release of the updater after a question, or go to the other installed one; runs as root in a terminal |

@@ -1,4 +1,4 @@
-"""Server-owned approval notifications to Discord or ntfy, independent of authorization.
+"""Server-owned approval notifications to Discord, ntfy or Apprise API, independent of authorization.
 
 The destination comes from deployer configuration, never a request. Webhook
 credentials and tokens must not appear in raised errors, logs or audit summaries.
@@ -6,6 +6,7 @@ credentials and tokens must not appear in raised errors, logs or audit summaries
 
 from __future__ import annotations
 
+import base64
 import ipaddress
 import json
 import re
@@ -28,6 +29,10 @@ NAME_LIMIT = 160
 _MARKDOWN = re.compile(r"([\\*_~`|>#\[\]()-])")
 #: A dot inside a word makes a bare domain or an address, which some clients turn into a link.
 _LINK_DOT = re.compile(r"(?<=[^\s.。．｡])[.。．｡](?=[^\s.。．｡])")
+#: The start of a code point ``⟦U+...⟧`` that a cut left at the end of a text.
+_CUT_CODE_POINT = re.compile("⟦[^⟧]*$")
+#: The same, or the start of ``[.]``, ``[@]``, ``<[!]`` or ``[:]//`` of the plain form.
+_CUT_REPLACEMENT = re.compile(r"(?:⟦[^⟧]*|\[[.@!]?|\[:(?:\]/?)?)$")
 Transport = Callable[[str, dict[str, Any]], None]
 
 
@@ -42,10 +47,15 @@ class NotificationError(RuntimeError):
 class Notifier(Protocol):
     """What the broker needs of a notification backend."""
 
-    #: The name in the audit log. It also selects the Markdown or the plain form of a message.
+    #: The name in the audit log. It also selects the form of a message, see ``uses_plain_text``.
     backend: str
 
     def send(self, content: str) -> None: ...
+
+
+def uses_plain_text(notifier: Notifier | None) -> bool:
+    """Only Discord reads Markdown. Each other backend gets the plain form of a message."""
+    return notifier is not None and notifier.backend != "discord"
 
 
 def _post(url: str, payload: dict[str, Any]) -> None:
@@ -118,11 +128,14 @@ def neutralise(text: str, limit: int = REASON_LIMIT) -> str:
 def _shown(text: str, limit: int) -> str:
     """One line of at most *limit* characters, with a code point for each character without a glyph."""
     # Line breaks and other white space become one space, so only the remaining characters need a code point.
-    shown = visible_text(" ".join(text.split()))
-    if len(shown) > limit:
-        # Do not cut a code point in the middle.
-        shown = re.sub("⟦[^⟧]*$", "", shown[: limit - 1]) + "…"
-    return shown
+    return _cut(visible_text(" ".join(text.split())), limit, _CUT_CODE_POINT)
+
+
+def _cut(text: str, limit: int, cut_off: re.Pattern[str]) -> str:
+    """At most *limit* characters. *cut_off* matches what the cut left of a sequence that must stay whole."""
+    if len(text) > limit:
+        text = cut_off.sub("", text[: limit - 1]) + "…"
+    return text
 
 
 def _visible(text: str, limit: int = REASON_LIMIT) -> str:
@@ -130,11 +143,21 @@ def _visible(text: str, limit: int = REASON_LIMIT) -> str:
 
 
 def _plain(text: str, limit: int = REASON_LIMIT) -> str:
-    """Plain text in which no link, address or bare domain acts.
+    """Plain text of at most *limit* characters in which no link, address or bare domain acts.
 
-    One character gives at most 4 bytes, so the limits of the fields keep a message below 4096 bytes.
+    The replacements make a text longer, so the limit applies after them. The limits of the fields thus keep
+    a message with a usual approval address within 1024 characters, and each message below 4096 bytes.
     """
-    return _LINK_DOT.sub("[.]", _shown(text, limit)).replace("://", "[:]//").replace("@", "[@]")
+    return _cut(inert(visible_text(" ".join(text.split()))), limit, _CUT_REPLACEMENT)
+
+
+def inert(text: str) -> str:
+    """*text* as a plain message shows it: no link, address, mention or Slack announcement acts.
+
+    Some services expand ``<!channel>`` in plain text to a mention of each member.
+    """
+    text = _LINK_DOT.sub("[.]", text).replace("://", "[:]//")
+    return text.replace("<!", "<[!]").replace("@", "[@]")
 
 
 def _renderers(plain: bool) -> tuple[Callable[[str, int], str], ...]:
@@ -226,6 +249,19 @@ def read_token_file(path: str) -> str | None:
     return token
 
 
+def read_login_file(path: str) -> str | None:
+    """Return the ``user:password`` of a token file, or None without a path.
+
+    The user part of a Basic login has no colon, the password can have more.
+    """
+    login = read_token_file(path)
+    if login is not None:
+        user, _, password = login.partition(":")
+        if not user or not password:
+            raise ValueError("the token file needs a login as user:password")
+    return login
+
+
 class _WebhookNotifier:
     """Send to one server-configured destination; failures grant no authority."""
 
@@ -274,3 +310,23 @@ class NtfyNotifier(_WebhookNotifier):
         if self._token:
             headers["Authorization"] = f"Bearer {self._token}"
         _request(self._url, lambda: content.encode("utf-8"), headers)
+
+
+class AppriseNotifier(_WebhookNotifier):
+    """Post plain text to a saved configuration of an Apprise API server.
+
+    The broker sends no destination and no tag: the configuration and the URL of the operator select them.
+    """
+
+    backend = "apprise"
+
+    def __init__(self, webhook_url: str, login: str | None = None) -> None:
+        super().__init__(webhook_url)
+        self._login = login
+
+    def send(self, content: str) -> None:
+        payload = {"title": "privilege-broker", "body": content, "type": "info", "format": "text"}
+        headers = {"Content-Type": "application/json"}
+        if self._login:
+            headers["Authorization"] = "Basic " + base64.b64encode(self._login.encode("utf-8")).decode("ascii")
+        _request(self._url, lambda: json.dumps(payload).encode("utf-8"), headers)

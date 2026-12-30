@@ -7,6 +7,7 @@ source isolation, and audit integrity.
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 import sqlite3
@@ -3097,6 +3098,13 @@ class TestFactoryFromEnv:
             ("discord", "synthetic-secret", "TOKEN_FILE needs"),
             ("ntfy", "", "TOKEN_FILE is invalid"),
             ("ntfy", "synthetic-secret x", "TOKEN_FILE is invalid"),
+            ("apprise", "", "TOKEN_FILE is invalid"),
+            ("apprise", "synthetic-secret", "TOKEN_FILE is invalid"),
+            ("apprise", ":synthetic-secret", "TOKEN_FILE is invalid"),
+            ("apprise", "synthetic-secret:", "TOKEN_FILE is invalid"),
+            ("apprise", "synthetic:synthetic-secret x", "TOKEN_FILE is invalid"),
+            ("Apprise", None, "BACKEND is invalid: it must be discord, ntfy or apprise"),
+            ("discord", "synthetic:synthetic-secret", "TOKEN_FILE needs PVE_BROKER_NOTIFY_BACKEND=ntfy or apprise"),
         ],
     )
     def test_wrong_notify_settings_refuse_to_start(self, complete_env, monkeypatch, backend, token, problem):
@@ -3125,6 +3133,25 @@ class TestFactoryFromEnv:
             given[0]["notifier"].send("synthetic message")
         given[0]["store"].close()
         assert received[0][0]["Authorization"] == "Bearer synthetic-token"
+
+    @pytest.mark.parametrize("login", [None, "synthetic-user:synthetic-password"])
+    def test_apprise_settings_select_the_notifier_and_its_login(self, complete_env, monkeypatch, login):
+        given = []
+        monkeypatch.setattr(svc, "create_broker_app", lambda **options: given.append(options))
+        webhook_path, token_path = complete_env.with_name("webhook"), complete_env.with_name("token")
+        monkeypatch.setenv("PVE_BROKER_NOTIFY_BACKEND", "apprise")
+        if login:
+            token_path.write_text(login + "\n")
+            monkeypatch.setenv("PVE_BROKER_NOTIFY_TOKEN_FILE", str(token_path))
+        with listener() as (url, received):
+            webhook_path.write_text(url)
+            monkeypatch.setenv("PVE_BROKER_NOTIFY_WEBHOOK_FILE", str(webhook_path))
+            svc.create_broker_app_from_env()
+            given[0]["notifier"].send("synthetic message")
+        given[0]["store"].close()
+        assert given[0]["notifier"].backend == "apprise"
+        sent = received[0][0]["Authorization"]
+        assert sent == (login and "Basic " + base64.b64encode(login.encode()).decode())
 
     def test_usable_webhook_file_starts_without_a_log_line(self, complete_env, monkeypatch, client_factory, caplog):
         webhook_path = complete_env.with_name("webhook")
@@ -3510,6 +3537,16 @@ class TestApprovalNotification:
         assert "Reason: see a[.]example[.]test (now)\n" in received[0][1].decode()
         (sent,) = [e for e in store.audit_events(request_id) if e["event"] == "notification_sent"]
         assert sent["summary"] == "ntfy"
+
+    def test_apprise_gets_plain_text_and_the_audit_names_it(self, store, signer, extractor, client_factory) -> None:  # noqa: ANN001
+        with listener() as (url, received):
+            client = _notify_app(store, signer, extractor, svc.AppriseNotifier(url), client_factory=client_factory)
+            response = client.post("/v1/broker/requests", json=_body(reason="see a.example.test (now)"))
+            request_id = response.json()["request_id"]
+            _wait_for_event(store, request_id, "notification_sent")
+        assert "Reason: see a[.]example[.]test (now)\n" in json.loads(received[0][1])["body"]
+        (sent,) = [e for e in store.audit_events(request_id) if e["event"] == "notification_sent"]
+        assert sent["summary"] == "apprise"
 
     def test_env_without_webhook_file_disables_notification(self, monkeypatch) -> None:  # noqa: ANN001
         monkeypatch.delenv("PVE_BROKER_NOTIFY_WEBHOOK_FILE", raising=False)
