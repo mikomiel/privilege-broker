@@ -247,6 +247,18 @@ def test_a_denied_guest_and_an_unknown_guest_give_the_same_result(server) -> Non
         assert failed[0][1] == ("PVE_READ_UNAVAILABLE",) and failed == failed[:1] * 4
 
 
+def test_a_backup_list_above_its_cap_stops_the_collection(server) -> None:
+    names = [f"store-{number}" for number in range(40)]
+    server.replies[f"{BASE}/storage"] = [{"storage": name, **STORE, "active": 1, "enabled": 1} for name in names]
+    for name in names:
+        row = {"volid": VOLUME.replace("store-a", name), "vmid": 7001, "subtype": "lxc"}
+        server.replies[f"{BASE}/storage/{name}/content?content=backup"] = [row] * 10
+    policy = replace(POLICY, limits={**POLICY.limits, "max_inventory_bytes": 1000})
+    with pytest.raises(ReadError, match="^PVE_READ_TRUNCATED$"):
+        read_metadata(policy, ReadRequest("backup.list", "node", NODE), server.client)
+    assert len(server.seen) == 3  # The storages, and only the first two of them.
+
+
 @pytest.mark.parametrize("wrong", [{"vmid": 7099}, {}], ids=["other", "missing"])
 def test_the_status_of_another_guest_is_not_shown(server, wrong) -> None:
     server.replies[f"{BASE}/lxc/7001/status/current"] = {**CT, **wrong}

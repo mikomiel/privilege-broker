@@ -176,6 +176,9 @@ def _backup_list(policy: Policy, request: ReadRequest, get: _Get) -> tuple[str, 
     node = str(request.target_id)
     backups: list[dict[str, Any]] = []
     unread = []
+    # The reply contains both names of each backup, so below zero it is above its cap. Stop then, and do not
+    # collect the backups of all storages first. The time limit covers the number of the calls.
+    space = _limit(policy, "max_inventory_bytes")
     for storage in _storages(node, get):
         name = storage["storage"]
         if "backup" not in storage["content"].split(","):
@@ -188,6 +191,9 @@ def _backup_list(policy: Policy, request: ReadRequest, get: _Get) -> tuple[str, 
             # A backup without a proved guest can belong to a denied one, so it is left out also.
             if found and not policy.is_denied(*found):
                 kind, guest = found
+                space -= len(name) + len(row["volid"])
+                if space < 0:
+                    raise ReadError(ReadCode.TRUNCATED)
                 backups.append({"storage": name, "vmid": guest, "kind": kind, **_members(_BACKUP, row, ("volid",))})
     return node, {"backups": backups, "unread_storages": unread}
 
