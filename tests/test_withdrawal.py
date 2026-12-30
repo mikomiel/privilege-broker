@@ -136,6 +136,17 @@ def test_a_withdrawal_changes_only_the_status_and_names_the_operator(broker) -> 
     assert event_totals(broker.store)[broker.event] == 1
 
 
+def test_an_approval_of_an_early_release_is_shown_as_withdrawn(broker) -> None:
+    request_id = _approved(broker)
+    broker.store.connection.execute(
+        f"UPDATE {broker.table} SET pickup_deadline = NULL WHERE request_id = ?", (request_id,)
+    )
+    _sign_in(broker.client)
+    assert _withdraw(broker.client, request_id).status_code == 200
+    (item,) = broker.client.get("/v1/operator/requests").json()["items"]
+    assert (item["status"], item["pickup_state"]) == ("cancelled", "withdrawn")
+
+
 def test_no_path_gives_authority_after_a_withdrawal(broker) -> None:
     client, request_id = broker.client, _approved(broker)
     url = _url(broker.mode, request_id)
