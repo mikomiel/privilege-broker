@@ -111,6 +111,11 @@ def test_a_policy_object_cannot_grant_an_excluded_or_unknown_read() -> None:
     policy = Policy({}, 7, version=3, read_grants_ct={"ct.exec": frozenset({7001}), "ct.file": frozenset({7001})})
     for action in ("ct.exec", "ct.file"):
         assert _code(authorize_read, policy, ReadRequest(action, "ct", 7001)) == "PVE_READ_REFUSED"
+    units = ("sshd.service", "SSHD.service", "sshd@1.service", "systemd-logind.service")
+    policy = Policy({}, 7, version=3, host_units=frozenset({*units, "pveproxy.service"}))
+    authorize_read(policy, ReadRequest("host.logs", "host_unit", "pveproxy.service"))
+    for unit in units:
+        assert _code(authorize_read, policy, ReadRequest("host.logs", "host_unit", unit)) == "PVE_READ_REFUSED"
 
 
 def test_a_denied_target_looks_like_a_target_without_a_grant() -> None:
