@@ -5,9 +5,9 @@
 # and publishes the draft last.
 #
 # The release pull request always changes a sensitive path (pyproject.toml, this
-# configuration or the manifest), so scripts/pr_policy.py never auto-merges it.
+# configuration or the manifest), so .github/merge-guard.toml never auto-merges it.
 #
-# `automerge` calls this workflow when its own run landed a pull request, so a
+# `merge-guard merge` calls this workflow when its own run landed a pull request, so a
 # sweep or a review pass that merges nothing costs no release run. `push` keeps
 # the path for a merge performed with a token that does create push events, and
 # `workflow_dispatch` is the manual reconciliation path. `workflow_run` is not a

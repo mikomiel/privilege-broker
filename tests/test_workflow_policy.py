@@ -7,12 +7,11 @@ module, so a change to either fails here before it reaches the default branch.
 
 from __future__ import annotations
 
-import importlib.util
+import fnmatch
 import json
 import os
 import re
 import subprocess
-import sys
 import tomllib
 from pathlib import Path
 
@@ -43,112 +42,8 @@ def triggers(document: dict) -> dict:
     return value
 
 
-def automation_module():
-    """Load scripts/github_pr_automation.py, which imports pr_policy by name."""
-    scripts = str(ROOT / "scripts")
-    if scripts not in sys.path:
-        sys.path.insert(0, scripts)
-    path = ROOT / "scripts" / "github_pr_automation.py"
-    spec = importlib.util.spec_from_file_location("privilege_broker_automation", path)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def policy_module():
-    path = ROOT / "scripts" / "pr_policy.py"
-    spec = importlib.util.spec_from_file_location("privilege_broker_pr_policy", path)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-@pytest.mark.parametrize(
-    ("name", "mode", "permission"),
-    [
-        ("review-gate.yml", "review", {"contents": "read", "pull-requests": "read", "statuses": "write"}),
-        (
-            "automerge.yml",
-            "merge",
-            {
-                "contents": "write",
-                "pull-requests": "write",
-                "issues": "write",
-                "checks": "read",
-                "statuses": "read",
-            },
-        ),
-    ],
-)
-def test_write_token_workflows_run_only_trusted_default_branch_code(name: str, mode: str, permission: dict) -> None:
-    document = workflow(name)
-    assert document["permissions"] == permission
-    assert document.get("env") is None
-    assert document.get("defaults") is None
-    assert document["concurrency"]["cancel-in-progress"] is False
-    for job in (job for job in document["jobs"].values() if "uses" not in job):
-        assert job.get("permissions") is None
-        assert job.get("env") is None
-        assert job.get("defaults") is None
-        assert job.get("container") is None
-        assert job.get("services") is None
-        assert job.get("environment") is None
-        assert job["runs-on"] == DEFAULT_RUNNER
-        assert job["timeout-minutes"] <= 10
-        checkout, execute = job["steps"]
-        assert len(job["steps"]) == 2, "a write-token job has an explicit two-step allowlist"
-        assert PINNED_ACTION.match(checkout["uses"])
-        assert checkout["with"] == {"ref": DEFAULT_BRANCH, "persist-credentials": False}
-        assert execute["run"] == (
-            f"python3 scripts/github_pr_automation.py {mode} --apply"
-            + (' --github-output "$GITHUB_OUTPUT"' if mode == "merge" else "")
-        )
-        assert execute["env"]["GH_TOKEN"] == "${{ github.token }}"
-    # A reusable-workflow call is its own allowlist entry: it runs a trusted
-    # default-branch file and declares only the permissions that file may use.
-    for job in (job for job in document["jobs"].values() if "uses" in job):
-        assert job["uses"] == "./.github/workflows/release-please.yml"
-        assert job["secrets"] == "inherit"
-        assert job["permissions"] == {"contents": "write", "pull-requests": "write"}
-        assert job["needs"] == "merge"
-        assert job["if"] == "needs.merge.outputs.merged == 'true'"
-
-
-@pytest.mark.parametrize("name", ["review-gate.yml", "automerge.yml"])
-def test_write_token_workflows_have_no_pr_head_trigger(name: str) -> None:
-    declared = triggers(workflow(name))
-    for forbidden in ("pull_request", "pull_request_review", "workflow_dispatch", "repository_dispatch"):
-        assert declared.get(forbidden) is None
-    assert declared["workflow_run"]["types"] == ["completed"]
-    assert "CI" in declared["workflow_run"]["workflows"]
-    assert declared["schedule"]
-
-
-def test_review_gate_observes_lifecycle_without_executing_the_head() -> None:
-    document = workflow("review-gate.yml")
-    declared = triggers(document)
-    assert set(declared["pull_request_target"]["types"]) == {
-        "opened",
-        "reopened",
-        "synchronize",
-        "ready_for_review",
-        "converted_to_draft",
-        "closed",
-    }
-    steps = document["jobs"]["publish-review"]["steps"]
-    assert steps[1]["env"]["EVENT_HEAD"] == "${{ github.event.pull_request.head.sha }}"
-    assert declared["schedule"][0]["cron"] == "*/5 * * * *"
-
-
-def test_the_switch_lets_exactly_one_gate_and_one_merger_run() -> None:
-    """Both halves name one variable, and unset means the current automation."""
-    event = "github.event_name != 'pull_request_target' || github.event.pull_request.base.ref == 'main'"
-    assert workflow("review-gate.yml")["jobs"]["publish-review"]["if"] == (
-        f"({event}) && vars.MERGE_GUARD_ACTIVE != 'true'"
-    )
-    assert workflow("automerge.yml")["jobs"]["merge"]["if"] == "vars.MERGE_GUARD_ACTIVE != 'true'"
+def test_the_merge_guard_kill_switch_guards_both_workflows() -> None:
+    """Both merge-guard jobs require MERGE_GUARD_ACTIVE == 'true' as a kill-switch."""
     assert workflow("merge-guard-review.yml")["jobs"]["gate"]["if"] == "vars.MERGE_GUARD_ACTIVE == 'true'"
     assert workflow("merge-guard-merge.yml")["jobs"]["merge"]["if"] == (
         "vars.MERGE_GUARD_ACTIVE == 'true' && "
@@ -295,12 +190,6 @@ def test_the_review_relay_holds_no_permission_and_wakes_on_a_new_base() -> None:
     assert job["steps"] == [{"run": 'echo "Pull request or review event received"'}]
 
 
-def test_automerge_wakes_only_from_trusted_completion_or_its_sweep() -> None:
-    declared = triggers(workflow("automerge.yml"))
-    assert sorted(declared) == ["schedule", "workflow_run"]
-    assert "review-gate" in declared["workflow_run"]["workflows"]
-
-
 def test_validation_ci_is_read_only_and_runs_the_declared_checks() -> None:
     document = workflow("ci.yml")
     assert document["permissions"] == {"contents": "read"}
@@ -394,111 +283,53 @@ def test_every_workflow_job_identifier_is_valid_for_actions() -> None:
             assert JOB_ID.fullmatch(job_id), f"{path.name}: invalid job identifier {job_id!r}"
 
 
-def test_merge_policy_admits_only_the_intended_ordinary_areas() -> None:
-    policy = policy_module()
-    assert policy.REPOSITORY == "mikomiel/privilege-broker"
-    assert policy.BASE_BRANCH == "main"
-    assert policy.REQUIRED_CHECKS == ("checks", "public-content")
-    assert policy.GATE_CONTEXT == "review"
-    assert policy.sensitive("README.md") is False
-    assert policy.sensitive("CHANGELOG.md") is False
-    assert policy.sensitive("docs/architecture.md") is False
-    assert policy.sensitive("docs/images/approval-page.png") is False
-    assert policy.sensitive("docs/maintenance/repository-standards.md") is True
-    assert policy.sensitive("docs/nested/policy.md") is True
-    assert policy.sensitive("docs/execute.py") is True
-    assert policy.sensitive("tests/schemas/step-1.sql") is False
-    assert policy.sensitive("tests/schemas/test_evil.py") is True
-    assert policy.sensitive("tests/schemas/run.sh") is True
-    assert policy.sensitive("tests/vectors/bridge_frames.json") is False
-    assert policy.sensitive("tests/vectors/test_evil.py") is True
-    assert policy.sensitive("tests/vectors/run.sh") is True
-    assert policy.sensitive("privilege_broker/core/signing.py") is True
-    assert policy.sensitive("privilege_broker/pve/authorization.py") is True
-    assert policy.sensitive("privilege_broker/unifi.py") is True
-    assert policy.sensitive("privilege_broker/__init__.py") is True
-    assert policy.sensitive("mcp-server/cmd/privilege-broker-mcp/main.go") is True
-    assert policy.sensitive("examples/demo.py") is True
-    assert policy.sensitive("tests/test_pve_authorization.py") is True
-    assert policy.sensitive("tests/test_workflow_policy.py") is True
-    assert policy.sensitive("tests/test_pr_policy.py") is True
-    assert policy.sensitive("tests/test_pve_policy.py") is True
-    assert policy.sensitive("tests/conftest.py") is True
-    assert policy.sensitive("tests/node/Containerfile") is True
-    assert policy.sensitive("tests/node/check.py") is True
-    assert policy.sensitive("scripts/pr_policy.py") is True
-    assert policy.sensitive(".github/workflows/ci.yml") is True
-    assert policy.sensitive("pyproject.toml") is True
-    assert policy.sensitive("LICENSE") is True
-    assert policy.sensitive("AGENTS.md") is True
+def _matches_ordinary(path: str, pattern: str) -> bool:
+    if pattern.endswith("/**"):
+        prefix = pattern[:-3]
+        return path == prefix or path.startswith(prefix + "/")
+    path_parts = path.split("/")
+    pat_parts = pattern.split("/")
+    return len(path_parts) == len(pat_parts) and all(
+        fnmatch.fnmatchcase(part, pat) for part, pat in zip(path_parts, pat_parts, strict=True)
+    )
 
 
-def test_the_release_workflow_is_called_only_when_the_merge_landed() -> None:
-    """A `workflow_run` trigger fired on every completion, merged or not.
-
-    The automation completes on a schedule and after every gate or CI run, so
-    observing its completion cost one release run per completion rather than per
-    merge. The merge job now reports whether it landed a pull request.
-    """
-    document = workflow("automerge.yml")
-    assert document["jobs"]["merge"]["outputs"] == {"merged": "${{ steps.merge.outputs.merged }}"}
-    release = document["jobs"]["release"]
-    assert release["needs"] == "merge"
-    assert release["if"] == "needs.merge.outputs.merged == 'true'"
-    assert release["uses"] == "./.github/workflows/release-please.yml"
-    # The job output reads the step id, so the step must keep it.
-    execute = next(step for step in document["jobs"]["merge"]["steps"] if step.get("id") == "merge")
-    assert execute["run"].endswith('--github-output "$GITHUB_OUTPUT"')
-
-
-def test_only_an_applied_merge_that_landed_reports_true() -> None:
-    module = automation_module()
-    assert module.merged_report("merge", True, [{"merged": True}]) is True
-    assert module.merged_report("merge", True, [{"merged": False}]) is False
-    assert module.merged_report("merge", True, []) is False
-    assert module.merged_report("merge", False, [{"merged": True}]) is False
-    assert module.merged_report("review", True, [{"merged": True}]) is False
-    assert module.merged_report("merge", True, [{"merged": "true"}]) is False
-
-
-def test_the_github_output_file_receives_merged(tmp_path) -> None:
-    module = automation_module()
-    target = tmp_path / "output"
-    target.write_text("", encoding="utf-8")
-    module.append_github_output(target, "merge", True, [{"merged": True}])
-    module.append_github_output(target, "merge", True, [{"merged": False}])
-    assert target.read_text(encoding="utf-8") == "merged=true\nmerged=false\n"
-
-
-def test_main_writes_the_output_file_for_an_applied_merge(tmp_path, monkeypatch, capsys) -> None:
-    """The helper is only useful if `main` still calls it after a real merge."""
-    module = automation_module()
-
-    class StubApi:
-        def __init__(self, apply):
-            self.apply = apply
-
-    monkeypatch.setattr(module, "GitHub", StubApi)
-    monkeypatch.setattr(module, "trusted_context", lambda mode: True)
-    monkeypatch.setattr(module, "run_merge", lambda api, apply: [{"merged": True}])
-    target = tmp_path / "output"
-    target.write_text("", encoding="utf-8")
-    assert module.main(["merge", "--apply", "--github-output", str(target)]) == 0
-    assert target.read_text(encoding="utf-8") == "merged=true\n"
-    assert json.loads(capsys.readouterr().out)["decisions"] == [{"merged": True}]
-
-
-def test_main_writes_nothing_when_the_flag_is_absent(tmp_path, monkeypatch) -> None:
-    module = automation_module()
-    monkeypatch.setattr(module, "GitHub", lambda apply: object())
-    monkeypatch.setattr(module, "trusted_context", lambda mode: True)
-    monkeypatch.setattr(module, "run_merge", lambda api, apply: [{"merged": True}])
-    assert module.main(["merge", "--apply"]) == 0
-    assert list(tmp_path.iterdir()) == []
+def test_merge_guard_ordinary_patterns_exclude_sensitive_paths() -> None:
+    with (ROOT / ".github" / "merge-guard.toml").open("rb") as source:
+        ordinary = tomllib.load(source)["paths"]["ordinary"]
+    sensitive_paths = (
+        "docs/maintenance/repository-standards.md",
+        "docs/nested/policy.md",
+        "docs/execute.py",
+        "tests/schemas/test_evil.py",
+        "tests/schemas/run.sh",
+        "tests/vectors/test_evil.py",
+        "tests/vectors/run.sh",
+        "privilege_broker/core/signing.py",
+        "privilege_broker/pve/authorization.py",
+        "privilege_broker/unifi.py",
+        "privilege_broker/__init__.py",
+        "mcp-server/cmd/privilege-broker-mcp/main.go",
+        "examples/demo.py",
+        "tests/test_pve_authorization.py",
+        "tests/test_workflow_policy.py",
+        "tests/conftest.py",
+        "tests/node/Containerfile",
+        "tests/node/check.py",
+        "scripts/check_estate_identifiers.py",
+        ".github/merge-guard.toml",
+        ".github/workflows/ci.yml",
+        "pyproject.toml",
+        "uv.lock",
+        "LICENSE",
+        "AGENTS.md",
+    )
+    for path in sensitive_paths:
+        assert not any(_matches_ordinary(path, pattern) for pattern in ordinary), path
 
 
 def test_release_please_is_called_or_pushed_and_never_observes_a_completion() -> None:
-    """The push trigger alone never fires for an automerge GITHUB_TOKEN merge."""
+    """The push trigger alone never fires for a merge-guard GITHUB_TOKEN merge."""
     document = workflow("release-please.yml")
     declared = triggers(document)
     assert declared["push"]["branches"] == ["main"]
@@ -538,9 +369,10 @@ def test_release_please_publishes_its_own_tag_and_release() -> None:
 
 
 def test_release_metadata_is_never_auto_merged() -> None:
-    policy = policy_module()
-    assert policy.sensitive("release-please-config.json") is True
-    assert policy.sensitive(".release-please-manifest.json") is True
+    with (ROOT / ".github" / "merge-guard.toml").open("rb") as source:
+        ordinary = tomllib.load(source)["paths"]["ordinary"]
+    for path in ("release-please-config.json", ".release-please-manifest.json"):
+        assert not any(_matches_ordinary(path, pattern) for pattern in ordinary), path
 
 
 def test_release_please_updates_the_lockfile_project_version() -> None:
