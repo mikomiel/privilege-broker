@@ -281,6 +281,7 @@ needs the same token as `/ready`, and hides itself in the same way.
 | `privilege_broker_http_replies_total` | Counter | HTTP replies for each `route`, `method` and `status` |
 | `privilege_broker_audit_events_total` | Counter | Audit events for each `event` name |
 | `privilege_broker_pve_claims_total` | Counter | Claim calls of PVE executors since the start, for each `outcome`: `claimed`, `conflict`, `expired`, or `refused` for each other refusal. Only with `PVE_BROKER_EXECUTORS_JSON`. An internal error counts only as an HTTP reply with status 500 |
+| `privilege_broker_pve_results_total` | Counter | Result calls of PVE executors since the start, for each `state`: `succeeded`, `failed`, `refused` or `uncertain` for an accepted call, or `conflict` for one that differs from an earlier result. The same result again also counts. Each other refusal counts only as an HTTP reply. Only with `PVE_BROKER_EXECUTORS_JSON` |
 | `privilege_broker_maintenance_last_success_timestamp_seconds` | Gauge | Time of the last complete [maintenance](#maintenance) run, or 0 before the first one |
 | `privilege_broker_maintenance_failures_total` | Counter | Failed maintenance runs |
 | `privilege_broker_component_last_call_timestamp_seconds` | Gauge | Time of the last call of a verified identity that named this `component` (`worker`, `bridge` or `mcp_server`, and `pve-executor` with `PVE_BROKER_EXECUTORS_JSON`), or 0 before the first one since the start. The name is a [claim](#versions-of-the-components). The bridge, the MCP server and a worker of 0.14.0 or earlier make no call while idle, so an old time of one of them is not a failure. A running [worker command](#worker-command) of a later version calls about every 30 seconds |
@@ -345,7 +346,7 @@ The outcome of an operation is unknown in these cases:
 
 | Case | PVE | UniFi |
 | --- | --- | --- |
-| The result is `uncertain`. The case opens at once. | The worker reported it, or it sent two different reports | The executor reported it |
+| The result is `uncertain`. The case opens at once. | The worker or the executor reported it, or it sent two different reports | The executor reported it |
 | There is no result. The [maintenance](#maintenance) finds this case. | The worker announced a report, and none arrived until 90000 seconds (25 hours) after the last deadline of the request, `expires_at`. Or an executor claimed the request, and its grant ended | The executor claimed the request, and its grant ended |
 
 A PVE worker tries to send its report until 24 hours after the deadline. A worker that
@@ -399,7 +400,7 @@ sends its report and in which a client can repeat an `Idempotency-Key`. With a s
 value, or with text that is not a number, the service does not start.
 
 A deleted request is no longer in the console, and its approval page and its status no
-longer exist. For the agent and the worker, the reply is `request_not_found`. The worker
+longer exist. For the agent, the worker and the executor, the reply is `request_not_found`. The worker
 does not try again and keeps its local result. A create call with the key of a deleted
 request makes a new request, which needs its own approval.
 
@@ -678,7 +679,7 @@ worker, which asks for the status of each request every 5 seconds:
 | Certificate, cancel and lease public key, each | 60 | - |
 | Result | 120 | 120 |
 | Work and claim, each | 120 | 120 |
-| Recovery | - | 120 |
+| Recovery | 120 | 120 |
 
 The status limit is enough for 10 active requests of one identity, if the client
 waits for `poll_after_seconds` between two status calls of a request. A PVE
@@ -879,8 +880,9 @@ still requires a fresh per-request, digest-bound passkey assertion, and direct
 approval URLs remain reachable without signing in first. A PVE row shows the
 state and the code that the worker reported, with the words `reported by the
 worker, not verified`. Without a report, it shows `no report yet` when the worker
-announced one, or `no report, and the worker did not announce one`. The approval
-page shows the same. A report never has the colour of success, because the broker
+announced one, or `no report, and the worker did not announce one`. For the result
+of an executor, the words are `reported by the executor`. The approval page shows
+the same. A report never has the colour of success, because the broker
 does not observe a PVE execution. UniFi rows report approval status separately
 from executor-reported execution outcomes.
 
@@ -902,6 +904,8 @@ and empty or overlong labels fail closed at startup.
 
 These routes exist only with `PVE_BROKER_EXECUTORS_JSON`. They accept only an identity and address
 from that setting. Each other caller gets 403 `access_denied`, which does not show if a request exists.
+The checks of the [request body](#request-bodies) come before this one, for each caller: a body that is too
+large gets 413, and a body that is not valid JSON gets 422. These replies also do not show if a request exists.
 No released part creates a request for an executor yet, and no executor program is available.
 
 - `GET /v1/pve/work` gives at most 20 `candidates` that the present policy permits. Each one has only
@@ -910,11 +914,32 @@ No released part creates a request for an executor yet, and no executor program 
 - `POST /v1/pve/requests/{request_id}/claim` reserves one approved request and replies with `grant`,
   `signature` and `proposal`. The `pve-grant-v1` grant lasts at most 90 seconds. Each later claim gets
   409, also from the same executor, and there is never a second grant.
+- `GET /v1/pve/requests/{request_id}/recovery` is for a claim whose grant ended without a result, and only
+  for the executor that made it. It changes nothing, gives no grant and permits no new execution. The reply
+  has the `proposal`, after a check of its digest, and `read_back_permitted`. Before the end of the grant,
+  with a stored result and for each other executor, the reply is 409 `request_state_conflict`.
+- `POST /v1/pve/requests/{request_id}/result` stores the result from the executor that made the claim. The body
+  has only a `state` (`succeeded`, `failed`, `refused` or `uncertain`) and a `code` of at most 64 uppercase
+  letters, digits and underscores, which starts with a letter. `CONFLICTING_REPORTS` is reserved. The reply has
+  `request_id`, `state`, `code` and `reported_at`. Without a claim of this executor, it is 409 `result_conflict`.
+
+`read_back_permitted` is true only if the present policy permits the operation and the executor reports the
+capability for it. With false, the executor must not read the target. It then reports from its own records and
+its own task, or `uncertain`. A changed policy does not refuse the recovery, because the operation can already have run, and only
+this executor can report it. For the same reason, the result needs no policy, capability or recovery. If the
+stored proposal is damaged, the recovery gives 409 `digest_mismatch`, and the executor can still report.
+
+The first result writes the audit event `pve_execution_result`. The same result again gives 200 and changes
+nothing. A different one gives 409 `result_conflict`, makes the outcome `uncertain` for good with the code
+`CONFLICTING_REPORTS`, and writes `pve_execution_result_conflict` with both results. An uncertain result opens an
+[unknown outcome](#unknown-outcomes). A late result is stored as long as the request exists. It does not close an
+open case, and it does not open a checked one again.
 
 The header `X-PVE-Executor-Capabilities` has a comma-separated part of `ct.lifecycle`, `ct.snapshot`,
-`vm.lifecycle`, `vm.snapshot` and `node.service`. Without it, the value is `ct.lifecycle`. An empty,
-unknown or repeated header gets 400. A capability only limits what the executor finds and can claim.
-The policy still decides. A TLS frontend that does not forward all headers, such as the sample of the
+`vm.lifecycle`, `vm.snapshot` and `node.service`. Without it, the value is `ct.lifecycle`. Work,
+claim and recovery read the header, and an empty, unknown or repeated one gets 400. The result route ignores
+it. A capability only limits what the executor finds and can claim. For the recovery, it only changes
+`read_back_permitted`. The policy still decides. A TLS frontend that does not forward all headers, such as the sample of the
 [first installation](first-installation.md), must also forward this one.
 
 ### Versions of the components

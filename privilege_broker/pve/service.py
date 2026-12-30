@@ -19,7 +19,7 @@ from collections.abc import Sequence
 from contextlib import asynccontextmanager, contextmanager, nullcontext, suppress
 from importlib.resources import files
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Any
 from urllib.parse import urlsplit
 
 from cryptography.exceptions import UnsupportedAlgorithm
@@ -33,7 +33,7 @@ from cryptography.hazmat.primitives.serialization import (
 try:
     from fastapi import BackgroundTasks, Depends, FastAPI, Header, Request
     from fastapi.responses import HTMLResponse, Response
-    from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+    from pydantic import BaseModel, Field
     from slowapi import Limiter
     from slowapi.middleware import SlowAPIASGIMiddleware
     from webauthn import (
@@ -88,7 +88,7 @@ from ..core.limits import (
 from ..core.maintenance import Job, Maintenance
 from ..core.metrics import metrics_reply
 from ..core.migrations import migrate
-from ..core.outcomes import open_case, open_cases_job
+from ..core.outcomes import open_cases_job
 from ..core.passkeys import (
     CHALLENGE_TTL_SECONDS,
     BrokerPasskey,
@@ -118,7 +118,7 @@ from ..core.registrations import (
     open_bootstrap,
 )
 from ..core.replies import HttpReplies, ReplyCounterLayer
-from ..core.request_body import InputError, JsonObject, install_request_body_rules
+from ..core.request_body import JsonObject, install_request_body_rules
 from ..core.version import COMPONENTS, ComponentVersions
 from ..identity_notices import IdentityNotices
 from ..notifications import (
@@ -171,7 +171,8 @@ from .authorization import (
 from .authorization import create_request as broker_create_request
 from .common import is_excluded_action
 from .environment import https_origin
-from .pull import ClaimOutcomes, install_pull_routes
+from .pull import claim_counter, install_pull_routes, result_counter
+from .results import CONFLICT_TEXT, ExecutionReport, record_result
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -252,9 +253,6 @@ EXECUTION_STATES: frozenset[str] = frozenset(
     {"not_executed", "claimed", "awaiting_report", "executing", "succeeded", "failed", "refused", "uncertain"}
 )
 
-#: The code that the broker stores after two different reports. A worker cannot send it.
-CONFLICTING_REPORTS = "CONFLICTING_REPORTS"
-
 #: A worker sends ``expected`` with its certificate request when it will report the result.
 EXECUTION_REPORT_HEADER = "Execution-Report"
 
@@ -278,21 +276,6 @@ class CertificateRequest(BaseModel):
     """Other fields, such as a "serial", are ignored: the broker assigns the serial."""
 
     ssh_public_key: str = ""
-
-
-class ExecutionReport(BaseModel):
-    """The result that a worker claims: one state and one short code, and no other text."""
-
-    model_config = ConfigDict(extra="forbid")
-    state: Literal["succeeded", "failed", "refused", "uncertain"]
-    code: Annotated[str, StringConstraints(pattern=r"^[A-Z][A-Z0-9_]{0,63}$")]
-
-    @field_validator("code")
-    @classmethod
-    def check_code(cls, code: str) -> str:
-        if code == CONFLICTING_REPORTS:
-            raise InputError(f"the code {CONFLICTING_REPORTS} is reserved for the broker")
-        return code
 
 
 class CompleteAssertion(BaseModel):
@@ -1065,27 +1048,11 @@ class BrokerStore(PasskeyStore):
                 raise RefusedError(
                     "the certificate of this request was not fetched", Code.REQUEST_STATE_CONFLICT
                 )
-            stored = (request["result_state"], request["result_code"])
-            conflict = stored not in ((None, None), (state, code))
-            if stored == (None, None):
-                self._store_result(request_id, state, code, now)
-                append_event(self, request_id, "execution_reported", f"{state}: {code}", now)
-            elif conflict and stored[1] != CONFLICTING_REPORTS:
-                self._store_result(request_id, "uncertain", CONFLICTING_REPORTS, now)
-                summary = f"{stored[0]}: {stored[1]}, then {state}: {code}"
-                append_event(self, request_id, "execution_report_conflict", summary, now)
+            conflict = record_result(self, request, state, code, now)
             request = self.get_broker_request(request_id, now)
-            if request["result_state"] == "uncertain":
-                open_case(self, "pve", request_id, f"the stored result is uncertain: {request['result_code']}", now)
         if conflict:
-            raise RefusedError("the report differs from an earlier report", Code.RESULT_CONFLICT)
+            raise RefusedError(CONFLICT_TEXT, Code.RESULT_CONFLICT)
         return request
-
-    def _store_result(self, request_id: str, state: str, code: str, now: int) -> None:
-        self._connection.execute(
-            "UPDATE broker_requests SET result_state = ?, result_code = ?, reported_at = ? WHERE request_id = ?",
-            (state, code, now, request_id),
-        )
 
     def _reconstruct_canonical(self, request: dict[str, Any]) -> CanonicalRequest:
         """Rebuild a ``CanonicalRequest`` from stored field values."""
@@ -1808,11 +1775,12 @@ def create_broker_app(
             raise Refusal(404, Code.REQUEST_NOT_FOUND, "not found") from exc
         return _browser_status(req)
 
-    pve_claims = ClaimOutcomes()
+    pve_claims, pve_results = claim_counter(), result_counter()
     if executor_extractor is not None:
         agent_extractors.append(executor_extractor)
         install_pull_routes(
-            app, store, signer, policy, executor_extractor, limiter, refuse, component_versions, pve_claims
+            app, store, signer, policy, executor_extractor, limiter, refuse, component_versions, pve_claims,
+            pve_results,
         )
     if unifi_policy is not None:
         def notify_unifi(request_id: str, message: str) -> None:
@@ -1869,6 +1837,7 @@ def create_broker_app(
                 "/metrics": lambda: metrics_reply(
                     store, readiness, replies, maintenance, component_versions,
                     pve_claims.samples() if executor_extractor is not None else None,
+                    pve_results.samples() if executor_extractor is not None else None,
                 ),
             },
         )

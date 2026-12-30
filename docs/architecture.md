@@ -13,7 +13,8 @@ console import their shared parts from `privilege_broker.core`.
 - `privilege_broker.pve.common`: versioned target policy and the digest of the execution arguments.
 - `privilege_broker.pve.authorization`: immutable requests, signed leases and restricted certificate argv.
 - `privilege_broker.pve.service`: the application factory, PVE approval state in SQLite, one-time certificate fetch, and the WebAuthn verifiers, which the factory also gives to the UniFi provider and the operator console.
-- `privilege_broker.pve.pull`: the routes with which a PVE executor finds approved work and claims it once for a signed grant. They exist only when the deployment configures executors. No released part creates such a request yet.
+- `privilege_broker.pve.pull`: the routes with which a PVE executor finds approved work, claims it once for a signed grant, reads its proposal again after the end of the grant, and reports the result. They exist only when the deployment configures executors. No released part creates such a request yet.
+- `privilege_broker.pve.results`: the body of a result report, and the one function that stores the result of an SSH worker or of an executor with its event and its case.
 - `privilege_broker.ui`: optional deployer-owned display labels (`labels`), pure semantic diff and history view models (`view_models`), passkey-gated operator console at `/` (`operator`), the Security page and its routes for changes of the admins, off by default (`admin`), the session, cookie, origin check and passkey options that both use (`session`), page rendering with browser security headers (`pages`), and HTML templates that load nothing else (`templates/approval.html`, `templates/index.html`, `templates/security.html`). `pages` puts the style of `templates/console.css` into the Security, enrollment and registration pages.
 - `privilege_broker.notifications`: server-owned Discord or ntfy delivery with credential-safe errors and inert agent text.
 - `privilege_broker.identity_notices`: one notice for each identity change, with its delivery state and a limited number of attempts in the database.
@@ -110,10 +111,16 @@ creates such a request yet:
 | Not claimed | - | `not_executed` |
 | Claimed | None, and the grant is valid | `claimed` |
 | Claimed | None, and the grant ended | `awaiting_report` |
-| Claimed | One | The reported state |
+| Claimed | One | The reported state: `succeeded`, `failed`, `refused` or `uncertain` |
+| Claimed | Two different ones | `uncertain` |
 
-For a request in pull mode, `execution_report` also has `execution_source: "executor"`,
-and `verified` is true only for a result of the executor that claimed the request.
+The executor reports with `POST /v1/pve/requests/{request_id}/result`. The broker
+accepts a result only from the identity that claimed the request, also after the end
+of the grant, as long as the request exists. `execution_report` then also has
+`execution_source: "executor"` and `verified: true`. This says that the result came
+from the executor that claimed the request. It does not prove the state of the target.
+The next paragraphs are about the worker, but the rules for the same and for a
+different report apply to both.
 
 A worker reports with `POST /v1/broker/requests/{request_id}/result` and a body
 such as `{"state": "succeeded", "code": "OPERATION_SUCCEEDED"}`. The broker

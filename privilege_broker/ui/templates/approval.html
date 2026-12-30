@@ -602,13 +602,14 @@ if (view.kind === 'unifi_policy') {
   addKvRow(dl, 'Action', el('span', 'mono', view.operation));
   addKvRow(dl, 'Execution', view.execution_note);
   const report = view.worker_report;
+  const reportLabel = view.execution_mode === 'pull' ? 'Executor report' : 'Worker report';
   if (report && report.state) {
     // The view model gives the colour, which is never the colour of success.
     const claim = el('div');
     claim.append(el('span', 'pill ' + report.level, report.state), el('span', '', ` ${report.code}, ${report.note}`));
-    addKvRow(dl, 'Worker report', claim);
+    addKvRow(dl, reportLabel, claim);
   } else if (report) {
-    addKvRow(dl, 'Worker report', report.note);
+    addKvRow(dl, reportLabel, report.note);
   }
   if (view.status === 'approved' && view.execution_mode === 'ssh') {
     addKvRow(dl, 'Certificate', view.certificate_fetched ? 'Issued (fetched by worker)' : 'Not yet fetched');
