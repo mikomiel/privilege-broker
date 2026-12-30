@@ -745,7 +745,7 @@ const startPolling = lateSeconds => {
 
 const showStatus = () => {
   const pickupText = view.pickup_texts[view.pickup_state];
-  // An approval of an early release has no pickup state until its pickup.
+  // An approval of an early version has no pickup state until its pickup.
   const canWithdraw = view.status === 'approved' && view.pickup_state !== 'picked_up';
   withdrawBtn.classList.toggle('hidden', !canWithdraw);
   if (view.pickup_state === 'waiting') {
