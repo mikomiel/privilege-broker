@@ -264,6 +264,10 @@ def test_a_credential_that_is_hidden_cut_or_in_a_member_name_blocks_the_reply() 
     samples = [
         "pass\u200bword=x",
         f"{name}\u00a0= x",
+        f'{name}=" x"',
+        f"{name}: ' x'",
+        f'{{"{name}": " x"}}',
+        json.dumps(json.dumps({name: " x"})),
         f"{name}\x1b(B\x1b[m=x",
         "tag\x1b[31m" + "gh" + "p_" + "a1" * 12,
         "x\n" * 500 + f"{name}=x",
