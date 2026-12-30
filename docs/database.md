@@ -302,7 +302,8 @@ The commands read the path from `PVE_BROKER_DATABASE` and never migrate the
 database, so they also work on the database of an earlier release, except
 `recover`. They can run
 while the service runs. A revocation has effect on the next decision of the
-service. An approval from before the revocation stays usable until its deadline.
+service. An approval from before the revocation stays usable until its deadline, or until
+an admin [withdraws it](configuration.md#withdraw-an-approval).
 Each change writes an audit event with the actor `host`.
 
 The command must run as the account that owns the database. Each other account
@@ -398,8 +399,10 @@ To use the same one, first revoke that passkey, with `--last` if necessary.
 6. Sign in one time with the new passkey. Then run `privilege-broker-admin list`, and
    check each admin and passkey.
 7. Check the recent approvals. The recovery does not recall an approval that was not
-   picked up yet. It stays usable for at most 5 minutes after the approval. To
-   prevent the pickup, close or stop the service.
+   picked up yet. It stays usable for at most 5 minutes after the approval.
+   [Withdraw](configuration.md#withdraw-an-approval) each one that you do not trust.
+   A pickup can come before your withdrawal. Only a closed or stopped service prevents
+   each pickup, but it also refuses the withdrawal.
 
 ## Restore a backup
 
@@ -409,6 +412,7 @@ backup:
 - A passkey that was removed is active again, and so are a removed admin and an
   ended operator session.
 - A denied or cancelled request can be pending again.
+- A withdrawn approval can be usable again until its deadline.
 - A certificate or a UniFi grant that was already picked up can be available a
   second time, so an operation can run twice.
 - If the backup is older than the first enrollment, the bootstrap enrollment is

@@ -245,7 +245,8 @@ def _finish_recovery(store: PasskeyStore, code: str, remove_others: bool) -> str
         "The earlier passkeys and sessions of this admin are not valid any more.\n"
         + (f"Removed other admins: {removed}. All sessions ended.\n" if remove_others else "")
         + "Next: sign in one time with the new passkey. Then run 'list' and check each admin and passkey. "
-        "Then check the approvals that are not picked up: they stay valid until their deadline."
+        "Then check the approvals that are not picked up: they stay valid until their deadline, "
+        "or until an admin withdraws them in the console."
     )
 
 

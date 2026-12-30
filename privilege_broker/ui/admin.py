@@ -43,7 +43,7 @@ if TYPE_CHECKING:
 
 LATEST_CHANGES = 20
 
-_APPROVALS_STAY = "An approval that is already given stays valid until its deadline."
+_APPROVALS_STAY = "An approval that is already given stays valid until its deadline, or until an admin withdraws it."
 
 #: The only kinds that these routes accept, each with the title and the effect that the admin confirms.
 _KINDS = {

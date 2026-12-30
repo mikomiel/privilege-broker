@@ -114,6 +114,12 @@ _PRUNE_UNCLAIMED_SQL = """
       AND expires_at <= ?
     ORDER BY expires_at, request_id LIMIT ?
 """
+#: The withdrawn approvals. No request ends before it was created, so the index of the creation time finds them.
+_PRUNE_WITHDRAWN_SQL = """
+    SELECT request_id FROM unifi_broker_requests
+    WHERE (created_at IS NULL OR created_at <= ?) AND status = 'cancelled' AND claimed_at IS NULL AND expires_at <= ?
+    LIMIT ?
+"""
 _PRUNE_TERMINAL_SQL = """
     SELECT request_id FROM unifi_broker_requests
     WHERE claimed_at IS NOT NULL
@@ -1115,7 +1121,7 @@ def _prune_terminal_requests(
     *,
     batch_size: int = _RETENTION_BATCH_SIZE,
 ) -> int:
-    """Delete bounded batches of expired, denied, or completed requests.
+    """Delete bounded batches of expired, denied, withdrawn, or completed requests.
 
     A claim without a result, a case that no operator checked and a row with an
     unknown status are never deleted. Matching ``broker_audit_events`` records
@@ -1124,6 +1130,7 @@ def _prune_terminal_requests(
     cutoff = now - retention_seconds
     table = store.connection
     unclaimed = table.execute(_PRUNE_UNCLAIMED_SQL, (cutoff, batch_size)).fetchall()
+    unclaimed += table.execute(_PRUNE_WITHDRAWN_SQL, (cutoff, cutoff, batch_size - len(unclaimed))).fetchall()
     remaining = batch_size - len(unclaimed)
     terminal = (
         table.execute(_PRUNE_TERMINAL_SQL, (cutoff - GRANT_TTL, cutoff, remaining)).fetchall()
