@@ -37,9 +37,11 @@ from ..core.identity import (
 )
 from ..core.signing import SigningKey, VerifyingKey, verify_signature
 from .common import (
+    EXCLUDED_ACTIONS,  # noqa: F401 -- retained public import for callers
     Policy,
     PolicyError,  # noqa: F401 -- retained public import for the approval service
     execution_arguments_digest,
+    is_excluded_action,
     load_policy,  # noqa: F401 -- retained public import for the approval service
 )
 
@@ -61,16 +63,6 @@ POLICY_DISPATCHER = "/usr/local/libexec/pve-typed-dispatcher"
 #: Longest accepted public-key line. An Ed25519 key needs 80 characters; the
 #: rest is room for a comment, which is accepted but never stored.
 MAX_PUBLIC_KEY_CHARS = 512
-
-# Defence in depth: never grantable, whatever the policy file says.
-EXCLUDED_ACTIONS: frozenset[str] = frozenset(
-    {
-        "ct.destroy",
-        "ct.purge",
-        "security.revoke",
-        "security.reconfigure",
-    }
-)
 
 
 def _public_key_fingerprint(public_key: str) -> str:
@@ -343,7 +335,7 @@ class LeaseSigner(SigningKey):
 def _validate_action_scope(lease: CapabilityLease, policy: Policy) -> None:
     """Validate the lease's action/target scope at issue time."""
     for action in lease.action_classes:
-        if action in EXCLUDED_ACTIONS:
+        if is_excluded_action(action):
             raise ValueError(f"lease cannot include excluded action '{action}'")
     _validate_operate_scope(lease, policy)
 

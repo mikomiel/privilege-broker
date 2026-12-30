@@ -1,0 +1,45 @@
+{
+  "version": 3,
+  "denied_targets": {
+    "ct": [7099],
+    "vm": [8099]
+  },
+  "mutations": {
+    "ct": {
+      "ct.start": [7001, 7002],
+      "ct.stop": [7001],
+      "ct.reboot": [7001, 7002],
+      "ct.shutdown": [7001],
+      "ct.snapshot": [7001],
+      "ct.snapshot_prune": [7001]
+    },
+    "vm": {
+      "vm.start": [8001],
+      "vm.stop": [8001],
+      "vm.reboot": [8001],
+      "vm.shutdown": [8001],
+      "vm.snapshot": [8001],
+      "vm.snapshot_prune": [8001]
+    }
+  },
+  "reads": {
+    "ct": {
+      "ct.logs": [7001],
+      "ct.docker_logs": [7001],
+      "ct.service_status": [7001],
+      "backup.verify": [7001],
+      "backup.app_status": [7001]
+    },
+    "vm": {},
+    "host_units": ["pveproxy.service", "pvedaemon.service"]
+  },
+  "limits": {
+    "snapshot_retention_days": 7,
+    "max_read_lines": 500,
+    "max_read_line_chars": 2000,
+    "max_diagnostic_bytes": 65536,
+    "max_inventory_bytes": 262144,
+    "read_timeout_seconds": 30,
+    "backup_verify_timeout_seconds": 240
+  }
+}

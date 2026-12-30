@@ -789,9 +789,9 @@ class TestExcludedActions:
 
     def test_all_excluded_actions_are_rejected(self) -> None:
         """Verify every action in EXCLUDED_ACTIONS is blocked."""
-        assert len(broker.EXCLUDED_ACTIONS) >= 4
+        assert len(broker.EXCLUDED_ACTIONS) >= 17
         for action in broker.EXCLUDED_ACTIONS:
-            assert action.startswith(("ct.", "security."))
+            assert action.startswith(("ct.", "vm.", "security.", "iam.", "acl.", "token."))
 
 
 # ===================================================================
