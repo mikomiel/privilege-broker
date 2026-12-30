@@ -52,10 +52,28 @@ class RiskTier(StrEnum):
 
 @dataclass(frozen=True)
 class ReadRequest:
+    """One typed read. A member with a wrong type becomes an empty text.
+
+    No action, kind or target is empty, so ``authorize_read`` refuses such a request, and the audit log
+    can still record it. An integer of more than 64 bits is also wrong, so that a record stays small.
+    """
+
     action: str
     target_kind: str
     #: A guest ID, or the name of a node or of a systemd unit.
     target_id: int | str
+
+    def __post_init__(self) -> None:
+        target = self.target_id
+        # A bool is an int, and True is equal to guest 1.
+        is_target = isinstance(target, str) or (type(target) is int and target.bit_length() <= 64)
+        for name, is_valid in (
+            ("action", isinstance(self.action, str)),
+            ("target_kind", isinstance(self.target_kind, str)),
+            ("target_id", is_target),
+        ):
+            if not is_valid:
+                object.__setattr__(self, name, "")
 
     @property
     def risk_tier(self) -> RiskTier:
@@ -68,8 +86,7 @@ class ReadRequest:
 
 def _is_permitted(policy: Policy, request: ReadRequest) -> bool:
     kind, target = request.target_kind, request.target_id
-    # A bool is an int, and True is equal to guest 1.
-    is_guest = kind in ("ct", "vm") and type(target) is int and target >= 1
+    is_guest = kind in ("ct", "vm") and isinstance(target, int) and target >= 1
     if request.risk_tier is RiskTier.R0:
         if kind not in METADATA_ACTIONS[request.action]:
             return False
@@ -84,6 +101,10 @@ def _is_permitted(policy: Policy, request: ReadRequest) -> bool:
 
 
 def authorize_read(policy: Policy, request: ReadRequest) -> None:
-    """Raise the same ``PVE_READ_REFUSED`` for each reason, so a caller cannot find the denied targets."""
+    """Raise the same ``PVE_READ_REFUSED`` for each reason.
+
+    This function alone does not hide the denied targets: it permits ``guest.status`` for each guest ID
+    that is not denied. The reader must give the same refusal for a guest that does not exist.
+    """
     if not _is_permitted(policy, request):
         raise ReadError(ReadCode.REFUSED)

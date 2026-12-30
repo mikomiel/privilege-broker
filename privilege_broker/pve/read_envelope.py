@@ -15,8 +15,13 @@ _APP_STATUS_BYTES = 1024
 _ROW = re.compile(r"[^\n]*\n|[^\n]+")
 _MARKER = re.compile(r"⟦U\+[0-9A-F]{4,6}⟧")
 _TERMINAL_SEQUENCE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|[ -/]+[0-~])")
+_ESCAPE = re.compile(r"\\(?:([nrt])|x([0-9A-Fa-f]{2})|u([0-9A-Fa-f]{4}))")
+_MAX_LIST_NAME_CHARS = 64
 
 # A second line of defence only. The typed actions and the grants of the policy are the primary control.
+# The check covers known forms of token, a login in a URL, and the name of a secret with a value directly after it.
+# It does not cover a secret without its name, a command-line option such as "--name value", a pair of members
+# with the name and the value, or most plural names.
 # Each repetition has a limit or a fixed start, so that hostile text cannot make the check slow.
 # A JWT segment has no limit. The first pattern starts only at the start of a segment, and the lookahead finds
 # the end of the segments one time. The other two are for a header or a payload with white space after the
@@ -28,19 +33,20 @@ _CREDENTIALS = re.compile(
     | (?<![\w-])(?=[\w-]+\.(?:eyJ|[\w-]*\.))[\w-]*?eyJ[\w-]{8}
     | (?<=[\w-]\.)eyJ[\w-]{8,}\.[\w-]
     | (?<![\w-])e(?:yA|w[0ok])[\w-]{8,}\.[\w-]+\.[\w-]
+    | ://[^\s/:]{0,256}:[^\s/]{1,1024}@
     | (?<![A-Za-z0-9]) (?:
         gh[oprsu]_[A-Za-z0-9]{20} | github_pat_\w{20} | glpat-[\w-]{16} | xox[abeprs]-[\w-]{10}
         | A[KS]IA[A-Z0-9]{16} | AIza[\w-]{35} | npm_[A-Za-z0-9]{20} | hvs\.[\w-]{20}
         | sk-(?:ant|proj)-[\w-]{16} | sk-[A-Za-z0-9]{20} | [rs]k_live_[A-Za-z0-9]{16}
         | AGE-SECRET-KEY-1[A-Z0-9]{20}
       )
-    | (?i: (?<![a-z])(?:authorization|cookie)
-        | password | passwd | _pass | _pwd | passphrase | secret | token | credentials?
-        | (?:api|access|private|secret|encryption|signing)[_-]?key(?:_base)?
+    | (?i: authorization | cookie
+        | password | passwd | sshpass | _pass | _pwd | passphrase | secret | token | credentials?
+        | (?:api|app|access|private|secret|encryption|signing)[_-]?key(?:_base)? | pre[ _-]?shared[ _-]?key
       # Any text after the name on the same line is a value, also a pair of quotes. After a quoted name and
       # a colon, the value can be on a later line. This blocks some harmless text, but it has no list of forms
       # that a new way to write a value could pass.
-      ) (?: \\*["']? [ \t]*[:=][ \t]*\S | \\*["'] [ \t]*:\s*\S )
+      ) (?:[_-]?[0-9]{1,8})? (?: \\*["']? [ \t]*(?:[:=]|\+=|\][ \t]*=)[ \t]*\S | \\*["'] [ \t]*:\s*\S )
     """,
     re.VERBOSE,
 )
@@ -53,7 +59,8 @@ def _size(text: str) -> int:
 
 def _limit(policy: Policy, name: str) -> int:
     ceiling = _LIMIT_CEILINGS[name]
-    return min(ceiling, policy.limits.get(name, ceiling))
+    # Code can build a policy with a negative limit, which would count from the end of a list or a text.
+    return max(0, min(ceiling, policy.limits.get(name, ceiling)))
 
 
 def _cap_text(text: str, max_lines: int, max_chars: int, max_bytes: int) -> tuple[str, int, int]:
@@ -117,19 +124,27 @@ def _members(value: Any, name: str) -> Iterator[str]:
             yield name if item in (None, "", {}, [], ()) else f"{name}=x"
             yield from _members(item, name)
     elif isinstance(value, (list, tuple)):
+        # The complete name is already in a line of its own. To repeat a long name for each item would be slow.
         for item in value:
-            yield from _members(item, name)
+            yield from _members(item, name[-_MAX_LIST_NAME_CHARS:])
     elif value is not None:
         yield f"{name}={value}"
 
 
+def _decode_escape(match: re.Match[str]) -> str:
+    letter, *codes = match.groups()
+    return {"n": "\n", "r": "\r", "t": "\t"}[letter] if letter else chr(int(codes[0] or codes[1], 16))
+
+
 def _has_credentials(data: Any) -> bool:
     source = "\n".join(_members(data, "data"))
+    # A program can write a control character as an escape. Its last letter must not hide the start of a token.
+    views = {source, _ESCAPE.sub(_decode_escape, source)}
     # A hidden character or a colour sequence must not split a credential or join it to other text.
     return any(
         _CREDENTIALS.search(_MARKER.sub(filler, visible_multiline_text(text)))
         for filler in ("", " ")
-        for text in (source, _TERMINAL_SEQUENCE.sub(filler, source))
+        for text in views | {_TERMINAL_SEQUENCE.sub(filler, view) for view in views}
     )
 
 
@@ -141,23 +156,29 @@ def build_envelope(
     Text is cut at the caps. Structured data has no safe cut, so data above a cap is refused with
     ``PVE_READ_TRUNCATED``. The credential check reads the data before the cut: a cut must not hide
     the part that identifies a credential. The caller must limit how much it collects.
+    Data that has no JSON form, such as NaN or bytes, or that has too many levels is refused with
+    ``PVE_READ_UNAVAILABLE``.
     """
     authorize_read(policy, request)
-    if _has_credentials({"node": node, "data": data}):
-        raise ReadError(ReadCode.SENSITIVE_BLOCKED)
     max_chars = _limit(policy, "max_read_line_chars")
     is_metadata = request.risk_tier is RiskTier.R0
     max_bytes = _limit(policy, "max_inventory_bytes" if is_metadata else "max_diagnostic_bytes")
     if request.action == "backup.app_status":
         max_bytes = min(max_bytes, _APP_STATUS_BYTES)
     omitted_bytes = omitted_lines = 0
-    if isinstance(data, str):
-        text, omitted_bytes, omitted_lines = _cap_text(data, _limit(policy, "max_read_lines"), max_chars, max_bytes)
-        shown: Any = {"text": text}
-    else:
-        shown = _visible_data(data, max_chars)
-        if _size(json.dumps(shown, ensure_ascii=False, allow_nan=False, separators=(",", ":"))) > max_bytes:
-            raise ReadError(ReadCode.TRUNCATED)
+    try:
+        if _has_credentials({"node": node, "data": data}):
+            raise ReadError(ReadCode.SENSITIVE_BLOCKED)
+        if isinstance(data, str):
+            max_lines = _limit(policy, "max_read_lines")
+            text, omitted_bytes, omitted_lines = _cap_text(data, max_lines, max_chars, max_bytes)
+            shown: Any = {"text": text}
+        else:
+            shown = _visible_data(data, max_chars)
+            if _size(json.dumps(shown, ensure_ascii=False, allow_nan=False, separators=(",", ":"))) > max_bytes:
+                raise ReadError(ReadCode.TRUNCATED)
+    except (RecursionError, TypeError, ValueError):
+        raise ReadError(ReadCode.UNAVAILABLE) from None
     return {
         "schema": "pve-read.v1",
         "action": request.action,

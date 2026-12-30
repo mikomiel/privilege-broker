@@ -6,6 +6,8 @@ import errno
 import json
 import os
 import stat
+import subprocess
+import sys
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -119,6 +121,26 @@ def test_a_denied_target_looks_like_a_target_without_a_grant() -> None:
     assert len(errors) == 1
 
 
+@pytest.mark.parametrize(
+    ("request_", "member"),
+    [
+        (ReadRequest([], "ct", 7001), "action"),
+        (ReadRequest(5, "ct", 7001), "action"),
+        (ReadRequest("ct.logs", {"a": "x" * 5000}, 7001), "target_kind"),
+        (ReadRequest("ct.logs", "ct", ["x" * 5000]), "target_id"),
+        (ReadRequest("ct.logs", "ct", 7001.0), "target_id"),
+        (ReadRequest("ct.logs", "ct", None), "target_id"),
+        (ReadRequest("guest.status", "ct", True), "target_id"),
+        (ReadRequest("guest.status", "ct", 10**5000), "target_id"),
+    ],
+)
+def test_a_member_with_a_wrong_type_is_refused_and_recorded(tmp_path, request_, member) -> None:
+    assert _code(authorize_read, V3, request_) == "PVE_READ_REFUSED"
+    _record(tmp_path / "read.jsonl", request_, outcome=ReadOutcome.REFUSED)
+    line = (tmp_path / "read.jsonl").read_text(encoding="ascii")
+    assert len(line) < 300 and json.loads(line)[member] == ""
+
+
 # Reply
 
 
@@ -207,6 +229,24 @@ def test_a_policy_makes_a_cap_smaller_but_never_larger() -> None:
     assert _code(_build, _inventory(262145), GUESTS, large) == "PVE_READ_TRUNCATED"
 
 
+@pytest.mark.parametrize("name", ["max_read_lines", "max_read_line_chars", "max_diagnostic_bytes"])
+def test_a_negative_limit_of_a_policy_object_does_not_remove_a_cap(name) -> None:
+    negative, zero = (_build("ab\ncd\n", policy=replace(V3, limits={name: value})) for value in (-1, 0))
+    assert negative == zero
+    assert zero["truncated"] and not zero["data"]["text"].strip()
+
+
+@pytest.mark.parametrize("kind", ["nan", "infinity", "bytes", "deep"])
+def test_data_without_a_json_form_is_unavailable(kind) -> None:
+    value = {"nan": float("nan"), "infinity": float("inf"), "bytes": b"x", "deep": []}[kind]
+    for _ in range(100_000 if kind == "deep" else 0):
+        value = [value]
+    with pytest.raises(ReadError) as caught:
+        _build({"v": value}, GUESTS)
+    assert (caught.value.code, caught.value.__cause__) == ("PVE_READ_UNAVAILABLE", None)
+    assert caught.value.__suppress_context__
+
+
 # Credential check. The samples are joined here, so that no scanner finds a credential in this file.
 
 _HEADER = "ey" + "J" + "a" * 20
@@ -249,6 +289,18 @@ _JWT = ".".join((_HEADER, "ey" + "J" + "b" * 20, "c" * 20))
         ("SECRET_KEY" + "_BASE=abcdef", "SECRET_KEY" + "_BASE_FILE=/run/x"),
         ("PVEAPITo" + "ken=a@pve!b=c", "max_tokens=500"),
         ("AWS_SECRET_ACCESS_" + "KEY = x", "the secret " + "key is missing"),
+        ("PVEAuthCoo" + "kie=abc", "PVEAuthCoo" + "kie"),
+        ("proxyAuthor" + "ization: abc", "proxyAuthor" + "ization failed"),
+        ("postgres://app:" + "hunter2@db.example.test/x", "http://db.example.test:8080/@scope/x"),
+        ("redis://:" + "hunter2@192.0.2.7", "ssh://app@192.0.2.7:22 a@b"),
+        ("SSHP" + "ASS=x", "SSHP" + "ASS_FILE=/run/x"),
+        ("APP_" + "KEY=x", "the app " + "key is missing"),
+        ("Preshared" + "Key = x", "Preshared" + "KeyFile = /run/x"),
+        ("preshared " + "key: x", "no preshared " + "key"),
+        ("DB_PASS" + "WORD_1=x", "DB_PASS" + "WORD_1_FILE=/run/x"),
+        ("pass" + "word2: x", "pass" + "word 2 of 3"),
+        ("PASS" + "WORD+=x", "PASS" + "WORD+x"),
+        ("$c['pass" + "word'] = 'x'", "$c['pass" + "word']"),
     ],
 )
 def test_each_class_of_credential_blocks_the_complete_reply(blocked, near_miss) -> None:
@@ -294,14 +346,28 @@ def test_a_credential_that_is_hidden_cut_or_in_a_member_name_blocks_the_reply() 
     _build({"v": f"Enter {name}:\nnext"})
 
 
+@pytest.mark.parametrize("escape", [r"\n", r"\r\n", r"\t", r"\x20", r"\x1b[0m", r"\u0020", r"\\n"])
+def test_an_escape_before_a_credential_does_not_hide_it(escape) -> None:
+    headers = ("Author" + "ization: Basic eA==", "Coo" + "kie: a=b")
+    for sample in ("gh" + "p_" + "a" * 20, "AKIA" + "A" * 16, _JWT, *headers):
+        assert _code(_build, f"send: b'GET / HTTP/1.1{escape}{sample}'") == "PVE_READ_SENSITIVE_BLOCKED"
+        assert _code(_build, {"v": f"a{escape}{sample}"}, GUESTS) == "PVE_READ_SENSITIVE_BLOCKED"
+    text = f"a{escape}next"
+    assert _build(text)["data"]["text"] == text
+
+
 def test_the_credential_check_is_fast_for_hostile_text() -> None:
     start = time.process_time()
     units = (
         "eyJ", "eyJ.", "a.eyJ", "ewo.", "ewo",
         "sk-", "bearer ", "-----BEGIN ", "token ", '"token" ', "\\", "\x1b[", "\x1b(",
+        "://", "://a:", "a:", "token1", "token]", r"\n", r"\x1b[",
     )
     for unit in units:
         _build(unit * (262144 // len(unit)))
+    # A long name with many items, also below more lists. The name itself is above the character cap.
+    for items in ([0] * 24000, [[[0]]] * 10000, [{"a": 0}] * 8000):
+        assert _code(_build, {"k" * 16000: items}, GUESTS) == "PVE_READ_TRUNCATED"
     # The linear check needs a few seconds. A quadratic check needs more than a minute.
     assert time.process_time() - start < 30
 
@@ -333,7 +399,9 @@ def test_audit_records_have_exactly_the_fields_of_the_contract(tmp_path) -> None
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
 
 
-def test_audit_refuses_a_file_that_is_not_private_and_regular(tmp_path) -> None:
+def test_audit_refuses_a_file_that_is_not_private_and_regular(tmp_path, monkeypatch) -> None:
+    # Another user can open such a file and hold its lock, so the refusal must not wait for the lock.
+    monkeypatch.setattr(read_audit.fcntl, "flock", lambda *_: pytest.fail("a lock before the check of the file"))
     wide, link, pipe = tmp_path / "wide", tmp_path / "link", tmp_path / "pipe"
     wide.touch()
     wide.chmod(0o640)
@@ -363,6 +431,60 @@ def test_a_failed_write_refuses_the_read_and_does_not_damage_the_next_record(tmp
     lines = path.read_text(encoding="ascii").splitlines()
     assert json.loads(lines[0])["duration_ms"] == 12 and json.loads(lines[-1])["duration_ms"] == 99
     assert len(lines) == (2 if failure == "write" else 3)
+
+
+_OTHER_PROCESS = """
+import os, sys
+from pathlib import Path
+from privilege_broker.pve import read_audit
+from privilege_broker.pve.read_policy import ReadRequest
+
+if sys.argv[2] == "short":
+    write = os.write
+    os.write = lambda descriptor, line: write(descriptor, line[:10])
+print("ready", flush=True)
+read_audit.ReadAudit(Path(sys.argv[1])).record(
+    ReadRequest("ct.logs", "ct", 7001), timestamp=1, requester="other", duration_ms=1,
+    outcome=read_audit.ReadOutcome.COMPLETED,
+)
+"""
+
+
+@pytest.mark.parametrize("other", ["complete", "short"])
+def test_two_processes_do_not_write_at_the_same_time(tmp_path, monkeypatch, other) -> None:
+    path = tmp_path / "read.jsonl"
+    _record(path)
+    if other == "complete":
+        # Both processes would repair this line, and the second repair would add an empty line.
+        with path.open("ab") as file:
+            file.write(b"damaged")
+    pread, processes = os.pread, []
+
+    def read_while_the_other_process_records(*args):
+        last = pread(*args)
+        process = subprocess.Popen(
+            [sys.executable, "-c", _OTHER_PROCESS, str(path), other],
+            cwd=Path(__file__).parents[1], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        )  # fmt: skip
+        processes.append(process)
+        assert process.stdout.readline() == b"ready\n"
+        # Without the lock, the other process completes here.
+        with pytest.raises(subprocess.TimeoutExpired):
+            process.wait(timeout=1)
+        return last
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(read_audit.os, "pread", read_while_the_other_process_records)
+            _record(path, duration_ms=99)
+        assert processes[0].wait(timeout=20) == (other == "short")
+    finally:
+        for process in processes:
+            process.kill()
+            process.communicate()
+    lines = path.read_text(encoding="ascii").splitlines()
+    complete = [json.loads(line)["duration_ms"] for line in lines if line.endswith("}")]
+    assert (complete, len(lines)) == (([12, 99, 1], 4) if other == "complete" else ([12, 99], 3))
 
 
 def test_the_name_of_a_new_file_is_durable_before_its_first_record(tmp_path, monkeypatch) -> None:
