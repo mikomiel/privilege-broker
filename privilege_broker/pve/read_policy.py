@@ -13,11 +13,12 @@ from enum import StrEnum
 from .common import CT_READ_ACTIONS, VM_READ_ACTIONS, Policy, is_excluded_action
 
 #: Each R0 action and the kinds of target that it reads. Node actions name the node as the target.
-#: The status of one guest is not here. This decision alone would show which guests are denied, so that
-#: action needs a reader that gives the same refusal for a guest that does not exist.
+#: For the status of one guest, the decision alone would show which guests are denied. So its reader first
+#: looks for the guest, and gives the same refusal for a guest that does not exist.
 METADATA_ACTIONS: dict[str, frozenset[str]] = {
     "node.status": frozenset({"node"}),
     "guest.list": frozenset({"node"}),
+    "guest.status": frozenset({"ct", "vm"}),
     "storage.list": frozenset({"node"}),
     "backup.list": frozenset({"node"}),
 }
@@ -77,6 +78,10 @@ class ReadRequest:
                 object.__setattr__(self, name, "")
 
     @property
+    def names_guest(self) -> bool:
+        return self.target_kind in ("ct", "vm") and isinstance(self.target_id, int) and self.target_id >= 1
+
+    @property
     def risk_tier(self) -> RiskTier:
         if is_excluded_action(self.action):
             return RiskTier.R3
@@ -88,17 +93,23 @@ class ReadRequest:
 def _is_permitted(policy: Policy, request: ReadRequest) -> bool:
     kind, target = request.target_kind, request.target_id
     if request.risk_tier is RiskTier.R0:
-        is_node = isinstance(target, str) and _NODE_NAME.fullmatch(target) is not None
-        return is_node and kind in METADATA_ACTIONS[request.action]
+        if kind not in METADATA_ACTIONS[request.action]:
+            return False
+        if kind == "node":
+            return isinstance(target, str) and _NODE_NAME.fullmatch(target) is not None
+        return request.names_guest and not policy.is_denied(kind, target)
     if request.risk_tier is RiskTier.R1 and policy.version == 3:
         if request.action == HOST_LOG_ACTION:
             return kind == "host_unit" and isinstance(target, str) and policy.allows_host_unit(target)
-        is_guest = kind in ("ct", "vm") and isinstance(target, int) and target >= 1
-        return is_guest and policy.allows_read(kind, request.action, target)
+        return request.names_guest and policy.allows_read(kind, request.action, target)
     return False
 
 
 def authorize_read(policy: Policy, request: ReadRequest) -> None:
-    """Raise the same ``PVE_READ_REFUSED`` for each reason, so a caller cannot find the denied targets."""
+    """Raise the same ``PVE_READ_REFUSED`` for each reason.
+
+    Do not send the result for ``guest.status`` to a caller before the search for the guest: it would show
+    that the guest is denied. ``read_metadata`` has the correct order.
+    """
     if not _is_permitted(policy, request):
         raise ReadError(ReadCode.REFUSED)

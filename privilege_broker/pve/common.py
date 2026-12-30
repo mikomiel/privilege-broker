@@ -121,7 +121,7 @@ class Policy:
         return False
 
     def allows_host_unit(self, unit: str) -> bool:
-        return unit in self.host_units
+        return unit in self.host_units and not _is_denied_host_unit(unit)
 
     def is_denied(self, target_kind: str, target_id: int) -> bool:
         if target_kind == "ct":
@@ -179,6 +179,12 @@ def _parse_action_grants(raw: object, *, allowed: frozenset[str], label: str) ->
     return grants
 
 
+def _is_denied_host_unit(unit: str) -> bool:
+    """Return whether the unit, or the template of an instance such as ``sshd@1.service``, handles logins."""
+    stem, _, suffix = unit.lower().rpartition(".")
+    return f"{stem.split('@', 1)[0]}.{suffix}" in _DENIED_HOST_UNITS
+
+
 def _validate_host_unit(unit: object) -> str:
     if (
         not isinstance(unit, str)
@@ -187,9 +193,7 @@ def _validate_host_unit(unit: object) -> str:
         or ".." in unit
     ):
         raise PolicyError(f"policy reads.host_units contains invalid unit name: {unit!r}")
-    lowered = unit.lower()
-    stem, suffix = lowered.rsplit(".", 1)
-    if lowered in _DENIED_HOST_UNITS or f"{stem.split('@', 1)[0]}.{suffix}" in _DENIED_HOST_UNITS:
+    if _is_denied_host_unit(unit):
         raise PolicyError(f"policy reads.host_units denies auth/audit unit: {unit!r}")
     return unit
 
