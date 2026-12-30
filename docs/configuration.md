@@ -68,7 +68,7 @@ find it there, and the lines of that logger appear twice.
 | --- | --- |
 | `PVE_BROKER_DATABASE` | Required private SQLite state path; protect the database, WAL and shared-memory files together. Before an upgrade, make a [backup](database.md#upgrade) |
 | `PVE_BROKER_LEASE_KEY_PATH` | Required persistent Ed25519 PKCS#8 PEM private-key file, readable only by its owner |
-| `PVE_BROKER_POLICY_FILE` | Required version-2 JSON policy path |
+| `PVE_BROKER_POLICY_FILE` | Required path of the JSON [target policy](#target-policy), version 2 or 3 |
 | `PVE_BROKER_RP_ID` | Required WebAuthn relying-party hostname: the host of the origin or a parent domain of it, without a scheme, port or path |
 | `PVE_BROKER_ORIGIN` | Required browser origin, exactly as a browser sends it: `https://`, a lower-case host name (not an IP address) and a port only if it is not the default. No path, slash at the end or space. `http://` is permitted only for `localhost` and `*.localhost` |
 | `PVE_BROKER_ENROLLMENT_KEY` | Bootstrap secret, required only while enrollment is enabled (then not empty and not only spaces), supplied by the deployment's credential mechanism; never print it or put it in command arguments |
@@ -1683,7 +1683,7 @@ from pathlib import Path
 from privilege_broker.pve.dispatcher import DispatchConfig, dispatch, parse_request
 
 config = DispatchConfig(
-    policy_path=Path("/etc/example-dispatcher/policy.json"),  # same version 2 policy as the broker
+    policy_path=Path("/etc/example-dispatcher/policy.json"),  # same policy grants as the broker, version 2 or 3
     lease_public_key_path=Path("/etc/ssh/example-lease.pub"),  # Ed25519 lease signer key
     claim_db_path=Path("/var/lib/example-dispatcher/claims.sqlite3"),  # deployer-protected
     lxc_conf_dir=Path("/etc/pve/lxc"),  # lists only this node's containers
