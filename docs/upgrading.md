@@ -198,7 +198,8 @@ you [need it](#return-to-0150): restore it, and do not keep the database.
    [give the old directory its name back](component-updates.md#first-use).
 2. Start 0.14.0 of the service. If the updater made the upgrade, use the steps in
    [Return to the earlier version after an update](updater.md#return-to-the-earlier-version-after-an-update)
-   and keep the database.
+   and keep the database. After 0.16.0, do not keep it: do
+   [step 3 of Return to 0.15.0](#return-to-0150) with this release.
 3. Start the bridge, the worker and the executor.
 
 The updater can stay at 0.15.0. CI tries the automatic return of the updater when 0.15.0 does
@@ -270,7 +271,8 @@ you [need it](#return-to-0150): restore it, and do not keep the database.
    0.13.0 again. On a node, keep the claim database.
 2. Start 0.13.0 of the service. If the updater made the upgrade, use the steps in
    [Return to the earlier version after an update](updater.md#return-to-the-earlier-version-after-an-update)
-   and keep the database.
+   and keep the database. After 0.16.0, do not keep it: do
+   [step 3 of Return to 0.15.0](#return-to-0150) with this release.
 3. Start the bridge, the worker and the executor.
 
 The updater can stay at 0.14.0. After its first use, `self-upgrade --return` has no 0.13.0
@@ -381,7 +383,8 @@ keep the lines for the two headers.
 2. Start 0.12.0 of the service. The updater refuses a version that is older than the running
    one. If it made the upgrade, use the steps in
    [Return to the earlier version after an update](updater.md#return-to-the-earlier-version-after-an-update)
-   and keep the database. The updater itself can stay at 0.13.0.
+   and keep the database. After 0.16.0, do not keep it: do
+   [step 3 of Return to 0.15.0](#return-to-0150) with this release. The updater itself can stay at 0.13.0.
 3. Start the bridge, the worker and the executor.
 
 A return to 0.11.0 needs the backup from before 0.12.0. See
