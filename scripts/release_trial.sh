@@ -5,7 +5,9 @@
 # It changes the host and does not clean up. Use a new host for each trial, also not one of another trial.
 # It needs Podman, Python with venv, curl, script (util-linux) and the network.
 # PRIVILEGE_BROKER_PREVIOUS_VERSION=X.Y.Z names a public release from 0.14.0 on, in place of the newest one.
-# It uses the public GitHub API without a login, which has a limit of calls for each address.
+# It uses the public GitHub API without a login, which has a limit of calls for each address. To avoid these calls,
+# also give PRIVILEGE_BROKER_PREVIOUS_ATTESTATIONS=DIRECTORY with the reply of the API for each file as HASH.json.
+# cosign checks these replies too, so the directory needs no trust.
 set -euo pipefail
 
 # The functions for the host, the substitutes and the updater.
@@ -40,16 +42,24 @@ get_previous() { # The files of the release, and the digest that its release wor
     # Root runs the wheel and the units of the sdist, so both must pass first, with the check of "self-upgrade":
     # cosign must accept a statement from the public GitHub API that has the hash and the name of the file, signed
     # by the release workflow of exactly this tag. A changed file has no statement: the API answers with 404.
-    python3 -I -B - "$SOURCE" "$PREVIOUS" "$wheel" "$sdist" <<'PY' ||
-import sys
+    python3 -I -B - "$SOURCE" "$PREVIOUS" "${PRIVILEGE_BROKER_PREVIOUS_ATTESTATIONS:-}" "$wheel" "$sdist" <<'PY' ||
+import json, sys
 from pathlib import Path
 
 sys.path.insert(0, sys.argv[1])
 from privilege_broker import updater_files
 
+directory = sys.argv[3]
+
+
+def saved_bundles(digest, path):
+    return [entry["bundle"] for entry in json.loads(Path(directory, f"{digest}.json").read_bytes())["attestations"]]
+
+
 try:
-    for path in sys.argv[3:]:
-        updater_files._verify(Path(path), sys.argv[2], updater_files._downloaded_bundles, [])
+    for path in sys.argv[4:]:
+        get_bundles = saved_bundles if directory else updater_files._downloaded_bundles
+        updater_files._verify(Path(path), sys.argv[2], get_bundles, [])
 except updater_files.UpdaterError as exc:
     sys.exit(str(exc))
 PY

@@ -633,16 +633,21 @@ def test_each_change_that_can_break_an_update_starts_the_release_trial() -> None
     assert document["permissions"] == {"contents": "read"}
     assert set(document["jobs"]) == {"newest-release", "release-trial"}
     # Only this job has a token, and it has no checkout, so it never runs the source of a pull request.
-    (find,) = document["jobs"]["newest-release"]["steps"]
+    find, upload = document["jobs"]["newest-release"]["steps"]
     assert find["env"] == {"GH_TOKEN": "${{ github.token }}"} and "uses" not in find
+    assert upload["uses"].startswith("actions/upload-artifact@") and PINNED_ACTION.match(upload["uses"])
     job = document["jobs"]["release-trial"]
     assert job["needs"] == "newest-release"
     assert job["strategy"]["matrix"] == workflow("container.yml")["jobs"]["smoke"]["strategy"]["matrix"]
     assert not {"permissions", "env", "if", "continue-on-error"} & set(job)
-    checkout, trial, _ = job["steps"]
+    checkout, download, trial, _ = job["steps"]
     assert PINNED_ACTION.match(checkout["uses"]) and checkout["with"]["persist-credentials"] is False
-    version = 'PRIVILEGE_BROKER_PREVIOUS_VERSION="$VERSION"'
-    assert trial["run"] == f"sudo {version} scripts/release_trial.sh --this-host-is-disposable"
+    assert download["uses"].startswith("actions/download-artifact@") and PINNED_ACTION.match(download["uses"])
+    assert trial["run"].replace("\\\n", "").split() == [
+        "sudo", 'PRIVILEGE_BROKER_PREVIOUS_VERSION="$VERSION"',
+        'PRIVILEGE_BROKER_PREVIOUS_ATTESTATIONS="$RUNNER_TEMP/attestations"',
+        "scripts/release_trial.sh", "--this-host-is-disposable",
+    ]  # fmt: skip
     assert trial["env"] == {"VERSION": "${{ needs.newest-release.outputs.version }}"}
     assert not {"if", "continue-on-error"} & set(trial)
     assert "secrets." not in str(job) and "github.token" not in str(job)
