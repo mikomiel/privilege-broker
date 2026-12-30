@@ -98,6 +98,16 @@ authorization events, never execution evidence:
 `awaiting_report` does not say that the operation runs, ran or did not run. PVE
 does not use the state `executing`.
 
+A request in pull mode has no certificate. An executor claims it instead. No route
+creates such a request yet:
+
+| Claim | Result of the executor | `execution_state` |
+| --- | --- | --- |
+| Not claimed | - | `not_executed` |
+| Claimed | None, and the grant is valid | `claimed` |
+| Claimed | None, and the grant ended | `awaiting_report` |
+| Claimed | One | The reported state |
+
 A worker reports with `POST /v1/broker/requests/{request_id}/result` and a body
 such as `{"state": "succeeded", "code": "OPERATION_SUCCEEDED"}`. The broker
 accepts a report only from the original mTLS identity and source address, and

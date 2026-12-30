@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 from test_operator_ui import PVE_REQ, _sign_in
-from test_pve_refusals import _app, _passkey, _request
+from test_pve_refusals import _app, _create, _passkey, _request
 from test_pve_request_retention import DAYS, ON, runs  # noqa: F401
 from test_pve_result import DONE, NOW, _certificate, _report, broker, clock  # noqa: F401
 from test_unknown_outcomes import _check, _open
@@ -108,6 +108,17 @@ def test_each_reader_shows_the_state_after_the_maintenance(runs, broker, clock, 
     assert view["execution_report"] == (expected if "result_state" in columns else None)
     page = client.get(f"{url}/status").json()
     assert (page["status"], page["pickup_state"], page["poll_after_seconds"]) == (status, pickup, poll)
+
+
+@pytest.mark.parametrize(("mode", "last"), [({}, END), (PULL, END - 1)], ids=["ssh", "pull"])
+def test_an_expired_request_does_not_fill_the_pending_limit(broker, clock, monkeypatch, mode, last) -> None:  # noqa: F811
+    monkeypatch.setattr(service, "MAX_PENDING_REQUESTS_PER_IDENTITY", 1)
+    store, client = broker
+    _store(store, _request(store, client), PENDING | mode)
+    clock[0] = last
+    assert _create(client).status_code == 429
+    clock[0] = last + 1
+    assert _create(client).status_code == 201
 
 
 @pytest.mark.parametrize("columns", [APPROVED | PULL, CLAIMED], ids=["waiting", "claimed"])

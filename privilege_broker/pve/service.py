@@ -669,7 +669,7 @@ class BrokerStore(PasskeyStore):
                     raise refusal
             pending = self._connection.execute(
                 """SELECT COUNT(*) FROM broker_requests
-                WHERE status = 'pending' AND expires_at >= ? AND mtls_identity = ?""",
+                WHERE status = 'pending' AND expires_at >= ? + (execution_mode IS 'pull') AND mtls_identity = ?""",
                 (now, client.identity),
             ).fetchone()[0]
             if pending >= MAX_PENDING_REQUESTS_PER_IDENTITY:
