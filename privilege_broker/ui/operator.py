@@ -61,7 +61,7 @@ _UNIFI_HISTORY_COLS = (
     "pickup_deadline, outcome_unknown_at"
 )
 _PVE_SEARCH_EXPR = (
-    "instr(lower(request_id || ' ' || action || ' ct ' || ct_id || ' ' || "
+    "instr(python_lower(request_id || ' ' || action || ' ct ' || ct_id || ' ' || "
     "reason || ' ' || requester || ' ' || mtls_identity || ' ' || COALESCE(approved_by, '') || ' ' || "
     "COALESCE(result_code, '')), ?) > 0"
 )

@@ -96,8 +96,9 @@ uv run python scripts/check_estate_identifiers.py
 git diff --check
 ```
 
-For a faster local loop, run the tests on four workers. CI runs the serial
-command above.
+For a faster local loop, run the tests on four workers. CI runs the complete
+suite with `-n auto`, one worker for each processor of the runner. So a test must
+not depend on another test or on the order.
 
 ```sh
 uv run python -m pytest -q -n 4
