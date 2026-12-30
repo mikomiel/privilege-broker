@@ -46,6 +46,11 @@ def has_table(connection: sqlite3.Connection, name: str) -> bool:
     return connection.execute(query, (name,)).fetchone() is not None
 
 
+def _python_lower(value: object) -> str | None:
+    """``str.lower`` for SQL. The ``lower()`` of SQLite changes only ASCII letters."""
+    return None if value is None else str(value).lower()
+
+
 class Store:
     """One thread-safe SQLite connection for the whole process.
 
@@ -65,6 +70,7 @@ class Store:
             # Passkeys, challenges and audit must remain private under any umask.
             os.chmod(database, 0o600)
             self._connection.row_factory = sqlite3.Row
+            self._connection.create_function("python_lower", 1, _python_lower, deterministic=True)
         except Exception:
             self._connection.close()
             raise
