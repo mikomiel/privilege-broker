@@ -250,7 +250,7 @@ def test_bodies_have_the_shared_limit_and_format(admins) -> None:
 
 # -- Changes ---------------------------------------------------------------
 
-STAY = "An approval that is already given stays valid until its deadline."
+STAY = "An approval that is already given stays valid until its deadline, or until an admin withdraws it."
 OWN = f"This also ends your present session. {STAY}"
 
 

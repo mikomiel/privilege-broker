@@ -116,6 +116,7 @@ td { padding: .65rem .55rem; border-bottom: 1px solid rgba(42,58,92,.45); vertic
 tr.req-row { cursor: pointer; transition: background .1s; }
 tr.req-row:hover { background: rgba(27,39,64,.65); }
 .pending-title, .pending-sub, .row-title, .row-sub { white-space: pre-wrap; }
+td .ghost-btn { display: block; margin-top: .4rem; }
 .row-title { font-weight: 600; color: #f1f5f9; word-break: break-word; }
 .row-sub { font-size: .78rem; color: var(--muted); margin-top: .15rem; word-break: break-word; }
 .row-meta { font-size: .73rem; color: var(--dim); margin-top: .15rem; font-family: var(--mono); }
@@ -182,6 +183,7 @@ tr.req-row:hover { background: rgba(27,39,64,.65); }
       <span class="section-title">History</span>
       <button id="refresh-btn" class="ghost-btn" type="button">Refresh</button>
     </div>
+    <div id="withdraw-msg" class="signin-msg" role="status"></div>
     <div class="controls">
       <div class="tabs" id="provider-tabs"></div>
       <select id="status-filter" aria-label="Filter by status">
@@ -245,8 +247,10 @@ const approvalBadge = status => {
 };
 const execBadge = item => {
   const executor = item.execution_mode === 'ssh' ? 'worker' : 'executor';
+  if (item.pickup_state === 'held') return el('span', 'pill warn', 'On hold until ' + new Date(item.hold_until * 1000).toLocaleTimeString());
   if (item.pickup_state === 'waiting') return el('span', 'pill info', 'Waiting for ' + executor);
   if (item.pickup_state === 'expired_unused') return el('span', 'pill warn', 'Approval unused');
+  if (item.pickup_state === 'withdrawn') return el('span', 'pill neutral', 'Approval withdrawn');
   // The broker does not observe a PVE execution. It knows the certificate and what the worker claims.
   const report = item.worker_report;
   if (report) {
@@ -345,20 +349,47 @@ if (!sessionData.authenticated) {
     });
   };
 
-  const markChecked = async (item, button) => {
-    if (!window.confirm('Did you check the target? A checked case cannot be opened again.')) return;
+  // The present button of each call that still runs. A refresh during the call draws a new one.
+  const calls = new Map();
+  const holdButton = (item, button) => {
     button.disabled = true;
-    const message = document.getElementById('unknown-msg');
+    calls.set(item.request_id, button);
+  };
+
+  const changeRequest = async (item, button, action, question, messageId) => {
+    if (!window.confirm(question)) return;
+    holdButton(item, button);
+    const message = document.getElementById(messageId);
     message.textContent = '';
     try {
-      const r = await fetch(`/v1/operator/requests/${item.request_id}/checked`, {method: 'POST'});
+      const r = await fetch(`/v1/operator/requests/${item.request_id}/${action}`, {method: 'POST'});
       if (r.status === 401) { window.location.reload(); return; }
       if (!r.ok) message.textContent = (await r.json()).detail;
     } catch (_) {
-      message.textContent = 'The broker did not answer. Try again.';
+      message.textContent = `The broker did not answer for ${item.operation} · ${item.title}. `
+        + 'Look at its state in the list before you try again.';
     }
-    button.disabled = false;
+    calls.get(item.request_id).disabled = false;
+    calls.delete(item.request_id);
     load();
+  };
+
+  const markChecked = (item, button) => changeRequest(
+    item, button, 'checked', 'Did you check the target? A checked case cannot be opened again.', 'unknown-msg');
+
+  const withdrawButton = item => {
+    const name = `${item.operation} · ${item.title}`;
+    const button = el('button', 'ghost-btn', 'Withdraw approval');
+    button.type = 'button';
+    button.setAttribute('aria-label', `Withdraw approval: ${name}`);
+    if (calls.has(item.request_id)) holdButton(item, button);
+    button.onclick = event => {
+      // The row is a link to the approval page.
+      event.stopPropagation();
+      changeRequest(item, button, 'withdrawal',
+        `Withdraw the approval of ${name}? The operation then needs a new request.`, 'withdraw-msg');
+    };
+    return button;
   };
 
   const renderUnknown = items => {
@@ -382,6 +413,7 @@ if (!sessionData.authenticated) {
       }
       const button = el('button', 'ghost-btn', 'Mark as checked');
       button.type = 'button';
+      if (calls.has(item.request_id)) holdButton(item, button);
       button.onclick = () => markChecked(item, button);
       card.append(button);
       list.append(card);
@@ -443,6 +475,8 @@ if (!sessionData.authenticated) {
       if (item.approved_by) tdAppr.append(el('div', 'row-meta', item.approved_by));
       const tdExec = el('td');
       tdExec.append(execBadge(item));
+      // An approval of an early release has no pickup state until its pickup.
+      if (item.status === 'approved' && item.pickup_state !== 'picked_up') tdExec.append(withdrawButton(item));
       const tdTime = el('td');
       tdTime.append(el('span', 'row-meta', formatTs(item.created_at)));
       tr.append(tdProv, tdOp, tdAppr, tdExec, tdTime);

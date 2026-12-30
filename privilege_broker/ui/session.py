@@ -26,7 +26,11 @@ def hash_token(token: str) -> str:
 
 
 class OperatorSessions:
-    """Reads the session of a request. A session gives no authority: each decision needs a passkey."""
+    """Reads the session of a request.
+
+    A session gives no authority: each decision that gives authority needs a passkey. A session
+    alone can withdraw an approval, because this only takes authority away.
+    """
 
     def __init__(self, store: PasskeyStore, origin: str) -> None:
         self._store = store

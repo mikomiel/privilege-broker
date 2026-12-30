@@ -43,9 +43,15 @@ from .core.limits import (
 )
 from .core.outcomes import open_case, open_cases_job
 from .core.pickup import (
+    HELD_TEXT,
     UNIFI_EFFECTIVE_STATUS_SQL,
     UNIFI_GRANT_SECONDS,
     UNIFI_PICKUP_WINDOW_SECONDS,
+    agent_pickup_view,
+    approval_held,
+    approval_held_sql,
+    hold_end,
+    hold_summary,
     pickup_view,
     poll_after_seconds,
     unifi_expired,
@@ -64,6 +70,7 @@ from .ui.view_models import (
     build_unifi_approval_view,
     html_json_attribute,
     summarize_unifi_notification,
+    unifi_severity,
 )
 
 if TYPE_CHECKING:
@@ -114,6 +121,12 @@ _PRUNE_UNCLAIMED_SQL = """
       AND expires_at <= ?
     ORDER BY expires_at, request_id LIMIT ?
 """
+#: The withdrawn approvals. No request ends before it was created, so the index of the creation time finds them.
+_PRUNE_WITHDRAWN_SQL = """
+    SELECT request_id FROM unifi_broker_requests
+    WHERE (created_at IS NULL OR created_at <= ?) AND status = 'cancelled' AND claimed_at IS NULL AND expires_at <= ?
+    LIMIT ?
+"""
 _PRUNE_TERMINAL_SQL = """
     SELECT request_id FROM unifi_broker_requests
     WHERE claimed_at IS NOT NULL
@@ -122,15 +135,17 @@ _PRUNE_TERMINAL_SQL = """
       AND expires_at <= ?
     ORDER BY claimed_at, expires_at, request_id LIMIT ?
 """
-_LIST_COLUMNS = "request_id, proposal, status, expires_at, claimed_at, result, created_at, pickup_deadline"
+_LIST_COLUMNS = "request_id, proposal, status, expires_at, claimed_at, result, created_at, pickup_deadline, hold_until"
 _LIST_REQUESTS_SQL = (
     f"SELECT {_LIST_COLUMNS} FROM unifi_broker_requests "
     "WHERE requester = ? AND source = ? "
     "ORDER BY created_at DESC, request_id DESC LIMIT ?"
 )
+#: By the status that the requester reads, which is ``pending`` during a hold. ``?3`` is the time.
 _LIST_REQUESTS_BY_STATUS_SQL = (
     f"SELECT {_LIST_COLUMNS} FROM unifi_broker_requests "
-    f"WHERE requester = ? AND source = ? AND ({UNIFI_EFFECTIVE_STATUS_SQL}) = ? "
+    f"WHERE requester = ? AND source = ? AND CASE WHEN {approval_held_sql('?3')} THEN 'pending' "
+    f"ELSE {UNIFI_EFFECTIVE_STATUS_SQL.replace('?', '?3')} END = ? "
     "ORDER BY created_at DESC, request_id DESC LIMIT ?"
 )
 ListStatus = Literal["pending", "approved", "denied", "expired"]
@@ -197,6 +212,7 @@ def _work_approved_sql(scope_count: int) -> str:
           AND scope_key IS NOT NULL
           AND scope_key IN ({placeholders})
           AND expires_at > ?
+          AND NOT {approval_held_sql(f'?{scope_count + 1}')}
         ORDER BY expires_at, request_id LIMIT 20
     """
 
@@ -1115,7 +1131,7 @@ def _prune_terminal_requests(
     *,
     batch_size: int = _RETENTION_BATCH_SIZE,
 ) -> int:
-    """Delete bounded batches of expired, denied, or completed requests.
+    """Delete bounded batches of expired, denied, withdrawn, or completed requests.
 
     A claim without a result, a case that no operator checked and a row with an
     unknown status are never deleted. Matching ``broker_audit_events`` records
@@ -1124,6 +1140,7 @@ def _prune_terminal_requests(
     cutoff = now - retention_seconds
     table = store.connection
     unclaimed = table.execute(_PRUNE_UNCLAIMED_SQL, (cutoff, batch_size)).fetchall()
+    unclaimed += table.execute(_PRUNE_WITHDRAWN_SQL, (cutoff, cutoff, batch_size - len(unclaimed))).fetchall()
     remaining = batch_size - len(unclaimed)
     terminal = (
         table.execute(_PRUNE_TERMINAL_SQL, (cutoff - GRANT_TTL, cutoff, remaining)).fetchall()
@@ -1204,6 +1221,7 @@ def install_unifi_routes(
     notify: Callable[[str, str], None] | None,
     plain_notices: bool = False,
     component_versions: ComponentVersions | None = None,
+    hold_seconds: int = 0,
 ) -> tuple[TrustedProxyMtlsExtractor, ...]:
     """Bind the provider to the shared passkey and audit database.
 
@@ -1368,9 +1386,12 @@ def install_unifi_routes(
         return row["status"]
 
     def _pickup(row: dict[str, Any], now: int) -> dict[str, Any]:
-        return pickup_view(_state(row, now), row["pickup_deadline"], picked_up=row["claimed_at"] is not None)
+        status, picked_up = _state(row, now), row["claimed_at"] is not None
+        held = approval_held(status, row["hold_until"], now, picked_up=picked_up)
+        return pickup_view(status, row["pickup_deadline"], picked_up=picked_up, held=held)
 
     def _view(row: dict[str, Any], now: int) -> dict[str, Any]:
+        """Return what the requester and the executor read. The status stays ``pending`` during a hold."""
         result = json.loads(row["result"]) if row["result"] else None
         execution = "not_executed"
         if row["claimed_at"] is not None:
@@ -1380,10 +1401,9 @@ def install_unifi_routes(
             execution = result["state"]
         return {
             "request_id": row["request_id"],
-            "status": _state(row, now),
             "execution_state": execution,
             "result": result,
-            **_pickup(row, now),
+            **agent_pickup_view(_state(row, now), _pickup(row, now), row["hold_until"]),
         }
 
     _BATCH_SUMMARY_KEYS = ("reorder_status", "steps_total", "steps_attempted", "steps_verified", "failed_step_index")
@@ -1605,6 +1625,7 @@ def install_unifi_routes(
             labels=policy.labels,
             now=now,
             request_ttl_seconds=REQUEST_TTL,
+            hold_seconds=hold_seconds,
         )
         return html_page(
             template,
@@ -1676,12 +1697,13 @@ def install_unifi_routes(
                 now = int(time.time())
                 if _state(row, now) != "pending":
                     raise CeremonyError("request is not awaiting approval", Code.REQUEST_STATE_CONFLICT)
-                pickup_deadline = now + UNIFI_PICKUP_WINDOW_SECONDS
+                hold_until = hold_end(unifi_severity(json.loads(row["proposal"]), policy.labels), hold_seconds, now)
+                pickup_deadline = (hold_until or now) + UNIFI_PICKUP_WINDOW_SECONDS
                 table.execute(
                     """
                     UPDATE unifi_broker_requests
                     SET status = 'approved', approved_by = ?, approved_admin_id = ?, approved_passkey = ?,
-                        expires_at = ?, pickup_deadline = ?
+                        expires_at = ?, pickup_deadline = ?, hold_until = ?
                     WHERE request_id = ?
                     """,
                     (
@@ -1690,6 +1712,7 @@ def install_unifi_routes(
                         passkey.reference,
                         pickup_deadline,
                         pickup_deadline,
+                        hold_until,
                         str(request_id),
                     ),
                 )
@@ -1697,7 +1720,7 @@ def install_unifi_routes(
                     store,
                     str(request_id),
                     "unifi_request_approved",
-                    f"operator {passkey.operator}, digest {row['digest']}",
+                    f"operator {passkey.operator}, digest {row['digest']}{hold_summary(hold_until)}",
                     now,
                 )
         except CeremonyError as exc:
@@ -1785,6 +1808,8 @@ def install_unifi_routes(
         with store.transaction():
             row = _row(request_id)
             now = int(time.time())
+            if _pickup(row, now)["pickup_state"] == "held":
+                raise Refusal(409, Code.REQUEST_STATE_CONFLICT, HELD_TEXT)
             if _state(row, now) != "approved" or row["claimed_at"] is not None:
                 raise Refusal(409, Code.REQUEST_STATE_CONFLICT, "execution authorization is unavailable")
             try:

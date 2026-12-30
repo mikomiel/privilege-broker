@@ -175,22 +175,39 @@ repeats the call:
 Without the header, each call creates a request.
 
 A PVE or UniFi request has two separate time limits. The operator must decide
-within 300 seconds of creation. After approval, the executor must pick up the
+within 300 seconds of creation. The approval of a sensitive operation starts with a
+[hold](configuration.md#hold-after-an-approval) of 15 seconds by default, in which nobody can pick
+it up. After approval, the executor must pick up the
 request before a second deadline, or the approval ends unused:
 
 - PVE: the worker must fetch the certificate before the decision deadline, or
-  within 60 seconds of the approval if that is later. The worker runs one
+  within 60 seconds of the approval or its hold if that is later. After a hold, this
+  time ends at the latest 60 seconds after the decision deadline, when a worker stops
+  asking. The worker runs one
   operation at a time, so an early approval can wait for another operation. The
   lease (at most 300 seconds) and the certificate (120 seconds) keep their own
   limits.
-- UniFi: the executor must claim the request within 90 seconds of the approval.
-  The grant then starts at the claim and lasts 90 seconds. An approval can thus
-  give authority for up to 180 seconds, also after the decision deadline.
+- UniFi: the executor must claim the request within 90 seconds of the approval or
+  its hold. The grant then starts at the claim and lasts 90 seconds. An approval can thus
+  give authority for up to 180 seconds after its hold, also after the decision deadline.
+
+During the hold, the agent of either provider reads the `status` `pending`, and `null` for
+`pickup_state` and `pickup_deadline`, as before the decision. An earlier worker takes the refusal
+of a lease as final, so it must not read `approved` before the pickup is possible. The
+additional field `approval_held_until` says that the request is approved and gives the first
+second in which a pickup is possible, in Unix seconds. Only a reply during a hold has this field.
+The list of the UniFi requests has the same `status`, but not this field. The pages of the
+operators show the status `approved` with the `pickup_state` `held`. A lease, certificate or claim
+call during the hold gets 409 with the code `request_state_conflict`. A cancellation by the agent
+succeeds during the hold: the agent reads `pending`, and a cancellation only takes authority away.
 
 `pickup_deadline` in a status response is this second deadline. It is `null`
 without an approval, and also for a request that an earlier version approved.
-`pickup_state` is `waiting`, `picked_up`, `expired_unused` or `null`; `picked_up`
-is not execution evidence. The status reply of both providers for the agent also
+`pickup_state` is `waiting`, `picked_up`, `expired_unused`, `withdrawn` or `null`; `picked_up`
+is not execution evidence. Until the pickup, a signed-in admin can
+[withdraw the approval](configuration.md#withdraw-an-approval). The `status` is then
+`cancelled` and the `pickup_state` is `withdrawn`. The write transactions of the pickup and
+the withdrawal exclude each other, so only one of them succeeds. The status reply of both providers for the agent also
 has `expires_at`: the decision deadline, and after approval the pickup deadline.
 
 ## Supported interfaces
@@ -203,7 +220,7 @@ the client, the policy command and the other `privilege-broker-state` commands n
 | Interface | Entry point | Purpose |
 | --- | --- | --- |
 | Approval service | `privilege_broker.pve.service.create_broker_app(...)` | FastAPI app over an explicit `BrokerStore`, `LeaseSigner`, identity extractor, policy and optional certificate signer |
-| Approval HTTP API | `GET /` (passkey-gated operator console); `POST /v1/operator/session/options`; `POST /v1/operator/session`; `POST /v1/operator/logout`; `GET /v1/operator/requests`; `POST /v1/operator/requests/{request_id}/checked`; with the Security page also `GET /security`, `GET /v1/operator/security`, `POST /v1/operator/passkeys/options`, `POST /v1/operator/passkeys/complete`, `POST /v1/operator/changes` and `POST /v1/operator/changes/{change_id}/apply`; `POST /v1/broker/requests`; `GET /v1/broker/requests/{request_id}`; `GET /v1/broker/requests/{request_id}/approval` (browser page); `POST /v1/broker/requests/{request_id}/approval` (assertion); `GET /v1/broker/requests/{request_id}/approval/options`; `POST /v1/broker/requests/{request_id}/denial`; `POST /v1/broker/requests/{request_id}/cancel`; `GET /v1/broker/requests/{request_id}/lease`; `POST /v1/broker/requests/{request_id}/certificate`; `GET /v1/broker/requests/{request_id}/status`; `POST /v1/broker/enrollments`; `GET /v1/broker/enrollments/{enrollment_id}/options`; `POST /v1/broker/enrollments/{enrollment_id}/complete`; `GET /v1/broker/enroll/{enrollment_id}`; `GET /v1/broker/register` (browser page); `POST /v1/broker/registrations/options`; `POST /v1/broker/registrations/complete`; `GET /v1/broker/lease-public-key`; `GET /health` | Typed request, passkey approval, enrollment, registration for a recovery or an invitation, operator history console that can mark an unknown outcome as checked, one-time lease and certificate, lifecycle status. The agent reads `GET /v1/broker/requests/{request_id}`; the browser polls `/status`. `create_broker_app_from_env` is the deployment factory described in [configuration](configuration.md) |
+| Approval HTTP API | `GET /` (passkey-gated operator console); `POST /v1/operator/session/options`; `POST /v1/operator/session`; `POST /v1/operator/logout`; `GET /v1/operator/requests`; `POST /v1/operator/requests/{request_id}/checked`; `POST /v1/operator/requests/{request_id}/withdrawal`; with the Security page also `GET /security`, `GET /v1/operator/security`, `POST /v1/operator/passkeys/options`, `POST /v1/operator/passkeys/complete`, `POST /v1/operator/changes` and `POST /v1/operator/changes/{change_id}/apply`; `POST /v1/broker/requests`; `GET /v1/broker/requests/{request_id}`; `GET /v1/broker/requests/{request_id}/approval` (browser page); `POST /v1/broker/requests/{request_id}/approval` (assertion); `GET /v1/broker/requests/{request_id}/approval/options`; `POST /v1/broker/requests/{request_id}/denial`; `POST /v1/broker/requests/{request_id}/cancel`; `GET /v1/broker/requests/{request_id}/lease`; `POST /v1/broker/requests/{request_id}/certificate`; `GET /v1/broker/requests/{request_id}/status`; `POST /v1/broker/enrollments`; `GET /v1/broker/enrollments/{enrollment_id}/options`; `POST /v1/broker/enrollments/{enrollment_id}/complete`; `GET /v1/broker/enroll/{enrollment_id}`; `GET /v1/broker/register` (browser page); `POST /v1/broker/registrations/options`; `POST /v1/broker/registrations/complete`; `GET /v1/broker/lease-public-key`; `GET /health` | Typed request, passkey approval, enrollment, registration for a recovery or an invitation, operator history console that can mark an unknown outcome as checked and withdraw an approval, one-time lease and certificate, lifecycle status. The agent reads `GET /v1/broker/requests/{request_id}`; the browser polls `/status`. `create_broker_app_from_env` is the deployment factory described in [configuration](configuration.md) |
 | Operator UI | `privilege_broker.ui.labels`, `privilege_broker.ui.view_models`, `privilege_broker.ui.operator`, `privilege_broker.ui.admin` | Deployer-owned display labels, semantic diffs and history rows, passkey-gated console routes, the routes of the [Security page](configuration.md#security-page-security) (off by default) and packaged HTML templates |
 | Agent bridge | `privilege_broker.pve.bridge.ApprovalBridge` with `BridgeConfig` | Create a typed request, publish pending input atomically, read the worker status |
 | Broker client | `privilege_broker.pve.client.BrokerClient` with `BrokerClientConfig` | mTLS HTTPS calls with explicit trust material; redirects refused |
@@ -272,7 +289,7 @@ details, omitted from list summaries to keep responses compact). The requester
 can also list its own requests
 through `GET /v1/unifi/requests` with non-secret summary fields only, optional
 effective-status filtering, and a bounded limit. The maintenance task
-[stores the expiry](configuration.md#stored-expiry) of the requests of both providers. It also prunes expired, denied,
+[stores the expiry](configuration.md#stored-expiry) of the requests of both providers. It also prunes expired, denied, withdrawn
 and completed rows past `request_retention_seconds` from
 `unifi_broker_requests` without deleting `broker_audit_events` rows, and never
 deletes unreconciled claims without a stored result. PVE requests have an optional

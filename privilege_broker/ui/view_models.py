@@ -17,7 +17,7 @@ from collections import Counter
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from ..core.pickup import pve_execution_state, pve_is_pull, pve_picked_up, pve_row_expired
+from ..core.pickup import hold_applies, pve_execution_state, pve_is_pull, pve_picked_up, pve_row_expired
 from ..core.text import visible_text
 from .labels import PveDisplayLabels, UniFiDisplayLabels
 
@@ -77,26 +77,47 @@ _PVE_SEVERITY: dict[str, str] = {
     "ct.stop": "danger",
     "ct.snapshot_prune": "danger",
 }
+
+
+def pve_severity(action: str) -> str:
+    """Return the severity that the pages show for a PVE action. It also decides about the hold."""
+    return _PVE_SEVERITY.get(action, "warning")
+
+
 _PVE_EXECUTION_NOTE = "Authorization only — broker does not observe PVE execution."
+_PICKED_UP_NOTE = "The operation can already run. The broker does not observe the execution."
+_WITHDRAWN_TEXT = "An operator withdrew the approval before the pickup."
+_HELD_TEXT = "Approved, and on hold. Nobody can pick up the request yet, so a signed-in admin can still withdraw it."
+_HOLD_NOTE = (
+    "After the approval, the operation is on hold for {} seconds. Nobody can pick it up in that time, "
+    "and a signed-in admin can still withdraw the approval."
+)
 # A pickup is not evidence of an execution, so each text says only what the broker knows.
 _PVE_PICKUP_TEXTS = {
+    "held": _HELD_TEXT,
     "waiting": "Approved. Waiting for the worker to fetch the certificate.",
-    "picked_up": "Approved. The worker fetched the certificate. The broker does not observe the execution.",
+    "picked_up": f"Approved. The worker fetched the certificate. {_PICKED_UP_NOTE}",
     "expired_unused": "The approval expired unused. The worker did not fetch the certificate in time.",
+    "withdrawn": _WITHDRAWN_TEXT,
 }
 _PVE_PULL_PICKUP_TEXTS = {
+    "held": _HELD_TEXT,
     "waiting": "Approved. Waiting for the executor to claim the request.",
-    "picked_up": "Approved. The executor claimed the request. The broker does not observe the execution.",
+    "picked_up": f"Approved. The executor claimed the request. {_PICKED_UP_NOTE}",
     "expired_unused": "The approval expired unused. The executor did not claim the request in time.",
+    "withdrawn": _WITHDRAWN_TEXT,
 }
 # The colour of each claim of a worker. None is the colour of success, because the broker does not verify a claim.
 _PVE_REPORT_LEVELS = {"succeeded": "neutral", "refused": "warn", "failed": "danger", "uncertain": "danger"}
 _PVE_REPORT_NOTE = "reported by the worker, not verified"
 _PVE_PULL_REPORT_NOTE = "reported by the executor"
 _UNIFI_PICKUP_TEXTS = {
+    "held": _HELD_TEXT,
     "waiting": "Approved. Waiting for the executor to claim the request.",
-    "picked_up": "Approved. The executor claimed the request. The Execution field shows the execution state.",
+    "picked_up": "Approved. The executor claimed the request. The operation can already run. "
+    "The Execution field shows the execution state.",
     "expired_unused": "The approval expired unused. The executor did not claim the request in time.",
+    "withdrawn": _WITHDRAWN_TEXT,
 }
 
 # Selector spaces: (name of one member, number of members, "very broad" size).
@@ -158,7 +179,7 @@ def _without_ordinary_layout(reason: str) -> str:
 def _visible_page(
     view: dict[str, Any], details: dict[str, Any], request: Mapping[str, Any]
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Make the text of an approval page visible, with a callout when *request* needs one."""
+    """Make the text of an approval page visible, with a callout when *request* needs one and for its hold."""
     # The raw sections are ASCII JSON, which already escapes these characters and has its own line breaks.
     page = {**_visible(view), "raw_sections": view["raw_sections"]}
     details = _visible(details)
@@ -168,6 +189,8 @@ def _visible_page(
     checked = {**request, "reason": _without_ordinary_layout(reason)}
     if _visible(checked) != checked:
         page["callouts"].append({"level": "warning", "text": _SPECIAL_CHARACTERS_NOTE})
+    if view["hold_seconds"]:
+        page["callouts"].append({"level": "info", "text": _HOLD_NOTE.format(view["hold_seconds"])})
     return page, details
 
 
@@ -1417,6 +1440,32 @@ def _zone_pair_refs(
     )
 
 
+def unifi_severity(proposal: Mapping[str, Any], labels: UniFiDisplayLabels) -> str:
+    """Return the severity that the approval page shows for a UniFi proposal. It also decides about the hold."""
+    operation = proposal.get("operation")
+    if operation == "update":
+        # The rules of a batch step decide, so that both have a hold. The page shows at most a warning for one update.
+        severity = _compute_batch_steps_view([{**proposal, "op": "update"}], labels)[2]
+        return "info" if severity == "info" else "warning"
+    if operation == "policy_batch":
+        steps = proposal.get("steps")
+        if not isinstance(steps, list):
+            return "warning"
+        severity = _compute_batch_steps_view(steps, labels)[2]
+        return "warning" if severity == "info" and proposal.get("after_order") is not None else severity
+    if operation in ("delete", "traffic_list_delete"):
+        return "danger"
+    if operation in ("create", "traffic_list_create"):
+        return "info"
+    return "warning"
+
+
+def _hold_fields(status: str, severity: str, hold_until: int | None, hold_seconds: int) -> dict[str, Any]:
+    """Return the end of the hold and, before the decision, the length of the hold that an approval starts."""
+    applies = status == "pending" and hold_applies(severity, hold_seconds)
+    return {"hold_until": hold_until, "hold_seconds": hold_seconds if applies else 0}
+
+
 def build_unifi_approval_view(
     *,
     request_id: str,
@@ -1429,6 +1478,7 @@ def build_unifi_approval_view(
     labels: UniFiDisplayLabels,
     now: int,
     request_ttl_seconds: int,
+    hold_seconds: int = 0,
 ) -> tuple[dict[str, Any], dict[str, Any], str, str]:
     """Build the structured view model and logically ordered raw details for UniFi."""
     operation = str(proposal["operation"])
@@ -1449,9 +1499,12 @@ def build_unifi_approval_view(
         if "created_at" in row.keys() and row["created_at"] is not None
         else max(0, row["expires_at"] - request_ttl_seconds)
     )
+    severity = unifi_severity(proposal, labels)
     base_view: dict[str, Any] = {
         "provider": "unifi",
         "operation": operation,
+        "severity": severity,
+        **_hold_fields(status, severity, row.get("hold_until"), hold_seconds),
         "status": status,
         "ineligible_reason": ineligible_reason,
         "execution_state": execution_state,
@@ -1480,10 +1533,8 @@ def build_unifi_approval_view(
         steps = proposal["steps"]
         before_order = proposal["before_order"]
         after_order = proposal.get("after_order")
-        step_views, step_callouts, severity, created_refs, deleted_ids = _compute_batch_steps_view(steps, labels)
+        step_views, step_callouts, _, created_refs, deleted_ids = _compute_batch_steps_view(steps, labels)
         callouts.extend(step_callouts)
-        if after_order is not None and severity == "info":
-            severity = "warning"
         creates, updates, deletes, has_reorder = _batch_counts(steps, after_order)
         ordering = _compute_batch_order_preview(before_order, after_order, created_refs, deleted_ids)
         ordered_details.update(
@@ -1511,7 +1562,6 @@ def build_unifi_approval_view(
         base_view.update(
             {
                 "kind": "unifi_policy_batch",
-                "severity": severity,
                 "title": f"{len(steps)} {'step' if len(steps) == 1 else 'steps'} ({parts_text})",
                 "subtitle": f"{src_ref['display']} → {dst_ref['display']}",
                 "verification": {
@@ -1563,7 +1613,6 @@ def build_unifi_approval_view(
         base_view.update(
             {
                 "kind": "unifi_reorder",
-                "severity": "warning",
                 "title": f"{reorder['moved_count']} {'policy' if reorder['moved_count'] == 1 else 'policies'} moved",
                 "subtitle": f"{src_ref['display']} → {dst_ref['display']} · {reorder['total_count']} total rules",
                 "verification": {
@@ -1596,11 +1645,6 @@ def build_unifi_approval_view(
             callouts.append(
                 {"level": "danger", "text": "Destructive action — this traffic matching list will be removed."}
             )
-            severity = "danger"
-        elif operation == "traffic_list_update":
-            severity = "warning"
-        else:
-            severity = "info"
 
         ordered_details.update(
             {
@@ -1623,7 +1667,6 @@ def build_unifi_approval_view(
         base_view.update(
             {
                 "kind": "unifi_traffic_list",
-                "severity": severity,
                 "title": str(display_name),
                 "subtitle": f"{tlist['list_type']} · Site: {site_ref['display']}",
                 "verification": {
@@ -1655,7 +1698,6 @@ def build_unifi_approval_view(
     diff = _compute_policy_diff(before, after, labels)
     position = _policy_position(proposal.get("order"), str(policy_id) if policy_id else None)
 
-    severity = "info"
     if operation == "create":
         callouts.append(
             {
@@ -1666,7 +1708,6 @@ def build_unifi_approval_view(
                 ),
             }
         )
-        severity = "info"
     elif operation == "delete":
         callouts.append(
             {
@@ -1674,7 +1715,6 @@ def build_unifi_approval_view(
                 "text": "Destructive action — this firewall policy will be permanently removed.",
             }
         )
-        severity = "danger"
     elif operation == "update":
         callouts.extend(_removed_filters(before, after))
         if isinstance(before, dict) and isinstance(after, dict):
@@ -1685,7 +1725,6 @@ def build_unifi_approval_view(
                         "text": "Activating rule — approving this update enables the policy immediately.",
                     }
                 )
-                severity = "warning"
             elif before.get("enabled") is True and after.get("enabled") is False:
                 callouts.append(
                     {
@@ -1744,7 +1783,6 @@ def build_unifi_approval_view(
     base_view.update(
         {
             "kind": "unifi_policy",
-            "severity": severity,
             "title": str(rule_name),
             "subtitle": (
                 " · ".join(subtitle_parts) if subtitle_parts else f"{src_ref['display']} → {dst_ref['display']}"
@@ -1803,13 +1841,14 @@ def build_pve_approval_view(
     pve_labels: PveDisplayLabels,
     now: int,
     grant_ttl_seconds: int,
+    hold_seconds: int = 0,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Build the structured view model and raw details for a PVE operation approval."""
     action = str(req["action"])
     ct_id = int(req["ct_id"])
     ct_label = pve_labels.ct_label(ct_id)
     ct_display = f"CT {ct_id} ({ct_label})" if ct_label else f"CT {ct_id}"
-    severity = _PVE_SEVERITY.get(action, "warning")
+    severity = pve_severity(action)
 
     callouts: list[dict[str, str]] = []
     effect_text: str | None = None
@@ -1853,6 +1892,7 @@ def build_pve_approval_view(
         "provider": "pve",
         "operation": action,
         "severity": severity,
+        **_hold_fields(str(req["status"]), severity, req.get("hold_until"), hold_seconds),
         "title": ct_display,
         "subtitle": f"{action} · Request {_short_id(request_id)}",
         "status": str(req["status"]),
@@ -1917,7 +1957,7 @@ def build_pve_history_item(
         "request_id": request_id,
         "provider": "pve",
         "operation": action,
-        "severity": _PVE_SEVERITY.get(action, "warning"),
+        "severity": pve_severity(action),
         "title": target_text,
         "subtitle": str(row["reason"]),
         "reason": str(row["reason"]),
@@ -1954,21 +1994,14 @@ def build_pve_history_item(
     return {**_visible(item), "search_text": item["search_text"]}
 
 
-def _unifi_change_snippet(proposal: Mapping[str, Any], labels: UniFiDisplayLabels) -> tuple[str, str, str, str]:
-    """Return (severity, title, subtitle, search_extra) for a UniFi proposal."""
+def _unifi_change_snippet(proposal: Mapping[str, Any], labels: UniFiDisplayLabels) -> tuple[str, str, str]:
+    """Return (title, subtitle, search_extra) for a UniFi proposal."""
     operation = str(proposal.get("operation", "unknown"))
     if operation == "policy_batch":
         target = proposal.get("target") if isinstance(proposal.get("target"), dict) else {}
         site_ref, src_ref, dst_ref = _zone_pair_refs(target, labels)
         steps = proposal.get("steps") if isinstance(proposal.get("steps"), list) else []
         creates, updates, deletes, has_reorder = _batch_counts(steps, proposal.get("after_order"))
-        severity = (
-            "danger"
-            if deletes > 0
-            else "warning"
-            if (has_reorder or _batch_has_activation(steps))
-            else "info"
-        )
         title = f"{src_ref['display']} → {dst_ref['display']}"
         parts_text = _batch_parts_text(creates, updates, deletes, has_reorder)
         subtitle = f"{len(steps)} {'step' if len(steps) == 1 else 'steps'} ({parts_text})"
@@ -1995,7 +2028,7 @@ def _unifi_change_snippet(proposal: Mapping[str, Any], labels: UniFiDisplayLabel
             )
             if part
         )
-        return severity, title, subtitle, extra
+        return title, subtitle, extra
 
     if operation == "reorder":
         target = proposal.get("target") if isinstance(proposal.get("target"), dict) else {}
@@ -2017,7 +2050,7 @@ def _unifi_change_snippet(proposal: Mapping[str, Any], labels: UniFiDisplayLabel
             )
             if part
         )
-        return "warning", title, subtitle, extra
+        return title, subtitle, extra
 
     if operation in _TRAFFIC_LIST_OPS:
         site_id = str(proposal.get("site_id", ""))
@@ -2027,10 +2060,8 @@ def _unifi_change_snippet(proposal: Mapping[str, Any], labels: UniFiDisplayLabel
         name = tlist["after_name"] or tlist["before_name"] or _short_id(proposal.get("list_id"))
         if operation == "traffic_list_create":
             snippet = f"{tlist['list_type']} · +{tlist['after_count']} items (site-wide)"
-            severity = "info"
         elif operation == "traffic_list_delete":
             snippet = f"{tlist['list_type']} · delete {tlist['before_count']} items (site-wide)"
-            severity = "danger"
         else:
             parts = [tlist["list_type"]]
             if tlist["name_changed"]:
@@ -2040,9 +2071,8 @@ def _unifi_change_snippet(proposal: Mapping[str, Any], labels: UniFiDisplayLabel
             parts.append(f"+{added} / -{removed} items")
             parts.append("site-wide")
             snippet = " · ".join(parts)
-            severity = "warning"
         extra = " ".join(part for part in (site_ref["label"] or "", site_id, list_id, tlist["list_type"]) if part)
-        return severity, str(name), snippet, extra
+        return str(name), snippet, extra
 
     target = proposal.get("target") if isinstance(proposal.get("target"), dict) else {}
     site_ref, src_ref, dst_ref = _zone_pair_refs(target, labels)
@@ -2066,15 +2096,12 @@ def _unifi_change_snippet(proposal: Mapping[str, Any], labels: UniFiDisplayLabel
     )
 
     if operation == "create":
-        return "info", rule_name, f"{zone_flow} · staged disabled", policy_extra
+        return rule_name, f"{zone_flow} · staged disabled", policy_extra
     if operation == "delete":
-        return "danger", rule_name, f"{zone_flow} · delete policy", policy_extra
+        return rule_name, f"{zone_flow} · delete policy", policy_extra
 
     diff = _compute_policy_diff(before, after, labels)
     changed = diff["changed"]
-    severity = "info"
-    if any(item["is_activation"] for item in changed):
-        severity = "warning"
     if len(changed) == 1:
         item = changed[0]
         change_text = f"{_key_text(item['field'])}: {item['before_text']} → {item['after_text']}"
@@ -2085,7 +2112,7 @@ def _unifi_change_snippet(proposal: Mapping[str, Any], labels: UniFiDisplayLabel
         change_text = f"{len(changed)} changes: {names}"
     else:
         change_text = "no write-field diff"
-    return severity, rule_name, f"{zone_flow} · {change_text}", policy_extra
+    return rule_name, f"{zone_flow} · {change_text}", policy_extra
 
 
 def build_unifi_history_item(
@@ -2119,13 +2146,13 @@ def build_unifi_history_item(
 
     operation = str(proposal.get("operation", "unknown"))
     reason = str(proposal.get("reason", ""))
-    severity, title, subtitle, search_extra = _unifi_change_snippet(proposal, labels)
+    title, subtitle, search_extra = _unifi_change_snippet(proposal, labels)
 
     item = {
         "request_id": request_id,
         "provider": "unifi",
         "operation": operation,
-        "severity": severity,
+        "severity": unifi_severity(proposal, labels),
         "title": title,
         "subtitle": subtitle,
         "reason": reason,

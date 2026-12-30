@@ -6,6 +6,7 @@ import html
 import secrets
 import time
 import uuid
+from contextlib import suppress
 from importlib.resources import files
 from typing import TYPE_CHECKING, Annotated, Any
 
@@ -15,12 +16,19 @@ from pydantic import BaseModel, ConfigDict, StringConstraints
 
 from ..core.audit import append_event
 from ..core.ceremony import CeremonyError, Purpose, begin, decision
-from ..core.codes import Code
+from ..core.codes import Code, RefusedError
 from ..core.outcomes import close_case
-from ..core.pickup import PVE_EFFECTIVE_STATUS_SQL, UNIFI_EFFECTIVE_STATUS_SQL, pickup_view, pve_picked_up
+from ..core.pickup import (
+    PVE_EFFECTIVE_STATUS_SQL,
+    UNIFI_EFFECTIVE_STATUS_SQL,
+    approval_held,
+    pickup_view,
+    pve_picked_up,
+)
 from ..core.refusals import Refusal
 from ..core.request_body import JsonObject
 from ..core.version import ComponentVersions, package_version
+from ..core.withdrawal import withdraw_approval
 from .labels import PveDisplayLabels, UniFiDisplayLabels
 from .pages import html_page
 from .session import NO_STORE_HEADERS, OperatorSessions, hash_token, passkey_options
@@ -50,11 +58,11 @@ _PVE_HISTORY_COLS = (
     "request_id, action, ct_id, reason, requester, mtls_identity, "
     "status, expires_at, approved_by, certificate_fetched, created_at, pickup_deadline, "
     "result_state, result_code, reported_at, report_expected, outcome_unknown_at, "
-    "execution_mode, claimed_at, grant_expires_at"
+    "execution_mode, claimed_at, grant_expires_at, hold_until"
 )
 _UNIFI_HISTORY_COLS = (
     "request_id, proposal, requester, status, expires_at, approved_by, claimed_at, result, created_at, "
-    "pickup_deadline, outcome_unknown_at"
+    "pickup_deadline, outcome_unknown_at, hold_until"
 )
 _PVE_SEARCH_EXPR = (
     "instr(python_lower(request_id || ' ' || action || ' ct ' || ct_id || ' ' || "
@@ -127,9 +135,14 @@ def install_operator_ui(
     providers = ["pve", "unifi"] if unifi_policy is not None else ["pve"]
     table = store.connection
 
+    def _with_pickup(item: dict[str, Any], row: Any, now: int, *, picked_up: bool) -> dict[str, Any]:
+        held = approval_held(item["status"], row["hold_until"], now, picked_up=picked_up)
+        pickup = pickup_view(item["status"], row["pickup_deadline"], picked_up=picked_up, held=held)
+        return item | pickup | {"hold_until": row["hold_until"]}
+
     def _pve_item(row: Any, now: int) -> dict[str, Any]:
         item = build_pve_history_item(row, pve_labels, now, grant_ttl_seconds=pve_grant_ttl_seconds)
-        return item | pickup_view(item["status"], row["pickup_deadline"], picked_up=pve_picked_up(row))
+        return _with_pickup(item, row, now, picked_up=pve_picked_up(row))
 
     def _unifi_item(row: Any, now: int) -> dict[str, Any]:
         item = build_unifi_history_item(
@@ -139,7 +152,7 @@ def install_operator_ui(
             request_ttl_seconds=unifi_request_ttl_seconds,
             grant_ttl_seconds=unifi_grant_ttl_seconds,
         )
-        return item | pickup_view(item["status"], row["pickup_deadline"], picked_up=row["claimed_at"] is not None)
+        return _with_pickup(item, row, now, picked_up=row["claimed_at"] is not None)
 
     def _where_clause(clauses: list[str]) -> str:
         return f"WHERE {' AND '.join(clauses)}" if clauses else ""
@@ -547,3 +560,24 @@ def install_operator_ui(
                     raise Refusal(404, Code.REQUEST_NOT_FOUND, "request not found")
                 raise Refusal(409, Code.REQUEST_STATE_CONFLICT, "the request has no open unknown outcome")
         return JSONResponse({"request_id": key, "outcome_checked_at": now}, headers=NO_STORE_HEADERS)
+
+    @app.post("/v1/operator/requests/{request_id}/withdrawal")
+    @limiter.limit("60/minute")
+    def operator_withdraw_approval(request_id: uuid.UUID, request: Request) -> JSONResponse:
+        """Withdraw an approval that nobody picked up. Each admin can do this, not only the one who approved."""
+        sessions.require_origin(request)
+        sessions.require(request)
+        key = str(request_id)
+        try:
+            with store.transaction():
+                # The wait for the writer can outlast the session and the deadline, so read both after it.
+                session = sessions.require(request)
+                now = int(time.time())
+                withdraw_approval(store, key, session["operator"], now)
+        except RefusedError as exc:
+            # As for each refused decision, this read stores the expiry of a PVE request.
+            with suppress(RefusedError):
+                store.get_broker_request(key, now)
+            status = 404 if exc.code is Code.REQUEST_NOT_FOUND else 409
+            raise Refusal(status, exc.code, str(exc)) from None
+        return JSONResponse({"request_id": key, "status": "cancelled"}, headers=NO_STORE_HEADERS)

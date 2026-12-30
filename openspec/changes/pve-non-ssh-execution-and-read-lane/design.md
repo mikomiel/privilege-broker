@@ -122,10 +122,10 @@ Partial indexes (mirrors `unifi_broker_requests`):
 
 | Mode | Pickup / Claim | Stored result | `execution_state` | `pickup_state` | `poll_after_seconds` |
 | --- | --- | --- | --- | --- | --- |
-| `ssh` | `certificate_fetched = 0` | None | `not_executed` | `waiting` (if approved) / `expired_unused` / `null` | `5` (pending/waiting) / `null` |
+| `ssh` | `certificate_fetched = 0` | None | `not_executed` | `waiting` (if approved) / `expired_unused` / `withdrawn` / `null` | `5` (pending/waiting) / `null` |
 | `ssh` | `certificate_fetched = 1` | None | `awaiting_report` | `picked_up` | `15` if `report_expected` else `null` |
 | `ssh` | `certificate_fetched = 1` | Set | Reported state (`verified: false`) | `picked_up` | `null` |
-| `pull` | `claimed_at IS NULL` | None | `not_executed` | `waiting` (if approved) / `expired_unused` / `null` | `5` (pending/waiting) / `null` |
+| `pull` | `claimed_at IS NULL` | None | `not_executed` | `waiting` (if approved) / `expired_unused` / `withdrawn` / `null` | `5` (pending/waiting) / `null` |
 | `pull` | `claimed_at IS NOT NULL`, `now < grant_expires_at` | None | `claimed` (broker recorded a claim; NOT confirmed dispatch start) | `picked_up` | `15` |
 | `pull` | `claimed_at IS NOT NULL`, `now >= grant_expires_at` | None | `awaiting_report` (case opened via `unknown_outcome_job` -> `outcome_unknown_at`) | `picked_up` | `null` |
 | `pull` | `claimed_at IS NOT NULL` | Set | Reported state (`verified: true`, `execution_source: "executor"`) | `picked_up` | `null` |
@@ -169,8 +169,8 @@ WHERE request_id = :request_id
 
 - `fetch_certificate_gate` refuses with `409` (`Code.EXECUTION_MODE_MISMATCH`) when `execution_mode = 'pull'` and `409` (`Code.REQUEST_STATE_CONFLICT`) when `claimed_at IS NOT NULL`.
 - Pull `claim` refuses with `409` (`Code.EXECUTION_MODE_MISMATCH`) when `COALESCE(execution_mode, 'ssh') != 'pull'` and `409` (`Code.REQUEST_STATE_CONFLICT`) when `COALESCE(certificate_fetched, 0) != 0`.
-- Requester cancellation of `pending` requests and operator withdrawal of `pending` or unclaimed `approved` requests (`status = 'cancelled'`) execute a single conditional `UPDATE` inside `store.transaction()`:
-  `WHERE request_id = :id AND status IN ('pending', 'approved') AND claimed_at IS NULL AND COALESCE(certificate_fetched, 0) = 0 AND expires_at > :now` (for requester cancel: `status = 'pending'`; for operator withdrawal: `pending` or unclaimed `approved`).
+- Requester cancellation of `pending` requests and operator withdrawal of unclaimed `approved` requests (`status = 'cancelled'`) execute a single conditional `UPDATE` inside `store.transaction()`:
+  `WHERE request_id = :id AND status = 'approved' AND claimed_at IS NULL AND COALESCE(certificate_fetched, 0) = 0 AND expires_at > :now` (for requester cancel: `status = 'pending'`). An operator ends a `pending` request with the present denial. A withdrawn request has `pickup_state = 'withdrawn'`. Until the SSH boundary is aligned, the withdrawal of an `ssh` request uses the present SSH rule (`expires_at >= :now`).
 - SQLite serializes `UPDATE` statements across threads and processes, so withdrawal, SSH certificate issuance, and pull claim are mutually exclusive: at most one transitions the row and the losers get `409` (`Code.REQUEST_STATE_CONFLICT`).
 
 ### 1.4 `pve-grant-v1` Signed Grant Envelope
