@@ -840,8 +840,45 @@ passkey; denial grants no authority. Approval, denial, the completion of an
 enrollment, both calls of the recovery page and each `POST` of the Security page
 require an `Origin` header that
 matches the configured origin. A browser sends it, and a proxy must not remove
-it. Protect these URLs against unwanted cancellation and metadata disclosure. There is no
+it. After the approval, a denial is not possible, but an admin can
+[withdraw the approval](#withdraw-an-approval). Protect these URLs against unwanted cancellation and metadata disclosure. There is no
 authenticated generic execution-outcome API yet.
+
+### Withdraw an approval
+
+An admin can withdraw an approval until its pickup. The pickup is the certificate of a
+worker, or the claim of a PVE or UniFi executor. A worker that has only the lease did not
+pick up the request, and then gets no certificate.
+
+1. Sign in to the [console](#operator-history-console-). The session is necessary because the
+   audit log names the admin who withdrew the approval. A denial needs no session, but it
+   ends only a request that has no authority yet.
+2. Select **Withdraw approval** in the row of the request or on its approval page, and
+   confirm. No passkey is necessary, because this only takes authority away. Each admin
+   can do it, not only the one who approved.
+
+The control exists only while the request waits for the pickup. It sends `POST` to
+`/v1/operator/requests/{request_id}/withdrawal` with the `Origin` header, for both providers.
+The limit is 60 calls per minute for each address and URL path. The replies are:
+
+| Case | Reply |
+| --- | --- |
+| The approval is withdrawn | 200 with `request_id` and `status` `cancelled` |
+| The origin is wrong or missing | 403 `access_denied` |
+| There is no session, also for an agent | 401 `authentication_required` |
+| The ID is not a UUID | 422 `invalid_request`, also without a session |
+| No request has this ID | 404 `request_not_found` |
+| The approval was picked up | 409 `request_state_conflict`. The text says that the operation can already run. Check its result on the target |
+| The pickup deadline is over | 409 `request_expired` |
+| The request is pending, denied or already cancelled, also by an earlier withdrawal | 409 `request_state_conflict` |
+
+The withdrawal is final: the operation needs a new request. If it arrives at the same time
+as the pickup, only one of them succeeds, and the other one gets 409. The request has the
+status `cancelled`, as after a cancellation by the agent, but its `pickup_state` is
+`withdrawn`, for the agent and on the pages. The audit event is `approval_withdrawn` for PVE
+and `unifi_approval_withdrawn` for UniFi, with the name of the admin. A PVE worker that
+already read the status `approved` usually ends with the local status `error`, because the
+broker refuses the lease or the certificate.
 
 ### Browser security headers
 
@@ -871,7 +908,8 @@ clears the cookie. The session ends when its passkey or its admin is not active.
 
 The session gives access to the history and can mark an
 [unknown outcome](#unknown-outcomes) as checked, with `POST` to
-`/v1/operator/requests/{request_id}/checked` and the matching `Origin` header. It
+`/v1/operator/requests/{request_id}/checked` and the matching `Origin` header. It can also
+[withdraw an approval](#withdraw-an-approval). It
 can do nothing else without a passkey. The console shows a signed-in admin the
 version of the service that runs and the
 [versions of the components](#versions-of-the-components). No reply without
@@ -1064,7 +1102,7 @@ summary of it. The admin then confirms exactly this change with a passkey, withi
 must look again. An applied change commits together with its event and audit row, and then
 gives one [notice](#notices-of-identity-changes). If the reply is lost, the change can be
 applied: load the list again before you repeat it. The end of a session does not recall
-an approval that is already given.
+an approval that is already given: [withdraw it](#withdraw-an-approval).
 
 | Route | Effect |
 | --- | --- |
@@ -1101,7 +1139,8 @@ invitation also ends if the admin who created it is removed.
 
 The removal of an admin ends all passkeys, sessions and open invitations of this admin in
 one step, and the summary shows their number. It does not recall an approval that is
-already given, which stays valid until its deadline. An open [recovery](database.md#recover-an-admin)
+already given, which stays valid until its deadline or until an admin
+[withdraws](#withdraw-an-approval) it. An open [recovery](database.md#recover-an-admin)
 from the host stays too. Admins that the removed admin invited before also stay: look at
 "Invited by" in the list if you do not trust them.
 
@@ -1175,17 +1214,17 @@ service is open.
    [recover an admin](database.md#recover-an-admin) with `--remove-others`.
 4. **Check the approvals that are not picked up.** The console at `/` shows them as
    `Waiting for worker` or `Waiting for executor`, with the name of the admin who approved.
-   **The broker cannot deny or cancel them.** A revocation does not end them. Each one ends
-   as follows:
+   A revocation does not end them. [Withdraw](#withdraw-an-approval) each approval that this
+   passkey gave, or that you do not trust. Without a withdrawal, each one ends as follows:
 
 | Approval | Ends |
 | --- | --- |
 | PVE | The pickup ends 5 minutes after the request was created, or 60 seconds after the approval, whichever is later. That is at most 5 minutes after the approval |
 | UniFi | The pickup ends 90 seconds after the approval. A grant that was picked up ends 90 seconds after the pickup |
 
-Only a [closed](#closed-state) or stopped service prevents the pickup earlier. To let the
-approvals expire, keep the service closed or stopped until 5 minutes after you revoked the
-passkey. A recovery needs an open service. The broker cannot recall an operation that was
+A pickup can come before your withdrawal. Only a [closed](#closed-state) or stopped service
+prevents each pickup, but it also refuses the withdrawal. To let the approvals expire, keep
+the service closed or stopped until 5 minutes after you revoked the passkey. A recovery needs an open service. The broker cannot recall an operation that was
 already picked up: check its result on the target.
 
 ## UniFi firewall approvals
@@ -1247,7 +1286,9 @@ non-secret summary fields (`request_id`, `operation`, `status`,
 It accepts optional `status` (`pending`, `approved`, `denied`, or `expired`,
 matched against effective status including unclaimed expiry) and `limit`
 (`1` to `100`, default `20`, applied after effective-status filtering);
-invalid query values fail with `422`. `GET /v1/unifi/requests/{id}` reads one request for the same requester and
+invalid query values fail with `422`. A
+[withdrawn](#withdraw-an-approval) request has the status `cancelled`; the list shows it only without
+the `status` filter. `GET /v1/unifi/requests/{id}` reads one request for the same requester and
 source, including full `result.batch` details (`created_policy_ids`,
 `updated_policy_ids`, `deleted_policy_ids`, and `steps`) for `policy_batch`
 requests. `GET /v1/unifi/requests` returns compact `result.batch` counts only
@@ -1284,7 +1325,7 @@ The [maintenance task](#maintenance) deletes old rows from
 `unifi_broker_requests`, at most 100 in each transaction, until no eligible row
 is left. Eligible rows are strictly at least
 `request_retention_seconds` past their deadline: unclaimed rows in `pending`,
-`approved`, `denied`, or `expired` with `expires_at <= now - retention`, and
+`approved`, `denied`, `expired`, or `cancelled` with `expires_at <= now - retention`, and
 claimed rows with `max(expires_at, claimed_at + 90) <= now - retention` that have a
 recorded `result` or a checked [unknown outcome](#unknown-outcomes). Active rows,
 recently terminal rows, unknown statuses, claims without a result that are not

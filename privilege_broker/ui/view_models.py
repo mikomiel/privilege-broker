@@ -78,16 +78,20 @@ _PVE_SEVERITY: dict[str, str] = {
     "ct.snapshot_prune": "danger",
 }
 _PVE_EXECUTION_NOTE = "Authorization only — broker does not observe PVE execution."
+_PICKED_UP_NOTE = "The operation can already run. The broker does not observe the execution."
+_WITHDRAWN_TEXT = "An operator withdrew the approval before the pickup."
 # A pickup is not evidence of an execution, so each text says only what the broker knows.
 _PVE_PICKUP_TEXTS = {
     "waiting": "Approved. Waiting for the worker to fetch the certificate.",
-    "picked_up": "Approved. The worker fetched the certificate. The broker does not observe the execution.",
+    "picked_up": f"Approved. The worker fetched the certificate. {_PICKED_UP_NOTE}",
     "expired_unused": "The approval expired unused. The worker did not fetch the certificate in time.",
+    "withdrawn": _WITHDRAWN_TEXT,
 }
 _PVE_PULL_PICKUP_TEXTS = {
     "waiting": "Approved. Waiting for the executor to claim the request.",
-    "picked_up": "Approved. The executor claimed the request. The broker does not observe the execution.",
+    "picked_up": f"Approved. The executor claimed the request. {_PICKED_UP_NOTE}",
     "expired_unused": "The approval expired unused. The executor did not claim the request in time.",
+    "withdrawn": _WITHDRAWN_TEXT,
 }
 # The colour of each claim of a worker. None is the colour of success, because the broker does not verify a claim.
 _PVE_REPORT_LEVELS = {"succeeded": "neutral", "refused": "warn", "failed": "danger", "uncertain": "danger"}
@@ -95,8 +99,10 @@ _PVE_REPORT_NOTE = "reported by the worker, not verified"
 _PVE_PULL_REPORT_NOTE = "reported by the executor"
 _UNIFI_PICKUP_TEXTS = {
     "waiting": "Approved. Waiting for the executor to claim the request.",
-    "picked_up": "Approved. The executor claimed the request. The Execution field shows the execution state.",
+    "picked_up": "Approved. The executor claimed the request. The operation can already run. "
+    "The Execution field shows the execution state.",
     "expired_unused": "The approval expired unused. The executor did not claim the request in time.",
+    "withdrawn": _WITHDRAWN_TEXT,
 }
 
 # Selector spaces: (name of one member, number of members, "very broad" size).

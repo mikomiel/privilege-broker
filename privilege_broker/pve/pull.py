@@ -5,8 +5,10 @@ lost reply, the executor must not claim again. When the grant ended without a re
 proposal again to find out what happened. That gives no authority. Only the executor that claimed the request can
 report its result.
 
-Not there yet: the creation of pull requests, the withdrawal of an approval, and the executor program. Until then,
-no route creates a request that an executor can claim.
+An operator can withdraw an approval until the claim (``core.withdrawal``).
+
+Not there yet: the creation of pull requests and the executor program. Until then, no route creates a request that an
+executor can claim.
 """
 
 from __future__ import annotations

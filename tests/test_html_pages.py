@@ -163,7 +163,8 @@ const names = ['document', 'window', 'fetch', 'setTimeout', 'setInterval'];
 new Function(...names, input.script)(document, window, fetch, setTimeout_, setInterval_);
 const settle = () => new Promise(resolve => setTimeout(resolve, 5));
 const list = title => ({
-  items: [{provider: 'pve', operation: 'ct.reboot', title, subtitle: '', status: 'approved'}],
+  items: [{provider: 'pve', operation: 'ct.reboot', title, subtitle: '', status: 'approved',
+    pickup_state: 'picked_up'}],
   total: 100, offset: 0, limit: 25
 });
 const actions = {
