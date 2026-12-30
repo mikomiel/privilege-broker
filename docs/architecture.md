@@ -13,6 +13,7 @@ console import their shared parts from `privilege_broker.core`.
 - `privilege_broker.pve.common`: versioned target policy and the digest of the execution arguments.
 - `privilege_broker.pve.authorization`: immutable requests, signed leases and restricted certificate argv.
 - `privilege_broker.pve.service`: the application factory, PVE approval state in SQLite, one-time certificate fetch, and the WebAuthn verifiers, which the factory also gives to the UniFi provider and the operator console.
+- `privilege_broker.pve.pull`: the routes with which a PVE executor finds approved work and claims it once for a signed grant. They exist only when the deployment configures executors. No released part creates such a request yet.
 - `privilege_broker.ui`: optional deployer-owned display labels (`labels`), pure semantic diff and history view models (`view_models`), passkey-gated operator console at `/` (`operator`), the Security page and its routes for changes of the admins, off by default (`admin`), the session, cookie, origin check and passkey options that both use (`session`), page rendering with browser security headers (`pages`), and HTML templates that load nothing else (`templates/approval.html`, `templates/index.html`, `templates/security.html`). `pages` puts the style of `templates/console.css` into the Security, enrollment and registration pages.
 - `privilege_broker.notifications`: server-owned Discord or ntfy delivery with credential-safe errors and inert agent text.
 - `privilege_broker.identity_notices`: one notice for each identity change, with its delivery state and a limited number of attempts in the database.
@@ -99,6 +100,19 @@ authorization events, never execution evidence:
 
 `awaiting_report` does not say that the operation runs, ran or did not run. PVE
 does not use the state `executing`.
+
+A request in pull mode has no certificate. An executor claims it instead. No route
+creates such a request yet:
+
+| Claim | Result of the executor | `execution_state` |
+| --- | --- | --- |
+| Not claimed | - | `not_executed` |
+| Claimed | None, and the grant is valid | `claimed` |
+| Claimed | None, and the grant ended | `awaiting_report` |
+| Claimed | One | The reported state |
+
+For a request in pull mode, `execution_report` also has `execution_source: "executor"`,
+and `verified` is true only for a result of the executor that claimed the request.
 
 A worker reports with `POST /v1/broker/requests/{request_id}/result` and a body
 such as `{"state": "succeeded", "code": "OPERATION_SUCCEEDED"}`. The broker

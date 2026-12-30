@@ -610,7 +610,7 @@ if (view.kind === 'unifi_policy') {
   } else if (report) {
     addKvRow(dl, 'Worker report', report.note);
   }
-  if (view.status === 'approved') {
+  if (view.status === 'approved' && view.execution_mode === 'ssh') {
     addKvRow(dl, 'Certificate', view.certificate_fetched ? 'Issued (fetched by worker)' : 'Not yet fetched');
   }
   card.append(dl);
