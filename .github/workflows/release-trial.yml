@@ -25,8 +25,26 @@ permissions:
   contents: read
 
 jobs:
+  # Runners share addresses, and the public API has a limit for each address, so this call has a login. It is
+  # its own job, because the trial runs the source of the pull request as root and must not get a token.
+  newest-release:
+    name: newest-release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.find.outputs.version }}
+    steps:
+      - name: Find the newest public release
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq '.tagName | ltrimstr("v")')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
   release-trial:
     name: release-trial (${{ matrix.arch }})
+    needs: newest-release
     strategy:
       fail-fast: false
       matrix:
@@ -43,7 +61,9 @@ jobs:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Try the return to the public release and the update from it
-        run: sudo scripts/release_trial.sh --this-host-is-disposable
+        env:
+          VERSION: ${{ needs.newest-release.outputs.version }}
+        run: sudo PRIVILEGE_BROKER_PREVIOUS_VERSION="$VERSION" scripts/release_trial.sh --this-host-is-disposable
       - name: Show the logs of the units after a failure
         if: failure()
         run: |

@@ -210,8 +210,13 @@ if [ "$*" != --this-host-is-disposable ]; then
 fi
 refuse_a_used_host
 [ ! -e "$LIB-releases" ] || fail "$LIB-releases exists: this is not a new host"
-PREVIOUS=${PRIVILEGE_BROKER_PREVIOUS_VERSION:-$(get "https://api.github.com/repos/$REPOSITORY/releases/latest" |
-    python3 -c 'import json, sys; print(json.load(sys.stdin)["tag_name"].removeprefix("v"))')}
+PREVIOUS=${PRIVILEGE_BROKER_PREVIOUS_VERSION:-}
+if [ -z "$PREVIOUS" ]; then
+    LATEST=$(get "https://api.github.com/repos/$REPOSITORY/releases/latest") ||
+        fail "the newest release is not known. With status 403, the calls of this address without a login are used up:" \
+            "try again in one hour, or name the release in PRIVILEGE_BROKER_PREVIOUS_VERSION"
+    PREVIOUS=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["tag_name"].removeprefix("v"))' <<<"$LATEST")
+fi
 [[ $PREVIOUS =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "not a version: $PREVIOUS"
 cat <<TEXT
 This trial updates the public release $PREVIOUS to this source tree. Of $PREVIOUS, all is real: the image,
