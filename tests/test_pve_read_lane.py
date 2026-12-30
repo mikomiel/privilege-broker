@@ -88,9 +88,9 @@ def test_diagnostics_need_a_version_3_grant() -> None:
         ("host.logs", "node", "pveproxy.service", "R1"),
         ("ct.logs", "ct", True, "R1"),
         ("ct.logs", "ct", 0, "R1"),
-        # Without its reader, the status of one guest is refused for each guest, not only for a denied one.
-        ("guest.status", "ct", 7001, "R2"),
-        ("guest.status", "ct", 7099, "R2"),
+        ("guest.status", "ct", 7099, "R0"),
+        ("guest.status", "vm", 8099, "R0"),
+        ("guest.status", "ct", 0, "R0"),
         ("node.status", "node", "a/../b", "R0"),
         ("node.status", "node", f"{NODE}\n", "R0"),
         ("ct.environment", "ct", 7001, "R2"),
@@ -111,6 +111,11 @@ def test_a_policy_object_cannot_grant_an_excluded_or_unknown_read() -> None:
     policy = Policy({}, 7, version=3, read_grants_ct={"ct.exec": frozenset({7001}), "ct.file": frozenset({7001})})
     for action in ("ct.exec", "ct.file"):
         assert _code(authorize_read, policy, ReadRequest(action, "ct", 7001)) == "PVE_READ_REFUSED"
+    units = ("sshd.service", "SSHD.service", "sshd@1.service", "systemd-logind.service")
+    policy = Policy({}, 7, version=3, host_units=frozenset({*units, "pveproxy.service"}))
+    authorize_read(policy, ReadRequest("host.logs", "host_unit", "pveproxy.service"))
+    for unit in units:
+        assert _code(authorize_read, policy, ReadRequest("host.logs", "host_unit", unit)) == "PVE_READ_REFUSED"
 
 
 def test_a_denied_target_looks_like_a_target_without_a_grant() -> None:
