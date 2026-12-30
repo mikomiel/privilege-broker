@@ -52,6 +52,41 @@ canonicalized policy structure, distinct from schema `version` (`2` or `3`).
 The dispatcher enforces `snapshot_retention_days` against broker-owned
 snapshots.
 
+### Compare two policy files
+
+`privilege-broker-pve-policy compare BROKER_POLICY DISPATCHER_POLICY` compares
+the effective policy of the broker file with the one of a dispatcher file. It
+needs only the base package. It reads both files with `load_policy`, makes no
+network call and writes nothing. It compares files only. It does not prove what
+a node has loaded.
+
+The output names the two sides `broker` and `dispatcher`, not their paths. After
+the first line, which states that limit, it has these lines:
+
+| Line | When |
+|---|---|
+| `schema version: broker 2, dispatcher 3` | The versions differ |
+| `mutation grants: same` or `different`, `read grants: same` or `different` | Always |
+| `mutation grant only in broker: ct.start 7001, 7002`, also for `read grant` and `dispatcher` | One side has a grant that the other side does not have |
+| `denied target only in broker: ct 7099`, also for `vm` and `dispatcher` | The denied targets differ |
+| `host unit only in broker: pveproxy.service`, also for `dispatcher` | The host units differ |
+| `limit max_read_lines: broker not set, dispatcher 500` | A limit differs. A version 2 file has only `snapshot_retention_days` |
+
+The order of keys and repeated IDs or host units in a list do not matter.
+
+| Status | Meaning |
+|---|---|
+| 0 | The same effect |
+| 1 | A difference |
+| 2 | A file cannot be read or is not valid, or wrong use. The message names the side |
+
+A different schema version is a difference: the status is 1, also when all
+grants are the same. The `policy_revision` of the two files is then not the
+same. To check a change from version 2 to version 3, do not use the status
+alone. Make sure that the output has the line `mutation grants: same`. Then
+examine each other line. A version 3 file has limits that a version 2 file does
+not have, and they show as `not set`.
+
 ## Approval service
 
 The service needs the `server` extra. The base package does not include FastAPI,

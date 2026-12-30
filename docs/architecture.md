@@ -24,6 +24,7 @@ console import their shared parts from `privilege_broker.core`.
 - `privilege_broker.pve.worker_command`: the `privilege-broker-worker` command; checks the configured files, holds one lock per state directory and runs the worker.
 - `privilege_broker.pve.admin_command`: the `privilege-broker-admin` command; shows the admins, passkeys and sessions of the database on the broker host, revokes a passkey, ends sessions and recovers an admin, without a network route or a migration.
 - `privilege_broker.pve.state_command`: the `privilege-broker-state` command; adds `check-config` to the commands of the core. It uses the function with which the service reads its settings.
+- `privilege_broker.pve.policy_command`: the `privilege-broker-pve-policy` command; compares the effective policy of two policy files, without a network call or a write.
 - `privilege_broker.pve.environment`: maps environment variables to explicit configuration for the installed commands and names every missing or invalid variable. The libraries do not use it.
 - `privilege_broker.pve.dispatcher`: target-side typed dispatcher that re-verifies the lease and target policy, atomically claims it in a durable SQLite store and runs one fixed argv or the policy-bounded snapshot prune.
 - `privilege_broker.pve._ssh_capture` and `privilege_broker.pve._state`: internal helpers for bounded SSH output capture and private atomic JSON publication.
@@ -188,7 +189,7 @@ has `expires_at`: the decision deadline, and after approval the pickup deadline.
 The installed distribution is `privilege-broker` (import `privilege_broker`),
 Python 3.11 or newer. The approval service, its UniFi provider, the operator UI, the admin command
 and `privilege-broker-state check-config` need the `server` extra. The dispatcher, the worker, the bridge,
-the client and the other `privilege-broker-state` commands need only the base package. These are the supported surfaces at this stage:
+the client, the policy command and the other `privilege-broker-state` commands need only the base package. These are the supported surfaces at this stage:
 
 | Interface | Entry point | Purpose |
 | --- | --- | --- |
@@ -204,6 +205,7 @@ the client and the other `privilege-broker-state` commands need only the base pa
 | Worker command | `privilege-broker-worker` | Run the worker from environment variables with one lock per state directory; `--check` tests the start and changes nothing |
 | State command | `privilege-broker-state in-progress`, `backup`, `schema`, `ready`, `facts` or `check-config` | Find work in progress, write a checked copy of the database, show its schema step, check that the running service is ready, show its lease key and the last calls of its components, or check the settings; the command itself never writes to the database |
 | Audit command | `privilege-broker-audit export` or `verify` | Copy new audit rows to files, or compare the files with the database; it only reads the database |
+| Policy command | `privilege-broker-pve-policy compare` | Compare the effective policy of the broker file and of a dispatcher file; it reads the two files only |
 | Target dispatcher | `privilege-broker-dispatcher` or `python -m privilege_broker.pve.dispatcher` | Verify the lease, claim it durably, run one fixed argv or the policy-bounded prune |
 | Policy and lease helpers | `privilege_broker.pve.common`, `privilege_broker.pve.authorization` | Version 2 and 3 policy, canonical payloads, lease signing and verification, certificate argv |
 | Notifications | `privilege_broker.notifications` | Server-owned Discord or ntfy delivery with credential-safe errors |

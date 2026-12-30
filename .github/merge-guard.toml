@@ -15,7 +15,15 @@ reviewer_type = "Bot"
 # needs the `Reviewed-Head:` line too. An unattended merge always needs the
 # configured reviewer.
 require_app_approval = false
-required_checks = ["checks", "public-content", "dependency-review", "go"]
+required_checks = [
+    "checks",
+    "checks-python-3.11",
+    "build",
+    "previous-release",
+    "public-content",
+    "dependency-review",
+    "go",
+]
 gate_context = "review"
 review_workflow = "merge-guard-review.yml"
 merge_workflow = "merge-guard-merge.yml"

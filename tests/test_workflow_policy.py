@@ -125,7 +125,15 @@ def test_the_merge_guard_policy_is_exactly_the_intended_one() -> None:
                 "reviewer_login": "ecomwizards-gandalf[bot]",
                 "reviewer_type": "Bot",
                 "require_app_approval": False,
-                "required_checks": ["checks", "public-content", "dependency-review", "go"],
+                "required_checks": [
+                    "checks",
+                    "checks-python-3.11",
+                    "build",
+                    "previous-release",
+                    "public-content",
+                    "dependency-review",
+                    "go",
+                ],
                 "gate_context": "review",
                 "review_workflow": "merge-guard-review.yml",
                 "merge_workflow": "merge-guard-merge.yml",
@@ -631,13 +639,27 @@ def test_each_change_that_can_break_an_update_starts_the_release_trial() -> None
     assert paths >= {"privilege_broker/**", "Containerfile", "pyproject.toml", "uv.lock", "examples/updater/**"}
     assert paths >= {"scripts/release_trial.sh", "scripts/updater_trial.sh", ".github/workflows/release-trial.yml"}
     assert document["permissions"] == {"contents": "read"}
-    (job,) = document["jobs"].values()
+    assert set(document["jobs"]) == {"newest-release", "release-trial"}
+    # Only this job has a token, and it has no checkout, so it never runs the source of a pull request.
+    find, upload = document["jobs"]["newest-release"]["steps"]
+    assert find["env"] == {"GH_TOKEN": "${{ github.token }}"} and "uses" not in find
+    assert upload["uses"].startswith("actions/upload-artifact@") and PINNED_ACTION.match(upload["uses"])
+    # The files are at the top level of the artifact, and a second attempt of the run replaces them.
+    assert upload["with"]["path"] == "attestations/*.json" and upload["with"]["overwrite"] is True
+    job = document["jobs"]["release-trial"]
+    assert job["needs"] == "newest-release"
     assert job["strategy"]["matrix"] == workflow("container.yml")["jobs"]["smoke"]["strategy"]["matrix"]
     assert not {"permissions", "env", "if", "continue-on-error"} & set(job)
-    checkout, trial, _ = job["steps"]
+    checkout, download, trial, _ = job["steps"]
     assert PINNED_ACTION.match(checkout["uses"]) and checkout["with"]["persist-credentials"] is False
-    assert trial["run"] == "sudo scripts/release_trial.sh --this-host-is-disposable"
-    assert not {"if", "env", "continue-on-error"} & set(trial)
+    assert download["uses"].startswith("actions/download-artifact@") and PINNED_ACTION.match(download["uses"])
+    assert trial["run"].replace("\\\n", "").split() == [
+        "sudo", 'PRIVILEGE_BROKER_PREVIOUS_VERSION="$VERSION"',
+        'PRIVILEGE_BROKER_PREVIOUS_ATTESTATIONS="$RUNNER_TEMP/attestations"',
+        "scripts/release_trial.sh", "--this-host-is-disposable",
+    ]  # fmt: skip
+    assert trial["env"] == {"VERSION": "${{ needs.newest-release.outputs.version }}"}
+    assert not {"if", "continue-on-error"} & set(trial)
     assert "secrets." not in str(job) and "github.token" not in str(job)
 
 
