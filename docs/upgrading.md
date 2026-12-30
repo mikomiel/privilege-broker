@@ -189,7 +189,8 @@ New and optional:
 ### Return to 0.14.0
 
 The database schema is step 15 in both releases, so 0.14.0 starts with the database of
-0.15.0. You do not need the backup, and there is no setting to undo.
+0.15.0. You do not need the backup, and there is no setting to undo. After 0.16.0,
+you [need it](#return-to-0150): restore it, and do not keep the database.
 
 1. Stop the bridge, the worker and the executor. If you upgraded the components, put 0.14.0 of
    them back, for example with [`return`](component-updates.md#return-to-the-other-version). If `upgrade 0.15.0`
@@ -259,7 +260,8 @@ New and optional:
 ### Return to 0.13.0
 
 The database schema is step 15 in both releases, so 0.13.0 starts with the database of
-0.14.0. You do not need the backup, and there is no setting to undo.
+0.14.0. You do not need the backup, and there is no setting to undo. After 0.16.0,
+you [need it](#return-to-0150): restore it, and do not keep the database.
 
 1. Stop the bridge, the worker and the executor. If you upgraded the bridge, the worker or
    the MCP server, put 0.13.0 of them back. After the first use of `upgrade`,
@@ -369,7 +371,8 @@ New and optional:
 ### Return to 0.12.0
 
 The database schema is step 15 in both releases, so 0.12.0 starts with the database of
-0.13.0. You do not need the backup, and there is no setting to undo. The TLS frontend can
+0.13.0. You do not need the backup, and there is no setting to undo. After 0.16.0, you
+[need it](#return-to-0150): restore it, and do not keep the database. The TLS frontend can
 keep the lines for the two headers.
 
 1. Stop the bridge, the worker and the executor. If you upgraded the bridge, the worker or
