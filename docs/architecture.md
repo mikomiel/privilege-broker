@@ -192,7 +192,7 @@ the client and the other `privilege-broker-state` commands need only the base pa
 | State command | `privilege-broker-state in-progress`, `backup`, `schema`, `ready`, `facts` or `check-config` | Find work in progress, write a checked copy of the database, show its schema step, check that the running service is ready, show its lease key and the last calls of its components, or check the settings; the command itself never writes to the database |
 | Audit command | `privilege-broker-audit export` or `verify` | Copy new audit rows to files, or compare the files with the database; it only reads the database |
 | Target dispatcher | `privilege-broker-dispatcher` or `python -m privilege_broker.pve.dispatcher` | Verify the lease, claim it durably, run one fixed argv or the policy-bounded prune |
-| Policy and lease helpers | `privilege_broker.pve.common`, `privilege_broker.pve.authorization` | Version 2 policy, canonical payloads, lease signing and verification, certificate argv |
+| Policy and lease helpers | `privilege_broker.pve.common`, `privilege_broker.pve.authorization` | Version 2 and 3 policy, canonical payloads, lease signing and verification, certificate argv |
 | Notifications | `privilege_broker.notifications` | Server-owned Discord or ntfy delivery with credential-safe errors |
 | Updater command | `privilege-broker-updater check` or `apply` | Report an approved and attested newer release (`check` also names a newer public release) and change nothing, or install it with a backup, a closed trial and a return; `apply` runs as root |
 | Component update | `privilege-broker-updater upgrade X.Y.Z` | Install a release of the bridge, the worker and the MCP server on their host after a question, with a trial of the worker and a return; runs as root in a terminal |
@@ -318,7 +318,7 @@ of a request is not durable. Product acceptance remains incomplete.
 
 The dispatcher is the authoritative target-side boundary. It re-verifies the
 lease signature, audience, profile, TTL, execution digest and scope, then
-re-reads the same version 2 policy the broker used. Only then does it check
+re-reads the target policy from the node's own file. Only then does it check
 container locality, so a wrong node answers `not_on_this_node` (exit 3) before
 touching the claim store and the worker may present the same lease to the next
 node. It then claims the lease with an atomic `INSERT OR IGNORE` before running

@@ -164,6 +164,7 @@ tr.req-row:hover { background: rgba(27,39,64,.65); }
       <span class="section-title" id="pending-heading">Pending approval</span>
       <span class="refresh-note">Auto-refresh &middot; 10s</span>
     </div>
+    <div id="refresh-msg" class="signin-msg" role="status"></div>
     <div id="pending-list" class="pending-list"></div>
   </section>
 
@@ -456,25 +457,44 @@ if (!sessionData.authenticated) {
     document.getElementById('next-btn').disabled = (data.offset + data.limit) >= total;
   };
 
+  const listQuery = () => {
+    const params = new URLSearchParams({
+      provider: state.provider,
+      status: state.status,
+      limit: String(state.limit),
+      offset: String(state.offset)
+    });
+    if (state.q) params.set('q', state.q);
+    return params.toString();
+  };
+
+  // One request at a time. The calls during a request give exactly one more load after it.
   let loading = false;
+  let again = false;
   const load = async () => {
-    if (loading) return;
+    if (loading) { again = true; return; }
     loading = true;
-    try {
-      const params = new URLSearchParams({
-        provider: state.provider,
-        status: state.status,
-        limit: String(state.limit),
-        offset: String(state.offset)
-      });
-      if (state.q) params.set('q', state.q);
-      const r = await fetch('/v1/operator/requests?' + params.toString());
-      if (r.status === 401) { window.location.reload(); return; }
-      if (!r.ok) return;
-      renderData(await r.json());
-    } finally {
-      loading = false;
-    }
+    const message = document.getElementById('refresh-msg');
+    // A screen reader announces each write, so write only a new text.
+    const say = text => { if (message.textContent !== text) message.textContent = text; };
+    do {
+      again = false;
+      try {
+        const query = listQuery();
+        const r = await fetch('/v1/operator/requests?' + query);
+        if (r.status === 401) { window.location.reload(); return; }
+        if (!r.ok) throw new Error('refresh failed');
+        const data = await r.json();
+        // Do not show the reply to an earlier filter. The call that changed it loads again.
+        if (query === listQuery()) {
+          renderData(data);
+          say('');
+        }
+      } catch (_) {
+        say('The list could not be refreshed and can be old.');
+      }
+    } while (again);
+    loading = false;
   };
 
   document.getElementById('status-filter').onchange = e => { state.status = e.target.value; state.offset = 0; load(); };

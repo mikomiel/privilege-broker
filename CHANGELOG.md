@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.16.0](https://github.com/mikomiel/privilege-broker/compare/v0.15.0...v0.16.0) (2026-12-30)
+
+
+### Features
+
+* **pve:** add Policy v3 schema, canonical policy_revision, and EXCLUDED_ACTIONS ([#418](https://github.com/mikomiel/privilege-broker/issues/418)) ([32979f8](https://github.com/mikomiel/privilege-broker/commit/32979f85e26c330b89fd32eddeb3131ab9fc1ec3)), refs [#394](https://github.com/mikomiel/privilege-broker/issues/394)
+* **pve:** add step-16 pull schema, pve-grant-v1, and pull expiry alignment ([#417](https://github.com/mikomiel/privilege-broker/issues/417)) ([fb36fde](https://github.com/mikomiel/privilege-broker/commit/fb36fde437e4571b3e44fe038e64800b9cfaa72a))
+
+
+### Bug Fixes
+
+* **ui:** find PVE requests with uppercase letters outside ASCII ([#427](https://github.com/mikomiel/privilege-broker/issues/427)) ([ab0addd](https://github.com/mikomiel/privilege-broker/commit/ab0addd35cc06efd095b0aec34e59239dfec2ecf)), refs [#422](https://github.com/mikomiel/privilege-broker/issues/422)
+* **ui:** keep a filter change during a refresh and show a failed one ([#428](https://github.com/mikomiel/privilege-broker/issues/428)) ([216ac42](https://github.com/mikomiel/privilege-broker/commit/216ac42e61f5ff85863aa5a35f43e5d08fd91abc)), refs [#423](https://github.com/mikomiel/privilege-broker/issues/423)
+
 ## [0.15.0](https://github.com/mikomiel/privilege-broker/compare/v0.14.0...v0.15.0) (2026-12-28)
 
 
