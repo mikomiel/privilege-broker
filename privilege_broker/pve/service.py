@@ -147,7 +147,6 @@ from ..unifi import (
     REQUEST_TTL as UNIFI_REQUEST_TTL,
 )
 from .authorization import (
-    EXCLUDED_ACTIONS,
     CanonicalRequest,
     CapabilityProfile,
     CertificateCommandBuilder,
@@ -160,6 +159,7 @@ from .authorization import (
     normalize_public_key,
 )
 from .authorization import create_request as broker_create_request
+from .common import is_excluded_action
 from .environment import https_origin
 
 # ---------------------------------------------------------------------------
@@ -516,7 +516,7 @@ _CREATE_INPUT = (
 
 
 def _policy_refusal(action: str, ct_id: int, policy: Policy) -> RefusedError | None:
-    if action in EXCLUDED_ACTIONS:
+    if is_excluded_action(action):
         return RefusedError(f"action '{action}' is excluded", Code.POLICY_REFUSED)
     if not policy.allows(action, ct_id):
         return RefusedError(
