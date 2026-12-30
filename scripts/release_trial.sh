@@ -53,7 +53,8 @@ directory = sys.argv[3]
 
 
 def saved_bundles(digest, path):
-    return [entry["bundle"] for entry in json.loads(Path(directory, f"{digest}.json").read_bytes())["attestations"]]
+    path.write_bytes(Path(directory, f"{digest}.json").read_bytes())  # _verify removes this file.
+    return [entry["bundle"] for entry in json.loads(path.read_bytes())["attestations"]]
 
 
 try:
