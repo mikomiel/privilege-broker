@@ -17,6 +17,8 @@ FORBIDDEN_MODULES = {
     "privilege_broker.core.ceremony",
     "privilege_broker.pve.service",
     "privilege_broker.pve.dispatcher",
+    "privilege_broker.pve.worker",
+    "privilege_broker.pve._ssh_capture",
     "webauthn",
 }
 FORBIDDEN_NAMES = {

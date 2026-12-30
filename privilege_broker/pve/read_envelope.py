@@ -38,9 +38,9 @@ _CREDENTIALS = re.compile(
         | password | passwd | _pass | _pwd | passphrase | secret | token | credentials?
         | (?:api|access|private|secret|encryption|signing)[_-]?key(?:_base)?
       ) \\*["']? [ \t]*[:=][ \t]*
-      # A quoted value is empty only if the same quote, with the same escape, follows directly. Any other
-      # character on the line is a value, also a space, although a text such as "password:" then blocks too.
-      (?: (?P<quote>\\*["'])(?!(?P=quote))[^\r\n] | \\*[^\s"'\\] )
+      # Everything after the name of a secret is a value. Only the end of the line and a pair of quotes that
+      # ends the value are empty. This list is closed, so a new form of quoting blocks.
+      (?! (?P<quote>\\*["'])(?P=quote)(?:[\s,;)}\]]|\Z) ) \S
     """,
     re.VERBOSE,
 )
