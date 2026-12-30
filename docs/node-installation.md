@@ -78,7 +78,8 @@ uv run --no-project --python 3.11 --with pip python -m pip download --only-binar
 
 Put the sample files and the two public keys into one directory. Edit the
 addresses in `sshd_config`, and the grants in `policy.json` and `sudoers`.
-`policy.json` must be the same policy that the broker uses.
+`policy.json` must be the same policy that the broker uses. To check the two
+files, [compare them](configuration.md#compare-two-policy-files).
 
 ```sh
 cp -r examples/node node-files
