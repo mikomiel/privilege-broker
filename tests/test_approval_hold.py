@@ -32,6 +32,7 @@ from privilege_broker.core.migrations import migrate
 from privilege_broker.core.pickup import approval_held, hold_end, pve_pickup_deadline
 from privilege_broker.core.store import Store
 from privilege_broker.pve import bridge, pull, service, worker
+from privilege_broker.pve.client import BrokerClientConfig
 from privilege_broker.pve.common import Policy
 from privilege_broker.pve.state_command import main
 from privilege_broker.ui.labels import UniFiDisplayLabels
@@ -405,20 +406,25 @@ def test_the_worker_ends_a_request_that_is_withdrawn_during_the_hold(ssh, tmp_pa
     assert (agent.poll(request_id), agent.ssh) == ("cancelled", 0)
 
 
-@pytest.mark.parametrize("phase", range(0, 25, 4))
+@pytest.mark.parametrize("phase", range(0, 22, 3))
 @pytest.mark.parametrize("before", [0, 1])
 def test_the_worker_has_time_after_the_longest_hold_of_a_late_approval(tmp_path, clock, before, phase) -> None:  # noqa: F811
-    """The approval comes in the last seconds before the decision deadline. The worker asks only every 25 seconds."""
+    """The approval comes in the last seconds before the decision deadline, and the broker answers late.
+
+    Between two questions are the default interval, a status call at its limit and the call for the contact.
+    """
+    between = 5 + 15 + 2
     broker = _broker("ssh", tmp_path, clock, approval_hold_seconds=30)
     with closing(broker.store):
-        agent = _Worker(broker, tmp_path / "agent", poll_interval=25)
+        agent = _Worker(broker, tmp_path / "agent")
+        assert between == agent.config.poll_interval + BrokerClientConfig.timeout + worker._CONTACT_TIMEOUT
         request_id = agent.request()
         decision = _row(broker, request_id)["expires_at"]
         clock[0] = decision - before
         _approve(broker, request_id)
         row = _row(broker, request_id)
         assert (row["hold_until"], row["pickup_deadline"]) == (decision - before + 31, decision + 60)
-        for now in range(decision + phase, decision + 61, 25):
+        for now in range(decision + phase, decision + 61, between):
             clock[0] = now
             state = agent.poll(request_id)
         assert (state, agent.ssh) == ("succeeded", 1)
