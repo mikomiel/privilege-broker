@@ -63,7 +63,7 @@ from ..core.algorithms import ADDED_PASSKEY_ALGORITHMS, LEGACY_ALGORITHMS, PASSK
 from ..core.audit import MINIMUM_RETENTION_SECONDS, append_event, list_events
 from ..core.audit import retention_job as audit_retention_job
 from ..core.authenticator_data import check_assertion, check_registration
-from ..core.canonical import b64decode, b64encode, unique_names
+from ..core.canonical import b64decode, b64encode
 from ..core.ceremony import AssertionVerifier, CeremonyError, Purpose, begin, decision
 from ..core.closed import ClosedLayer
 from ..core.codes import Code, RefusedError
@@ -73,6 +73,7 @@ from ..core.identity import (
     RejectingExtractor,
     TrustedProxyMtlsExtractor,
     VerifiedClient,
+    extractor_from_json,
 )
 from ..core.limits import (
     MAX_PENDING_REQUESTS_PER_IDENTITY,
@@ -1897,28 +1898,10 @@ def _mtls_identities(variable: str) -> tuple[set[str], TrustedProxyMtlsExtractor
     if not raw:
         return set(), None
     try:
-        expected = json.loads(raw, object_pairs_hook=unique_names)
-    except (ValueError, RecursionError):
-        raise RuntimeError(f"{variable} is invalid: it must be a JSON object without a duplicate name") from None
-
-    # A value is one address or a list of them. The list form exists because
-    # one identity can legitimately serve two hosts during a controller
-    # handover -- see TrustedProxyMtlsExtractor. This validator has to allow
-    # it too: it runs first, so a str-only check here would reject the list
-    # before the extractor ever saw it and make that support unreachable.
-    def _valid(sources: object) -> bool:
-        if isinstance(sources, str):
-            return True
-        return isinstance(sources, list) and bool(sources) and all(isinstance(item, str) for item in sources)
-
-    if not isinstance(expected, dict) or not all(_valid(sources) for sources in expected.values()):
-        raise RuntimeError(f"{variable} must map identities to an IP or a non-empty list of IPs")
-    try:
-        return set(expected), TrustedProxyMtlsExtractor(expected)
-    except ValueError:
-        raise RuntimeError(
-            f"{variable} is invalid: it needs at least one identity, and only IP addresses"
-        ) from None
+        extractor = extractor_from_json(raw)
+    except ValueError as reason:
+        raise RuntimeError(f"{variable} {reason}") from None
+    return set(extractor.identities), extractor
 
 
 def read_settings() -> tuple[Path, dict[str, Any]]:
