@@ -475,7 +475,8 @@ if (!sessionData.authenticated) {
       if (item.approved_by) tdAppr.append(el('div', 'row-meta', item.approved_by));
       const tdExec = el('td');
       tdExec.append(execBadge(item));
-      if (['held', 'waiting'].includes(item.pickup_state)) tdExec.append(withdrawButton(item));
+      // An approval of an early release has no pickup state until its pickup.
+      if (item.status === 'approved' && item.pickup_state !== 'picked_up') tdExec.append(withdrawButton(item));
       const tdTime = el('td');
       tdTime.append(el('span', 'row-meta', formatTs(item.created_at)));
       tr.append(tdProv, tdOp, tdAppr, tdExec, tdTime);

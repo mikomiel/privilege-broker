@@ -25,8 +25,10 @@ def withdraw_approval(store: Store, request_id: str, operator: str, now: int) ->
     A pickup is a write transaction too, so only one of the two can change the request.
     """
     for table, (status, not_picked_up) in _TABLES.items():
+        # An approval from before 0.7.0 has no pickup deadline of its own. Without one, the withdrawal would look
+        # like a cancellation by the agent.
         withdrawn = store.connection.execute(
-            f"UPDATE {table} SET status = 'cancelled' "
+            f"UPDATE {table} SET status = 'cancelled', pickup_deadline = COALESCE(pickup_deadline, expires_at) "
             f"WHERE request_id = ? AND ({status}) = 'approved' AND {not_picked_up}",
             (request_id, now),
         ).rowcount

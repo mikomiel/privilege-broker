@@ -3280,6 +3280,7 @@ class TestFactoryFromEnv:
             '{"agent-synthetic": []}',
             '["synthetic"]',
             "{}",
+            '{"": "192.0.2.10"}',
         ],
     )
     def test_wrong_client_map_refuses_to_start(self, complete_env, monkeypatch, clients):
