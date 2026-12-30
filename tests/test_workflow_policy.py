@@ -845,11 +845,34 @@ def test_release_please_leaves_a_tagged_draft_for_the_release_workflow() -> None
 
 
 def test_the_go_jobs_use_the_toolchain_of_the_module_and_pinned_tools() -> None:
+    cache_action = "55cc8345863c7cc4c66a329aec7e433d2d1c52a9"
+    cache_key = "${{ runner.os }}-go-${{ hashFiles('mcp-server/go.sum') }}"
+    cache_path = "~/go/pkg/mod\n~/.cache/go-build\n"
     jobs = {}
     for name, file in (("go", "ci.yml"), ("go-vulnerabilities", "go-vulnerabilities.yml")):
         job = workflow(file)["jobs"][name]
         assert "continue-on-error" not in job
-        assert not any("if" in step or "continue-on-error" in step for step in job["steps"])
+        if name == "go":
+            restore = [step for step in job["steps"] if step.get("uses") == f"actions/cache/restore@{cache_action}"]
+            save = [step for step in job["steps"] if step.get("uses") == f"actions/cache/save@{cache_action}"]
+            assert len(restore) == 1 and len(save) == 1
+            assert restore[0].get("id") == "go-cache"
+            assert "if" not in restore[0] and restore[0].get("continue-on-error") is True
+            assert restore[0]["with"] == {
+                "path": cache_path,
+                "key": cache_key,
+                "restore-keys": "${{ runner.os }}-go-\n",
+            }
+            assert save[0].get("if") == (
+                "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+                " && steps.go-cache.outputs.cache-hit != 'true'"
+            )
+            assert save[0].get("continue-on-error") is True
+            assert save[0]["with"] == {"path": cache_path, "key": cache_key}
+            other_steps = [step for step in job["steps"] if step not in (restore[0], save[0])]
+            assert not any("if" in step or "continue-on-error" in step for step in other_steps)
+        else:
+            assert not any("if" in step or "continue-on-error" in step for step in job["steps"])
         setup = next(step for step in job["steps"] if "setup-go" in step.get("uses", ""))
         assert PINNED_ACTION.match(setup["uses"])
         assert setup["with"] == {"go-version-file": "mcp-server/go.mod", "cache": False}
