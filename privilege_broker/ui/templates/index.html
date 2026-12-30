@@ -243,7 +243,7 @@ const approvalBadge = status => {
   return el('span', 'pill ' + (map[status] || 'neutral'), status);
 };
 const execBadge = item => {
-  const executor = item.provider === 'pve' ? 'worker' : 'executor';
+  const executor = item.execution_mode === 'ssh' ? 'worker' : 'executor';
   if (item.pickup_state === 'waiting') return el('span', 'pill info', 'Waiting for ' + executor);
   if (item.pickup_state === 'expired_unused') return el('span', 'pill warn', 'Approval unused');
   // The broker does not observe a PVE execution. It knows the certificate and what the worker claims.

@@ -108,6 +108,7 @@ find it there, and the lines of that logger appear twice.
 | `PVE_BROKER_ENROLLMENT_KEY` | Bootstrap secret, required only while enrollment is enabled (then not empty and not only spaces), supplied by the deployment's credential mechanism; never print it or put it in command arguments |
 | `PVE_BROKER_ENROLLMENT_ENABLED` | On or off (see below), default off. On enables initial bootstrap enrollment |
 | `PVE_BROKER_MTLS_CLIENTS_JSON` | Explicit identity-to-observed-IP map; unset rejects all agent calls. A value may be one address or a non-empty list, for example `{"agent-demo":"192.0.2.10"}`. An identity must not appear twice |
+| `PVE_BROKER_EXECUTORS_JSON` | Optional map of the [PVE executors](#pve-executor-routes) to their addresses, in the same form, for example `{"pve-node-a.example.test":"192.0.2.20"}`. An executor must not be a PVE requester or a UniFi identity. Without it, the executor routes do not exist |
 | `PVE_BROKER_CA_KEY_PATH` | Optional private, unencrypted OpenSSH CA key for local `ssh-keygen`; absent returns `not_ready` for certificate fetch |
 | `PVE_BROKER_CERT_SOURCE` | Required when CA signing is configured: one explicit restricted address or CIDR with a prefix length (lists, netmasks and IPv6 zones are not supported) |
 | `PVE_BROKER_NOTIFY_BACKEND` | `discord` (default, also when empty) or `ntfy`. Any other value stops the start |
@@ -244,9 +245,10 @@ needs the same token as `/ready`, and hides itself in the same way.
 | `privilege_broker_database_free_bytes` | Gauge | Free bytes on the file system of the database |
 | `privilege_broker_http_replies_total` | Counter | HTTP replies for each `route`, `method` and `status` |
 | `privilege_broker_audit_events_total` | Counter | Audit events for each `event` name |
+| `privilege_broker_pve_claims_total` | Counter | Claim calls of PVE executors since the start, for each `outcome`: `claimed`, `conflict`, `expired`, or `refused` for each other refusal. Only with `PVE_BROKER_EXECUTORS_JSON`. An internal error counts only as an HTTP reply with status 500 |
 | `privilege_broker_maintenance_last_success_timestamp_seconds` | Gauge | Time of the last complete [maintenance](#maintenance) run, or 0 before the first one |
 | `privilege_broker_maintenance_failures_total` | Counter | Failed maintenance runs |
-| `privilege_broker_component_last_call_timestamp_seconds` | Gauge | Time of the last call of a verified identity that named this `component` (`worker`, `bridge` or `mcp_server`), or 0 before the first one since the start. The name is a [claim](#versions-of-the-components). The bridge, the MCP server and a worker of 0.14.0 or earlier make no call while idle, so an old time of one of them is not a failure. A running [worker command](#worker-command) of a later version calls about every 30 seconds |
+| `privilege_broker_component_last_call_timestamp_seconds` | Gauge | Time of the last call of a verified identity that named this `component` (`worker`, `bridge` or `mcp_server`, and `pve-executor` with `PVE_BROKER_EXECUTORS_JSON`), or 0 before the first one since the start. The name is a [claim](#versions-of-the-components). The bridge, the MCP server and a worker of 0.14.0 or earlier make no call while idle, so an old time of one of them is not a failure. A running [worker command](#worker-command) of a later version calls about every 30 seconds |
 
 A request for the metrics also runs the readiness check, so the monitoring
 system does not need to call `/ready`. If the database does not answer, the
@@ -590,11 +592,11 @@ Each JSON refusal has a text for a person in `detail` and a `code` for a program
 | `access_denied` | 403, 409 | The identity, its source, its role or the origin is not accepted |
 | `authentication_required` | 401 | The enrollment key is missing or wrong, or the operator is not signed in |
 | `body_too_large` | 413 | The request body or the proposal is above the size limit |
-| `capability_missing` | 409 | The UniFi executor does not report the capability for this operation |
+| `capability_missing` | 409 | The executor does not report the capability for this operation |
 | `certificate_already_fetched` | 409 | The one certificate of this request is already issued |
 | `connection_closed` | 400 | The client closed the connection before the end of the body |
-| `digest_mismatch` | 409 | The stored proposal does not match its digest |
-| `execution_mode_mismatch` | 409 | The request is for an executor, and this route is only for execution through SSH |
+| `digest_mismatch` | 409 | The stored proposal does not match its digest or its request, or JSON cannot carry one of its values |
+| `execution_mode_mismatch` | 409 | The request is for an executor and this route is only for execution through SSH, or the reverse |
 | `idempotency_conflict` | 409 | The `Idempotency-Key` belongs to a request with different input |
 | `internal_error` | 409 | An error in the broker. The operator of the broker must check it, not the agent. Only the log of the broker has the reason |
 | `invalid_request` | 400, 409, 422 | A value is not valid; `fields` names it, if present |
@@ -640,7 +642,8 @@ worker, which asks for the status of each request every 5 seconds:
 | Lease | 120 | - |
 | Certificate, cancel and lease public key, each | 60 | - |
 | Result | 120 | 120 |
-| Work, claim and recovery, each | - | 120 |
+| Work and claim, each | 120 | 120 |
+| Recovery | - | 120 |
 
 The status limit is enough for 10 active requests of one identity, if the client
 waits for `poll_after_seconds` between two status calls of a request. A PVE
@@ -860,6 +863,24 @@ the bootstrap enrollment on a new installation, or the
 extra keys, non-integer versions, non-positive or non-decimal container keys,
 and empty or overlong labels fail closed at startup.
 
+### PVE executor routes
+
+These routes exist only with `PVE_BROKER_EXECUTORS_JSON`. They accept only an identity and address
+from that setting. Each other caller gets 403 `access_denied`, which does not show if a request exists.
+No released part creates a request for an executor yet, and no executor program is available.
+
+- `GET /v1/pve/work` gives at most 20 `candidates` that the present policy permits. Each one has only
+  `request_id`, `action`, `target_kind`, `target_id`, `arguments_digest` and `expires_at`. It also gives at
+  most 20 `recover_ids`: claims of this executor whose grant ended without a result.
+- `POST /v1/pve/requests/{request_id}/claim` reserves one approved request and replies with `grant`,
+  `signature` and `proposal`. The `pve-grant-v1` grant lasts at most 90 seconds. Each later claim gets
+  409, also from the same executor, and there is never a second grant.
+
+The header `X-PVE-Executor-Capabilities` has a comma-separated part of `ct.lifecycle`, `ct.snapshot`,
+`vm.lifecycle`, `vm.snapshot` and `node.service`. Without it, the value is `ct.lifecycle`. An empty,
+unknown or repeated header gets 400. A capability only limits what the executor finds and can claim.
+The policy still decides.
+
 ### Versions of the components
 
 The worker, the bridge, the MCP server, and companion UniFi clients can report their
@@ -869,12 +890,12 @@ of its last call.
 
 | Header | Sent by | Value |
 | --- | --- | --- |
-| `Component-Version` | Worker, bridge command, or companion UniFi client, with each call | `worker/`, `bridge/`, `unifi-mcp/`, or `unifi-executor/` and the version, for example `worker/1.2.3` |
+| `Component-Version` | Worker, bridge command, PVE executor, or companion UniFi client, with each call | `worker/`, `bridge/`, `pve-executor/`, `unifi-mcp/`, or `unifi-executor/` and the version, for example `worker/1.2.3` |
 | `Mcp-Server-Version` | Bridge command, when an MCP server started it and gave its version | The version, for example `1.2.3` |
 
 - A version is a claim of the component. The broker does not verify it, and it has no
   effect on a permission, a limit or a reply. It is not in the audit log or the metrics,
-  which have only the time of the last call of `worker`, `bridge`, or `mcp_server`.
+  which have only the time of the last call of `worker`, `bridge`, `mcp_server`, or `pve-executor`.
 - `unknown` means that the header was missing or its value was not usable. A usable
   version has 1 to 64 letters, digits or characters of `.+!_-`. An older component or an
   unrecognized client name is `unknown`.

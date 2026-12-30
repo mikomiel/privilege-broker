@@ -170,6 +170,7 @@ from .authorization import (
 from .authorization import create_request as broker_create_request
 from .common import is_excluded_action
 from .environment import https_origin
+from .pull import ClaimOutcomes, install_pull_routes
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -1249,6 +1250,7 @@ def create_broker_app(
     cert_signer: CaCertificateSigner | None = None,
     *,
     policy: Policy,
+    executor_extractor: MtlsIdentityExtractor | None = None,
     notifier: Notifier | None = None,
     lifespan: Any = None,
     unifi_policy: UniFiPolicy | None = None,
@@ -1294,6 +1296,9 @@ def create_broker_app(
     policy:
         Which typed actions and containers may be requested.  Required: there
         is no permissive default.
+    executor_extractor:
+        Knows the PVE executors, which must have other identities than each
+        requester. Without it, the executor routes do not exist.
     notifier:
         Sends each new request's approval link and a notice of each identity
         change to the operator.  ``None`` disables both. FastAPI owns the
@@ -1378,7 +1383,7 @@ def create_broker_app(
 
     refuse = refusal(limiter)
     agent_extractors = [extractor]
-    component_versions = ComponentVersions()
+    component_versions = ComponentVersions(pve_executors=executor_extractor is not None)
 
     def note_pve_version(client: VerifiedClient, request: Request) -> None:
         component_versions.note(client.identity, request.headers, allowed_components=COMPONENTS)
@@ -1802,6 +1807,12 @@ def create_broker_app(
             raise Refusal(404, Code.REQUEST_NOT_FOUND, "not found") from exc
         return _browser_status(req)
 
+    pve_claims = ClaimOutcomes()
+    if executor_extractor is not None:
+        agent_extractors.append(executor_extractor)
+        install_pull_routes(
+            app, store, signer, policy, executor_extractor, limiter, refuse, component_versions, pve_claims
+        )
     if unifi_policy is not None:
         def notify_unifi(request_id: str, message: str) -> None:
             if notifier is not None:
@@ -1854,7 +1865,10 @@ def create_broker_app(
             token=monitoring_token,
             pages={
                 "/ready": readiness.reply,
-                "/metrics": lambda: metrics_reply(store, readiness, replies, maintenance, component_versions),
+                "/metrics": lambda: metrics_reply(
+                    store, readiness, replies, maintenance, component_versions,
+                    pve_claims.samples() if executor_extractor is not None else None,
+                ),
             },
         )
         app.add_middleware(ReplyCounterLayer, replies=replies)
@@ -1906,6 +1920,36 @@ def _boolean_setting(name: str) -> bool:
         return False
     # The value is not echoed: a credential can land in the wrong variable.
     raise RuntimeError(f"{name} is invalid: it must be true, false, 0, no, off or empty")
+
+
+def _mtls_identities(variable: str) -> tuple[set[str], TrustedProxyMtlsExtractor | None]:
+    """Read the identities of one role and their addresses. Without the setting, the role has no identity."""
+    raw = os.environ.get(variable, "")
+    if not raw:
+        return set(), None
+    try:
+        expected = json.loads(raw, object_pairs_hook=unique_names)
+    except (ValueError, RecursionError):
+        raise RuntimeError(f"{variable} is invalid: it must be a JSON object without a duplicate name") from None
+
+    # A value is one address or a list of them. The list form exists because
+    # one identity can legitimately serve two hosts during a controller
+    # handover -- see TrustedProxyMtlsExtractor. This validator has to allow
+    # it too: it runs first, so a str-only check here would reject the list
+    # before the extractor ever saw it and make that support unreachable.
+    def _valid(sources: object) -> bool:
+        if isinstance(sources, str):
+            return True
+        return isinstance(sources, list) and bool(sources) and all(isinstance(item, str) for item in sources)
+
+    if not isinstance(expected, dict) or not all(_valid(sources) for sources in expected.values()):
+        raise RuntimeError(f"{variable} must map identities to an IP or a non-empty list of IPs")
+    try:
+        return set(expected), TrustedProxyMtlsExtractor(expected)
+    except ValueError:
+        raise RuntimeError(
+            f"{variable} is invalid: it needs at least one identity, and only IP addresses"
+        ) from None
 
 
 def read_settings() -> tuple[Path, dict[str, Any]]:
@@ -1971,40 +2015,15 @@ def read_settings() -> tuple[Path, dict[str, Any]]:
             raise RuntimeError(
                 f"UNIFI_BROKER_OPERATOR_PROXY_TOKEN must have at least {OPERATOR_TOKEN_MIN_LENGTH} characters"
             )
-    mtls_clients_json = os.environ.get("PVE_BROKER_MTLS_CLIENTS_JSON", "")
-    extractor: MtlsIdentityExtractor = RejectingExtractor()
-    if mtls_clients_json:
-        try:
-            expected_clients = json.loads(mtls_clients_json, object_pairs_hook=unique_names)
-        except (ValueError, RecursionError):
-            raise RuntimeError(
-                "PVE_BROKER_MTLS_CLIENTS_JSON is invalid: it must be a JSON object without a duplicate name"
-            ) from None
-
-        # A value is one address or a list of them. The list form exists because
-        # one identity can legitimately serve two hosts during a controller
-        # handover -- see TrustedProxyMtlsExtractor. This validator has to allow
-        # it too: it runs first, so a str-only check here would reject the list
-        # before the extractor ever saw it and make that support unreachable.
-        def _valid(sources: object) -> bool:
-            if isinstance(sources, str):
-                return True
-            return isinstance(sources, list) and bool(sources) and all(isinstance(item, str) for item in sources)
-
-        if not isinstance(expected_clients, dict) or not all(
-            isinstance(identity, str) and _valid(sources) for identity, sources in expected_clients.items()
-        ):
-            raise RuntimeError("PVE_BROKER_MTLS_CLIENTS_JSON must map identities to an IP or a non-empty list of IPs")
-        if unifi_policy is not None and set(expected_clients).intersection(
-            {*unifi_policy.requesters, unifi_policy.executor}
-        ):
-            raise RuntimeError("PVE and UniFi mTLS identities must be disjoint")
-        try:
-            extractor = TrustedProxyMtlsExtractor(expected_clients)
-        except ValueError:
-            raise RuntimeError(
-                "PVE_BROKER_MTLS_CLIENTS_JSON is invalid: it needs at least one identity, and only IP addresses"
-            ) from None
+    unifi_identities = {*unifi_policy.requesters, unifi_policy.executor} if unifi_policy is not None else set()
+    clients, extractor = _mtls_identities("PVE_BROKER_MTLS_CLIENTS_JSON")
+    if clients & unifi_identities:
+        raise RuntimeError("PVE and UniFi mTLS identities must be disjoint")
+    executors, executor_extractor = _mtls_identities("PVE_BROKER_EXECUTORS_JSON")
+    if executors & (clients | unifi_identities):
+        raise RuntimeError(
+            "PVE_BROKER_EXECUTORS_JSON is invalid: an executor must not be a PVE requester or a UniFi identity"
+        )
 
     cert_signer: CaCertificateSigner | None = None
     if ca_key_path:
@@ -2093,6 +2112,7 @@ def read_settings() -> tuple[Path, dict[str, Any]]:
     return Path(database_path), {
         "signer": signer,
         "extractor": extractor,
+        "executor_extractor": executor_extractor,
         "cert_signer": cert_signer,
         "rp_id": rp_id,
         "origin": origin,
