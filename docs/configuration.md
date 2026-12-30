@@ -914,7 +914,8 @@ No released part creates a request for an executor yet, and no executor program 
 The header `X-PVE-Executor-Capabilities` has a comma-separated part of `ct.lifecycle`, `ct.snapshot`,
 `vm.lifecycle`, `vm.snapshot` and `node.service`. Without it, the value is `ct.lifecycle`. An empty,
 unknown or repeated header gets 400. A capability only limits what the executor finds and can claim.
-The policy still decides.
+The policy still decides. A TLS frontend that does not forward all headers, such as the sample of the
+[first installation](first-installation.md), must also forward this one.
 
 ### Versions of the components
 

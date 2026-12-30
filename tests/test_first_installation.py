@@ -48,7 +48,7 @@ TRUSTED = {
 # The service reads these too, but they say nothing about who the caller is.
 PLAIN = {
     "origin", "idempotency-key", "execution-report", "x-unifi-executor-capabilities",
-    "component-version", "mcp-server-version",
+    "x-pve-executor-capabilities", "component-version", "mcp-server-version",
 }
 
 
