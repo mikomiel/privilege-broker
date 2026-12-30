@@ -52,6 +52,41 @@ canonicalized policy structure, distinct from schema `version` (`2` or `3`).
 The dispatcher enforces `snapshot_retention_days` against broker-owned
 snapshots.
 
+### Compare two policy files
+
+`privilege-broker-pve-policy compare BROKER_POLICY DISPATCHER_POLICY` compares
+the effective policy of the broker file with the one of a dispatcher file. It
+needs only the base package. It reads both files with `load_policy`, makes no
+network call and writes nothing. It compares files only. It does not prove what
+a node has loaded.
+
+The output names the two sides `broker` and `dispatcher`, not their paths. After
+the first line, which states that limit, it has these lines:
+
+| Line | When |
+|---|---|
+| `schema version: broker 2, dispatcher 3` | The versions differ |
+| `mutation grants: same` or `different`, `read grants: same` or `different` | Always |
+| `mutation grant only in broker: ct.start 7001, 7002`, also for `read grant` and `dispatcher` | One side has a grant that the other side does not have |
+| `denied target only in broker: ct 7099`, also for `vm` and `dispatcher` | The denied targets differ |
+| `host unit only in broker: pveproxy.service`, also for `dispatcher` | The host units differ |
+| `limit max_read_lines: broker not set, dispatcher 500` | A limit differs. A version 2 file has only `snapshot_retention_days` |
+
+The order of keys and repeated IDs or host units in a list do not matter.
+
+| Status | Meaning |
+|---|---|
+| 0 | The same effect |
+| 1 | A difference |
+| 2 | A file cannot be read or is not valid, or wrong use. The message names the side |
+
+A different schema version is a difference: the status is 1, also when all
+grants are the same. The `policy_revision` of the two files is then not the
+same. To check a change from version 2 to version 3, do not use the status
+alone. Make sure that the output has the line `mutation grants: same`. Then
+examine each other line. A version 3 file has limits that a version 2 file does
+not have, and they show as `not set`.
+
 ## Approval service
 
 The service needs the `server` extra. The base package does not include FastAPI,
@@ -309,7 +344,7 @@ The outcome of an operation is unknown in these cases:
 | Case | PVE | UniFi |
 | --- | --- | --- |
 | The result is `uncertain`. The case opens at once. | The worker reported it, or it sent two different reports | The executor reported it |
-| There is no result. The [maintenance](#maintenance) finds this case. | The worker announced a report, and none arrived until 90000 seconds (25 hours) after the last deadline of the request, `expires_at` | The executor claimed the request, and its grant ended |
+| There is no result. The [maintenance](#maintenance) finds this case. | The worker announced a report, and none arrived until 90000 seconds (25 hours) after the last deadline of the request, `expires_at`. Or an executor claimed the request, and its grant ended | The executor claimed the request, and its grant ended |
 
 A PVE worker tries to send its report until 24 hours after the deadline. A worker that
 does not announce a report, such as one of an early release, opens no case when it
@@ -345,7 +380,7 @@ With it, the [maintenance](#maintenance) deletes a request when its last deadlin
 `expires_at`, is at least this number of seconds ago and one of these is true:
 
 - It was denied or cancelled, or it expired.
-- The worker fetched its certificate.
+- The worker fetched its certificate, or an executor claimed it.
 
 It never deletes these requests:
 
@@ -353,6 +388,8 @@ It never deletes these requests:
   checked first.
 - A request whose announced report did not arrive. The report can still arrive, or the
   request becomes an unknown outcome.
+- A claimed request without a result, until its case is
+  [checked](#unknown-outcomes).
 - A request with a status that this release does not know.
 
 The smallest value is `172800` (2 days). It is longer than the time in which a worker
@@ -592,6 +629,7 @@ Each JSON refusal has a text for a person in `detail` and a `code` for a program
 | `certificate_already_fetched` | 409 | The one certificate of this request is already issued |
 | `connection_closed` | 400 | The client closed the connection before the end of the body |
 | `digest_mismatch` | 409 | The stored proposal does not match its digest |
+| `execution_mode_mismatch` | 409 | The request is for an executor, and this route is only for execution through SSH |
 | `idempotency_conflict` | 409 | The `Idempotency-Key` belongs to a request with different input |
 | `internal_error` | 409 | An error in the broker. The operator of the broker must check it, not the agent. Only the log of the broker has the reason |
 | `invalid_request` | 400, 409, 422 | A value is not valid; `fields` names it, if present |
