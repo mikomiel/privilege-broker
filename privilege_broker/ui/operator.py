@@ -6,6 +6,7 @@ import html
 import secrets
 import time
 import uuid
+from contextlib import suppress
 from importlib.resources import files
 from typing import TYPE_CHECKING, Annotated, Any
 
@@ -15,12 +16,13 @@ from pydantic import BaseModel, ConfigDict, StringConstraints
 
 from ..core.audit import append_event
 from ..core.ceremony import CeremonyError, Purpose, begin, decision
-from ..core.codes import Code
+from ..core.codes import Code, RefusedError
 from ..core.outcomes import close_case
 from ..core.pickup import PVE_EFFECTIVE_STATUS_SQL, UNIFI_EFFECTIVE_STATUS_SQL, pickup_view, pve_picked_up
 from ..core.refusals import Refusal
 from ..core.request_body import JsonObject
 from ..core.version import ComponentVersions, package_version
+from ..core.withdrawal import withdraw_approval
 from .labels import PveDisplayLabels, UniFiDisplayLabels
 from .pages import html_page
 from .session import NO_STORE_HEADERS, OperatorSessions, hash_token, passkey_options
@@ -547,3 +549,24 @@ def install_operator_ui(
                     raise Refusal(404, Code.REQUEST_NOT_FOUND, "request not found")
                 raise Refusal(409, Code.REQUEST_STATE_CONFLICT, "the request has no open unknown outcome")
         return JSONResponse({"request_id": key, "outcome_checked_at": now}, headers=NO_STORE_HEADERS)
+
+    @app.post("/v1/operator/requests/{request_id}/withdrawal")
+    @limiter.limit("60/minute")
+    def operator_withdraw_approval(request_id: uuid.UUID, request: Request) -> JSONResponse:
+        """Withdraw an approval that nobody picked up. Each admin can do this, not only the one who approved."""
+        sessions.require_origin(request)
+        sessions.require(request)
+        key = str(request_id)
+        try:
+            with store.transaction():
+                # The wait for the writer can outlast the session and the deadline, so read both after it.
+                session = sessions.require(request)
+                now = int(time.time())
+                withdraw_approval(store, key, session["operator"], now)
+        except RefusedError as exc:
+            # As for each refused decision, this read stores the expiry of a PVE request.
+            with suppress(RefusedError):
+                store.get_broker_request(key, now)
+            status = 404 if exc.code is Code.REQUEST_NOT_FOUND else 409
+            raise Refusal(status, exc.code, str(exc)) from None
+        return JSONResponse({"request_id": key, "status": "cancelled"}, headers=NO_STORE_HEADERS)

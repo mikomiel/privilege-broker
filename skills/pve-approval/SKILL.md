@@ -55,7 +55,7 @@ again with the same `request_id`.
 | `succeeded` | The operation reported success | Verify it, see step 5 |
 | `failed` | The operation reported an error. With `dispatcher_error`, the node refused it or could not start it, and it did not run | Read the error and the container's state; report both |
 | `denied` | The operator decided against it | Stop. Do not request it again unless the operator asks |
-| `cancelled` | The requesting side withdrew it before a decision | Stop. Do not request it again unless the operator asks |
+| `cancelled` | The requesting side withdrew it before a decision, or an operator withdrew the approval before the operation could run. It did not run | Stop. Do not request it again unless the operator asks |
 | `expired` | Nobody approved it in time, or it was not dispatched in time | Ask the operator before you send a new request |
 | `error` | The worker could not finish the request | Report the error; do not repeat it |
 | `unknown` | It is not known if the operation ran | Do not repeat it; see below |

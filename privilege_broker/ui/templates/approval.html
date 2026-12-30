@@ -187,8 +187,8 @@ pre.json-view {
 .buttons button:disabled { opacity: .35; cursor: not-allowed; }
 #approve { background: #16a34a; color: #fff; }
 #approve:hover:not(:disabled) { background: #15803d; }
-#deny { background: #dc2626; color: #fff; }
-#deny:hover:not(:disabled) { background: #b91c1c; }
+#deny, #withdraw { background: #dc2626; color: #fff; }
+#deny:hover:not(:disabled), #withdraw:hover:not(:disabled) { background: #b91c1c; }
 .hidden { display: none !important; }
 @media (max-width: 640px) {
   body { padding: .85rem .7rem 7.5rem; }
@@ -250,6 +250,7 @@ pre.json-view {
     <div class="buttons">
       <button id="approve">Approve with passkey</button>
       <button id="deny">Deny</button>
+      <button id="withdraw" class="hidden">Withdraw approval</button>
     </div>
   </div>
 </div>
@@ -677,6 +678,7 @@ Object.entries(details).forEach(([key, value]) => {
 const stateEl = document.getElementById('state');
 const approveBtn = document.getElementById('approve');
 const denyBtn = document.getElementById('deny');
+const withdrawBtn = document.getElementById('withdraw');
 const countdownEl = document.getElementById('countdown');
 let pollTimer = null;
 let countdownTimer = null;
@@ -692,6 +694,7 @@ function setFinal(className, text, statusName) {
   if (statusName) setStatusBadge(statusName);
   approveBtn.disabled = true;
   denyBtn.disabled = true;
+  withdrawBtn.disabled = true;
 }
 
 function updateCountdown() {
@@ -744,6 +747,8 @@ const showStatus = () => {
   const pickupText = view.pickup_texts[view.pickup_state];
   if (view.pickup_state === 'waiting') {
     setFinal('approved', pickupText, 'approved');
+    withdrawBtn.classList.remove('hidden');
+    withdrawBtn.disabled = false;
     deadline = view.pickup_deadline;
     deadlineText = ['Pickup ends in', 'Pickup time ended'];
     updateCountdown();
@@ -767,11 +772,13 @@ const watchPending = () => {
   startPolling();
 };
 
-const retryTexts = {approval: ['Not approved', 'Approve with passkey'], denial: ['Not denied', 'Deny']};
+const retryTexts = {approval: ['Not approved', 'Approve with passkey'], denial: ['Not denied', 'Deny'],
+  withdrawal: ['Not withdrawn', 'Withdraw approval']};
 // The broker can have refused the attempt whose answer was lost, so say only what the status shows.
 const stillPending = {
   approval: 'the request is still pending, and a new attempt needs a new challenge',
-  denial: 'the request is still pending'
+  denial: 'the request is still pending',
+  withdrawal: 'the approval still waits for the pickup'
 };
 
 // Each approval starts with a new challenge, so the operator can repeat a refused attempt.
@@ -781,8 +788,12 @@ const offerRetry = (decision, detail) => {
   const reason = typeof detail === 'string' ? detail : 'the broker gave no reason';
   stateEl.className = 'error';
   stateEl.textContent = `${result}: ${reason}. Click "${button}" to try again.`;
-  approveBtn.disabled = Boolean(view.ineligible_reason);
-  denyBtn.disabled = false;
+  if (decision === 'withdrawal') {
+    withdrawBtn.disabled = false;
+  } else {
+    approveBtn.disabled = Boolean(view.ineligible_reason);
+    denyBtn.disabled = false;
+  }
   watchPending();
 };
 
@@ -794,8 +805,17 @@ const readResult = decision => {
   watchPending();
 };
 
-const refusal = async response =>
-  response.status === 429 ? 'too many attempts, wait one minute' : (await response.json()).detail;
+const refusal = async response => {
+  if (response.status === 429) return 'too many attempts, wait one minute';
+  if (response.status === 401) return 'sign in under "All requests" first';
+  return (await response.json()).detail;
+};
+
+// The decisions that need no passkey: the text during the call, the route, and the text and the status after it.
+const plainDecisions = {
+  denial: ['Sending the denial...', `__REQUEST_API_PREFIX__/${id}/denial`, 'Denied.', 'denied'],
+  withdrawal: ['Sending the withdrawal...', `/v1/operator/requests/${id}/withdrawal`, view.pickup_texts.withdrawn, 'cancelled']
+};
 
 setStatusBadge(view.status);
 
@@ -816,13 +836,24 @@ const decide = async decision => {
   stateEl.className = 'pending';
   approveBtn.disabled = true;
   denyBtn.disabled = true;
-  if (decision === 'denial') {
-    stateEl.textContent = 'Sending the denial...';
+  withdrawBtn.disabled = true;
+  if (plainDecisions[decision]) {
+    const [sending, url, done, status] = plainDecisions[decision];
+    stateEl.textContent = sending;
     try {
-      const result = await fetch(`__REQUEST_API_PREFIX__/${id}/denial`, {method: 'POST'});
+      const result = await fetch(url, {method: 'POST'});
       if (result.status >= 500) throw new Error('no answer from the broker');
-      if (result.ok) setFinal('denied', 'Denied. No action will run.', 'denied');
-      else offerRetry(decision, await refusal(result));
+      if (result.ok) {
+        setFinal('denied', done + ' No action will run.', status);
+        countdownEl.textContent = '';
+      } else if (decision === 'withdrawal' && result.status === 409) {
+        // The request changed for good, so there is no other attempt. The next status answer loads the page again.
+        setFinal('error', `Not withdrawn: ${await refusal(result)}.`);
+        countdownEl.textContent = '';
+        startPolling();
+      } else {
+        offerRetry(decision, await refusal(result));
+      }
     } catch (_) { readResult(decision); }
     return;
   }
@@ -862,6 +893,9 @@ const decide = async decision => {
 };
 approveBtn.onclick = () => decide('approval');
 denyBtn.onclick = () => decide('denial');
+withdrawBtn.onclick = () => {
+  if (window.confirm('Withdraw this approval? The operation then needs a new request.')) decide('withdrawal');
+};
 </script>
 </body>
 </html>

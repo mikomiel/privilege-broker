@@ -109,10 +109,13 @@ def unifi_expired(status: str, expires_at: int, now: int, *, claimed: bool) -> b
     return not claimed and status in ("pending", "approved") and now >= expires_at
 
 
+#: SQLite condition for a UniFi request that no executor claimed.
+UNIFI_NOT_PICKED_UP_SQL = "claimed_at IS NULL"
+
 #: SQLite expression matching :func:`unifi_expired` for the effective status of a
 #: ``unifi_broker_requests`` row; bind ``now`` (int unix seconds) as its single ``?`` parameter.
 UNIFI_EFFECTIVE_STATUS_SQL = (
-    "CASE WHEN claimed_at IS NULL AND status IN ('pending', 'approved') AND expires_at <= ? "
+    f"CASE WHEN {UNIFI_NOT_PICKED_UP_SQL} AND status IN ('pending', 'approved') AND expires_at <= ? "
     "THEN 'expired' ELSE status END"
 )
 
@@ -128,12 +131,14 @@ def pickup_view(status: str, deadline: int | None, *, picked_up: bool) -> dict[s
     *status* is the effective status, with expiry already applied. A row that
     an earlier version approved has no *deadline*, and its state stays unknown
     (``None``) until it is picked up. ``picked_up`` is not execution evidence.
+    An agent can cancel only a pending request, so a cancelled one with a
+    *deadline* had an approval that an operator withdrew.
     """
     state = None
     if picked_up:
         state = "picked_up"
     elif deadline is not None:
-        state = {"approved": "waiting", "expired": "expired_unused"}.get(status)
+        state = {"approved": "waiting", "expired": "expired_unused", "cancelled": "withdrawn"}.get(status)
     return {"pickup_state": state, "pickup_deadline": deadline}
 
 
