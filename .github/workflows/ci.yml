@@ -16,7 +16,7 @@ jobs:
   checks:
     name: checks
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -37,14 +37,14 @@ jobs:
       - name: Lint
         run: uv run ruff check .
       - name: Test
-        run: uv run python -m pytest -q
+        run: uv run python -m pytest -q -n auto
       - name: Run the documented local example
         run: uv run python examples/pve_authorization.py
 
   checks-python-3-11:
     name: checks-python-3.11
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -58,7 +58,7 @@ jobs:
       - name: Sync locked development tools
         run: uv sync --frozen
       - name: Test minimum supported Python
-        run: uv run python -m pytest -q
+        run: uv run python -m pytest -q -n auto
       - name: Run the documented local example
         run: uv run python examples/pve_authorization.py
 
