@@ -117,7 +117,7 @@ _PRUNE_UNCLAIMED_SQL = """
 #: The withdrawn approvals. No request ends before it was created, so the index of the creation time finds them.
 _PRUNE_WITHDRAWN_SQL = """
     SELECT request_id FROM unifi_broker_requests
-    WHERE created_at <= ? AND status = 'cancelled' AND claimed_at IS NULL AND expires_at <= ?
+    WHERE (created_at IS NULL OR created_at <= ?) AND status = 'cancelled' AND claimed_at IS NULL AND expires_at <= ?
     LIMIT ?
 """
 _PRUNE_TERMINAL_SQL = """

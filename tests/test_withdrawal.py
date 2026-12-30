@@ -336,18 +336,23 @@ def test_an_agent_and_an_operator_can_tell_a_withdrawal_from_a_cancellation(brok
         assert (reply["status"], reply["pickup_state"]) == ("cancelled", None)
 
 
-def test_the_unifi_retention_deletes_an_old_withdrawn_request(tmp_path, clock) -> None:
+@pytest.mark.parametrize("created_at", ["created_at", "NULL"])
+def test_the_unifi_retention_deletes_an_old_withdrawn_request(tmp_path, clock, created_at) -> None:
     store, client = _open_app(tmp_path)
     with closing(store):
         broker = SimpleNamespace(mode="unifi", store=store, client=client)
         old = _approved(broker)
         _sign_in(client)
         assert _withdraw(client, old).status_code == 200
+        # An earlier release that ran again after an upgrade writes no creation time.
+        store.connection.execute(f"UPDATE unifi_broker_requests SET created_at = {created_at}")
         ended = NOW + 90
         assert unifi._prune_terminal_requests(store, ended + 3599, 3600) == 0
         assert unifi._prune_terminal_requests(store, ended + 3600, 3600) == 1
         plan = store.connection.execute(f"EXPLAIN QUERY PLAN {unifi._PRUNE_WITHDRAWN_SQL}", (1, 1, 1)).fetchall()
-        assert "SEARCH" in plan[0]["detail"] and "idx_unifi_requests_created" in plan[0]["detail"]
+        searches = [row["detail"] for row in plan if "unifi_broker_requests" in row["detail"]]
+        assert len(searches) == 2
+        assert all("SEARCH" in detail and "idx_unifi_requests_created" in detail for detail in searches)
 
 
 # -- The pages, in Node.js -------------------------------------------------
@@ -545,6 +550,20 @@ def test_the_approval_page_has_the_control_only_while_the_approval_waits(broker,
     else:
         broker.clock[0] = _row(broker, request_id)["pickup_deadline"] + 1
     assert "withdraw" not in _run(_approval_page(broker, request_id))["shown"][0]["usable"]
+
+
+@needs_node
+def test_the_pages_have_the_control_for_an_approval_of_an_early_release(broker) -> None:
+    request_id = _approved(broker)
+    broker.store.connection.execute(f"UPDATE {broker.table} SET pickup_deadline = NULL")
+    assert _run(_approval_page(broker, request_id))["shown"][0]["usable"] == ["withdraw"]
+    _sign_in(broker.client)
+    (label,) = _run(broker.client.get("/").text)["shown"][0]["buttons"]
+    assert label.startswith("Withdraw approval: ")
+    # The pickup is possible without a deadline too, and ends the control.
+    assert _pick_up(broker.client, broker.mode, request_id).status_code == 200
+    assert _run(_approval_page(broker, request_id))["shown"][0]["usable"] == []
+    assert _run(broker.client.get("/").text)["shown"][0]["buttons"] == []
 
 
 @needs_node

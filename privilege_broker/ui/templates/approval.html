@@ -745,10 +745,11 @@ const startPolling = lateSeconds => {
 
 const showStatus = () => {
   const pickupText = view.pickup_texts[view.pickup_state];
+  // An approval of an early release has no pickup state until its pickup.
+  const canWithdraw = view.status === 'approved' && view.pickup_state !== 'picked_up';
+  withdrawBtn.classList.toggle('hidden', !canWithdraw);
   if (view.pickup_state === 'waiting') {
     setFinal('approved', pickupText, 'approved');
-    withdrawBtn.classList.remove('hidden');
-    withdrawBtn.disabled = false;
     deadline = view.pickup_deadline;
     deadlineText = ['Pickup ends in', 'Pickup time ended'];
     updateCountdown();
@@ -763,6 +764,7 @@ const showStatus = () => {
     const name = view.status.charAt(0).toUpperCase() + view.status.slice(1);
     setFinal('denied', (pickupText || name + '.') + ' No action will run.', view.status);
   }
+  withdrawBtn.disabled = !canWithdraw;
 };
 
 const watchPending = () => {
