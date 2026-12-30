@@ -95,7 +95,16 @@ from ..core.passkeys import (
     RegistrationResult,
     RegistrationVerifier,
 )
-from ..core.pickup import pickup_view, poll_after_seconds, pve_expired, pve_pickup_deadline
+from ..core.pickup import (
+    PVE_NOT_PICKED_UP_SQL,
+    pickup_view,
+    poll_after_seconds,
+    pve_execution_state,
+    pve_is_pull,
+    pve_picked_up,
+    pve_pickup_deadline,
+    pve_row_expired,
+)
 from ..core.refusals import Refusal, install_refusal_format
 from ..core.registrations import (
     BOOTSTRAP_CLOSED,
@@ -169,13 +178,15 @@ from .environment import https_origin
 BROKER_GRANT_TTL_SECONDS = 300  # 5 minutes
 
 _EXPIRY_BATCH_SIZE = 100
-#: The rows for which ``pve_expired`` is true. Each part has its partial index.
-_EXPIRED_SQL = """
+#: The rows for which ``pve_row_expired`` is true. Each part has its partial index. The first comparison is for
+#: the index, and the second one has the last second of each mode.
+_EXPIRED_SQL = f"""
     SELECT request_id, status, expires_at FROM broker_requests
-    WHERE status = 'pending' AND expires_at < :now
+    WHERE status = 'pending' AND expires_at <= :now AND expires_at < :now + (execution_mode IS 'pull')
     UNION ALL
     SELECT request_id, status, expires_at FROM broker_requests
-    WHERE status = 'approved' AND COALESCE(certificate_fetched, 0) = 0 AND expires_at < :now
+    WHERE status = 'approved' AND {PVE_NOT_PICKED_UP_SQL}
+      AND expires_at <= :now AND expires_at < :now + (execution_mode IS 'pull')
     LIMIT :batch
 """
 
@@ -191,6 +202,16 @@ _MISSING_REPORT_SQL = """
     LIMIT :batch
 """
 
+#: The claims of an executor whose grant ended without a result. The partial index has only these, the active
+#: grants and the uncertain results.
+_MISSING_RESULT_SQL = """
+    SELECT request_id, 'no result when the grant ended at ' || grant_expires_at AS summary
+    FROM broker_requests
+    WHERE execution_mode = 'pull' AND claimed_at IS NOT NULL AND outcome_unknown_at IS NULL
+      AND result_state IS NULL AND grant_expires_at <= :now
+    LIMIT :batch
+"""
+
 #: No setting permits the deletion of a younger request. A worker sends its report until 86400 seconds after the
 #: deadline, and a client must not repeat an idempotency key more than one hour after the first call.
 MINIMUM_REQUEST_RETENTION_SECONDS = 2 * 24 * 60 * 60
@@ -198,14 +219,18 @@ MINIMUM_REQUEST_RETENTION_SECONDS = 2 * 24 * 60 * 60
 _RETENTION_MINIMUMS = {"request": MINIMUM_REQUEST_RETENTION_SECONDS, "audit": MINIMUM_RETENTION_SECONDS}
 _RETENTION_BATCH_SIZE = 100
 #: The old requests that nothing needs. No request ends before it was created, so the index of the creation time
-#: finds them. An announced report that is missing keeps its request: it can still arrive, or it becomes a case.
-_PRUNE_SQL = """
+#: finds them. An announced report or the result of a claim that is missing keeps its request: it can still arrive,
+#: or it becomes a case.
+_PRUNE_SQL = f"""
     SELECT request_id FROM broker_requests
     WHERE (created_at IS NULL OR created_at <= :cutoff) AND expires_at <= :cutoff
-      AND (status IN ('denied', 'cancelled', 'expired') OR (status = 'approved' AND certificate_fetched = 1))
+      AND (status IN ('denied', 'cancelled', 'expired') OR (status = 'approved' AND NOT {PVE_NOT_PICKED_UP_SQL}))
       AND (
         outcome_checked_at IS NOT NULL
-        OR (outcome_unknown_at IS NULL AND (report_expected IS NOT 1 OR result_state IS NOT NULL))
+        OR (
+          outcome_unknown_at IS NULL
+          AND ((report_expected IS NOT 1 AND claimed_at IS NULL) OR result_state IS NOT NULL)
+        )
       )
     LIMIT :batch
 """
@@ -218,10 +243,11 @@ APPROVAL_STATES: frozenset[str] = frozenset({"pending", "approved", "denied", "e
 #: Execution-outcome vocabulary of the agent-facing status contract. Approval,
 #: lease fetch and certificate issuance are never an outcome. After the
 #: certificate, the state is ``awaiting_report`` or what the worker reported,
-#: which is a claim and not proof. PVE does not use ``executing``, because the
+#: which is a claim and not proof. A request that an executor claimed is
+#: ``claimed`` until its grant ends. PVE does not use ``executing``, because the
 #: broker does not see the start.
 EXECUTION_STATES: frozenset[str] = frozenset(
-    {"not_executed", "awaiting_report", "executing", "succeeded", "failed", "refused", "uncertain"}
+    {"not_executed", "claimed", "awaiting_report", "executing", "succeeded", "failed", "refused", "uncertain"}
 )
 
 #: The code that the broker stores after two different reports. A worker cannot send it.
@@ -687,8 +713,8 @@ class BrokerStore(PasskeyStore):
     def get_broker_request(self, request_id: str, now: int | None = None) -> dict[str, Any]:
         """Return the full broker request row as a dict, with its ``pickup_state``.
 
-        A pending request, or an approved one whose certificate was never
-        fetched, becomes ``expired`` once read past its deadline. Without this
+        A pending request, or an approved one that nobody picked up,
+        becomes ``expired`` once read past its deadline. Without this
         nothing ever reached a terminal state, and the worker polled dead
         requests until it exhausted its status rate limit.
 
@@ -703,23 +729,20 @@ class BrokerStore(PasskeyStore):
             if row is None:
                 raise RefusedError("request not found", Code.REQUEST_NOT_FOUND)
             request = dict(row)
-            picked_up = bool(request["certificate_fetched"])
-            if pve_expired(request["status"], request["expires_at"], now, picked_up=picked_up):
+            if pve_row_expired(request, now):
                 with nullcontext() if self._connection.in_transaction else self.transaction():
                     expired = self._expire(request_id, request["status"], request["expires_at"], now)
                 if not expired:
                     # Another process changed the request after the read.
                     return self.get_broker_request(request_id, now)
                 request["status"] = "expired"
-        return request | pickup_view(
-            request["status"], request["pickup_deadline"], picked_up=bool(request["certificate_fetched"])
-        )
+        return request | pickup_view(request["status"], request["pickup_deadline"], picked_up=pve_picked_up(request))
 
     def _expire(self, request_id: str, status: str, expires_at: int, now: int) -> bool:
         """Store the expiry and its event, unless the request changed. The caller has a transaction."""
         expired = self._connection.execute(
             "UPDATE broker_requests SET status = 'expired' "
-            "WHERE request_id = ? AND status = ? AND expires_at = ? AND COALESCE(certificate_fetched, 0) = 0",
+            f"WHERE request_id = ? AND status = ? AND expires_at = ? AND {PVE_NOT_PICKED_UP_SQL}",
             (request_id, status, expires_at),
         )
         if expired.rowcount != 1:
@@ -749,6 +772,12 @@ class BrokerStore(PasskeyStore):
             raise RefusedError(
                 "only the original requester identity and source can access this request", Code.ACCESS_DENIED
             )
+
+    @staticmethod
+    def _require_ssh(request: dict[str, Any]) -> None:
+        """Refuse the lease, certificate and report routes of the worker for a request of another mode."""
+        if request["execution_mode"] not in (None, "ssh"):
+            raise RefusedError("this request is not for execution through SSH", Code.EXECUTION_MODE_MISMATCH)
 
     def begin_authentication(self, request_id: str, now: int | None = None) -> tuple[bytes, list[BrokerPasskey]]:
         """Create a WebAuthn authentication challenge for a pending request.
@@ -915,6 +944,7 @@ class BrokerStore(PasskeyStore):
             now = now if now is not None else int(time.time())
             request = self.get_broker_request(request_id, now)
             self._require_original_client(request, client)
+            self._require_ssh(request)
             if request["status"] == "expired":
                 raise RefusedError("request has expired", Code.REQUEST_EXPIRED)
             if request["status"] != "approved":
@@ -963,6 +993,7 @@ class BrokerStore(PasskeyStore):
             checked_at = now if now is not None else int(time.time())
             request = self.get_broker_request(request_id, checked_at)
             self._require_original_client(request, client)
+            self._require_ssh(request)
             if request["status"] == "expired" or (
                 request["status"] == "approved" and request["expires_at"] < checked_at
             ):
@@ -1027,6 +1058,7 @@ class BrokerStore(PasskeyStore):
             now = now if now is not None else int(time.time())
             request = self.get_broker_request(request_id, now)
             self._require_original_client(request, client)
+            self._require_ssh(request)
             if not request["certificate_fetched"]:
                 raise RefusedError(
                     "the certificate of this request was not fetched", Code.REQUEST_STATE_CONFLICT
@@ -1100,16 +1132,21 @@ def _agent_status_view(row: dict[str, Any]) -> dict[str, Any]:
 
     The view keeps the approval lifecycle (``status``) and the execution
     outcome (``execution_state``) distinct. The outcome is what the worker
-    reported, so ``execution_report`` marks it as not verified. An unknown
-    stored value fails closed instead of leaking to the agent.
+    reported, so ``execution_report`` marks it as not verified. Only a result
+    of the executor that claimed the request is verified. An unknown stored
+    value fails closed instead of leaking to the agent.
     """
     status = row["status"]
     if status not in APPROVAL_STATES:
         raise RefusedError("unknown broker request state", Code.REQUEST_STATE_CONFLICT)
-    picked_up = bool(row["certificate_fetched"])
-    execution_state = (row["result_state"] or "awaiting_report") if picked_up else "not_executed"
+    execution_state = pve_execution_state(row, int(time.time()))
     if execution_state not in EXECUTION_STATES:
         raise RefusedError("broker execution state is outside the status contract", Code.REQUEST_STATE_CONFLICT)
+    report = None
+    if row["result_state"] is not None:
+        report = {"code": row["result_code"], "reported_at": row["reported_at"], "verified": False}
+        if pve_is_pull(row):
+            report |= {"verified": row["result_verified"] == 1, "execution_source": "executor"}
     return {
         "request_id": row["request_id"],
         "action": row["action"],
@@ -1117,17 +1154,15 @@ def _agent_status_view(row: dict[str, Any]) -> dict[str, Any]:
         "reason": row["reason"],
         "status": status,
         "execution_state": execution_state,
-        "execution_report": None
-        if row["result_state"] is None
-        else {"code": row["result_code"], "reported_at": row["reported_at"], "verified": False},
+        "execution_report": report,
         "expires_at": row["expires_at"],
         "ssh_fingerprint": row["ssh_fingerprint"],
         "digest": row["digest"],
-        "certificate_fetched": picked_up,
+        "certificate_fetched": bool(row["certificate_fetched"]),
         "pickup_state": row["pickup_state"],
         "pickup_deadline": row["pickup_deadline"],
         "poll_after_seconds": poll_after_seconds(
-            status, execution_state, picked_up=picked_up, report_expected=bool(row["report_expected"])
+            status, execution_state, picked_up=pve_picked_up(row), report_expected=bool(row["report_expected"])
         ),
     }
 
@@ -1141,8 +1176,8 @@ def _browser_status(row: dict[str, Any]) -> dict[str, Any]:
         "report_state": row["result_state"],
         "poll_after_seconds": poll_after_seconds(
             row["status"],
-            row["result_state"] or "awaiting_report",
-            picked_up=bool(row["certificate_fetched"]),
+            pve_execution_state(row, int(time.time())),
+            picked_up=pve_picked_up(row),
             report_expected=bool(row["report_expected"]),
         ),
     }
@@ -1168,6 +1203,11 @@ def _notify(notifier: Notifier, store: BrokerStore, request_id: str, content: st
 def missing_report_job(store: BrokerStore) -> Job:
     """Open the case of one batch of requests whose announced report did not arrive in each step."""
     return open_cases_job(store, "pve", _MISSING_REPORT_SQL, wait=_REPORT_WAIT_SECONDS)
+
+
+def missing_result_job(store: BrokerStore) -> Job:
+    """Open the case of one batch of claimed requests whose grant ended without a result in each step."""
+    return open_cases_job(store, "pve", _MISSING_RESULT_SQL)
 
 
 def request_retention_job(store: BrokerStore, retention_seconds: int) -> Job:
@@ -1303,6 +1343,7 @@ def create_broker_app(
         store.expire_requests,
         request_expiry_job(store),
         missing_report_job(store),
+        missing_result_job(store),
         unknown_outcome_job(store),
     ]
     if unifi_policy is not None:

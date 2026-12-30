@@ -25,8 +25,38 @@ permissions:
   contents: read
 
 jobs:
+  # Runners share addresses, and the public API has a limit for each address, so these calls have a login. It is
+  # its own job, because the trial runs the source of the pull request as root and must not get a token.
+  newest-release:
+    name: newest-release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.find.outputs.version }}
+    steps:
+      - name: Find the newest public release and the attestations of its Python files
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > release.json
+          echo "version=$(jq -er '.tag_name | ltrimstr("v")' release.json)" >> "$GITHUB_OUTPUT"
+          mkdir attestations
+          jq -er '.assets[] | select(.name | startswith("privilege_broker-")) | .digest | ltrimstr("sha256:")' \
+            release.json | while read -r digest; do
+            gh api "repos/$GITHUB_REPOSITORY/attestations/sha256:$digest" > "attestations/$digest.json"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: attestations
+          path: attestations/*.json
+          if-no-files-found: error
+          overwrite: true # Another attempt of the run has the same name.
+          retention-days: 1
+
   release-trial:
     name: release-trial (${{ matrix.arch }})
+    needs: newest-release
     strategy:
       fail-fast: false
       matrix:
@@ -42,8 +72,17 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: attestations
+          path: ${{ runner.temp }}/attestations
       - name: Try the return to the public release and the update from it
-        run: sudo scripts/release_trial.sh --this-host-is-disposable
+        env:
+          VERSION: ${{ needs.newest-release.outputs.version }}
+        run: |
+          sudo PRIVILEGE_BROKER_PREVIOUS_VERSION="$VERSION" \
+            PRIVILEGE_BROKER_PREVIOUS_ATTESTATIONS="$RUNNER_TEMP/attestations" \
+            scripts/release_trial.sh --this-host-is-disposable
       - name: Show the logs of the units after a failure
         if: failure()
         run: |
