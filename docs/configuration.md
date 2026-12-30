@@ -9,14 +9,48 @@ to a real target.
 
 ## Target policy
 
-Load a deployer-owned JSON policy with `load_policy(Path(...))`. The parser
-requires version 2 and exactly the keys in [the synthetic example](../examples/pve-policy.json).
-Grants are per action and container ID. Unknown actions, boolean IDs, missing
-files and malformed policy fail. An absent grant denies the operation.
+Load a deployer-owned JSON policy with `load_policy(Path(...))`. The canonical
+loader accepts schema `version: 2` and `version: 3`, failing closed on
+unreadable files, duplicate JSON keys, missing or unknown keys, boolean IDs,
+excluded actions, or malformed values. An absent grant denies the operation.
 
-The closed operation set is container start, stop, reboot, shutdown, snapshot
-and broker-snapshot pruning. Policy can narrow this set, not add actions. The
-dispatcher enforces retention against broker-owned snapshots.
+- **Version 2** ([synthetic example](../examples/pve-policy.json)): requires
+  exact keys `version`, `grants`, and `snapshot_retention_days`. It grants only
+  per-container `ct.*` mutations (`ct.start`, `ct.stop`, `ct.reboot`,
+  `ct.shutdown`, `ct.snapshot`, `ct.snapshot_prune`) and produces empty `vm`
+  mutations, empty `denied_targets`, and zero implicit read grants.
+- **Version 3** ([synthetic example](../examples/pve-policy-v3.json)): requires
+  exact top-level keys `version`, `denied_targets`, `mutations`, `reads`, and
+  `limits`:
+  - `denied_targets` (`ct`, `vm`): lists of positive integer guest IDs that
+    always win. Any overlap between `denied_targets` and a grant in `mutations`
+    or `reads` in the matching guest namespace fails closed at load time.
+  - `mutations` (`ct`, `vm`): per-namespace action-to-ID maps. `ct` accepts the
+    six `ct.*` lifecycle/snapshot actions; `vm` accepts the matching six `vm.*`
+    actions.
+  - `reads` (`ct`, `vm`, `host_units`): R1 read grants only (`ct.logs`,
+    `ct.docker_logs`, `ct.service_status`, `backup.verify`, `backup.app_status`
+    under `ct`; `vm` is empty). `host_units` accepts strict systemd `.service`,
+    `.timer`, or `.socket` names with no globs, path separators, or auth/audit
+    units (such as `sshd.service`, `ssh.service`, `systemd-logind.service`, or
+    `auditd.service`).
+  - `limits`: requires `snapshot_retention_days` plus `max_read_lines` (`<= 500`),
+    `max_read_line_chars` (`<= 2000`), `max_diagnostic_bytes` (`<= 65536`),
+    `max_inventory_bytes` (`<= 262144`), `read_timeout_seconds` (`<= 30`), and
+    `backup_verify_timeout_seconds` (`<= 240`). Deployers may tighten limits
+    downward, never above the hard ceilings.
+
+`EXCLUDED_ACTIONS` (canonical in `privilege_broker.pve.common`, re-exported by
+`privilege_broker.pve.authorization`) permanently blocks `ct.exec`, `ct.enter`,
+`ct.push`, `ct.pull`, `vm.guest_exec`, `ct.destroy`, `ct.purge`, `vm.destroy`,
+`vm.purge`, `security.revoke`, `security.reconfigure`, `iam.create`,
+`iam.update`, `iam.delete`, `acl.modify`, `token.create`, `token.revoke`, and
+any action prefixed `iam.`, `acl.`, `token.`, or `access.`.
+
+The loaded `Policy` exposes `policy_revision`, the SHA-256 digest of the
+canonicalized policy structure, distinct from schema `version` (`2` or `3`).
+The dispatcher enforces `snapshot_retention_days` against broker-owned
+snapshots.
 
 ## Approval service
 
