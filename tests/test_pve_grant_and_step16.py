@@ -68,8 +68,8 @@ def test_step_16_preserves_legacy_ssh_rows_and_adds_partial_indexes(tmp_path) ->
     _create_step_15(db)
     with closing(Store(db)) as store:
         migrations.migrate(store)
-        migrations.migrate(store)  # idempotent re-open at schema 16
-        assert migrations.schema_number(store.connection) == 16
+        migrations.migrate(store)  # idempotent re-open at the last schema step
+        assert migrations.schema_number(store.connection) == len(migrations.STEPS)
         row = dict(store.connection.execute("SELECT * FROM broker_requests WHERE request_id = 'ssh-1'").fetchone())
         assert (row["action"], row["ct_id"], row["certificate_fetched"], row["digest"]) == (
             "ct.reboot", 7001, 1, DIGEST_A

@@ -577,6 +577,23 @@ def _step_16(execute: Execute) -> None:
         execute(statement)
 
 
+def _step_17(execute: Execute) -> None:
+    """Add the end of the hold after an approval, also to the index that finds the work of a UniFi executor.
+
+    An approval that exists at the upgrade has no hold.
+    """
+    for table in ("broker_requests", "unifi_broker_requests"):
+        execute(f"ALTER TABLE {table} ADD COLUMN hold_until INTEGER")
+    execute("DROP INDEX idx_unifi_work_approved")
+    execute(
+        """
+        CREATE INDEX idx_unifi_work_approved
+            ON unifi_broker_requests (status, claimed_at, scope_key, expires_at, request_id, hold_until)
+            WHERE claimed_at IS NULL AND scope_key IS NOT NULL
+        """
+    )
+
+
 #: Step 1 is the first entry. Only append: a released step never changes.
 STEPS: tuple[Callable[[Execute], None], ...] = (
     _step_1,
@@ -595,6 +612,7 @@ STEPS: tuple[Callable[[Execute], None], ...] = (
     _step_14,
     _step_15,
     _step_16,
+    _step_17,
 )
 
 

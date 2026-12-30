@@ -251,6 +251,14 @@ Release 0.7.0 and earlier ignore the schema number and keep the columns and
 indexes without using them. A release that knows only 15 steps does not start on
 this database.
 
+Schema step 17 adds the nullable column `hold_until` to `broker_requests` and
+`unifi_broker_requests`: the first second in which a pickup is possible after an approval with a
+[hold](configuration.md#hold-after-an-approval). It also adds this column to the index
+`idx_unifi_work_approved`. An approval that exists at the upgrade has no value and thus no hold.
+Release 0.7.0 and earlier ignore the schema number and the column, so an approval that is on hold
+can be picked up at once in such a release. A release that knows only 16 steps, for example 0.16.0,
+does not start on this database: a return needs the backup from before the upgrade.
+
 The table `broker_enrollments` stays for earlier releases. This release does not
 use it, so an enrollment that was open during the upgrade must start again.
 

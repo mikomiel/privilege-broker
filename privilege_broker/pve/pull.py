@@ -5,7 +5,8 @@ lost reply, the executor must not claim again. When the grant ended without a re
 proposal again to find out what happened. That gives no authority. Only the executor that claimed the request can
 report its result.
 
-An operator can withdraw an approval until the claim (``core.withdrawal``).
+An operator can withdraw an approval until the claim (``core.withdrawal``). During the hold after an approval, no
+executor finds or claims the request.
 
 Not there yet: the creation of pull requests and the executor program. Until then, no route creates a request that an
 executor can claim.
@@ -29,7 +30,7 @@ from ..core.canonical import canonical_json, sha256, unique_names
 from ..core.codes import Code, RefusedError
 from ..core.identity import MtlsIdentityExtractor, VerifiedClient
 from ..core.limits import agent_limit, bind_identity
-from ..core.pickup import PVE_NOT_PICKED_UP_SQL, pve_is_pull, pve_pull_grant_deadline
+from ..core.pickup import HELD_TEXT, PVE_NOT_PICKED_UP_SQL, approval_held_sql, pve_is_pull, pve_pull_grant_deadline
 from ..core.refusals import Refusal
 from ..core.signing import SigningKey
 from ..core.version import PVE_EXECUTOR_COMPONENTS, ComponentVersions
@@ -57,7 +58,7 @@ _WORK_LIMIT = 20
 _WORK_SQL = f"""
     SELECT request_id, action, ct_id, target_kind, target_id, arguments_digest, expires_at FROM broker_requests
     WHERE execution_mode = 'pull' AND status = 'approved' AND {PVE_NOT_PICKED_UP_SQL}
-      AND arguments_digest IS NOT NULL AND expires_at > ?
+      AND arguments_digest IS NOT NULL AND expires_at > ?1 AND NOT {approval_held_sql("?1")}
     ORDER BY expires_at, request_id
 """
 _RECOVER_SQL = f"""
@@ -156,6 +157,8 @@ def _claim(
         if not pve_is_pull(row):
             raise Refusal(409, Code.EXECUTION_MODE_MISMATCH, "this request is not for an executor")
         expired = row["status"] == "expired"
+        if row["pickup_state"] == "held":
+            raise Refusal(409, Code.REQUEST_STATE_CONFLICT, HELD_TEXT)
         if not expired:
             operation = _operation(row)
             if not policy.allows_mutation(**operation):
