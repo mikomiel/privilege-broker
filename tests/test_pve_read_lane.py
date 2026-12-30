@@ -220,6 +220,9 @@ _JWT = ".".join((_HEADER, "ey" + "J" + "b" * 20, "c" * 20))
         ("-----BEGIN OPENSSH " + "PRIVATE KEY-----", "-----BEGIN CERTIFICATE-----"),
         ("sent Bearer " + "a1" * 8, "the bearer authentication failed"),
         (_JWT, _HEADER),
+        # A header with white space after its brace, and then also such a payload.
+        (".".join(("ey" + "A" + "a" * 20, "ey" + "J" + "b" * 20, "c" * 20)), "a.ey" + "J" + "b" * 20),
+        (".".join(("ew" + "o" + "a" * 20, "ew" + "o" + "b" * 20, "c" * 20)), "www.framework-service.example"),
         (f"{_HEADER}.ey" + "J" + "b" * 1200 + "." + "c" * 43, f"{_HEADER}." + "b" * 1200),
         (f"{_LONG_HEADER}." + "b" * 20 + "." + "c" * 43, f"{_LONG_HEADER}." + "b" * 20),
         (f"{_HEADER}.ey" + "J" + "b" * 20, "a" * 20 + ".ey" + "J" + "b" * 20),
@@ -280,7 +283,11 @@ def test_a_credential_that_is_hidden_cut_or_in_a_member_name_blocks_the_reply() 
 
 def test_the_credential_check_is_fast_for_hostile_text() -> None:
     start = time.process_time()
-    for unit in ("eyJ", "eyJ.", "sk-", "bearer ", "-----BEGIN ", "token ", 'token="" ', "\\", "\x1b[", "\x1b("):
+    units = (
+        "eyJ", "eyJ.", "a.eyJ", "ewo.", "ewo",
+        "sk-", "bearer ", "-----BEGIN ", "token ", 'token="" ', "\\", "\x1b[", "\x1b(",
+    )
+    for unit in units:
         _build(unit * (262144 // len(unit)))
     # The linear check needs a few seconds. A quadratic check needs more than a minute.
     assert time.process_time() - start < 30

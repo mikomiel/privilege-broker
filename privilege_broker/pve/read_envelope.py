@@ -18,13 +18,16 @@ _TERMINAL_SEQUENCE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|[ -/]+[0-~])")
 
 # A second line of defence only. The typed actions and the grants of the policy are the primary control.
 # Each repetition has a limit or a fixed start, so that hostile text cannot make the check slow.
-# A JWT segment has no limit. Its pattern starts only at the start of a segment, and the lookahead finds
-# the end of the segments one time.
+# A JWT segment has no limit. The first pattern starts only at the start of a segment, and the lookahead finds
+# the end of the segments one time. The other two are for a header or a payload with white space after the
+# brace, and they start only at the start of a segment.
 _CREDENTIALS = re.compile(
     r"""
     -----BEGIN\ [A-Z0-9 ]{0,40}PRIVATE\ KEY
     | (?i:bearer)[\ \t:=]+ (?: (?=[A-Za-z._~+/-]*[0-9])[\w.~+/=-]{8} | [\w.~+/=-]{20} )
     | (?<![\w-])(?=[\w-]+\.(?:eyJ|[\w-]*\.))[\w-]*?eyJ[\w-]{8}
+    | (?<=[\w-]\.)eyJ[\w-]{8,}\.[\w-]
+    | (?<![\w-])e(?:yA|w[0ok])[\w-]{8,}\.[\w-]+\.[\w-]
     | (?<![A-Za-z0-9]) (?:
         gh[oprsu]_[A-Za-z0-9]{20} | github_pat_\w{20} | glpat-[\w-]{16} | xox[abeprs]-[\w-]{10}
         | A[KS]IA[A-Z0-9]{16} | AIza[\w-]{35} | npm_[A-Za-z0-9]{20} | hvs\.[\w-]{20}
