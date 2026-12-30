@@ -150,7 +150,10 @@ def test_the_switch_lets_exactly_one_gate_and_one_merger_run() -> None:
     )
     assert workflow("automerge.yml")["jobs"]["merge"]["if"] == "vars.MERGE_GUARD_ACTIVE != 'true'"
     assert workflow("merge-guard-review.yml")["jobs"]["gate"]["if"] == "vars.MERGE_GUARD_ACTIVE == 'true'"
-    assert workflow("merge-guard-merge.yml")["jobs"]["merge"]["if"] == "vars.MERGE_GUARD_ACTIVE == 'true'"
+    assert workflow("merge-guard-merge.yml")["jobs"]["merge"]["if"] == (
+        "vars.MERGE_GUARD_ACTIVE == 'true' && "
+        "(github.event_name != 'workflow_run' || github.event.workflow_run.event != 'schedule')"
+    )
 
 
 @pytest.mark.parametrize(
@@ -161,7 +164,7 @@ def test_the_switch_lets_exactly_one_gate_and_one_merger_run() -> None:
             "gate",
             "review",
             ["CI", "dependency-review", "Container image", "review relay"],
-            "*/5 * * * *",
+            "7 * * * *",
             {"contents": "read", "pull-requests": "read", "checks": "read", "statuses": "write"},
         ),
         (
