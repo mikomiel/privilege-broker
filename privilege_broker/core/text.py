@@ -25,3 +25,8 @@ def visible_text(text: str) -> str:
         else char
         for char in text
     )
+
+
+def visible_multiline_text(text: str) -> str:
+    """Apply ``visible_text``, but keep each line feed and each tab. For log text only."""
+    return "".join(part if part in ("\n", "\t") else visible_text(part) for part in re.split("([\n\t])", text))
