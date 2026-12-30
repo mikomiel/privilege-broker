@@ -61,9 +61,9 @@ git diff --check
   does not enable `--auto`, does not use `--admin` and does not weaken branch
   protection. When no permitted merge path exists, report the pull request
   and the tested head to the maintainer.
-- `scripts/pr_policy.py` owns the merge policy. When the repository variable
-  `MERGE_GUARD_ACTIVE` is `true`, `.github/merge-guard.toml` owns it instead, and
-  an approval must end with the line `Reviewed-Head: <full head SHA>`; see
+- `.github/merge-guard.toml` owns the merge policy (`MERGE_GUARD_ACTIVE` stays
+  `true` as the emergency kill-switch), and an approval must end with the line
+  `Reviewed-Head: <full head SHA>`; see
   `docs/maintenance/repository-standards.md` "Review and merge". Ordinary paths
   are non-executable files only: the root README and CHANGELOG, direct
   `docs/*.md` files, `docs/images/approval-page.png`, the named OpenSpec change
