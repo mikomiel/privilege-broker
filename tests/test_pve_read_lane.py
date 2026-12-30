@@ -241,9 +241,9 @@ _JWT = ".".join((_HEADER, "ey" + "J" + "b" * 20, "c" * 20))
         ("Author" + "ization: Basic eA==", "authorization failed: user unknown"),
         ("Set-Coo" + "kie: a=b", "cookie: "),
         ("APP_PASS" + "WORD=x", "APP_PASS" + "WORD_FILE=/run/x"),
-        ('{"api_' + 'key": "x"}', '{"api_' + 'key": ""}'),
-        ('{"pass' + 'word":"\\u0068unter2"}', '{"pass' + 'word":"","user":"\\u0068unter2"}'),
-        ('{"pass' + 'word":"\\"hunter2"}', '{\\"pass' + 'word\\":\\"\\"}'),
+        ('{"api_' + 'key": "x"}', '{"api_' + 'key"}'),
+        ('{"pass' + 'word":"\\u0068unter2"}', '{"pass' + 'word","user":"\\u0068unter2"}'),
+        ('{"pass' + 'word":"\\"hunter2"}', '{\\"pass' + 'word\\"}'),
         ("DB_PA" + "SS=hunter2", "DB_PA" + "SS_FILE=/run/x"),
         ("MYSQL_P" + "WD=hunter2", "P" + "WD=/srv OLDP" + "WD=/"),
         ("SECRET_KEY" + "_BASE=abcdef", "SECRET_KEY" + "_BASE_FILE=/run/x"),
@@ -279,6 +279,9 @@ def test_a_credential_that_is_hidden_cut_or_in_a_member_name_blocks_the_reply() 
         "x" * 2000 + f" {name}=x",
         {name: "x"},
         {name: '"'},
+        f'{name}="",x',
+        f'{{"{name}":\n  "x"}}',
+        {f"{name}\n": "x"},
         {name: {"value": "x"}},
         {name: [[{"value": "x"}]]},
         {"\u202e" + _JWT: None},
@@ -295,7 +298,7 @@ def test_the_credential_check_is_fast_for_hostile_text() -> None:
     start = time.process_time()
     units = (
         "eyJ", "eyJ.", "a.eyJ", "ewo.", "ewo",
-        "sk-", "bearer ", "-----BEGIN ", "token ", 'token="" ', "\\", "\x1b[", "\x1b(",
+        "sk-", "bearer ", "-----BEGIN ", "token ", '"token" ', "\\", "\x1b[", "\x1b(",
     )
     for unit in units:
         _build(unit * (262144 // len(unit)))

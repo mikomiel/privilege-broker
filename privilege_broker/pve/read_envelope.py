@@ -37,10 +37,10 @@ _CREDENTIALS = re.compile(
     | (?i: (?<![a-z])(?:authorization|cookie)
         | password | passwd | _pass | _pwd | passphrase | secret | token | credentials?
         | (?:api|access|private|secret|encryption|signing)[_-]?key(?:_base)?
-      ) \\*["']? [ \t]*[:=][ \t]*
-      # Everything after the name of a secret is a value. Only the end of the line and a pair of quotes that
-      # ends the value are empty. This list is closed, so a new form of quoting blocks.
-      (?! (?P<quote>\\*["'])(?P=quote)(?:[\s,;)}\]]|\Z) ) \S
+      # Any text after the name on the same line is a value, also a pair of quotes. After a quoted name and
+      # a colon, the value can be on a later line. This blocks some harmless text, but it has no list of forms
+      # that a new way to write a value could pass.
+      ) (?: \\*["']? [ \t]*[:=][ \t]*\S | \\*["'] [ \t]*:\s*\S )
     """,
     re.VERBOSE,
 )
@@ -112,8 +112,10 @@ def _members(value: Any, name: str) -> Iterator[str]:
     """
     if isinstance(value, dict):
         for key, item in value.items():
-            yield str(key) if item in (None, "", {}, [], ()) else f"{key}=x"
-            yield from _members(item, str(key))
+            # A line feed or a tab in a name must not separate it from its value.
+            name = re.sub(r"[\n\t]", "", str(key))
+            yield name if item in (None, "", {}, [], ()) else f"{name}=x"
+            yield from _members(item, name)
     elif isinstance(value, (list, tuple)):
         for item in value:
             yield from _members(item, name)
