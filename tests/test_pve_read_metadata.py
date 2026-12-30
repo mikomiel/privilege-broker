@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import itertools
 import json
 import os
+import socket
 import ssl
 import threading
 import time
@@ -236,10 +238,12 @@ def test_a_denied_guest_and_an_unknown_guest_give_the_same_result(server) -> Non
     refused = results()
     assert refused[0][:5] == (ReadError, ("PVE_READ_REFUSED",), {"code": "PVE_READ_REFUSED"}, None, None)
     assert len(refused[0][5]) == 1 and refused == refused[:1] * 4
-    # Also a failure of PVE gives the same result and the same call for each of them.
-    del server.replies[path]
-    failed = results()
-    assert failed[0][1] == ("PVE_READ_UNAVAILABLE",) and failed == failed[:1] * 4
+    # Also a wrong row of a denied guest, or no reply, gives the same result and the same call for each of them.
+    rows = server.replies[path]
+    for wrong in ({"vmid": 7099, "node": NODE}, {"vmid": 7099, "type": 1}, {"type": "lxc", "node": NODE}, None):
+        server.replies[path] = wrong and [wrong, *rows]
+        failed = results()
+        assert failed[0][1] == ("PVE_READ_UNAVAILABLE",) and failed == failed[:1] * 4
 
 
 def test_a_failure_for_a_permitted_guest_stays_unavailable(server) -> None:
@@ -327,7 +331,8 @@ def test_the_client_stops_an_endless_reply_after_a_fixed_number_of_bytes(server,
     monkeypatch.setattr(ssl.SSLSocket, "recv_into", counted)
     server.raw = itertools.chain([start], itertools.repeat(part))
     _unavailable(server.client, policy=replace(POLICY, limits={**POLICY.limits, "read_timeout_seconds": 5}))
-    assert _MAX_BODY_BYTES < sum(counts) < 1.5 * _MAX_BODY_BYTES
+    # Some versions of http.client stop earlier, because they limit the number of interim replies.
+    assert 0 < sum(counts) < 1.5 * _MAX_BODY_BYTES
 
 
 @pytest.mark.parametrize("start", [b"", OK + b"\r\n"], ids=["headers", "body"])
@@ -345,6 +350,29 @@ def test_the_time_limit_covers_a_reply_of_single_bytes(server, start) -> None:
     started = time.monotonic()
     _unavailable(server.client, policy=replace(POLICY, limits={**POLICY.limits, "read_timeout_seconds": 1}))
     assert 0.9 < time.monotonic() - started < 3
+    assert len(sent) > 5
+
+
+def test_the_time_limit_covers_a_slow_handshake(server) -> None:
+    sent = []
+
+    def drip(listener) -> None:
+        connection, _ = listener.accept()
+        with connection, contextlib.suppress(OSError):
+            connection.sendall(b"\x16\x03\x03\x40\x00")  # The start of a handshake record of 16 KiB.
+            for _ in range(100):
+                time.sleep(0.05)
+                connection.sendall(b"\x02")
+                sent.append(1)
+
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        thread = threading.Thread(target=drip, args=(listener,))
+        thread.start()
+        started = time.monotonic()
+        client = replace(server.client, port=listener.getsockname()[1])
+        _unavailable(client, policy=replace(POLICY, limits={**POLICY.limits, "read_timeout_seconds": 1}))
+        assert 0.9 < time.monotonic() - started < 3
+        thread.join()
     assert len(sent) > 5
 
 

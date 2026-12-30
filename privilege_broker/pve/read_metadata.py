@@ -134,8 +134,9 @@ def _guest_status(policy: Policy, request: ReadRequest, get: _Get) -> tuple[str,
     kind, guest = request.target_kind, request.target_id
     # The request does not name the node, so the cluster must say where the guest is.
     for row in _rows(get(ReadPath.CLUSTER_GUESTS)):
-        found = _integer(row.get("vmid")) == guest and _KINDS.get(_text(row.get("type"))) == kind
-        if found and not policy.is_denied(kind, guest):
+        # Check both members of each row, so that a wrong one gives the same failure for each requested guest.
+        found = (_KINDS.get(_text(row.get("type"))), _integer(row.get("vmid")))
+        if found == (kind, guest) and not policy.is_denied(kind, guest):
             node = _text(row.get("node"))
             path = ReadPath.CT_STATUS if kind == "ct" else ReadPath.VM_STATUS
             return node, _members(_GUEST, get(path, node=node, guest=guest), ("status",))
