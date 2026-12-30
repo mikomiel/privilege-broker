@@ -45,6 +45,7 @@ REPLIES = {
     f"{BASE}/lxc": [{"vmid": "7001", **CT, **FREE}, {"vmid": "7099", **CT}, {"vmid": 7099, "status": 5}],
     f"{BASE}/qemu": [{"vmid": 8001, **VM, **FREE}, {"vmid": 8099, **VM}, {"vmid": "8099", **VM}],
     "/api2/json/cluster/resources?type=vm": [
+        {"vmid": 7099, "type": "lxc", "node": NODE}, {"vmid": 8099, "type": "qemu", "node": NODE},
         {"vmid": 8001, "type": "qemu", "node": NODE}, {"vmid": 7001, "type": "lxc", "node": NODE, **FREE},
     ],
     f"{BASE}/lxc/7001/status/current": {"vmid": 7001, **CT, **FREE},
@@ -196,7 +197,8 @@ def test_a_wrong_type_makes_the_read_unavailable(server, request_, path, data) -
 
 
 def test_a_refused_read_sends_nothing(server) -> None:
-    targets = [("guest.status", "ct", 7099), ("guest.status", "vm", 8099), ("ct.logs", "ct", 7001)]
+    targets = [("guest.status", "ct", 0), ("guest.status", "node", NODE)]
+    targets += [("ct.logs", "ct", 7001), ("ct.logs", "ct", 7099)]
     targets += [("guest.list", "node", name) for name in ("..", "a/b", "a%2fb", "a\nb", "a\n", "")]
     for target in targets:
         with pytest.raises(ReadError, match="^PVE_READ_REFUSED$"):
@@ -216,15 +218,27 @@ def test_the_client_refuses_other_paths_and_parameters(server) -> None:
 
 
 def test_a_denied_guest_and_an_unknown_guest_give_the_same_result(server) -> None:
-    results = []
-    # Denied, denied, not in the cluster, and in the cluster but of the other kind.
-    for kind, guest in (("ct", 7099), ("vm", 8099), ("ct", 7500), ("vm", 7001)):
-        with pytest.raises(ReadError) as caught:
-            read_metadata(POLICY, ReadRequest("guest.status", kind, guest), server.client)
-        error = caught.value
-        results.append((type(error), error.args, vars(error), error.__cause__, error.__context__))
-    assert results == [(ReadError, ("PVE_READ_REFUSED",), {"code": "PVE_READ_REFUSED"}, None, None)] * 4
-    assert len(server.seen) == 2  # Only the guests that the policy does not deny need a network call.
+    def results() -> list:
+        found = []
+        # Denied, denied, not in the cluster, and in the cluster but of the other kind.
+        for kind, guest in (("ct", 7099), ("vm", 8099), ("ct", 7500), ("vm", 7001)):
+            server.seen.clear()
+            with pytest.raises(ReadError) as caught:
+                read_metadata(POLICY, ReadRequest("guest.status", kind, guest), server.client)
+            error = caught.value
+            found.append((type(error), error.args, vars(error), error.__cause__, error.__context__, list(server.seen)))
+        return found
+
+    path = "/api2/json/cluster/resources?type=vm"
+    # The policy, and not the cluster, must hide a denied guest.
+    assert {7099, 8099} <= {row["vmid"] for row in server.replies[path]}
+    refused = results()
+    assert refused[0][:5] == (ReadError, ("PVE_READ_REFUSED",), {"code": "PVE_READ_REFUSED"}, None, None)
+    assert len(refused[0][5]) == 1 and refused == refused[:1] * 4
+    # Also a failure of PVE gives the same result and the same call for each of them.
+    del server.replies[path]
+    failed = results()
+    assert failed[0][1] == ("PVE_READ_UNAVAILABLE",) and failed == failed[:1] * 4
 
 
 def test_a_failure_for_a_permitted_guest_stays_unavailable(server) -> None:

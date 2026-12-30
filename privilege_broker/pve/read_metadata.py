@@ -1,8 +1,8 @@
 """The R0 reads: structural metadata from the PVE API, only the members that are named here.
 
 An unknown member is dropped. A known member with a wrong type makes the read unavailable.
-``guest.status`` gives the same refusal for a denied guest and for a guest that is not in the cluster, but a
-denied guest needs no network call, so the response time, or a failure of PVE, can still show the difference.
+For ``guest.status``, a denied guest and a guest that is not in the cluster cause the same network call and
+give the same result, also during a failure of PVE. So a caller cannot find the denied guests.
 """
 
 from __future__ import annotations
@@ -134,11 +134,12 @@ def _guest_status(policy: Policy, request: ReadRequest, get: _Get) -> tuple[str,
     kind, guest = request.target_kind, request.target_id
     # The request does not name the node, so the cluster must say where the guest is.
     for row in _rows(get(ReadPath.CLUSTER_GUESTS)):
-        if _integer(row.get("vmid")) == guest and _KINDS.get(_text(row.get("type"))) == kind:
+        found = _integer(row.get("vmid")) == guest and _KINDS.get(_text(row.get("type"))) == kind
+        if found and not policy.is_denied(kind, guest):
             node = _text(row.get("node"))
             path = ReadPath.CT_STATUS if kind == "ct" else ReadPath.VM_STATUS
             return node, _members(_GUEST, get(path, node=node, guest=guest), ("status",))
-    # The same result as for a denied guest, so a caller cannot find the denied guests.
+    # The guest does not exist, or the policy denies it.
     raise ReadError(ReadCode.REFUSED)
 
 
@@ -199,9 +200,11 @@ _READERS = {
 def read_metadata(policy: Policy, request: ReadRequest, client: PveReadClient) -> dict[str, Any]:
     """Return the ``pve-read.v1`` reply of one R0 action, or raise ``ReadError``.
 
-    A refused request causes no network call. One time limit covers all calls of the read.
+    A refused request causes no network call, except ``guest.status`` for a denied guest: an early refusal
+    would show that it is denied. One time limit covers all calls of the read.
     """
-    authorize_read(policy, request)
+    if not (request.action == "guest.status" and request.names_guest):
+        authorize_read(policy, request)
     if request.action not in METADATA_ACTIONS:
         raise ReadError(ReadCode.REFUSED)
     deadline = time.monotonic() + _limit(policy, "read_timeout_seconds")

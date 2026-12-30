@@ -88,9 +88,9 @@ def test_diagnostics_need_a_version_3_grant() -> None:
         ("host.logs", "node", "pveproxy.service", "R1"),
         ("ct.logs", "ct", True, "R1"),
         ("ct.logs", "ct", 0, "R1"),
-        # Without its reader, the status of one guest is refused for each guest, not only for a denied one.
-        ("guest.status", "ct", 7001, "R2"),
-        ("guest.status", "ct", 7099, "R2"),
+        ("guest.status", "ct", 7099, "R0"),
+        ("guest.status", "vm", 8099, "R0"),
+        ("guest.status", "ct", 0, "R0"),
         ("node.status", "node", "a/../b", "R0"),
         ("node.status", "node", f"{NODE}\n", "R0"),
         ("ct.environment", "ct", 7001, "R2"),
