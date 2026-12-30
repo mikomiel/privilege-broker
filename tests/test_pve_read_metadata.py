@@ -247,13 +247,17 @@ def test_a_denied_guest_and_an_unknown_guest_give_the_same_result(server) -> Non
         assert failed[0][1] == ("PVE_READ_UNAVAILABLE",) and failed == failed[:1] * 4
 
 
-def test_a_backup_list_above_its_cap_stops_the_collection(server) -> None:
+@pytest.mark.parametrize(
+    "member", [{}, {"format": "x" * 90}, {"verification": {"state": "x" * 90}}], ids=["names", "format", "state"]
+)
+def test_a_backup_list_above_its_cap_stops_the_collection(server, member) -> None:
     names = [f"store-{number}" for number in range(40)]
     server.replies[f"{BASE}/storage"] = [{"storage": name, **STORE, "active": 1, "enabled": 1} for name in names]
     for name in names:
-        row = {"volid": VOLUME.replace("store-a", name), "vmid": 7001, "subtype": "lxc"}
-        server.replies[f"{BASE}/storage/{name}/content?content=backup"] = [row] * 10
-    policy = replace(POLICY, limits={**POLICY.limits, "max_inventory_bytes": 1000})
+        row = {"volid": VOLUME.replace("store-a", name), "vmid": 7001, "subtype": "lxc", **member}
+        server.replies[f"{BASE}/storage/{name}/content?content=backup"] = [row] * 4
+    # Eight rows with only names are above this cap, and five rows with a long member.
+    policy = replace(POLICY, limits={**POLICY.limits, "max_inventory_bytes": 900})
     with pytest.raises(ReadError, match="^PVE_READ_TRUNCATED$"):
         read_metadata(policy, ReadRequest("backup.list", "node", NODE), server.client)
     assert len(server.seen) == 3  # The storages, and only the first two of them.

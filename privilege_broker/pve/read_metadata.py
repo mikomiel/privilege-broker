@@ -7,6 +7,7 @@ give the same result, also during a failure of PVE. So a caller cannot find the 
 
 from __future__ import annotations
 
+import json
 import math
 import re
 import time
@@ -16,7 +17,7 @@ from typing import Any
 
 from .common import Policy
 from .read_client import PveReadClient, ReadPath
-from .read_envelope import _limit, build_envelope
+from .read_envelope import _limit, _size, build_envelope
 from .read_policy import METADATA_ACTIONS, ReadCode, ReadError, ReadRequest, authorize_read
 
 #: Gets one path before the time limit of the complete read.
@@ -176,8 +177,8 @@ def _backup_list(policy: Policy, request: ReadRequest, get: _Get) -> tuple[str, 
     node = str(request.target_id)
     backups: list[dict[str, Any]] = []
     unread = []
-    # The reply contains both names of each backup, so below zero it is above its cap. Stop then, and do not
-    # collect the backups of all storages first. The time limit covers the number of the calls.
+    # The reply contains each collected row, so below zero it is above its cap. Stop then, and do not collect
+    # the backups of all storages first. The time limit covers the number of the calls.
     space = _limit(policy, "max_inventory_bytes")
     for storage in _storages(node, get):
         name = storage["storage"]
@@ -191,10 +192,11 @@ def _backup_list(policy: Policy, request: ReadRequest, get: _Get) -> tuple[str, 
             # A backup without a proved guest can belong to a denied one, so it is left out also.
             if found and not policy.is_denied(*found):
                 kind, guest = found
-                space -= len(name) + len(row["volid"])
+                backup = {"storage": name, "vmid": guest, "kind": kind, **_members(_BACKUP, row, ("volid",))}
+                space -= _size(json.dumps(backup, ensure_ascii=False, separators=(",", ":")))
                 if space < 0:
                     raise ReadError(ReadCode.TRUNCATED)
-                backups.append({"storage": name, "vmid": guest, "kind": kind, **_members(_BACKUP, row, ("volid",))})
+                backups.append(backup)
     return node, {"backups": backups, "unread_storages": unread}
 
 
