@@ -16,6 +16,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from free_ports import free_ports
 from test_pve_webauthn import SoftwareAuthenticator
 
 DEMO = Path(__file__).resolve().parents[1] / "examples" / "demo.py"
@@ -31,9 +32,7 @@ class Demo:
     def __init__(self, directory: Path, *command: str, **environment: str) -> None:
         self.temporary, self.output = directory / "tmp", directory / "output"
         self.temporary.mkdir()
-        with closing(socket.socket()) as probe:
-            probe.bind(("127.0.0.1", 0))
-            self.port = probe.getsockname()[1]
+        (self.port,) = free_ports(1)
         # Settings of the shell that must not reach the service or its caller.
         shell = {"PVE_BROKER_NOTIFY_WEBHOOK_FILE": "/missing", "UVICORN_PORT": "1", "http_proxy": "http://127.0.0.1:1"}
         with self.output.open("w") as output:

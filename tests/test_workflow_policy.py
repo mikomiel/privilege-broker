@@ -125,7 +125,7 @@ def test_the_merge_guard_policy_is_exactly_the_intended_one() -> None:
                 "reviewer_login": "ecomwizards-gandalf[bot]",
                 "reviewer_type": "Bot",
                 "require_app_approval": False,
-                "required_checks": ["checks", "public-content", "dependency-review"],
+                "required_checks": ["checks", "public-content", "dependency-review", "go"],
                 "gate_context": "review",
                 "review_workflow": "merge-guard-review.yml",
                 "merge_workflow": "merge-guard-merge.yml",
@@ -190,6 +190,17 @@ def test_the_review_relay_holds_no_permission_and_wakes_on_a_new_base() -> None:
     assert job["steps"] == [{"run": 'echo "Pull request or review event received"'}]
 
 
+@pytest.mark.parametrize("name", ["checks", "checks-python-3-11"])
+def test_both_test_jobs_run_the_complete_suite_in_parallel_with_a_margin(name: str) -> None:
+    """One process needed up to 15 minutes, so a slow runner reached the limit of the job."""
+    job = workflow("ci.yml")["jobs"][name]
+    tests = [step for step in job["steps"] if "pytest" in step.get("run", "")]
+    # The exact step: no path or marker that leaves tests out, no `if` and no `continue-on-error`.
+    assert [step["run"] for step in tests] == ["uv run python -m pytest -q -n auto"]
+    assert set(tests[0]) == {"name", "run"}
+    assert job["timeout-minutes"] == 25
+
+
 def test_validation_ci_is_read_only_and_runs_the_declared_checks() -> None:
     document = workflow("ci.yml")
     assert document["permissions"] == {"contents": "read"}
@@ -200,7 +211,6 @@ def test_validation_ci_is_read_only_and_runs_the_declared_checks() -> None:
         assert job.get("permissions") is None
     commands = [step["run"] for step in jobs["checks"]["steps"] if "run" in step]
     assert "uv run ruff check ." in commands
-    assert "uv run python -m pytest -q" in commands
     assert "uv sync --frozen" in commands
     checkout = next(step for step in jobs["checks"]["steps"] if step.get("uses", "").startswith("actions/checkout@"))
     assert checkout["with"]["persist-credentials"] is False
