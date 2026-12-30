@@ -172,6 +172,17 @@ jobs:
         with:
           go-version-file: mcp-server/go.mod
           cache: false
+      - name: Restore Go cache
+        id: go-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        continue-on-error: true
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ runner.os }}-go-${{ hashFiles('mcp-server/go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-go-
       - name: Check the module
         uses: mikomiel/merge-guard/actions/go-check@9d474725e7ae5af4f90868de7e9c33be24eaaae9  # v0.22.0
         with:
@@ -201,6 +212,18 @@ jobs:
           uv sync --frozen
           PRIVILEGE_BROKER_MCP="$RUNNER_TEMP/mcp-server/privilege-broker-mcp_0.0.0_linux_amd64/privilege-broker-mcp" \
             uv run python -m pytest -q tests/test_mcp_server.py
+      # GitHub Actions scopes pull_request cache writes strictly to refs/pull/<n>/merge,
+      # so PRs cannot populate caches restored by main or sibling PRs; only protected
+      # push runs on refs/heads/main write to main's cache scope.
+      - name: Save Go cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        continue-on-error: true
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ runner.os }}-go-${{ hashFiles('mcp-server/go.sum') }}
 
   # The version rule of docs/upgrading.md: the published components of the previous minor release
   # work with the service of this commit.
