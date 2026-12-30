@@ -14,8 +14,6 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-from .client import BrokerClientConfig
-
 
 class ConfigurationError(ValueError):
     """The environment does not describe a complete configuration."""
@@ -93,14 +91,3 @@ def positive_seconds(value: str) -> float:
     if not math.isfinite(seconds) or seconds <= 0:
         raise ValueError
     return seconds
-
-
-def client_config(env: Environment, component: str) -> Callable[[], BrokerClientConfig]:
-    """Read the broker endpoint and mTLS trust; build it after ``env.check()``."""
-    values = {
-        "broker_url": env.read("PVE_BROKER_URL", https_url, "an https:// URL"),
-        "cert_path": env.read("PVE_BROKER_MTLS_CERT_PATH", absolute_path, "an absolute path"),
-        "key_path": env.read("PVE_BROKER_MTLS_KEY_PATH", absolute_path, "an absolute path"),
-        "ca_path": env.read("PVE_BROKER_TLS_CA_PATH", absolute_path, "an absolute path", default=None),
-    }
-    return lambda: BrokerClientConfig(**values, component=component)
