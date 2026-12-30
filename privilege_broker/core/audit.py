@@ -45,6 +45,7 @@ EVENTS = frozenset(
         "passkey_renamed",
         "passkey_revoked",
         "passkey_without_admin",
+        "pve_execution_claimed",
         "pve_execution_uncertain",
         "pve_outcome_checked",
         "pve_requests_pruned",
