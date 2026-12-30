@@ -22,13 +22,13 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from ..core.pickup import PVE_PICKUP_WINDOW_SECONDS
+from ._client_settings import client_config
 from ._paths import existing_directory, require_access, require_creatable
 from .client import BrokerClient, BrokerClientConfig
 from .environment import (
     ConfigurationError,
     Environment,
     absolute_path,
-    client_config,
     port_number,
     positive_seconds,
 )
