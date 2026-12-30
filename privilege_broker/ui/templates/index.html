@@ -247,6 +247,7 @@ const approvalBadge = status => {
 };
 const execBadge = item => {
   const executor = item.execution_mode === 'ssh' ? 'worker' : 'executor';
+  if (item.pickup_state === 'held') return el('span', 'pill warn', 'On hold until ' + new Date(item.hold_until * 1000).toLocaleTimeString());
   if (item.pickup_state === 'waiting') return el('span', 'pill info', 'Waiting for ' + executor);
   if (item.pickup_state === 'expired_unused') return el('span', 'pill warn', 'Approval unused');
   if (item.pickup_state === 'withdrawn') return el('span', 'pill neutral', 'Approval withdrawn');
