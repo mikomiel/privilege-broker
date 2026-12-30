@@ -14,13 +14,13 @@ import subprocess
 import threading
 import time
 from collections.abc import Iterator
-from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from cryptography import x509
+from free_ports import free_ports
 from test_first_installation import ROOT, TRUSTED, _guide_blocks, _ports, host  # noqa: F401
 
 from privilege_broker.pve.service import create_broker_app_from_env
@@ -75,16 +75,6 @@ def _certificates(folder: Path) -> Path:
     return folder
 
 
-def _free_ports(count: int) -> tuple[int, ...]:
-    with ExitStack() as stack:
-        ports = []
-        for _ in range(count):
-            listener = stack.enter_context(socket.socket())
-            listener.bind(("127.0.0.1", 0))
-            ports.append(listener.getsockname()[1])
-        return tuple(ports)
-
-
 @pytest.fixture(scope="module")
 def certificates(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
     folder = tmp_path_factory.mktemp("frontend")
@@ -98,7 +88,7 @@ def proxy(request, certificates, tmp_path_factory: pytest.TempPathFactory) -> It
     upstream.seen = []
     threading.Thread(target=upstream.serve_forever, daemon=True).start()
 
-    browser_port, agent_port = _free_ports(2)
+    browser_port, agent_port = free_ports(2)
     ports = {"443": browser_port, "8443": agent_port}
     text = (ROOT / "examples/frontend" / file).read_text()
     changes = [(listen.format(old), local.format(new)) for old, new in ports.items()]
@@ -309,41 +299,3 @@ def test_a_body_above_256_kib_does_not_reach_the_service(proxy) -> None:
         status = _send(proxy, port, path, [("Transfer-Encoding", "chunked")], "POST", chunked=chunk)
         assert status == (413 if proxy.kind == "nginx" else 411)
         assert proxy.seen == []
-
-
-def test_free_ports_keeps_sockets_open_until_all_are_bound(monkeypatch: pytest.MonkeyPatch) -> None:
-    open_ports: set[int] = set()
-
-    class ReusingSocket:
-        def __init__(self) -> None:
-            self.port: int | None = None
-
-        def __enter__(self) -> "ReusingSocket":
-            return self
-
-        def __exit__(self, *args: object) -> None:
-            if self.port is not None:
-                open_ports.discard(self.port)
-                self.port = None
-
-        def bind(self, address: tuple[str, int]) -> None:
-            assert address == ("127.0.0.1", 0)
-            port = 40000
-            while port in open_ports:
-                port += 1
-            open_ports.add(port)
-            self.port = port
-
-        def getsockname(self) -> tuple[str, int]:
-            assert self.port is not None
-            return ("127.0.0.1", self.port)
-
-    with monkeypatch.context() as mp:
-        mp.setattr(socket, "socket", ReusingSocket)
-        assert _free_ports(2) == (40000, 40001)
-        assert open_ports == set()
-
-    real_ports = _free_ports(8)
-    assert len(real_ports) == 8
-    assert len(set(real_ports)) == 8
-    assert all(isinstance(port, int) and port > 0 for port in real_ports)
