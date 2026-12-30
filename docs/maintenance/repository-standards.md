@@ -27,31 +27,25 @@ enforcement, conversation resolution and force-push/deletion protection.
 The native approval count is zero: the required `review` status enforces
 exact-head independent approval instead of requesting a second native approval.
 The configured independent reviewer is the Gandalf App. Trusted
-`review-gate` and `automerge` workflows read their policy from the default
-branch and re-read immutable refs, complete CI, reviews and changed paths.
-They never execute PR-head code with a write token. Review events are only
-a signal to re-read metadata, not proof of approval.
+`merge-guard review` and `merge-guard merge` workflows read their policy from
+the default branch and re-read immutable refs, complete CI, reviews and changed
+paths. They never execute PR-head code with a write token. Review events are
+only a signal to re-read metadata, not proof of approval.
 
-The repository variable `MERGE_GUARD_ACTIVE` selects the merge automation.
-Exactly one of the two runs:
+The repository variable `MERGE_GUARD_ACTIVE` acts as the emergency kill-switch:
+it stays `true` while `merge-guard review` and `merge-guard merge` are active.
+Setting it to any other value pauses both workflows. Only the maintainer
+changes the variable. `.github/merge-guard.toml` owns the merge policy. Every
+approval, also one from a maintainer, must end with the line
+`Reviewed-Head: <full head SHA>` and must not be edited later. A new head needs
+a new approval, and so does a change of the base branch. A person merges every
+pull request from a fork, whatever it changes.
 
-| Value | Workflows | Policy |
-|---|---|---|
-| unset, or not `true` | `review-gate`, `automerge` | `scripts/pr_policy.py` |
-| `true` | `merge-guard review`, `merge-guard merge` | `.github/merge-guard.toml` |
-
-Only the maintainer changes the variable. Both policies have the same ordinary
-paths. With `true`, every approval, also one from a maintainer, must end with the
-line `Reviewed-Head: <full head SHA>` and must not be edited later. A new head
-needs a new approval, and so does a change of the base branch. A person merges every
-pull request from a fork, whatever it changes. When the policy changes, change both
-files until the previous automation is removed.
-
-With `true`, an automated merge writes the squash commit from the title and the
-description of the pull request. Messages of the branch commits do not go into
-it, and `Co-authored-by` lines are left out. Release-please reads that commit, so
-put a footer such as `BREAKING CHANGE:` at the start of a line in the
-description. A merge by a person uses the text from the repository settings.
+An automated merge writes the squash commit from the title and the description
+of the pull request. Messages of the branch commits do not go into it, and
+`Co-authored-by` lines are left out. Release-please reads that commit, so put a
+footer such as `BREAKING CHANGE:` at the start of a line in the description. A
+merge by a person uses the text from the repository settings.
 
 Only root README/CHANGELOG, direct `docs/*.md`, `docs/images/approval-page.png`,
 the named OpenSpec change documents, `tests/schemas/*.sql` and `tests/vectors/*.json`
@@ -78,8 +72,7 @@ or `--admin` and does not change branch protection.
 These always stay with a person:
 
 - release pull requests;
-- `.github/` and the rules of merge, review and CI (`scripts/pr_policy.py`,
-  `.github/merge-guard.toml`);
+- `.github/` and the rules of merge, review and CI (`.github/merge-guard.toml`);
 - the packaging and release rules;
 - the scanner policy (`.gitleaks.toml`, `scripts/check_estate_identifiers.py`);
 - the agent instructions (`AGENTS.md` and each file that loads it);
