@@ -125,7 +125,7 @@ def test_the_merge_guard_policy_is_exactly_the_intended_one() -> None:
                 "reviewer_login": "ecomwizards-gandalf[bot]",
                 "reviewer_type": "Bot",
                 "require_app_approval": False,
-                "required_checks": ["checks", "public-content", "dependency-review"],
+                "required_checks": ["checks", "public-content", "dependency-review", "go"],
                 "gate_context": "review",
                 "review_workflow": "merge-guard-review.yml",
                 "merge_workflow": "merge-guard-merge.yml",

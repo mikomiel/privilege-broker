@@ -193,7 +193,7 @@ the client, the policy command and the other `privilege-broker-state` commands n
 | Audit command | `privilege-broker-audit export` or `verify` | Copy new audit rows to files, or compare the files with the database; it only reads the database |
 | Policy command | `privilege-broker-pve-policy compare` | Compare the effective policy of the broker file and of a dispatcher file; it reads the two files only |
 | Target dispatcher | `privilege-broker-dispatcher` or `python -m privilege_broker.pve.dispatcher` | Verify the lease, claim it durably, run one fixed argv or the policy-bounded prune |
-| Policy and lease helpers | `privilege_broker.pve.common`, `privilege_broker.pve.authorization` | Version 2 policy, canonical payloads, lease signing and verification, certificate argv |
+| Policy and lease helpers | `privilege_broker.pve.common`, `privilege_broker.pve.authorization` | Version 2 and 3 policy, canonical payloads, lease signing and verification, certificate argv |
 | Notifications | `privilege_broker.notifications` | Server-owned Discord or ntfy delivery with credential-safe errors |
 | Updater command | `privilege-broker-updater check` or `apply` | Report an approved and attested newer release (`check` also names a newer public release) and change nothing, or install it with a backup, a closed trial and a return; `apply` runs as root |
 | Component update | `privilege-broker-updater upgrade X.Y.Z` | Install a release of the bridge, the worker and the MCP server on their host after a question, with a trial of the worker and a return; runs as root in a terminal |
@@ -319,7 +319,7 @@ of a request is not durable. Product acceptance remains incomplete.
 
 The dispatcher is the authoritative target-side boundary. It re-verifies the
 lease signature, audience, profile, TTL, execution digest and scope, then
-re-reads the same version 2 policy the broker used. Only then does it check
+re-reads the target policy from the node's own file. Only then does it check
 container locality, so a wrong node answers `not_on_this_node` (exit 3) before
 touching the claim store and the worker may present the same lease to the next
 node. It then claims the lease with an atomic `INSERT OR IGNORE` before running
