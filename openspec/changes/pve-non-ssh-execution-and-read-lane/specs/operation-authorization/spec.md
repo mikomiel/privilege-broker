@@ -43,11 +43,15 @@ Authorization specifications and approval views MUST distinguish what the broker
 ## MODIFIED Requirements
 
 ### Requirement: Authorization is scoped and verifiable
-Authorization MUST be short-lived, signed and bound to the approved request, execution arguments (or canonical `pve-proposal-v1` digest), policy version, executor audience (or bound `executor` mTLS identity in `pve-grant-v1`) and one dispatch. Executors MUST reject invalid signatures, incompatible schemas, wrong audiences or executor identities, altered arguments, expired authorization (`now >= expires_at`), and scope outside current policy or inside `denied_targets`.
+Authorization MUST be short-lived, signed and bound to the approved request (`request_digest`, matching `broker_requests.digest`), canonical execution arguments (`arguments_digest`, stored separately in `broker_requests.arguments_digest` for `pull` requests), `policy_version` (integer `2` or `3` in `pve-grant-v1`, with optional `policy_revision` for `#143`), executor audience (or bound `executor` mTLS identity in `pve-grant-v1`) and one dispatch. Executors MUST reject invalid signatures, incompatible schemas, mismatched `policy_version` (or pinned `policy_revision`), wrong audiences or executor identities, altered arguments, expired authorization (`now >= expires_at`), and scope outside current policy or inside `denied_targets`.
 
 #### Scenario: Authorized arguments are altered
 - **WHEN** a valid authorization for one target is presented for another target
 - **THEN** the executor rejects it without performing an operation
+
+#### Scenario: Pull grant carries a mismatched policy version
+- **WHEN** a `pve-grant-v1` carries `policy_version: 2` and the executor runs Policy `version: 3` (or vice versa)
+- **THEN** the executor rejects it without persisting an executable claim or dispatching
 
 #### Scenario: Pull grant is presented to the wrong executor
 - **WHEN** a `pve-grant-v1` signed for `pve-node-a.example.test` is verified by `pve-node-b.example.test`

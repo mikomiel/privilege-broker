@@ -22,12 +22,12 @@ When the broker runs with `PVE_BROKER_EXECUTION_MODE=pull`, `POST /v1/broker/req
 - **WHEN** a caller passes `limit` greater than 100 or less than 1
 - **THEN** the broker refuses with HTTP 422 (`invalid_request`)
 
-### Requirement: Status replies distinguish verified executor results and live pull execution
-For `execution_mode = 'pull'`, `GET /v1/broker/requests/{request_id}` MUST expose `execution_mode: "pull"`, report `execution_state: "executing"` with `poll_after_seconds: 15` while `claimed_at IS NOT NULL` and `now < grant_expires_at` and no result exists, and report `execution_report.verified: true` with `execution_source: "executor"` when `claimed_by` has submitted a result. Legacy `execution_mode = 'ssh'` rows MUST keep `execution_mode: "ssh"` (even if stored as `NULL` prior to schema step 16) and `execution_report.verified: false`.
+### Requirement: Status replies distinguish verified executor results and claim-only pull state
+For `execution_mode = 'pull'`, `GET /v1/broker/requests/{request_id}` MUST expose `execution_mode: "pull"`, report `execution_state: "claimed"` (indicating a recorded broker claim, **not** confirmed dispatch start; PVE does not emit `"executing"` per `privilege_broker/pve/service.py:221-222`) with `poll_after_seconds: 15` while `claimed_at IS NOT NULL`, `now < grant_expires_at`, and no result exists, and report `execution_report.verified: true` with `execution_source: "executor"` when `claimed_by` has submitted a result. `digest` MUST continue to carry the canonical request/approval display digest (`broker_requests.digest`), distinct from `arguments_digest`. Legacy `execution_mode = 'ssh'` rows MUST keep `execution_mode: "ssh"` (even if stored as `NULL` prior to schema step 16) and `execution_report.verified: false`.
 
-#### Scenario: Pull request is claimed and running
-- **WHEN** the requester polls status while the grant is live and no result has arrived
-- **THEN** the reply reports `execution_state: "executing"`, `pickup_state: "picked_up"`, and `poll_after_seconds: 15`
+#### Scenario: Pull request is claimed with no result yet
+- **WHEN** the requester polls status while the grant is live and no result has arrived (including when the claim response was lost)
+- **THEN** the reply reports `execution_state: "claimed"`, `pickup_state: "picked_up"`, and `poll_after_seconds: 15` without claiming dispatch started
 
 #### Scenario: Legacy SSH row is read after schema step 16 upgrade
 - **WHEN** a requester reads a row written before step 16 where `execution_mode` is `NULL`

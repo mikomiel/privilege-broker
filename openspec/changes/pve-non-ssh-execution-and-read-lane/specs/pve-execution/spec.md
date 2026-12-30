@@ -23,14 +23,14 @@ Before calling `POST /v1/pve/requests/{request_id}/claim`, `privilege-broker-pve
 - **THEN** the executor does not dispatch, does not reassign the request to another node, and reports `refused` with code `TARGET_MOVED`
 
 ### Requirement: Pull claims issue one short-lived `pve-grant-v1` and never re-grant
-The broker MUST reserve an approved unclaimed `pull` request atomically in SQLite (`WHERE request_id = :id AND execution_mode = 'pull' AND status = 'approved' AND claimed_at IS NULL AND COALESCE(certificate_fetched, 0) = 0 AND expires_at > :now`, checking `rowcount == 1`) before signing an Ed25519 `pve-grant-v1` grant (`schema`, `request_id`, `approval_id`, `executor`, `arguments_digest`, `issued_at`, `expires_at`) with TTL at most 90 seconds. The executor MUST verify the signature, schema, `executor == local_identity`, `request_id`, recomputed `arguments_digest`, `issued_at <= now < expires_at`, `expires_at - issued_at <= 90`, and local Policy v3 before persisting the durable local claim (`ClaimStore` with `PRAGMA synchronous=FULL`) or dispatching.
+The broker MUST persist `arguments_digest` separately from `broker_requests.digest` (the canonical request/approval display digest) on every `pull` request and verify recomputed `arguments_digest` against `row["arguments_digest"]` at `/claim`. The broker MUST reserve an approved unclaimed `pull` request atomically in SQLite (`WHERE request_id = :id AND execution_mode = 'pull' AND status = 'approved' AND claimed_at IS NULL AND COALESCE(certificate_fetched, 0) = 0 AND expires_at > :now`, checking `rowcount == 1`) before signing an Ed25519 `pve-grant-v1` grant (`schema`, `request_id`, `approval_id`, `request_digest`, `arguments_digest`, `executor`, `policy_version`, `policy_revision`, `issued_at`, `expires_at`) with TTL at most 90 seconds. The executor MUST verify the signature, schema, `executor == local_identity`, `request_id`, `request_digest` format, recomputed `arguments_digest`, `policy_version == local_policy.version` (and `policy_revision` when configured/pinned for `#143`), `issued_at <= now < expires_at`, `expires_at - issued_at <= 90`, and local Policy v3 before persisting the durable local claim (`ClaimStore` with `PRAGMA synchronous=FULL`) or dispatching.
 
 #### Scenario: Claim reply is lost
 - **WHEN** the broker commits the claim and returns `pve-grant-v1` but the response is lost
 - **THEN** any second `/claim` call is refused with HTTP 409 (`request_state_conflict`), no second grant is minted, and recovery is available only via read-only `/recovery` after `grant_expires_at <= now`
 
-#### Scenario: Grant is tampered or addressed to another executor
-- **WHEN** a presented grant fails signature, digest, executor-identity, TTL, expiry, or Policy v3 verification
+#### Scenario: Grant is tampered, mismatched in policy version, or addressed to another executor
+- **WHEN** a presented grant fails signature, `request_digest`/`arguments_digest`, `policy_version`/`policy_revision`, executor-identity, TTL, expiry, or Policy v3 verification
 - **THEN** the executor refuses dispatch without writing an executable claim
 
 ### Requirement: Durable UPID tracking and read-only recovery prevent blind redispatch

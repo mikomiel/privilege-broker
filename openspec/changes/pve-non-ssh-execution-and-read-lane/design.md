@@ -103,6 +103,7 @@ Forward-only SQLite migration step 16 in `privilege_broker/core/migrations.py` (
 - `target_kind TEXT` (`NULL` interpreted as `'ct'`)
 - `target_id INTEGER` (`NULL` falls back to `ct_id`)
 - `proposal_json TEXT` (canonical `pve-proposal-v1` JSON for pull/parameterized requests; `NULL` for legacy `pve-operate-v1` rows)
+- `arguments_digest TEXT` (SHA-256 over canonical `proposal_json` computed at pull-request creation; `NULL` for legacy `pve-operate-v1` rows. Kept strictly separate from `broker_requests.digest`, which remains the canonical request/approval display digest verified by WebAuthn in `privilege_broker/pve/service.py:672,806` and rendered in `privilege_broker/ui/view_models.py:1821,1855,1867`)
 - `claimed_at INTEGER`
 - `claimed_by TEXT`
 - `grant_expires_at INTEGER`
@@ -117,7 +118,7 @@ Partial indexes (mirrors `unifi_broker_requests`):
 
 **Approval lifecycle (`status`)** stays closed: `pending`, `approved`, `denied`, `expired`, `cancelled`.
 
-**Execution lifecycle (`execution_state`)** reuses the existing `EXECUTION_STATES` set in `privilege_broker/pve/service.py`:
+**Execution lifecycle (`execution_state`)** extends `EXECUTION_STATES` in `privilege_broker/pve/service.py` with `"claimed"` (and updates `poll_after_seconds` in `privilege_broker/core/pickup.py` to return `15` for `"claimed"`). Preserving `privilege_broker/pve/service.py:221-222`, PVE does **not** emit `"executing"` because the broker cannot observe dispatch start (a lost claim reply sets `claimed_at` even though the executor never received the grant):
 
 | Mode | Pickup / Claim | Stored result | `execution_state` | `pickup_state` | `poll_after_seconds` |
 | --- | --- | --- | --- | --- | --- |
@@ -125,7 +126,7 @@ Partial indexes (mirrors `unifi_broker_requests`):
 | `ssh` | `certificate_fetched = 1` | None | `awaiting_report` | `picked_up` | `15` if `report_expected` else `null` |
 | `ssh` | `certificate_fetched = 1` | Set | Reported state (`verified: false`) | `picked_up` | `null` |
 | `pull` | `claimed_at IS NULL` | None | `not_executed` | `waiting` (if approved) / `expired_unused` / `null` | `5` (pending/waiting) / `null` |
-| `pull` | `claimed_at IS NOT NULL`, `now < grant_expires_at` | None | `executing` | `picked_up` | `15` |
+| `pull` | `claimed_at IS NOT NULL`, `now < grant_expires_at` | None | `claimed` (broker recorded a claim; NOT confirmed dispatch start) | `picked_up` | `15` |
 | `pull` | `claimed_at IS NOT NULL`, `now >= grant_expires_at` | None | `awaiting_report` (case opened via `unknown_outcome_job` -> `outcome_unknown_at`) | `picked_up` | `null` |
 | `pull` | `claimed_at IS NOT NULL` | Set | Reported state (`verified: true`, `execution_source: "executor"`) | `picked_up` | `null` |
 
@@ -160,7 +161,7 @@ WHERE request_id = :request_id
   AND expires_at > :now
 ```
 
-1. Pre-check row existence, `execution_mode == 'pull'`, policy authorization (Policy v3 + `EXCLUDED_ACTIONS` + `denied_targets`), capability match against `X-PVE-Executor-Capabilities`, and recomputed `arguments_digest == row.digest`.
+1. Pre-check row existence, `execution_mode == 'pull'`, policy authorization (Policy v3 + `EXCLUDED_ACTIONS` + `denied_targets`), capability match against `X-PVE-Executor-Capabilities`, non-null `row["arguments_digest"]`, and recomputed `sha256(canonical_json(proposal_json)) == row["arguments_digest"]` (never conflating `row["arguments_digest"]` with `row["digest"]`, which remains the canonical request/approval display digest).
 2. Execute the conditional `UPDATE` and require `cursor.rowcount == 1`; otherwise roll back and return `409` (`Code.REQUEST_STATE_CONFLICT`).
 3. Append `pve_execution_claimed` audit event inside the same transaction before signing/returning the grant (if signing raises, transaction rolls back and no claim is persisted).
 
@@ -183,13 +184,18 @@ WHERE request_id = :request_id
   "schema": "pve-grant-v1",
   "request_id": "00000000-0000-4000-8000-000000000001",
   "approval_id": "00000000-0000-4000-8000-000000000001",
+  "request_digest": "<64 lowercase hex sha256 from broker_requests.digest>",
+  "arguments_digest": "<64 lowercase hex sha256 from broker_requests.arguments_digest>",
   "executor": "pve-node-a.example.test",
-  "arguments_digest": "<64 lowercase hex sha256>",
+  "policy_version": 3,
+  "policy_revision": null,
   "issued_at": 1798625110,
   "expires_at": 1798625200
 }
 ```
 
+- `policy_version` is an integer (`2` or `3`, matching the broker's loaded policy schema version; mirrors `policy_version` in `CapabilityLease` at `privilege_broker/pve/authorization.py:250,265,305`). `policy_revision` is either `null` or the 64-character lowercase hex canonical policy SHA-256 digest (reserved for `#143`).
+- `request_digest` carries `broker_requests.digest` (binding the WebAuthn-approved request and approval display digest), while `arguments_digest` carries `broker_requests.arguments_digest` (binding the canonical execution proposal). Both are signed together.
 - Claim response body: `{"grant": <object>, "signature": "<base64 Ed25519 sig>", "proposal": <canonical proposal object>}`.
 - Note: `grant_expires_at` replaces `broker_requests.expires_at` while the claim is active (matching UniFi's `expires_at` phase rule in `core/pickup.py`) so older tooling reading only `expires_at` never mistakes an ended grant for live authority.
 
@@ -198,7 +204,7 @@ WHERE request_id = :request_id
 | Scenario | Broker state | Executor action | Guarantee |
 | --- | --- | --- | --- |
 | Claim response lost on network | `claimed_at` set, `result_state IS NULL` | Never retries `/claim` blindly; waits until `grant_expires_at <= now` and discovers `request_id` in `recover_ids` | Second grant is never minted (`409 request_state_conflict`) |
-| Executor receives invalid/tampered/expired grant | Claim may exist | Fails verification (`sig`, `schema`, `executor == local_identity`, `request_id`, `arguments_digest`, `issued_at <= now < expires_at`, `expires_at - issued_at <= 90`, Policy v3); does **not** write `ClaimStore` execute state or dispatch | Zero unauthorized dispatch; broker opens unknown-outcome case at `grant_expires_at` |
+| Executor receives invalid/tampered/expired grant | Claim may exist | Fails verification (`sig`, `schema`, `executor == local_identity`, `request_id`, `request_digest` format, recomputed `arguments_digest`, `policy_version == local_policy.version`, `policy_revision` when configured/pinned for `#143`, `issued_at <= now < expires_at`, `expires_at - issued_at <= 90`, Policy v3); does **not** write `ClaimStore` execute state or dispatch | Zero unauthorized dispatch; broker opens unknown-outcome case at `grant_expires_at` |
 | Guest moved between pre-claim check and post-claim recheck (`#133`) | `claimed_at` set | Does not dispatch; reports `refused` / `TARGET_MOVED` | No cross-node dispatch, no reassignment |
 | Executor crashes after persisting `ClaimStore` claim, before dispatch completes, **no durable UPID** | `claimed_at` set, `result_state IS NULL` | On restart/recovery (`GET /v1/pve/requests/{id}/recovery`), finds no UPID in `ClaimStore`; reports `uncertain` / `NO_UPID_AFTER_CLAIM` | Never retried, never reassigned |
 | Executor persists durable UPID before reporting, then crashes | `claimed_at` set, `result_state IS NULL` | On recovery, reads `GET /v1/pve/requests/{id}/recovery` (read-only, no new grant), queries local PVE task status/history for the stored UPID, optionally performs single-pass read-back if task exited `OK`, reports deterministic outcome (or `uncertain` if task missing/ambiguous) | Recovery never re-grants write authority or re-executes |
@@ -343,7 +349,7 @@ Parameterized actions (beyond simple lifecycle ops) use a closed versioned union
 - `target_kind` is `"ct"`, `"vm"`, or (for separately reviewed Wave 3 node ops `#404`) `"node"`.
 - `params` is validated against a closed per-action strict schema (no raw CLI flags, shell strings, or extra keys).
 - `pre_state_digest` binds the canonical pre-mutation structural state digest observed before operator approval. When present, the executor recomputes the pre-state digest locally before invoking the backend and refuses with `refused` / `PRE_STATE_MISMATCH` if drift occurred (preventing stale-approval overwrite).
-- Canonical `arguments_digest` for `pull` requests is `sha256(canonical_json(proposal))`. Legacy `ssh` requests keep `pve-operate-v1` `execution_arguments_digest(action, ct_id, version)` unchanged.
+- Canonical `arguments_digest` for `pull` requests is `sha256(canonical_json(proposal))`, persisted in `broker_requests.arguments_digest` — distinct from `broker_requests.digest` (the canonical request/approval display digest). Legacy `ssh` requests keep `pve-operate-v1` `execution_arguments_digest(action, ct_id, version)` unchanged.
 
 ## 5. Standalone Non-SSH Typed Read Lane (`#398`, `#399`)
 
@@ -412,13 +418,10 @@ Primary secret protection is **typed classification + allowlisted fields + Polic
 
 Database migrations remain strictly forward-only (`docs/database.md`).
 
-1. **Schema step 16 (additive, nullable):** take a verified pre-upgrade backup using the `docs/database.md:82-83,94-99` procedure (`umask 077`, `privilege-broker-state backup --database "$PVE_BROKER_DATABASE" > "$backup.part" && sync "$backup.part" && mv "$backup.part" "$backup" && sync .`), then deploy the broker release containing step 16 with default `PVE_BROKER_EXECUTION_MODE=ssh`. All existing rows have `execution_mode = NULL` (interpreted as `'ssh'`). Earlier step-15 releases refuse a schema-16 database per `operation-authorization`, so rolling back the binary requires restoring that pre-upgrade backup per `docs/database.md`.
+1. **Schema step 16 (additive, nullable):** stop the broker service first (`docs/database.md:23-35`), then take and verify a pre-upgrade backup using `privilege-broker-state backup --database "$PVE_BROKER_DATABASE" > "$backup.part" && sync "$backup.part" && mv "$backup.part" "$backup" && sync .` (under `umask 077`, per `docs/database.md:82-83,94-99`). Record the backup timestamp and release version, then start the broker release containing step 16 with default `PVE_BROKER_EXECUTION_MODE=ssh`. All existing rows have `execution_mode = NULL` (interpreted as `'ssh'`). Earlier step-15 releases refuse a schema-16 database at startup per `operation-authorization`.
 2. **Policy v3 & Read Lane (independent):** validate Policy v3 via canonical loader and offline comparator (`#412`) confirming identical `ct.*` mutation decisions against v2 and zero unintended grants. Deploy `privilege-broker-pve-read` and Go Read MCP independently with read-only PVE tokens.
 3. **Drain & pull cutover:** run `privilege-broker-state in-progress --database FILE` until zero `pending` or unpicked `approved` requests remain. Because `in-progress` stops counting a PVE row once `certificate_fetched = 1` (`privilege_broker/core/state_command.py:68-72`, `docs/database.md:88`), it does **not** prove post-pickup SSH execution has finished; separately wait at least the maximum SSH lease window (`300s`; certificate TTL is `120s`), confirm no active worker SSH dispatches remain on the worker host (no in-flight `input/` files or running dispatch), and inspect any unreported post-pickup SSH rows (`COALESCE(execution_mode, 'ssh') = 'ssh' AND certificate_fetched = 1 AND result_state IS NULL`) before disabling legacy SSH components. Deploy `privilege-broker-pve-executor` on target node(s), pass `--check`, switch broker to `PVE_BROKER_EXECUTION_MODE=pull` (without requiring `PVE_BROKER_CA_KEY_PATH` / `PVE_BROKER_CERT_SOURCE` / `ssh-keygen`), confirm `/ready` reports `certificate_authority: "not_required"`. Existing historical `ssh` rows remain readable and auditable with `verified: false`.
 4. **Bridge & Go MCP cutover:** switch bridge to stateless `pull` mode and Go MCP to direct mTLS mode (stdio or auth'd remote). Retire node SSH forced-command wrappers, `sudoers`, and CA key material only after separate runtime acceptance evidence passes.
-5. **Rollback (pre-retirement):**
-   - Stop accepting new `pull` requests (or wait for in-flight claims to finish / expire past `grant_expires_at` and record operator checks for any `uncertain` cases).
-   - Switch `PVE_BROKER_EXECUTION_MODE=ssh` and restore `PVE_BROKER_CA_KEY_PATH` and `PVE_BROKER_CERT_SOURCE` (kept offline during canary).
-   - Stop `privilege-broker-pve-executor` and re-enable the legacy worker/bridge SSH config.
-   - Historical `pull` rows remain `execution_mode = 'pull'` and are **never** reinterpreted as `ssh` or eligible for SSH certificates.
-   - If rolling back the broker binary itself to a step-15 release, restore the pre-upgrade database backup per `docs/database.md` (never manually downgrade `user_version`).
+5. **Rollback — two strictly separate procedures:**
+   - **(a) Pre-write binary rollback (zero post-backup writes only):** permitted **only** if the upgraded schema-16 service has not processed traffic since the step-1 backup (zero post-backup decisions, approvals, certificates, or pull claims). Stop the service, move the database plus `-wal` and `-shm` aside as evidence, restore the pre-upgrade backup (`docs/database.md:395-428`), run `privilege-broker-audit verify` if audit export is enabled, and wait at least 5 minutes past the backup timestamp before starting the step-15 release. Never manually downgrade `user_version`.
+   - **(b) Post-canary / post-cutover operational rollback:** **never** restore a pre-upgrade backup after any post-backup writes or pull claims have occurred — restoring deletes post-backup rows, audit records, and revocations, and can resurrect previously picked-up authority (`docs/database.md:395-408`). Instead, keep the schema-16 binary running, stop accepting new `pull` requests (let in-flight claims finish or pass `grant_expires_at` and record operator checks for any `uncertain` cases), switch `PVE_BROKER_EXECUTION_MODE=ssh`, restore `PVE_BROKER_CA_KEY_PATH` and `PVE_BROKER_CERT_SOURCE` (kept offline during canary), stop `privilege-broker-pve-executor`, and re-enable the legacy worker/bridge SSH config. Historical `pull` rows remain `execution_mode = 'pull'` and are **never** reinterpreted as `ssh` or eligible for SSH certificates. Any disaster recovery follows `docs/database.md:395-428`.
