@@ -17,7 +17,7 @@ from ..core.audit import append_event
 from ..core.ceremony import CeremonyError, Purpose, begin, decision
 from ..core.codes import Code
 from ..core.outcomes import close_case
-from ..core.pickup import UNIFI_EFFECTIVE_STATUS_SQL, pickup_view
+from ..core.pickup import PVE_EFFECTIVE_STATUS_SQL, UNIFI_EFFECTIVE_STATUS_SQL, pickup_view, pve_picked_up
 from ..core.refusals import Refusal
 from ..core.request_body import JsonObject
 from ..core.version import ComponentVersions, package_version
@@ -46,15 +46,11 @@ _VALID_PROVIDERS = frozenset({"all", "pve", "unifi"})
 _VALID_STATUSES = frozenset({"all", "pending", "approved", "denied", "expired", "cancelled"})
 _PENDING_INBOX_LIMIT = 100
 _OPEN_CASES_LIMIT = 100
-_PVE_EFF_STATUS = (
-    "CASE WHEN expires_at < ? AND "
-    "(status = 'pending' OR (status = 'approved' AND COALESCE(certificate_fetched, 0) = 0)) "
-    "THEN 'expired' ELSE status END"
-)
 _PVE_HISTORY_COLS = (
     "request_id, action, ct_id, reason, requester, mtls_identity, "
     "status, expires_at, approved_by, certificate_fetched, created_at, pickup_deadline, "
-    "result_state, result_code, reported_at, report_expected, outcome_unknown_at"
+    "result_state, result_code, reported_at, report_expected, outcome_unknown_at, "
+    "execution_mode, claimed_at, grant_expires_at"
 )
 _UNIFI_HISTORY_COLS = (
     "request_id, proposal, requester, status, expires_at, approved_by, claimed_at, result, created_at, "
@@ -133,7 +129,7 @@ def install_operator_ui(
 
     def _pve_item(row: Any, now: int) -> dict[str, Any]:
         item = build_pve_history_item(row, pve_labels, now, grant_ttl_seconds=pve_grant_ttl_seconds)
-        return item | pickup_view(item["status"], row["pickup_deadline"], picked_up=bool(row["certificate_fetched"]))
+        return item | pickup_view(item["status"], row["pickup_deadline"], picked_up=pve_picked_up(row))
 
     def _unifi_item(row: Any, now: int) -> dict[str, Any]:
         item = build_unifi_history_item(
@@ -184,7 +180,8 @@ def install_operator_ui(
         # One lock section reads every row, so that counts and lists agree. Items are built after it.
         with store.lock:
             pve_all, pve_pending_cnt = table.execute(
-                f"SELECT COUNT(*), COALESCE(SUM(CASE WHEN {_PVE_EFF_STATUS} = 'pending' THEN 1 ELSE 0 END), 0) "
+                "SELECT COUNT(*), "
+                f"COALESCE(SUM(CASE WHEN {PVE_EFFECTIVE_STATUS_SQL} = 'pending' THEN 1 ELSE 0 END), 0) "
                 "FROM broker_requests",
                 (now,),
             ).fetchone()
@@ -206,9 +203,9 @@ def install_operator_ui(
 
             pve_pending_rows = table.execute(
                 f"SELECT {_PVE_HISTORY_COLS} FROM broker_requests "
-                "WHERE status = 'pending' AND expires_at >= ? "
+                f"WHERE status = 'pending' AND expires_at >= ? AND {PVE_EFFECTIVE_STATUS_SQL} = 'pending' "
                 "ORDER BY expires_at ASC, request_id ASC LIMIT ?",
-                (now, _PENDING_INBOX_LIMIT),
+                (now, now, _PENDING_INBOX_LIMIT),
             ).fetchall()
             unifi_pending_rows = (
                 table.execute(
@@ -238,7 +235,7 @@ def install_operator_ui(
             pve_clauses: list[str] = []
             pve_params: list[Any] = []
             if status != "all":
-                pve_clauses.append(f"({_PVE_EFF_STATUS}) = ?")
+                pve_clauses.append(f"({PVE_EFFECTIVE_STATUS_SQL}) = ?")
                 pve_params.extend([now, status])
 
             unifi_clauses: list[str] = []

@@ -17,6 +17,7 @@ from collections import Counter
 from collections.abc import Mapping
 from typing import Any
 
+from ..core.pickup import pve_execution_state, pve_is_pull, pve_picked_up, pve_row_expired
 from ..core.text import visible_text
 from .labels import PveDisplayLabels, UniFiDisplayLabels
 
@@ -83,9 +84,15 @@ _PVE_PICKUP_TEXTS = {
     "picked_up": "Approved. The worker fetched the certificate. The broker does not observe the execution.",
     "expired_unused": "The approval expired unused. The worker did not fetch the certificate in time.",
 }
+_PVE_PULL_PICKUP_TEXTS = {
+    "waiting": "Approved. Waiting for the executor to claim the request.",
+    "picked_up": "Approved. The executor claimed the request. The broker does not observe the execution.",
+    "expired_unused": "The approval expired unused. The executor did not claim the request in time.",
+}
 # The colour of each claim of a worker. None is the colour of success, because the broker does not verify a claim.
 _PVE_REPORT_LEVELS = {"succeeded": "neutral", "refused": "warn", "failed": "danger", "uncertain": "danger"}
 _PVE_REPORT_NOTE = "reported by the worker, not verified"
+_PVE_PULL_REPORT_NOTE = "reported by the executor"
 _UNIFI_PICKUP_TEXTS = {
     "waiting": "Approved. Waiting for the executor to claim the request.",
     "picked_up": "Approved. The executor claimed the request. The Execution field shows the execution state.",
@@ -1761,11 +1768,16 @@ def build_unifi_approval_view(
 
 
 def _pve_worker_report(row: Mapping[str, Any]) -> dict[str, Any] | None:
-    """Return what the worker claims about the operation, or ``None`` before it fetched the certificate."""
-    if not row["certificate_fetched"]:
+    """Return what the worker or the executor claims about the operation, or ``None`` before the pickup.
+
+    An executor announces no report, so without its result there is nothing to show.
+    """
+    if not pve_picked_up(row):
         return None
     state = row["result_state"]
     if state is None:
+        if pve_is_pull(row):
+            return None
         note = "no report yet" if row["report_expected"] else "no report, and the worker did not announce one"
         return {"state": None, "code": None, "reported_at": None, "level": "neutral", "note": note}
     return {
@@ -1773,7 +1785,7 @@ def _pve_worker_report(row: Mapping[str, Any]) -> dict[str, Any] | None:
         "code": row["result_code"],
         "reported_at": row["reported_at"],
         "level": _PVE_REPORT_LEVELS.get(state, "danger"),
-        "note": _PVE_REPORT_NOTE,
+        "note": _PVE_PULL_REPORT_NOTE if pve_is_pull(row) else _PVE_REPORT_NOTE,
     }
 
 
@@ -1845,7 +1857,7 @@ def build_pve_approval_view(
         "worker_report": _pve_worker_report(req),
         "pickup_state": req["pickup_state"],
         "pickup_deadline": req["pickup_deadline"],
-        "pickup_texts": _PVE_PICKUP_TEXTS,
+        "pickup_texts": _PVE_PULL_PICKUP_TEXTS if pve_is_pull(req) else _PVE_PICKUP_TEXTS,
         "approved_by": req["approved_by"],
         "certificate_fetched": bool(req["certificate_fetched"]),
         "created_at": created_at,
@@ -1882,11 +1894,8 @@ def build_pve_history_item(
     grant_ttl_seconds: int,
 ) -> dict[str, Any]:
     """Build a unified history row for one PVE request without mutating storage."""
-    status = str(row["status"])
+    status = "expired" if pve_row_expired(row, now) else str(row["status"])
     expires_at = int(row["expires_at"])
-    cert_fetched = bool(row["certificate_fetched"])
-    if expires_at < now and (status == "pending" or (status == "approved" and not cert_fetched)):
-        status = "expired"
     ct_id = int(row["ct_id"])
     ct_label = pve_labels.ct_label(ct_id)
     action = str(row["action"])
@@ -1908,10 +1917,10 @@ def build_pve_history_item(
         "requester": str(row["mtls_identity"]),
         "status": status,
         "approved_by": row["approved_by"],
-        "execution_state": None,
+        "execution_state": pve_execution_state(row, now) if pve_is_pull(row) else None,
         "execution_code": None,
         "worker_report": _pve_worker_report(row),
-        "certificate_fetched": cert_fetched,
+        "certificate_fetched": bool(row["certificate_fetched"]),
         "created_at": created_at,
         "expires_at": expires_at,
         "approval_url": f"/v1/broker/requests/{request_id}/approval",

@@ -9,6 +9,7 @@ still refuses late use of a row that this version wrote.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 #: Minimum time to pick up a PVE approval. The packaged worker keeps a request
@@ -47,6 +48,54 @@ def pve_expired(status: str, expires_at: int, now: int, *, picked_up: bool) -> b
 def pve_pull_expired(status: str, expires_at: int, now: int, *, claimed: bool) -> bool:
     """Return whether the decision or pickup of a pull-mode PVE request is over, from its last second on."""
     return not claimed and status in ("pending", "approved") and now >= expires_at
+
+
+def pve_is_pull(row: Mapping[str, Any]) -> bool:
+    """Return whether an executor claims this PVE request. A row of an earlier schema has no mode and uses SSH."""
+    return dict(row).get("execution_mode") == "pull"
+
+
+def pve_picked_up(row: Mapping[str, Any]) -> bool:
+    """Return whether the worker fetched the certificate of a PVE request, or an executor claimed it."""
+    return bool(row["certificate_fetched"]) or dict(row).get("claimed_at") is not None
+
+
+#: SQLite expression for the opposite of :func:`pve_picked_up`. The first part is a term of
+#: ``idx_broker_requests_waiting``, so a query must not write it in another form.
+PVE_NOT_PICKED_UP_SQL = "(COALESCE(certificate_fetched, 0) = 0 AND claimed_at IS NULL)"
+
+
+def pve_row_expired(row: Mapping[str, Any], now: int) -> bool:
+    """Return whether the decision or the pickup of a stored PVE request is over, by the rule of its mode."""
+    if pve_is_pull(row):
+        return pve_pull_expired(row["status"], row["expires_at"], now, claimed=pve_picked_up(row))
+    return pve_expired(row["status"], row["expires_at"], now, picked_up=pve_picked_up(row))
+
+
+#: SQLite expression matching :func:`pve_row_expired` for the effective status of a ``broker_requests``
+#: row; bind ``now`` (int unix seconds) as its single ``?`` parameter. A pull row ends one second earlier.
+PVE_EFFECTIVE_STATUS_SQL = (
+    "CASE WHEN expires_at < ? + (execution_mode IS 'pull') "
+    f"AND (status = 'pending' OR (status = 'approved' AND {PVE_NOT_PICKED_UP_SQL})) "
+    "THEN 'expired' ELSE status END"
+)
+
+
+def pve_claim_active(row: Mapping[str, Any], now: int) -> bool:
+    """Return whether an executor claimed the PVE request, sent no result, and can still use its grant."""
+    return (
+        pve_is_pull(row)
+        and row["claimed_at"] is not None
+        and row["result_state"] is None
+        and now < row["grant_expires_at"]
+    )
+
+
+def pve_execution_state(row: Mapping[str, Any], now: int) -> str:
+    """Return what the broker knows about the operation. ``claimed`` does not say that it started."""
+    if not pve_picked_up(row):
+        return "not_executed"
+    return row["result_state"] or ("claimed" if pve_claim_active(row, now) else "awaiting_report")
 
 
 def pve_pull_grant_deadline(expires_at: int, claimed_at: int, *, pickup_deadline: int | None = None) -> int:
