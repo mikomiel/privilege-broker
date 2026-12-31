@@ -1,164 +1,149 @@
 ## ADDED Requirements
 
-### Requirement: An executor requires its own proof of approval
-For each action with the check turned on, the executor MUST verify a passkey assertion over the exact approval document before it runs the operation. A valid broker signature MUST NOT replace the assertion, and where the consumer has a broker signature the executor MUST require both. Only the local configuration of the executor MAY turn the check on or off.
+### Requirement: A node requires its own proof of approval
+With the check turned on, the dispatcher MUST verify a passkey assertion over the approved request before it claims or runs an operation. It MUST also keep each present check of the lease and the policy. Only an option in the forced-command wrapper that root owns MAY turn the check on or off. The dispatcher MUST NOT take this setting from its input, the lease or the environment.
 
-#### Scenario: Broker signature without an assertion
-- **WHEN** an operation has a valid broker signature and no valid assertion
-- **THEN** the executor refuses it and runs nothing
+#### Scenario: Lease without a proof
+- **WHEN** a valid lease arrives without a valid proof on a node with the check on
+- **THEN** the dispatcher refuses it and runs nothing
 
 #### Scenario: Broker states that no check is necessary
-- **WHEN** a broker reply omits the assertion for an action with the check turned on
-- **THEN** the executor refuses the operation
+- **WHEN** an input or lease member says that the check is off
+- **THEN** the dispatcher still requires the proof
 
-### Requirement: Pinned passkeys are independent of the broker
-The executor MUST take public keys, the RP ID and the origin only from a local pin file. The file MUST be a regular file of root with one link and without write access for group or others, in a directory that only root can change. The executor MUST NOT follow a symbolic link to it. No broker message MAY add, replace or remove a pinned passkey. A revocation MUST take effect at the next check without a call to the broker.
+#### Scenario: Older dispatcher gets the option
+- **WHEN** a dispatcher that does not know the option starts with it
+- **THEN** it stops with an error and runs nothing
 
-#### Scenario: Broker sends a new public key
-- **WHEN** a broker message names a key that is not pinned, or another key for a pinned credential ID
-- **THEN** the executor uses only the pinned entry and refuses an assertion that it does not verify
+### Requirement: A node records what it runs
+With the check on, before it runs an operation, the dispatcher MUST write the request digest, key label, action and container to the system log of the node.
+
+#### Scenario: Approved operation is logged
+- **WHEN** the dispatcher claims an operation with a valid proof
+- **THEN** the system log of the node gets the request digest, key label, action and container before the operation starts
+
+### Requirement: Approver keys are independent of the broker
+The dispatcher MUST take the public keys, their algorithms, the RP ID and the origin only from the local approver key file. The removal of a key MUST take effect at the next request without a call to the broker.
+
+#### Scenario: Broker sends another key
+- **WHEN** a proof names a credential that is not in the file, or a signature is from another key than the pinned one
+- **THEN** the dispatcher refuses it
 
 #### Scenario: Operator revokes a lost key
-- **WHEN** a person removes the entry on the executor host
-- **THEN** the next assertion of that key is refused
+- **WHEN** a person with root removes the entry on the node
+- **THEN** the next proof of that key is refused
 
-#### Scenario: Another account can change the pin file
-- **WHEN** group or others can write the pin file, or an account other than root can change its directory
-- **THEN** the executor refuses all operations that need it
+### Requirement: The local files are protected
+The approver key file MUST be a regular file of root with one link and without write access for group or others. Root MUST own each directory on its path, without write access for group or others, and no part of the path MAY be a symbolic link. With the check on, the same rules MUST apply to the claim database, except that the dispatcher account owns the file and its own directory. If a rule does not hold, the dispatcher MUST refuse each request.
 
-#### Scenario: Pin file is a link
-- **WHEN** the pin file is a symbolic link or has more than one hard link
-- **THEN** the executor refuses all operations that need it
+#### Scenario: Parent directory is not safe
+- **WHEN** another account can write any directory on the path, or a part of the path is a symbolic link
+- **THEN** the dispatcher refuses each request
 
-### Requirement: The executor makes the document
-The executor MUST make the approval document with a random nonce and store its exact bytes before it sends them. It MUST accept an approval only for a document in its own ledger, and MUST use only the stored bytes.
+#### Scenario: Key file is missing or empty
+- **WHEN** the approver key file is missing, invalid or has no key
+- **THEN** the dispatcher refuses each request
 
-#### Scenario: Document from another source
-- **WHEN** an envelope names a nonce and a document digest that the ledger does not have
-- **THEN** the executor runs nothing and answers that it does not know the document
+### Requirement: The first key is proved without the broker
+The guide MUST tell the operator to read the public key from the security key, or to prove a candidate key with a local random challenge that the security key signs. It MUST NOT tell the operator to trust a public key because the broker shows it. The dispatcher check command MUST print the fingerprint of each pinned key.
 
-### Requirement: The document names the complete operation
-The document MUST be canonical JSON with these names: schema, purpose, action, RP ID, executor, target, request ID, inputs, nonce, issue time and expiry. The purpose MUST be from a closed list in the product. The executor MUST check each input that the document names by digest, and use the checked bytes.
+#### Scenario: Broker shows its own key
+- **WHEN** the candidate key does not belong to the security key of the operator
+- **THEN** the local verification fails and the operator does not pin it
 
-#### Scenario: Input changes after the signature
-- **WHEN** one byte of a named input differs from its digest in the document
-- **THEN** the executor refuses the operation
+### Requirement: The broker delivers the assertion with the lease
+The broker MUST store the approved request, the deadline, the nonce and the verified assertion in the transaction that stores the approval, and MUST give them only with the lease. The signed lease fields and the ceremony MUST NOT change. The broker MUST refuse an assertion above 4 KiB of authenticator data, 4 KiB of client data or 8 KiB of signature before it stores the approval. It MUST NOT write the proof to a log, an audit event or a notification.
 
-#### Scenario: Purpose without support
-- **WHEN** an operation has a purpose that is not in the closed list
-- **THEN** the executor makes no document for it, whatever its configuration says
+#### Scenario: Approval is held or withdrawn
+- **WHEN** a worker asks for the lease during the hold or after a withdrawal
+- **THEN** the broker gives neither the lease nor the proof
 
-### Requirement: The challenge binds the exact document
-The challenge MUST be SHA-256 of the label `privilege-broker.executor-approval.v1`, one zero byte and the exact document bytes.
+#### Scenario: Older components
+- **WHEN** the previous minor release of the worker or the dispatcher gets a lease reply with a proof
+- **THEN** the operation works as before
 
-#### Scenario: Person signed another document
-- **WHEN** an assertion was made for a document that differs in one byte, for example in its purpose or executor
-- **THEN** the executor refuses it
+#### Scenario: Assertion is too large
+- **WHEN** an assertion is above a size limit
+- **THEN** the broker refuses the approval, and no lease exists
 
-#### Scenario: Assertion from a present ceremony
-- **WHEN** an assertion for sign-in, a broker approval, an admin change or a registration is presented for a document
-- **THEN** the executor refuses it
+### Requirement: The proof binds the exact operation
+The dispatcher MUST refuse a proof with unknown, missing or duplicate names, wrong types or base64url that is not canonical. It MUST calculate the digest of the signed request, which MUST be equal to the digest in the lease. The action and the container of the signed request MUST be equal to those that it runs. It MUST calculate the challenge itself, with the fixed purpose `pve-approval` and the approval ID of the lease as subject.
 
-### Requirement: The assertion is fully checked
-The executor MUST require the client data type `webauthn.get`, the computed challenge, the exact pinned origin, no cross-origin frame, the SHA-256 of the pinned RP ID, user presence, user verification, authenticator data without attested data or extensions, and a valid signature with the pinned key. The type and curve of the pinned key MUST match its algorithm. The base package MUST do these checks without a new dependency.
+#### Scenario: Another operation
+- **WHEN** a valid assertion for one action or container arrives with a lease for another one
+- **THEN** the dispatcher refuses it
+
+#### Scenario: Assertion for another purpose
+- **WHEN** an assertion from an honest ceremony for sign-in, another provider, an identity change or a registration arrives as a proof
+- **THEN** the dispatcher refuses it
+
+#### Scenario: Duplicate name
+- **WHEN** the input, the proof or the client data has a JSON name twice
+- **THEN** the dispatcher refuses it
+
+### Requirement: The client data and the signature are checked
+The dispatcher MUST require the client data type `webauthn.get`, the calculated challenge, the pinned origin and no cross-origin frame. It MUST verify the signature with the pinned key and its pinned algorithm, which MUST be `ES256`, `ES384` or `EdDSA`. The base package MUST do this without a new dependency.
+
+#### Scenario: Wrong client data type
+- **WHEN** the client data has another type than `webauthn.get`
+- **THEN** the dispatcher refuses the proof
+
+#### Scenario: Bad signature
+- **WHEN** the signature is not valid for the pinned key
+- **THEN** the dispatcher refuses the proof
+
+### Requirement: The authenticator data is checked
+The dispatcher MUST require authenticator data of exactly 37 bytes with the SHA-256 of the pinned RP ID, with user presence and user verification set, and with the flags for backup eligibility, backup state, attested data and extensions clear.
 
 #### Scenario: User verification is missing
 - **WHEN** the authenticator data has user presence but not user verification
-- **THEN** the executor refuses the assertion
+- **THEN** the dispatcher refuses the proof
 
-#### Scenario: Origin or RP ID differs
-- **WHEN** the origin or the RP ID hash is not the pinned one, or the page was framed by another origin
-- **THEN** the executor refuses the assertion
+#### Scenario: Synced passkey
+- **WHEN** the flag for backup eligibility is set
+- **THEN** the dispatcher refuses the proof
 
-#### Scenario: Key does not match its algorithm
-- **WHEN** the pin entry names `ES256` and its key is not a P-256 key
-- **THEN** the executor refuses the assertion
+#### Scenario: Wrong length
+- **WHEN** the authenticator data does not have 37 bytes
+- **THEN** the dispatcher refuses the proof
 
-### Requirement: A local limit and an expiry bound each approval
-Before a claim, the executor MUST refuse a document outside its validity time, and an action, target or input outside its local limit, also with a valid assertion. It MUST check the time, the pins and the limit again immediately before the claim. The broker MUST NOT select the validity time.
+### Requirement: The proof has a bounded time window
+The dispatcher MUST accept a proof only from 300 seconds before to 180 seconds after its deadline, on the clock of the node. The guide MUST state that this does not prove recent consent.
 
-#### Scenario: Valid assertion outside the limit
-- **WHEN** the local limit no longer permits the target of a signed document
-- **THEN** the executor refuses it
+#### Scenario: Late honest dispatch
+- **WHEN** an approval in the last second, with the maximum hold, arrives with a valid lease and certificate not later than 180 seconds after the deadline
+- **THEN** the dispatcher accepts its time
 
-#### Scenario: Document is expired
-- **WHEN** a document without a claim is presented at or after its expiry and no other process holds the lock
-- **THEN** the executor refuses it and answers that this document did not run
+#### Scenario: Outside the window
+- **WHEN** a proof arrives one second before or after the window
+- **THEN** the dispatcher refuses it
 
-#### Scenario: Approval becomes invalid before the claim
-- **WHEN** the document expires, its pin is removed or the limit changes after the first check and before the claim
-- **THEN** the executor makes no claim and runs nothing
+### Requirement: One approval runs at most once on a node
+Before it runs an operation, the dispatcher MUST claim the lease ID and the request digest in one durable transaction. A used request digest MUST NOT run again, also with another lease or assertion. The dispatcher MUST NOT delete claims. It MUST answer that a target is not on this node before it checks the proof and without a claim.
 
-### Requirement: One approval runs at most once
-The executor MUST look up the nonce and the document digest in its ledger before it checks the time, the pins, the limit or the assertion. If the document was claimed, the executor MUST return its state and run nothing. It MUST commit a durable claim before it starts the operation.
+#### Scenario: Second lease for one approval
+- **WHEN** another lease arrives with a request digest that was claimed
+- **THEN** the dispatcher runs nothing, changes no claim and answers that the outcome is unknown
 
-#### Scenario: Used nonce
-- **WHEN** an envelope with a claimed nonce is presented again
-- **THEN** the executor runs nothing and returns the stored state, or answers that it does not know the document if the digest differs
+#### Scenario: Same lease again
+- **WHEN** the same lease arrives again with a valid proof after a stored result
+- **THEN** the dispatcher returns the stored result and runs nothing
 
-#### Scenario: Reply is lost and the document expires
-- **WHEN** the same envelope arrives after the expiry, after the removal of the key or after a change of the limit, and the operation ran before
-- **THEN** the executor returns the stored state and not a refusal
+#### Scenario: Process stops after the claim
+- **WHEN** the dispatcher stops after the claim and before it stores a result
+- **THEN** the outcome is unknown and the approval does not run again
 
-#### Scenario: Ledger is lost
-- **WHEN** a person makes a new ledger and an unexpired earlier envelope arrives
-- **THEN** the executor runs nothing and answers that it does not know the document
+#### Scenario: Container is on another node
+- **WHEN** the approved container is not on this node
+- **THEN** the dispatcher claims nothing, and the worker can try the next node
 
-### Requirement: An answer states only what the executor knows
-When the ledger is missing, damaged or unreadable, the executor MUST run nothing, MUST make no document and MUST answer `unavailable`, which states nothing about what ran. The executor MUST answer that a document did not run only when it holds the lock and read the document as not claimed. An answer to an envelope with a wrong form MUST NOT state anything about a document in the ledger.
+### Requirement: The check covers only what the person signed
+The check MUST support only the six `ct.*` actions of the SSH dispatcher until a new signed request covers more. An executor MUST NOT state that it verifies the approval of an operation when the signed request does not cover its target kind, target and all arguments. An operation that needs an independent preview MUST stay blocked until that preview exists.
 
-#### Scenario: Ledger is damaged after an operation
-- **WHEN** the envelope of an operation that ran arrives and the ledger is missing, damaged or unreadable
-- **THEN** the executor answers `unavailable`, and not that the document did not run or that it does not know the document
+#### Scenario: Pull proposal with the present signed request
+- **WHEN** an executor with the check on gets a proposal that the signed digest does not cover
+- **THEN** it refuses the operation
 
-#### Scenario: Envelope with a wrong form
-- **WHEN** an envelope does not have the correct size or form
-- **THEN** the executor refuses it and states nothing about a document in the ledger
-
-### Requirement: A live operation differs from a dead one
-The executor MUST hold a lock that ends with its process from before the claim until it stored the result. It MUST hold the same lock while it makes a new document. Only a process that holds this lock MAY change a claim without a result to unknown.
-
-#### Scenario: Replay during the operation
-- **WHEN** the same envelope arrives while the operation runs
-- **THEN** the executor answers that the operation is in progress, changes no state and starts nothing
-
-#### Scenario: Same envelope before the claim
-- **WHEN** the same envelope arrives while another process holds the lock and the document is not yet claimed
-- **THEN** the executor answers `busy`, which says that the document can still run and that the caller can send the same envelope again, and not that it did not run
-
-#### Scenario: New document while the lock is held
-- **WHEN** a new document is requested while another process holds the lock
-- **THEN** the executor makes no document and deletes no row
-
-#### Scenario: Restart after the claim
-- **WHEN** the executor stops after the claim and before it stores a result
-- **THEN** the outcome becomes unknown and the operation does not run again
-
-### Requirement: An unknown outcome blocks its target
-While a target has an operation with an unknown outcome, the executor MUST refuse each new operation on that target, also with a valid new approval. Only a command on the executor host MAY clear the block, after a person confirms that they checked the target. The command MUST NOT make the earlier approval usable again.
-
-#### Scenario: Person signs again after an unknown outcome
-- **WHEN** a new operation is requested or approved for a target with an unknown outcome
-- **THEN** the executor refuses it and names the earlier operation
-
-#### Scenario: Person clears the block
-- **WHEN** a person checks the target and confirms the command on the executor host
-- **THEN** a new document for that target is possible, and the earlier envelope still returns the unknown state
-
-#### Scenario: Broker tries to clear the block
-- **WHEN** a broker message says that the outcome is known or that the block is cleared
-- **THEN** the target stays blocked
-
-### Requirement: The broker gives a pinned key no authority
-The broker MUST only show the document and carry the assertion of an executor approval. It MUST NOT accept that assertion as a sign-in, an approval or an identity change, and MUST NOT issue an authorization from it.
-
-#### Scenario: Executor assertion on a present route
-- **WHEN** an assertion for an executor document is sent to a sign-in, approval or identity-change route
-- **THEN** the broker refuses it
-
-### Requirement: Present PVE formats do not change
-The approval document and envelope MUST be separate objects. The PVE lease and certificate formats and the signed fields of `pve-grant-v1` MUST NOT change.
-
-#### Scenario: Executor without the check
-- **WHEN** a deployment does not turn the check on
-- **THEN** the lease, certificate and dispatcher behaviour is byte-compatible with the present release
+#### Scenario: High-impact node operation
+- **WHEN** a node operation or a policy change is requested and no independent preview exists
+- **THEN** the product refuses it, whatever the assertion says

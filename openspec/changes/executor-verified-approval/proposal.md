@@ -1,42 +1,46 @@
 ## Why
 
-The broker checks the passkey and signs a short authorization. The executor trusts that signature. A compromised broker with its signing key can thus make an authorization that no person approved. [Issue #141](https://github.com/mikomiel/privilege-broker/issues/141) asks that an executor of a high-impact operation checks the passkey approval itself.
+The dispatcher on a PVE node trusts only the lease that the broker signs. A broker that an attacker controls can thus sign a lease for an operation that no person approved. [Issue #141](https://github.com/mikomiel/privilege-broker/issues/141) asks that an executor checks the passkey approval itself.
 
 This change contains documents only. It authorizes no code, release or deployment.
 
 ## What Changes
 
-- Define an approval document (`executor-approval-v1`) that the executor makes with its own nonce, and a challenge over its exact bytes, separate from the present challenges.
-- Let each executor keep its own file of pinned passkeys. Only a person on that host changes it. The operator takes the first public key from the authenticator, not from the broker.
-- Let the executor verify the assertion with `cryptography` only and apply its own local limit.
-- Keep a durable ledger on the executor. A lost reply is recoverable after the expiry, a live operation differs from a dead one, and an unknown outcome blocks its target until a person clears it on that host.
-- Limit version 1 to the broker update. An operation that needs an independent preview stays blocked until a later change adds one.
-- Start with an offline prototype with synthetic keys, before any product code.
+- PVE nodes are the first consumer, for the six `ct.*` actions of the SSH dispatcher.
+- The broker keeps the assertion that the person already gives and sends it with the lease. The ceremony, the challenge and the number of touches do not change.
+- The node calculates the challenge again and verifies the assertion with a key from its own approver key file. Only a person with root on the node changes this file.
+- The node claims the approved request in addition to the lease. One approval then runs at most once on a node, also with many leases.
+- The operator reads the first public key from the security key, or proves a candidate key with it. The broker is not trusted for this key.
+- An offline prototype and a hardware check come before any product code.
+
+**The gain:** under the node conditions of the design, the broker or its lease key alone can no longer authorize an operation on a node with the check on.
+
+**The limit:** a compromised broker can still show a false text and get a signature for another operation inside the node policy. It can also keep that approval and use it once later.
+
+The broker update ([#142](https://github.com/mikomiel/privilege-broker/issues/142)) is no longer the first consumer. Its consent file is writable only by root on the host, and the broker cannot reach it. An approval on a page of the broker would make that consent weaker against a compromised broker.
 
 ## Capabilities
 
 ### New Capabilities
 
-- `executor-approval`: pinned passkeys, the approval document, the checks of the executor, single use and recovery.
+- `executor-approval`: approver key file, approval proof, checks of the node and single use.
 
 ### Modified Capabilities
 
-None. The broker only shows the document and carries the assertion. It makes no decision with it and gives the pinned key no authority. So the present ceremony, `operation-authorization` and `admin-identity` stay as they are. A later consumer that also needs a broker grant has a second signature.
+None. The new requirements add to `operation-authorization` and `pve-execution`. No present requirement changes.
 
 ## Non-Goals
 
-- A change to the PVE lease and certificate formats (`pve-operate-v1`, `pve-approval-v1`, `pve-execution-v1`) or to the signed fields of `pve-grant-v1`.
-- One signature for both a broker approval and an executor. It needs a change of `operation-authorization` and `admin-identity`.
-- An independent preview or a local signing command.
-- Synced or phone passkeys as pinned keys in the first version.
-- Remote distribution of pinned keys or of revocations.
-- The design of the consumer operations: [#142](https://github.com/mikomiel/privilege-broker/issues/142), [#143](https://github.com/mikomiel/privilege-broker/issues/143), [#144](https://github.com/mikomiel/privilege-broker/issues/144) and [#404](https://github.com/mikomiel/privilege-broker/issues/404) keep their own designs.
-- Protection against root on the executor host.
-- Exactly-once external effects.
+- Proof that the person saw the correct text, or that the consent is recent.
+- A node name in the signed request, before a new version of that request.
+- Operations through the pull executor, before its signed request covers the proposal.
+- High-impact node operations ([#404](https://github.com/mikomiel/privilege-broker/issues/404)) and policy changes ([#143](https://github.com/mikomiel/privilege-broker/issues/143)). They need a preview that does not come from the broker.
+- Ansible operations ([#144](https://github.com/mikomiel/privilege-broker/issues/144)). They need their own signed request.
+- Synced passkeys as approver keys, and remote distribution of approver keys.
+- Protection against root or the dispatcher account on the node.
 
 ## Impact
 
 - This change: files under `openspec/changes/executor-verified-approval/` only.
-- Later: a base-package verifier, a ledger, one local command, and in the broker a way to show the document and carry the assertion. The base package gets no new Python dependency. The updater host needs a second environment with `cryptography` for the verifier.
-- Operators need a FIDO2 security key and the `libfido2` tools to create a key.
-- Deployers own the pin files, the ledgers, a new ledger after a restore, and the security keys.
+- Later: a small verifier in the base package, a claim store column, one dispatcher option and one unsigned member in the lease reply. No new Python dependency, no broker schema step and no worker or bridge change.
+- Deployers own the approver key files, the security keys, unique container numbers and the SSH setup of each node.
