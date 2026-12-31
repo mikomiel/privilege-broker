@@ -1495,7 +1495,8 @@ coordination; the worker command locks its state directory. The worker polls `in
 `run`, and thus the worker command, also reads `GET /v1/broker/lease-public-key` at
 the start and then about every 30 seconds, so that the broker
 [sees the worker](#versions-of-the-components) when it has no request. This call comes
-after the requests and reports of the poll. The worker does not use the reply. The call
+after the requests and reports of the poll, also when both are due at the same time.
+The worker does not use the reply. The call
 is made once and waits at most 2 seconds for each step of the connection, or the
 timeout of the client when that is shorter. A failure does not stop the worker: it logs
 one warning when the contact is lost and one line when it is back. Because this route requires no mTLS identity, a rejection by the broker's identity extractor
