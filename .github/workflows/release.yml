@@ -27,7 +27,7 @@ jobs:
       version: ${{ steps.verify.outputs.version }}
     steps:
       - id: verify
-        uses: mikomiel/merge-guard/actions/release-verify@e685646230da4f122c491697693776f49ae44a9a  # v0.26.2
+        uses: mikomiel/merge-guard/actions/release-verify@96261e998ba27040ed259fe26b9905816675f151  # v0.26.3
 
   image:
     needs: verify
@@ -39,7 +39,7 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: mikomiel/merge-guard/actions/release-image@e685646230da4f122c491697693776f49ae44a9a  # v0.26.2
+      - uses: mikomiel/merge-guard/actions/release-image@96261e998ba27040ed259fe26b9905816675f151  # v0.26.3
         with:
           image: ghcr.io/mikomiel/privilege-broker
           file: Containerfile
@@ -52,7 +52,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: mikomiel/merge-guard/actions/release-python@e685646230da4f122c491697693776f49ae44a9a  # v0.26.2
+      - uses: mikomiel/merge-guard/actions/release-python@96261e998ba27040ed259fe26b9905816675f151  # v0.26.3
         with:
           command: privilege-broker-worker --help
 
@@ -106,7 +106,7 @@ jobs:
           go-version-file: mcp-server/go.mod
           cache: false
       - name: Build the archives
-        uses: mikomiel/merge-guard/actions/release-go@e685646230da4f122c491697693776f49ae44a9a  # v0.26.2
+        uses: mikomiel/merge-guard/actions/release-go@96261e998ba27040ed259fe26b9905816675f151  # v0.26.3
         with:
           working-directory: mcp-server
           version: ${{ needs.verify.outputs.version }}
@@ -177,6 +177,6 @@ jobs:
             | ((.body // "") | sub($block; "")) as $notes
             | {tag_name, body: ($notes + "\n\n<!-- image-digest -->\nContainer image:\n\n```\n\($reference)\n```\n<!-- /image-digest -->")}
           ' <<<"$release" | gh api --method PATCH --input - "$path" >/dev/null
-      - uses: mikomiel/merge-guard/actions/release-finalize@e685646230da4f122c491697693776f49ae44a9a  # v0.26.2
+      - uses: mikomiel/merge-guard/actions/release-finalize@96261e998ba27040ed259fe26b9905816675f151  # v0.26.3
         with:
           files: "true"
