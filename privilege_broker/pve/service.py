@@ -97,7 +97,14 @@ from ..core.passkeys import (
     RegistrationVerifier,
 )
 from ..core.pickup import (
+    DEFAULT_APPROVAL_HOLD_SECONDS,
+    HELD_TEXT,
+    MAX_APPROVAL_HOLD_SECONDS,
     PVE_NOT_PICKED_UP_SQL,
+    agent_pickup_view,
+    approval_held,
+    hold_end,
+    hold_summary,
     pickup_view,
     poll_after_seconds,
     pve_execution_state,
@@ -140,7 +147,7 @@ from ..ui.operator import (
     validate_session_ttl,
 )
 from ..ui.pages import html_page
-from ..ui.view_models import build_pve_approval_view, html_json_attribute
+from ..ui.view_models import build_pve_approval_view, html_json_attribute, pve_severity
 from ..unifi import (
     GRANT_TTL as UNIFI_GRANT_TTL,
 )
@@ -721,7 +728,9 @@ class BrokerStore(PasskeyStore):
                     # Another process changed the request after the read.
                     return self.get_broker_request(request_id, now)
                 request["status"] = "expired"
-        return request | pickup_view(request["status"], request["pickup_deadline"], picked_up=pve_picked_up(request))
+        picked_up = pve_picked_up(request)
+        held = approval_held(request["status"], request["hold_until"], now, picked_up=picked_up)
+        return request | pickup_view(request["status"], request["pickup_deadline"], picked_up=picked_up, held=held)
 
     def _expire(self, request_id: str, status: str, expires_at: int, now: int) -> bool:
         """Store the expiry and its event, unless the request changed. The caller has a transaction."""
@@ -757,6 +766,11 @@ class BrokerStore(PasskeyStore):
             raise RefusedError(
                 "only the original requester identity and source can access this request", Code.ACCESS_DENIED
             )
+
+    @staticmethod
+    def _require_no_hold(request: dict[str, Any]) -> None:
+        if request["pickup_state"] == "held":
+            raise RefusedError(HELD_TEXT, Code.REQUEST_STATE_CONFLICT)
 
     @staticmethod
     def _require_ssh(request: dict[str, Any]) -> None:
@@ -801,12 +815,15 @@ class BrokerStore(PasskeyStore):
         verifier: AssertionVerifier,
         lease_factory: LeaseFactory,
         now: int | None = None,
+        *,
+        hold_seconds: int = 0,
     ) -> None:
         """Approve a request via WebAuthn, creating a signed capability lease.
 
         The browser caller receives only a status — the lease is stored and
         must be fetched separately through the mTLS lease endpoint. The pickup
-        deadline is set here and never outlasts the lease.
+        deadline is set here and never outlasts the lease. So is the end of the
+        hold, if the severity of the stored operation needs one.
         """
         with (
             self._stored_expiry(request_id, now),
@@ -855,13 +872,14 @@ class BrokerStore(PasskeyStore):
                 raise CeremonyError("request is not awaiting approval", Code.REQUEST_STATE_CONFLICT)
             if lease.expires_at < now:
                 raise CeremonyError("lease has expired", Code.REQUEST_EXPIRED)
-            pickup_deadline = pve_pickup_deadline(request["expires_at"], now, lease.expires_at)
+            hold_until = hold_end(pve_severity(request["action"]), hold_seconds, now)
+            pickup_deadline = pve_pickup_deadline(request["expires_at"], now, lease.expires_at, hold_until)
             self._connection.execute(
                 """UPDATE broker_requests SET
                     status = 'approved', approved_by = ?,
                     approved_admin_id = ?, approved_passkey = ?,
                     lease_id = ?, lease_json = ?,
-                    expires_at = ?, pickup_deadline = ?
+                    expires_at = ?, pickup_deadline = ?, hold_until = ?
                 WHERE request_id = ?""",
                 (
                     passkey.operator,
@@ -871,6 +889,7 @@ class BrokerStore(PasskeyStore):
                     lease_json,
                     pickup_deadline,
                     pickup_deadline,
+                    hold_until,
                     request_id,
                 ),
             )
@@ -878,7 +897,8 @@ class BrokerStore(PasskeyStore):
                 self,
                 request_id,
                 "request_approved",
-                f"approved by {passkey.operator}, lease {lease.lease_id}, fingerprint {canonical.ssh_fingerprint}",
+                f"approved by {passkey.operator}, lease {lease.lease_id}, fingerprint {canonical.ssh_fingerprint}"
+                + hold_summary(hold_until),
                 now,
             )
 
@@ -901,22 +921,28 @@ class BrokerStore(PasskeyStore):
             )
 
     def cancel(self, request_id: str, client: VerifiedClient, now: int | None = None) -> None:
-        """Cancel a pending request.  Only the original mTLS requester can cancel."""
+        """Cancel a pending request.  Only the original mTLS requester can cancel.
+
+        The requester reads ``pending`` also during the hold after an approval,
+        and can then still cancel. Without its deadline, the approval does not
+        look like one that an operator withdrew.
+        """
         with self._decision(request_id, now):
             now = now if now is not None else int(time.time())
             request = self.get_broker_request(request_id, now)
             self._require_original_client(request, client)
-            if request["status"] != "pending":
+            held = request["pickup_state"] == "held"
+            if request["status"] != "pending" and not held:
                 raise RefusedError("request cannot be cancelled", Code.REQUEST_STATE_CONFLICT)
             self._connection.execute(
-                "UPDATE broker_requests SET status = 'cancelled' WHERE request_id = ?",
+                "UPDATE broker_requests SET status = 'cancelled', pickup_deadline = NULL WHERE request_id = ?",
                 (request_id,),
             )
             append_event(
                 self,
                 request_id,
                 "request_cancelled",
-                f"cancelled by {client.identity}",
+                f"cancelled by {client.identity}" + (" during the hold of the approval" if held else ""),
                 now,
             )
 
@@ -934,6 +960,7 @@ class BrokerStore(PasskeyStore):
                 raise RefusedError("request has expired", Code.REQUEST_EXPIRED)
             if request["status"] != "approved":
                 raise RefusedError("request is not approved", Code.REQUEST_STATE_CONFLICT)
+            self._require_no_hold(request)
             if request["expires_at"] < now:
                 raise RefusedError("lease has expired", Code.REQUEST_EXPIRED)
             if request["lease_json"] is None:
@@ -985,6 +1012,7 @@ class BrokerStore(PasskeyStore):
                 raise RefusedError("request has expired", Code.REQUEST_EXPIRED)
             if request["status"] != "approved":
                 raise RefusedError("request is not approved", Code.REQUEST_STATE_CONFLICT)
+            self._require_no_hold(request)
             if request["lease_json"] is None:
                 raise RefusedError("no active lease", Code.REQUEST_STATE_CONFLICT)
             if json.loads(request["lease_json"])["expires_at"] < checked_at:
@@ -1100,7 +1128,8 @@ def _agent_status_view(row: dict[str, Any]) -> dict[str, Any]:
     """Build the agent-facing status contract for one broker request.
 
     The view keeps the approval lifecycle (``status``) and the execution
-    outcome (``execution_state``) distinct. The outcome is what the worker
+    outcome (``execution_state``) distinct. During the hold after an approval,
+    the ``status`` stays ``pending``. The outcome is what the worker
     reported, so ``execution_report`` marks it as not verified. Only a result
     of the executor that claimed the request is verified. An unknown stored
     value fails closed instead of leaking to the agent.
@@ -1116,20 +1145,19 @@ def _agent_status_view(row: dict[str, Any]) -> dict[str, Any]:
         report = {"code": row["result_code"], "reported_at": row["reported_at"], "verified": False}
         if pve_is_pull(row):
             report |= {"verified": row["result_verified"] == 1, "execution_source": "executor"}
+    pickup = agent_pickup_view(status, row, row["hold_until"])
     return {
         "request_id": row["request_id"],
         "action": row["action"],
         "ct_id": row["ct_id"],
         "reason": row["reason"],
-        "status": status,
         "execution_state": execution_state,
         "execution_report": report,
         "expires_at": row["expires_at"],
         "ssh_fingerprint": row["ssh_fingerprint"],
         "digest": row["digest"],
         "certificate_fetched": bool(row["certificate_fetched"]),
-        "pickup_state": row["pickup_state"],
-        "pickup_deadline": row["pickup_deadline"],
+        **pickup,
         "poll_after_seconds": poll_after_seconds(
             status, execution_state, picked_up=pve_picked_up(row), report_expected=bool(row["report_expected"])
         ),
@@ -1231,6 +1259,7 @@ def create_broker_app(
     audit_retention_seconds: int | None = None,
     admin_management_enabled: bool = False,
     passkey_legacy_algorithms: bool = False,
+    approval_hold_seconds: int = 0,
 ) -> FastAPI:
     """Create the broker FastAPI application.
 
@@ -1295,12 +1324,18 @@ def create_broker_app(
     passkey_legacy_algorithms:
         Also offer ES256 and EdDSA for a passkey that an admin adds. The
         bootstrap enrollment and a recovery always offer them.
+    approval_hold_seconds:
+        Time from 0 to 30 after the approval of a sensitive operation, of either
+        provider, in which nobody can pick it up. 0 is no hold. The environment
+        factory uses 15 if the setting is missing.
     """
     if store is None or signer is None:
         raise ValueError("an explicit store and lease signer are required")
     for name, seconds in (("request", pve_request_retention_seconds), ("audit", audit_retention_seconds)):
         if seconds is not None and seconds < _RETENTION_MINIMUMS[name]:
             raise ValueError(_retention_too_short(name))
+    if type(approval_hold_seconds) is not int or not 0 <= approval_hold_seconds <= MAX_APPROVAL_HOLD_SECONDS:
+        raise ValueError(f"the approval hold must be an integer from 0 to {MAX_APPROVAL_HOLD_SECONDS}")
     migrate(store)
     store.adopt_passkeys()
     effective_pve_labels = pve_labels if pve_labels is not None else PveDisplayLabels()
@@ -1718,7 +1753,9 @@ def create_broker_app(
     ) -> dict[str, str]:
         require_origin(request)
         try:
-            store.approve(request_id, body.credential, verifier, lease_factory)
+            store.approve(
+                request_id, body.credential, verifier, lease_factory, hold_seconds=approval_hold_seconds
+            )
         except ValueError as exc:
             raise _http_error(exc) from exc
         # Browser receives status only — never the lease or certificate data.
@@ -1749,6 +1786,7 @@ def create_broker_app(
             pve_labels=effective_pve_labels,
             now=now,
             grant_ttl_seconds=BROKER_GRANT_TTL_SECONDS,
+            hold_seconds=approval_hold_seconds,
         )
         view_model |= _browser_status(req)
         return html_page(
@@ -1792,6 +1830,7 @@ def create_broker_app(
             rp_id, origin, APPROVAL_HTML_TEMPLATE, notify_unifi,
             plain_notices=notifier is not None and notifier.backend == "ntfy",
             component_versions=component_versions,
+            hold_seconds=approval_hold_seconds,
         )
     install_operator_ui(
         app,
@@ -1890,6 +1929,19 @@ def _boolean_setting(name: str) -> bool:
         return False
     # The value is not echoed: a credential can land in the wrong variable.
     raise RuntimeError(f"{name} is invalid: it must be true, false, 0, no, off or empty")
+
+
+def _integer_setting(name: str, default: int, minimum: int, maximum: int) -> int:
+    """Read an integer setting. Without a value, it is *default*."""
+    raw = os.environ.get(name, "")
+    if not raw:
+        return default
+    with suppress(ValueError):
+        value = int(raw)
+        if str(value) == raw.strip() and minimum <= value <= maximum:
+            return value
+    # The value is not echoed: a credential can land in the wrong variable.
+    raise RuntimeError(f"{name} is invalid: it must be a plain integer from {minimum} to {maximum}")
 
 
 def _mtls_identities(variable: str) -> tuple[set[str], TrustedProxyMtlsExtractor | None]:
@@ -2017,19 +2069,13 @@ def read_settings() -> tuple[Path, dict[str, Any]]:
             reason = "the file cannot be read as JSON" if exc.__cause__ else str(exc)
             raise RuntimeError(f"PVE_BROKER_LABELS_FILE is invalid: {reason}") from None
 
-    operator_ttl_raw = os.environ.get("PVE_BROKER_OPERATOR_SESSION_TTL_SECONDS", "")
-    operator_session_ttl = DEFAULT_OPERATOR_SESSION_TTL_SECONDS
-    if operator_ttl_raw:
-        try:
-            parsed_ttl = int(operator_ttl_raw)
-            if str(parsed_ttl) != operator_ttl_raw.strip():
-                raise ValueError("must be a plain integer")
-            operator_session_ttl = validate_session_ttl(parsed_ttl)
-        except ValueError:
-            raise RuntimeError(
-                "PVE_BROKER_OPERATOR_SESSION_TTL_SECONDS is invalid: it must be a plain integer from "
-                f"{MIN_OPERATOR_SESSION_TTL_SECONDS} to {MAX_OPERATOR_SESSION_TTL_SECONDS}"
-            ) from None
+    operator_session_ttl = _integer_setting(
+        "PVE_BROKER_OPERATOR_SESSION_TTL_SECONDS", DEFAULT_OPERATOR_SESSION_TTL_SECONDS,
+        MIN_OPERATOR_SESSION_TTL_SECONDS, MAX_OPERATOR_SESSION_TTL_SECONDS,
+    )
+    approval_hold = _integer_setting(
+        "PVE_BROKER_APPROVAL_HOLD_SECONDS", DEFAULT_APPROVAL_HOLD_SECONDS, 0, MAX_APPROVAL_HOLD_SECONDS
+    )
 
     retentions: dict[str, int] = {}
     for name, minimum in _RETENTION_MINIMUMS.items():
@@ -2082,6 +2128,7 @@ def read_settings() -> tuple[Path, dict[str, Any]]:
         "audit_retention_seconds": retentions.get("audit"),
         "admin_management_enabled": admin_management,
         "passkey_legacy_algorithms": legacy_algorithms,
+        "approval_hold_seconds": approval_hold,
     }
 
 

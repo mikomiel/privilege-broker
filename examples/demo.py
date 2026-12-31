@@ -140,6 +140,8 @@ def settings(state: Path, port: int, enrollment_key: str, monitoring_token: str)
         "PVE_BROKER_ENROLLMENT_KEY": enrollment_key,
         "PVE_BROKER_MTLS_CLIENTS_JSON": json.dumps({name: address}),
         "PVE_BROKER_MONITORING_TOKEN_FILE": str(state / "monitoring-token"),
+        # No hold after the approval, so that the demo continues at once.
+        "PVE_BROKER_APPROVAL_HOLD_SECONDS": "0",
     }
 
 

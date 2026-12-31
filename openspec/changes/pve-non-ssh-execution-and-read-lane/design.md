@@ -227,7 +227,7 @@ Bounded-cardinality Prometheus metrics (fixed label values only; zero `request_i
 - `privilege_broker_pve_claims_total{outcome="claimed|conflict|expired|refused"}` (broker)
 - `privilege_broker_pve_results_total{state="succeeded|failed|refused|uncertain|conflict"}` (broker)
 - `privilege_broker_component_last_call_timestamp_seconds{component="pve-executor"}` (broker, via `ComponentVersions` fixed label)
-- `privilege_broker_pve_read_requests_total{tier="R0|R1",outcome="ok|refused|truncated|sensitive_blocked|unavailable"}` (standalone read lane metrics endpoint only; never shares broker signing keys or DB)
+- `privilege_broker_pve_read_requests_total{action="...",outcome="ok|refused|truncated|sensitive_blocked|unavailable|limited|unverified"}` (standalone read lane metrics endpoint only; never shares broker signing keys or DB). `action` is from the closed list of `R0` and `R1` actions, or `other`, and gives the tier; `limited` is a call above the request limit, and `unverified` is a call without a verified identity
 
 ## 2. Dual Execution Backend (`privilege-broker-pve-executor`)
 
