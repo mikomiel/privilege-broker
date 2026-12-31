@@ -10,6 +10,8 @@ _BLANK = re.compile(
     "[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]"
 )
 _BLANK_CATEGORIES = frozenset({"Cc", "Cf", "Cn", "Co", "Cs", "Zl", "Zp", "Zs"})
+#: The start of a code point ``⟦U+...⟧`` that a cut left at the end of a visible text.
+CUT_CODE_POINT = re.compile("⟦[^⟧]*$")
 
 
 def visible_text(text: str) -> str:

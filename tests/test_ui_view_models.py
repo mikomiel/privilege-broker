@@ -6,13 +6,14 @@ import copy
 import functools
 import json
 import operator
+import re
 from importlib.resources import files
 from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
 
-from privilege_broker.notifications import inert, neutralise, unifi_approval_message
+from privilege_broker.notifications import CHANGE_LIMIT, inert, neutralise, unifi_approval_message
 from privilege_broker.pve.service import BROKER_GRANT_TTL_SECONDS
 from privilege_broker.ui.labels import PveDisplayLabels, UniFiDisplayLabels, load_pve_labels
 from privilege_broker.ui.view_models import (
@@ -1259,6 +1260,38 @@ def test_the_limit_of_a_change_cuts_no_name(current, new, field, plain):
         )
         line = message.split("Change: ")[1].split("\n")[0]
         assert line == (inert(change) if plain else neutralise(change, 10**6)) and f'; {kind} "' in line, line
+
+
+@pytest.mark.parametrize("plain", [True, False])
+def test_a_long_key_of_a_rule_does_not_push_out_the_current_name(plain):
+    before = {**_rule(), "name": "Current rule"}
+    keys = ["x" * 300, "é" * 300, "\u200b" * 300, "a." * 150, "y" * 300]
+    for count in (1, 2, 5):
+        after = {**before, **{key: "z" * 300 for key in keys[:count]}}
+        changed = [(before, after), (after, before)]
+        removed = copy.deepcopy(before)
+        filters = {key: {"items": [1]} for key in keys[:count]}
+        removed["source"].setdefault("trafficFilter", {"type": "PORT"}).update(filters)
+        for old, new in [*changed, (removed, before)]:
+            form = inert if plain else str
+            _, change = summarize_unifi_notification(_policy_proposal(old, new), _labels(), form=form)
+            assert change.endswith('; rule "Current rule"'), change
+            assert len(form(change)) <= CHANGE_LIMIT
+
+
+@pytest.mark.parametrize("name", ["\u200b" * 90, "⟦⟧" * 60, "a" * 50 + "\u200b" * 9, "x" * 55 + "⟦" * 9])
+def test_a_clipped_text_never_ends_inside_a_code_point(name):
+    whole = re.compile("(?:[^⟦⟧]|⟦U\\+[0-9A-F]{4,6}⟧)*")
+    before = {**_rule(), "name": name}
+    ports = {"name": name, "type": "PORTS", "items": [_WEB]}
+    traffic_list = {"operation": "traffic_list_update", "site_id": SITE, "list_id": TLIST, "before": ports}
+    proposals = [_policy_proposal(before, {**before, "name": value}) for value in (name[:-1] + "\u200c", name + "x")]
+    proposals.append({**_policy_proposal(before, None), "operation": "delete"})
+    proposals.append({**traffic_list, "after": {**ports, "name": name[:-1] + "\u200c"}})
+    for proposal in proposals:
+        for form in (inert, str):
+            _, change = summarize_unifi_notification(proposal, _labels(), form=form)
+            assert whole.fullmatch(change), change
 
 
 def test_names_that_grow_in_plain_text_still_show_their_difference():

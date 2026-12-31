@@ -18,7 +18,8 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from ..core.pickup import hold_applies, pve_execution_state, pve_is_pull, pve_picked_up, pve_row_expired
-from ..core.text import visible_text
+from ..core.text import CUT_CODE_POINT, visible_text
+from ..notifications import CHANGE_LIMIT
 from .labels import PveDisplayLabels, UniFiDisplayLabels
 
 _READONLY_POLICY_KEYS = frozenset({"id", "index", "metadata"})
@@ -254,14 +255,13 @@ def _token(value: Any) -> str:
     return _compact_json(value)
 
 
-def _clip(text: str, form: Callable[[str], str] = str) -> str:
-    """Clip *text* so that *form* of it, which can be longer, is within the limit."""
-    if len(form(text)) <= _TEXT_LIMIT:
-        return text
-    end = min(len(text), _TEXT_LIMIT) - 1
-    while len(form(f"{text[:end]}…")) > _TEXT_LIMIT:
+def _clip(text: str, form: Callable[[str], str] = str, limit: int = _TEXT_LIMIT) -> str:
+    """Clip a visible *text* so that *form* of it, which can be longer, is within *limit*. No code point is cut."""
+    clipped, end = text, min(len(text), limit)
+    while len(form(clipped)) > limit:
         end -= 1
-    return f"{text[:end]}…"
+        clipped = f"{CUT_CODE_POINT.sub('', text[:end])}…"
+    return clipped
 
 
 def _clip_pair(new: str, old: str, form: Callable[[str], str] = str) -> tuple[str, str]:
@@ -271,6 +271,8 @@ def _clip_pair(new: str, old: str, form: Callable[[str], str] = str) -> tuple[st
         word = new.rfind(" ", 0, first) + 1
         # A very long word would hide the difference again.
         start = word if len(form(new[word:first])) < _TEXT_LIMIT // 2 else first
+        # The first difference can be inside a code point.
+        start -= len(cut[0]) if (cut := CUT_CODE_POINT.search(new[:start])) else 0
         new, old = f"…{new[start:]}", f"…{old[start:]}"
     return _clip(new, form), _clip(old, form)
 
@@ -2199,6 +2201,11 @@ def summarize_unifi_notification(
     def form(text: str) -> str:
         return message_form(json.dumps(text, ensure_ascii=False))[1:-1]
 
+    def with_name(change: str, name: str) -> str:
+        """Put the current name last, and clip only the text before it."""
+        end = f"; {name}"
+        return _clip(change, lambda text: message_form(text + end), CHANGE_LIMIT) + end
+
     operation = str(proposal.get("operation", "unknown"))
     if operation == "policy_batch":
         target = proposal.get("target") if isinstance(proposal.get("target"), dict) else {}
@@ -2242,7 +2249,8 @@ def summarize_unifi_notification(
             names = _clip_pair(after_name, before_name, form)
             new, old = (json.dumps(text, ensure_ascii=False) for text in names)
             renamed = f"; name is now {new} (was {old})"
-        return target_summary, f"Update {tlist['list_type']} list (+{added} / -{removed}){renamed}; list {name}"
+        change = f"Update {tlist['list_type']} list (+{added} / -{removed}){renamed}"
+        return target_summary, with_name(change, f"list {name}")
 
     target = proposal.get("target") if isinstance(proposal.get("target"), dict) else {}
     _, src_ref, dst_ref = _zone_pair_refs(target, labels)
@@ -2259,6 +2267,9 @@ def summarize_unifi_notification(
     if operation == "delete":
         return target_summary, f"Delete rule {rule_name}"
 
+    def key_text(key: str) -> str:
+        return _clip(_key_text(key), message_form)
+
     # The notification has a length limit, so the most important text comes first and the name comes last.
     def change_text(item: Mapping[str, Any]) -> str:
         key = item["field"]
@@ -2269,16 +2280,16 @@ def summarize_unifi_notification(
             json.dumps(text, ensure_ascii=False) if isinstance(value, str) else text
             for value, text in zip(values, _clip_pair(*shown, form=form))
         )
-        return f"{_key_text(key)} is now {new} (was {old})"
+        return f"{key_text(key)} is now {new} (was {old})"
 
     changed = {item["field"]: item for item in _compute_policy_diff(before, after, labels)["changed"]}
     parts = [change_text(changed.pop(key)) for key in ("enabled", "action") if key in changed]
     for side, removed_keys, _, remains in _removed_filter_keys(before, after):
-        keys = ", ".join(map(_key_text, removed_keys))
+        keys = ", ".join(map(key_text, removed_keys))
         parts.append(f"removes {side} {keys}{'' if remains else ' (no filter remains)'}")
     if len(changed) == 1:
         parts.extend(change_text(item) for item in changed.values())
     elif changed:
         more = ", …" if len(changed) > 4 else ""
-        parts.append(f"changes {len(changed)} fields ({', '.join(map(_key_text, list(changed)[:4]))}{more})")
-    return target_summary, "; ".join([*(parts or ["no field changes"]), f"rule {rule_name}"])
+        parts.append(f"changes {len(changed)} fields ({', '.join(map(key_text, list(changed)[:4]))}{more})")
+    return target_summary, with_name("; ".join(parts or ["no field changes"]), f"rule {rule_name}")

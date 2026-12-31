@@ -19,23 +19,22 @@ from pathlib import Path
 from typing import Any, Protocol, Self
 
 from .core.redirects import RejectRedirects
-from .core.text import visible_text
+from .core.text import CUT_CODE_POINT, visible_text
 
 USER_AGENT = "privilege-broker-notify/1"
 TIMEOUT_SECONDS = 5
 REASON_LIMIT = 300
 #: A new name has at most 100 characters. A migrated one can have more.
 NAME_LIMIT = 160
-#: The longest change of a traffic list: its counts, the new, the earlier and the current name.
+#: Space for the counts of a traffic list and for its new, earlier and current name.
 CHANGE_LIMIT = 260
 #: A mention of a channel or of a group in some services, for example ``<#1>`` or ``<!here>``.
 _MENTION = re.compile("<([!#])")
 _MARKDOWN = re.compile(r"([\\*_~`|>#\[\]()-])")
 #: A dot inside a word makes a bare domain or an address, which some clients turn into a link.
 _LINK_DOT = re.compile(r"(?<=[^\s.。．｡])[.。．｡](?=[^\s.。．｡])")
-#: The start of a code point ``⟦U+...⟧`` that a cut left at the end of a text.
-_CUT_CODE_POINT = re.compile("⟦[^⟧]*$")
-#: The same, or the start of ``[.]``, ``[@]``, ``<[!]``, ``<[#]`` or ``[:]//`` of the plain form.
+#: What a cut can leave at the end of the plain form: the start of a code point, or of ``[.]``, ``[@]``,
+#: ``<[!]``, ``<[#]`` or ``[:]//``.
 _CUT_REPLACEMENT = re.compile(r"(?:⟦[^⟧]*|\[[.@!#]?|\[:(?:\]/?)?)$")
 Transport = Callable[[str, dict[str, Any]], None]
 
@@ -132,7 +131,7 @@ def neutralise(text: str, limit: int = REASON_LIMIT) -> str:
 def _shown(text: str, limit: int) -> str:
     """One line of at most *limit* characters, with a code point for each character without a glyph."""
     # Line breaks and other white space become one space, so only the remaining characters need a code point.
-    return _cut(visible_text(" ".join(text.split())), limit, _CUT_CODE_POINT)
+    return _cut(visible_text(" ".join(text.split())), limit, CUT_CODE_POINT)
 
 
 def _cut(text: str, limit: int, cut_off: re.Pattern[str]) -> str:
