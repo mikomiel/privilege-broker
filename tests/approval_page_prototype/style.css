@@ -1,0 +1,7 @@
+body { font: 1rem/1.4 system-ui, sans-serif; max-width: 40rem; margin: 1rem auto; padding: 0 1rem; }
+h1 { font-size: 2rem; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* A claim stays in its own box: it cannot paint over the action or the container number. */
+.claims { border: 1px dashed; padding: 0.5rem; max-height: 20rem; overflow: auto; contain: paint; }
+.claims dd { white-space: pre-wrap; overflow-wrap: anywhere; direction: ltr; unicode-bidi: isolate; }
+button { font-size: 1.2rem; padding: 0.5rem 2rem; }
