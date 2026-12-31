@@ -26,13 +26,17 @@ TIMEOUT_SECONDS = 5
 REASON_LIMIT = 300
 #: A new name has at most 100 characters. A migrated one can have more.
 NAME_LIMIT = 160
+#: The longest change of a traffic list: its counts, the new, the earlier and the current name.
+CHANGE_LIMIT = 260
+#: A mention of a channel or of a group in some services, for example ``<#1>`` or ``<!here>``.
+_MENTION = re.compile("<([!#])")
 _MARKDOWN = re.compile(r"([\\*_~`|>#\[\]()-])")
 #: A dot inside a word makes a bare domain or an address, which some clients turn into a link.
 _LINK_DOT = re.compile(r"(?<=[^\s.。．｡])[.。．｡](?=[^\s.。．｡])")
 #: The start of a code point ``⟦U+...⟧`` that a cut left at the end of a text.
 _CUT_CODE_POINT = re.compile("⟦[^⟧]*$")
-#: The same, or the start of ``[.]``, ``[@]``, ``<[!]`` or ``[:]//`` of the plain form.
-_CUT_REPLACEMENT = re.compile(r"(?:⟦[^⟧]*|\[[.@!]?|\[:(?:\]/?)?)$")
+#: The same, or the start of ``[.]``, ``[@]``, ``<[!]``, ``<[#]`` or ``[:]//`` of the plain form.
+_CUT_REPLACEMENT = re.compile(r"(?:⟦[^⟧]*|\[[.@!#]?|\[:(?:\]/?)?)$")
 Transport = Callable[[str, dict[str, Any]], None]
 
 
@@ -152,12 +156,9 @@ def _plain(text: str, limit: int = REASON_LIMIT) -> str:
 
 
 def inert(text: str) -> str:
-    """*text* as a plain message shows it: no link, address, mention or Slack announcement acts.
-
-    Some services expand ``<!channel>`` in plain text to a mention of each member.
-    """
+    """*text* as a plain message shows it: no link, address or mention acts."""
     text = _LINK_DOT.sub("[.]", text).replace("://", "[:]//")
-    return text.replace("<!", "<[!]").replace("@", "[@]")
+    return _MENTION.sub(r"<[\1]", text).replace("@", "[@]")
 
 
 def _renderers(plain: bool) -> tuple[Callable[[str, int], str], ...]:
@@ -201,9 +202,9 @@ def unifi_approval_message(
     typed, label, free = _renderers(plain)
     expiry = datetime.fromtimestamp(expires_at, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     return (
-        f"🔐 UniFi approval requested: {typed(operation, 64)}\n"
+        f"🔐 UniFi approval requested: {typed(operation, 32)}\n"
         f"Target: {label(target_summary, 160)}\n"
-        f"Change: {label(change_summary, 200)}\n"
+        f"Change: {label(change_summary, CHANGE_LIMIT)}\n"
         f"Reason: {free(reason, REASON_LIMIT)}\n"
         f"Expires: {expiry}\n"
         f"{approval_url}"

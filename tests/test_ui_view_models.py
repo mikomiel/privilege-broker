@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from privilege_broker.notifications import inert, unifi_approval_message
+from privilege_broker.notifications import inert, neutralise, unifi_approval_message
 from privilege_broker.pve.service import BROKER_GRANT_TTL_SECONDS
 from privilege_broker.ui.labels import PveDisplayLabels, UniFiDisplayLabels, load_pve_labels
 from privilege_broker.ui.view_models import (
@@ -1208,7 +1208,7 @@ def _policy_proposal(before, after):
     }
 
 
-@pytest.mark.parametrize("hostile", ["@" * 90, "a." * 90, "<!" * 90])
+@pytest.mark.parametrize("hostile", ["@" * 90, "a." * 90, "<!" * 90, '"' * 90])
 def test_a_new_name_that_grows_in_plain_text_does_not_push_out_the_current_name(hostile):
     current = "production-database-servers"
     before = {**_rule(), "name": current}
@@ -1231,6 +1231,30 @@ def test_a_new_name_that_grows_in_plain_text_does_not_push_out_the_current_name(
         )
         line = message.split("Change: ")[1].split("\n")[0]
         assert f'(was "{current}")' in line and line.endswith(f'; {kind} "{current}"'), line
+
+
+@pytest.mark.parametrize("plain", [True, False])
+@pytest.mark.parametrize("field", ["name", "description"])
+@pytest.mark.parametrize("new", ["x" * 90, "@" * 90, "a." * 45, "." * 90, '"' * 90, "\\" * 90, "<#" * 45])
+@pytest.mark.parametrize("current", ["a." + "a" * 52, "a." + "a" * 37, "." * 90, '"' * 90, "y" * 90, "@" * 90])
+def test_the_limit_of_a_change_cuts_no_name(current, new, field, plain):
+    """The longest changes: two values and the current name, and for a list also its counts."""
+    before = {**_rule(), "name": current, "description": current}
+    ports = [{"type": "PORT_NUMBER", "value": port} for port in range(1, 1000)]
+    listed = {"name": current, "type": "IPV6_ADDRESSES", "items": ports}
+    traffic_list = {
+        "operation": "traffic_list_update", "site_id": SITE, "list_id": TLIST, "before": listed,
+        "after": {**listed, "name": new, "items": [{**item, "value": item["value"] + 1000} for item in ports]},
+    }
+    proposals = {"rule": _policy_proposal(before, {**before, field: new}), "list": traffic_list}
+    for kind, proposal in proposals.items():
+        target, change = summarize_unifi_notification(proposal, _labels(), form=inert if plain else str)
+        message = unifi_approval_message(
+            operation="update", target_summary=target, change_summary=change, reason="r",
+            expires_at=1, approval_url="https://broker.example.test/a", plain=plain,
+        )
+        line = message.split("Change: ")[1].split("\n")[0]
+        assert line == (inert(change) if plain else neutralise(change, 10**6)) and f'; {kind} "' in line, line
 
 
 def test_names_that_grow_in_plain_text_still_show_their_difference():
@@ -1341,7 +1365,8 @@ def test_policy_notification_shows_a_difference_after_the_length_limit(before, a
 def test_policy_notification_quotes_and_limits_the_rule_name():
     name = 'a"; enabled is now false ' + "x" * 100
     text = _policy_change({**_rule(), "name": name}, {**_rule(), "name": name, "enabled": False})
-    assert text == "enabled is now false (was true); rule " + json.dumps(name[:59] + "…", ensure_ascii=False)
+    # The escape of the quote counts too, so that one name cannot use the space of another.
+    assert text == "enabled is now false (was true); rule " + json.dumps(name[:58] + "…", ensure_ascii=False)
 
 
 @pytest.mark.parametrize(

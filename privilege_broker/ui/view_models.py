@@ -2191,9 +2191,14 @@ def summarize_unifi_notification(
 ) -> tuple[str, str]:
     """Return (target_summary, change_summary) for a UniFi notification.
 
-    *form* is what the message does to a text of the requester. The limit of each such text applies after it,
-    so that a new value cannot push the current name out of the message.
+    *form* is what the message does to a text of the requester. The limit of each such text applies after it
+    and after the escapes of the quotes, so that a new value cannot push the current name out of the message.
     """
+    message_form = form
+
+    def form(text: str) -> str:
+        return message_form(json.dumps(text, ensure_ascii=False))[1:-1]
+
     operation = str(proposal.get("operation", "unknown"))
     if operation == "policy_batch":
         target = proposal.get("target") if isinstance(proposal.get("target"), dict) else {}

@@ -240,10 +240,10 @@ def test_the_discord_form_is_unchanged():
     )
 
 
-HOSTILE = "https://a.example.test/x www.example.test 192.0.2.1 b。test x@example.test <!here> **[y](z)**"
+HOSTILE = "https://a.example.test/x www.example.test 192.0.2.1 b。test x@example.test <!here> <#1> **[y](z)**"
 INERT = (
     "https[:]//a[.]example[.]test/x www[.]example[.]test 192[.]0[.]2[.]1 b[.]test x[@]example[.]test "
-    "<[!]here> **[y](z)**"
+    "<[!]here> <[#]1> **[y](z)**"
 )
 
 
@@ -279,6 +279,7 @@ def test_the_longest_plain_messages_fit_4096_bytes_with_the_whole_address(text):
 #: Text that grows in the plain form, and text that already is a code point for each character.
 GROWING = [
     "a." * 999, "@" * 999, "a://" * 999, "😀." * 999, "a。" * 999, "\u200b" * 999, "a.b@c://d\u200b" * 99, "<!" * 999,
+    "<#" * 999,
 ]
 
 
@@ -296,8 +297,8 @@ def test_the_longest_plain_messages_fit_1024_characters_with_the_whole_address(t
 
 
 def test_the_limit_of_plain_text_holds_and_cuts_no_replacement_in_the_middle():
-    text = "a.b@c://d<!\u200b" * 20
-    whole = re.compile(r"(?:[abcd]|\[\.\]|\[@\]|\[:\]//|<\[!\]|⟦U\+200B⟧)*<?…")
+    text = "a.b@c://d<!\u200b<#" * 20
+    whole = re.compile(r"(?:[abcd]|\[\.\]|\[@\]|\[:\]//|<\[[!#]\]|⟦U\+200B⟧)*<?…")
     for limit in range(1, 120):
         url = "https://broker.example.test/a"
         message = notify.unifi_approval_message(

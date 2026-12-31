@@ -2034,7 +2034,7 @@ message, goes to the ntfy service.
 The service publishes plain text of at most 4096 bytes with the fixed title
 `privilege-broker`, and sends the token as `Authorization: Bearer`. In text that the
 broker did not create, it shows `.` inside a word as `[.]`, `://` as `[:]//`, `@`
-as `[@]` and `<!` as `<[!]`, so that no client turns it into a link or a mention.
+as `[@]` and `<!` and `<#` as `<[!]` and `<[#]`, so that no client turns it into a link or a mention.
 The limit of each part of a message applies to the text with these replacements. The token must be printable ASCII
 without spaces. The service does not start with a token file that it cannot use, or
 with a token file and the `discord` backend.
