@@ -17,7 +17,10 @@
 
 ## Hardware and browser check (before any product code)
 
-- [ ] 2.1 With a prototype page on a test origin and each type of security key: make a key, prove it with `fido2-assert` and record the result. A key that is not in the hand must fail. ([Issue #141](https://github.com/mikomiel/privilege-broker/issues/141))
+- [x] 2.1 With a prototype page on a test origin and each type of security key: make a key, prove it with `fido2-assert` and record the result. A key that is not in the hand must fail. ([Issue #141](https://github.com/mikomiel/privilege-broker/issues/141))
+
+  Result: two USB security keys in Brave on Windows, with the page on `localhost`. Each signature was valid, with 37 bytes of authenticator data, UP and UV set, and BE, BS, AT and ED clear. The client data names were `type`, `challenge`, `origin` and `crossOrigin`. `fido2-assert` 1.16.0 proved each key with exit status 0, and refused the proof of one key with the public key of the other. Not tested: other browsers, Linux, macOS, phone and NFC.
+
 - [ ] 2.2 On each computer, phone and browser that a person uses, with USB and NFC and a PIN: run one approval from a test broker behind the real kind of frontend, to the page and back, also through the optional sign-in in front of the page. Record the flags, length, client data names and prompt. Change the design if a rule does not hold. ([Issue #141](https://github.com/mikomiel/privilege-broker/issues/141))
 
 ## Source (one small pull request each, after tasks 1 and 2)

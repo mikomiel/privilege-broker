@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Approval authority comes from an active admin passkey
-The broker MUST accept an approval only from an active passkey of an active admin, and MUST read both in the transaction that records the approval. The only exception: with the approver key setting, a PVE approval needs an approver key of an active admin instead. Every active admin MUST have the same approval authority. The approval record MUST identify the admin and the passkey or key independently of their names. A sign-in assertion or an identity-change assertion MUST NOT approve a request.
+The broker MUST accept an approval only from an active passkey of an active admin, and MUST read both in the transaction that records the approval. The only exception: with the approver key setting, a PVE approval needs an approver key of an active admin instead. Active admins MUST otherwise have equal authority. The approval record MUST identify the admin and the passkey or key independently of their names. A sign-in assertion or an identity-change assertion MUST NOT approve a request.
 
 #### Scenario: Another admin approves
 - **WHEN** a second active admin approves a pending request with their own passkey, and the approver key setting does not apply to it

@@ -17,6 +17,10 @@ With the check on, the dispatcher MUST write the request digest, key label, acti
 ### Requirement: Approver keys of a node are local and protected
 With the check on, the dispatcher MUST take keys, RP ID and origin only from its approver key file, and accept only `ES256`. The file MUST be a regular file of root with one link and no write access for group or others. Root MUST own each directory on its path, without such access or a symbolic link. A missing, invalid or unsafe file MUST refuse each request.
 
+#### Scenario: Ambiguous key file
+- **WHEN** the file has an unknown or duplicate name, a duplicate credential ID or public key, no key, or an RP ID that is not the host name of its origin
+- **THEN** the dispatcher refuses each request
+
 #### Scenario: Broker sends another key
 - **WHEN** a proof names a credential that is not in the file, or has a signature of another key
 - **THEN** the dispatcher refuses it

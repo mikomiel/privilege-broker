@@ -98,7 +98,7 @@ fido2-assert -G -p -v -i param <device> > proof
 fido2-assert -V -p -v -i proof key.pem es256
 ```
 
-Exit status 0 proves that `key.pem` belongs to the security key in the hand. Do not use the `windows://hello` device, which can offer a key of the computer. See the [`fido2-assert` manual](https://developers.yubico.com/libfido2/Manuals/fido2-assert.html). Nobody has tested this with a key that a browser registered (task 2.1).
+Exit status 0 proves that `key.pem` belongs to the security key in the hand. Do not use the `windows://hello` device, which can offer a key of the computer. See the [`fido2-assert` manual](https://developers.yubico.com/libfido2/Manuals/fido2-assert.html). On Windows, use an elevated terminal, give `param` LF line ends, and take the tools from the libfido2 1.16.0 archive: the 1.17.0 archive has none. Task 2.1 confirmed this on Windows with two keys that a browser registered.
 
 The person writes the key file and copies it to the broker and each node on a path that neither of them can change. Each entry that `--check` prints must be a proved key, with no extra entry. The broker file must have the SHA-256 of the written file. Pin a main and a spare security key; they can also hold sign-in passkeys. To revoke, remove the entry at the broker and on each node; removal of an admin stops the key at the broker only. No configuration tool or snapshot restore may bring back an old file.
 
@@ -132,7 +132,7 @@ New parts are marked.
    1. Exact names and types, canonical base64url and the size limits of section 5.
    2. A `ct.*` action. `action` and `ct_id` of the signed request equal those of the input.
    3. For `ct.snapshot_prune`, the retention in the node policy equals `snapshot_retention_days` of the key file. So the node never deletes by another limit than the one that the deployer gave to the page.
-   4. The digest of the signed request, calculated here, equals `request_digest` of the lease.
+   4. The digest of the signed request, calculated here, equals `request_digest` in the approval binding of the lease.
    5. `deadline - 300 <= now <= deadline + 180` on the node clock.
    6. Calculate the challenge, with the constant `pve-approval` and the `approval_id` of the lease as subject.
    7. The credential ID names one pinned key.
@@ -158,7 +158,7 @@ The claim store gets one nullable column for the request digest, with a unique i
 | Other lease or second touch with a used digest, or a used lease ID with another digest | Run nothing, change no row, answer unknown |
 | Process ends between claim and result | Unknown. The approval never runs again |
 | Claim cannot be written | Refusal |
-| Claim database lost or restored | Stop all access, wait 10 minutes, then start |
+| Claim database lost or restored | Stop all access, wait 10 minutes, run `--create-claims` if the database is lost, then start |
 
 A used digest is not a refusal, because the operation can have run. After an unknown result, check the container, then make a new request.
 
@@ -254,7 +254,7 @@ After a suspected compromise: stop all access, replace the lease key, user CA ke
 | M2 | No node name or deployment identifier in version 1 | Yes, with one page per broker and unique container numbers |
 | M3 | Approver keys in a deployer file, not in the broker database | Yes. Sign-in passkeys then no longer approve PVE |
 | M4 | `ES256` only, and refuse BE | Yes |
-| M5 | Make the key on the page and prove it with `fido2-assert` | Yes, if task 2.1 confirms it |
+| M5 | Make the key on the page and prove it with `fido2-assert` | Yes; task 2.1 confirmed it on Windows |
 | M6 | Send the proof as an unsigned member of the lease reply | Yes |
 | M7 | Own verifier for broker and node | Yes, with comparison tests |
 | M8 | Keep #404 and #143 blocked, and the broker update ([#142](https://github.com/mikomiel/privilege-broker/issues/142)) on its consent file that only root writes | Yes |
