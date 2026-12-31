@@ -97,11 +97,15 @@ The dispatcher MUST refuse a proof with unknown, missing or duplicate names, wro
 - **THEN** the dispatcher refuses it
 
 ### Requirement: A prune uses the retention that the page shows
-The approver key file MUST have the snapshot retention that the deployer gave to the page. With the check on, the dispatcher MUST refuse `ct.snapshot_prune` when the retention in the node policy is different. The guide MUST tell the deployer to change the page, the key file and the node policy together.
+The approver key file MUST have the snapshot retention that the deployer gave to the page. With the approver key setting, the broker MUST refuse to approve `ct.snapshot_prune` when the retention in its policy is different. With the check on, the dispatcher MUST refuse it when the retention in the node policy is different. The guide MUST tell the deployer to change the page, key files and policies together, and that only the check on the node proves the retention of the node.
 
 #### Scenario: Node policy has another retention
 - **WHEN** a valid proof for `ct.snapshot_prune` arrives and the node policy has another retention than the approver key file
 - **THEN** the dispatcher refuses it and deletes nothing
+
+#### Scenario: Broker policy has another retention
+- **WHEN** a person approves `ct.snapshot_prune` and the broker policy has another retention than the approver key file, also when no node has the check on
+- **THEN** the broker refuses the approval
 
 ### Requirement: The assertion is checked completely
 The dispatcher MUST require client data of type `webauthn.get` with the calculated challenge, the pinned origin and no cross-origin frame. It MUST require authenticator data of exactly 37 bytes with the hash of the pinned RP ID, user presence and verification set, and the flags for backup eligibility, backup state, attested data and extensions clear. It MUST verify the signature with the pinned key, without a new dependency.

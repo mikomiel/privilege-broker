@@ -86,7 +86,7 @@ The only algorithm is `ES256`: WebAuthn requires `getPublicKey()` to give such a
 
 **Node.** File and claim database follow the ownership rules of the spec. The option `--approver-keys <path>` in the forced-command wrapper of root turns the check on. No input, lease or environment value can turn it off. A missing or unsafe file refuses each request. `--check` prints that the check is on, with each label and fingerprint, and keeps its last line `check passed`, which the updater requires.
 
-**Broker.** The setting `PVE_BROKER_APPROVER_KEYS_FILE` names a file of this format. A key approves only while `admin` is the ID of an active admin, and the approval records that admin; the host `list` command must show the ID. Neither an approver key nor a sign-in passkey can do the work of the other. The ceremony stays. For each PVE approval, the broker reads the file, checks key and admin in the approval transaction and verifies with the module of the node, without user handle or counter. A missing or invalid file refuses each PVE approval, with no fallback to sign-in passkeys.
+**Broker.** The setting `PVE_BROKER_APPROVER_KEYS_FILE` names a file of this format. A key approves only while `admin` is the ID of an active admin, and the approval records that admin; the host `list` command must show the ID. Neither an approver key nor a sign-in passkey can do the work of the other. The ceremony stays. For each PVE approval, the broker reads the file, checks key and admin in the approval transaction and verifies with the module of the node, without user handle or counter. A missing or invalid file refuses each PVE approval, with no fallback to sign-in passkeys. The broker also refuses to approve `ct.snapshot_prune` when the retention in its policy is not `snapshot_retention_days` of the file.
 
 **New key.** Without a fragment, the page offers to make one: a security key, `ES256`, user verification, resident key discouraged. It refuses a credential with BE set, and shows the public key as PEM and the credential ID, also in standard base64. The page is not trusted for this key: the person proves it on a workstation that neither the broker nor a requesting agent can change. Type the RP ID; do not copy it from a page.
 
@@ -168,6 +168,8 @@ The six `ct.*` actions of the SSH dispatcher. UniFi and sign-in stay on the brok
 
 Without the setting, everything works as today. With it, each PVE approval uses the page, also for a node without the check, which ignores the proof. The broker cannot know which nodes check, because the dispatcher reports no version.
 
+On a node without the check, a prune is as sure as today: the page shows the retention of the broker policy, and the node uses its own policy. Only the check on the node (step 5.3) makes a difference between them impossible. To change the retention, stop prune requests, then change the page, each key file, the broker policy and each node policy.
+
 **No node name or deployment identifier in the signed request now.** With one page per broker, the RP ID identifies the deployment. A node name needs a map from containers to nodes that the broker does not have. Unique container numbers replace it until the next request version.
 
 ### 9. Hosting of the page
@@ -213,7 +215,7 @@ The limits:
 | Broker | Dispatcher | Result |
 | --- | --- | --- |
 | New, without the setting | Old, or new without the option | As today |
-| New, with the setting | Old, or new without the option | Approval on the page, no node check |
+| New, with the setting | Old, or new without the option | Approval on the page, no node check. The broker compares the prune retention |
 | New, with the setting | New with the option | The check is on |
 | Old, or without the setting | New with the option | Each request is refused |
 | Any | Old with the option | The dispatcher does not start. The worker reports `uncertain` |
