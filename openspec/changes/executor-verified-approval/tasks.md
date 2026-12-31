@@ -7,13 +7,13 @@
 
 ## Offline prototype (before any product code)
 
-- [ ] 1.1 Write a prototype in `tests/` with synthetic keys: proof, verifier, key file and claim store. No product file, network or new dependency. ([Issue #141](https://github.com/mikomiel/privilege-broker/issues/141))
-- [ ] 1.2 Test each refusal of step 5 in design section 6, also another retention for a prune, `true` as a number, 36 and 38 bytes of authenticator data, another curve and another purpose. ([Issue #141](https://github.com/mikomiel/privilege-broker/issues/141))
-- [ ] 1.3 Test each end of the time window and one second outside it, and an honest approval with the maximum hold, the last pickup and the last login. ([Issue #141](https://github.com/mikomiel/privilege-broker/issues/141))
-- [ ] 1.4 Test each unsafe state of section 4 for the key file and claim database, at each directory level, and a removed key. ([Issue #141](https://github.com/mikomiel/privilege-broker/issues/141))
-- [ ] 1.5 Test each row of design section 7, two leases with one digest at the same time, an older row without a digest and a container on another node. ([Issue #141](https://github.com/mikomiel/privilege-broker/issues/141))
-- [ ] 1.6 Compare the verifier with `webauthn` on the same assertions. ([Issue #141](https://github.com/mikomiel/privilege-broker/issues/141))
-- [ ] 1.7 Write the shared vectors of design section 2 and pass them in Python and JavaScript. ([Issue #141](https://github.com/mikomiel/privilege-broker/issues/141))
+- [x] 1.1 Write a prototype in `tests/` with synthetic keys: proof, verifier, key file and claim store. No product file, network or new dependency. ([Issue #141](https://github.com/mikomiel/privilege-broker/issues/141))
+- [x] 1.2 Test each refusal of step 5 in design section 6, also another retention for a prune, `true` as a number, 36 and 38 bytes of authenticator data, another curve and another purpose. ([Issue #141](https://github.com/mikomiel/privilege-broker/issues/141))
+- [x] 1.3 Test each end of the time window and one second outside it, and an honest approval with the maximum hold, the last pickup and the last login. ([Issue #141](https://github.com/mikomiel/privilege-broker/issues/141))
+- [x] 1.4 Test each unsafe state of section 4 for the key file and claim database, at each directory level, and a removed key. ([Issue #141](https://github.com/mikomiel/privilege-broker/issues/141))
+- [x] 1.5 Test each row of design section 7, two leases with one digest at the same time, an older row without a digest and a container on another node. ([Issue #141](https://github.com/mikomiel/privilege-broker/issues/141))
+- [x] 1.6 Compare the verifier with `webauthn` on the same assertions. ([Issue #141](https://github.com/mikomiel/privilege-broker/issues/141))
+- [x] 1.7 Write the shared vectors of design section 2 and pass them in Python and JavaScript. ([Issue #141](https://github.com/mikomiel/privilege-broker/issues/141))
 
 ## Hardware and browser check (before any product code)
 
