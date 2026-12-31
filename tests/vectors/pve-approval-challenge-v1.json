@@ -1,0 +1,35 @@
+{
+  "vectors": [
+    {"name": "plain", "request_id": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", "request": {"action": "ct.start", "ct_id": 101, "reason": "Start the demo service", "requester": "agent-demo", "observed_source_ip": "192.0.2.10", "mtls_identity": "agent.example.test", "request_nonce": "11111111-2222-4333-8444-555555555555", "ssh_public_key": "ssh-ed25519 synthetic", "ssh_fingerprint": "SHA256:synthetic", "self_reported_hostname": ""}, "deadline": 1798625400, "nonce": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8", "canonical": "{\"action\":\"ct.start\",\"ct_id\":101,\"mtls_identity\":\"agent.example.test\",\"observed_source_ip\":\"192.0.2.10\",\"reason\":\"Start the demo service\",\"request_nonce\":\"11111111-2222-4333-8444-555555555555\",\"requester\":\"agent-demo\",\"self_reported_hostname\":\"\",\"ssh_fingerprint\":\"SHA256:synthetic\",\"ssh_public_key\":\"ssh-ed25519 synthetic\"}", "digest": "071f3282f5a0dc61eeb02c12fbb7627fb656fc7adaf3d50515f867832ddb0ab4", "challenge": "6jYXNBI28EKcbLIUSBX6FSo5LYlJd8ijYE4dO-kADOI"},
+    {"name": "escapes", "request_id": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", "request": {"action": "ct.snapshot_prune", "ct_id": 9007199254740991, "reason": "quote \" backslash \\ slash / controls \u0000\b\t\n\f\r\u001f\u007f end", "requester": "\u00e9 \u2028 \u2029 \uffff \ud834\udd1e \u202e \u200b \u27e6U+0041\u27e7", "observed_source_ip": "192.0.2.10", "mtls_identity": "agent.example.test", "request_nonce": "11111111-2222-4333-8444-555555555555", "ssh_public_key": "ssh-ed25519 synthetic", "ssh_fingerprint": "SHA256:synthetic", "self_reported_hostname": "\",\"action\":\"ct.stop\",\"ct_id\":1,\"x\":\"<b>"}, "deadline": 1798625400, "nonce": "__________________________________________8", "canonical": "{\"action\":\"ct.snapshot_prune\",\"ct_id\":9007199254740991,\"mtls_identity\":\"agent.example.test\",\"observed_source_ip\":\"192.0.2.10\",\"reason\":\"quote \\\" backslash \\\\ slash / controls \\u0000\\b\\t\\n\\f\\r\\u001f\\u007f end\",\"request_nonce\":\"11111111-2222-4333-8444-555555555555\",\"requester\":\"\\u00e9 \\u2028 \\u2029 \\uffff \\ud834\\udd1e \\u202e \\u200b \\u27e6U+0041\\u27e7\",\"self_reported_hostname\":\"\\\",\\\"action\\\":\\\"ct.stop\\\",\\\"ct_id\\\":1,\\\"x\\\":\\\"<b>\",\"ssh_fingerprint\":\"SHA256:synthetic\",\"ssh_public_key\":\"ssh-ed25519 synthetic\"}", "digest": "5d95198ac6618a54dc3f0161d392eabfa97c31546bb261502e0f567e9974f04e", "challenge": "ZHy0XtrE8HXPjMdMVyk9k9Od9w1Mpta9SMMuc-1hwfw"}
+  ],
+  "limits": {"reason": 500, "requester": 100, "self_reported_hostname": 255},
+  "refused": [
+    ["digest", "digest", "00"],
+    ["destination", "broker_origin", "https://other.example.test"],
+    ["retention", "request.snapshot_retention_days", 1],
+    ["missing field", "request.reason"],
+    ["no nonce", "nonce"],
+    ["schema", "schema", "pve-approval-page-v2"],
+    ["request ID", "request_id", "../x"],
+    ["action", "request.action", "ct.destroy"],
+    ["inherited action", "request.action", "toString"],
+    ["request type", "request", []],
+    ["true", "request.ct_id", true],
+    ["text number", "request.ct_id", "101"],
+    ["zero", "request.ct_id", 0],
+    ["fraction", "request.ct_id", 1.5],
+    ["unsafe", "request.ct_id", 9007199254740992],
+    ["deadline type", "deadline", "1798625400"],
+    ["null text", "request.reason", null],
+    ["empty reason", "request.reason", ""],
+    ["empty requester", "request.requester", ""],
+    ["surrogate", "request.reason", "a\ud800"],
+    ["surrogate in details", "request.mtls_identity", "\udc00"],
+    ["padding", "nonce", "AA=="],
+    ["not canonical", "nonce", "AB"],
+    ["no credential", "credential_ids", []],
+    ["credential type", "credential_ids", "AQ"],
+    ["credential item", "credential_ids", [1]]
+  ]
+}
