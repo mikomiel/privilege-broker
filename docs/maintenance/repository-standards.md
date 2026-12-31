@@ -33,13 +33,18 @@ paths. They never execute PR-head code with a write token. Review events are
 only a signal to re-read metadata, not proof of approval.
 
 The repository variable `MERGE_GUARD_ACTIVE` acts as the emergency kill-switch:
-it stays `true` while `merge-guard review` and `merge-guard merge` are active.
-Setting it to any other value pauses both workflows. Only the maintainer
-changes the variable. `.github/merge-guard.toml` owns the merge policy. Every
+it stays `true` while `merge-guard review`, `merge-guard merge` and
+`merge-guard advance` are active. Setting it to any other value pauses all three.
+Only the maintainer changes the variable. `.github/merge-guard.toml` owns the merge policy. Every
 approval, also one from a maintainer, must end with the line
 `Reviewed-Head: <full head SHA>` and must not be edited later. A new head needs
 a new approval, and so does a change of the base branch. A person merges every
 pull request from a fork, whatever it changes.
+
+After each merge run, `merge-guard advance` updates one approved pull request of
+this repository that is behind `main`, so that its checks run again. It never
+merges. It uses the token of a separate GitHub App from the environment
+`merge-guard-advance`, which only `main` can use.
 
 An automated merge writes the squash commit from the title and the description
 of the pull request. Messages of the branch commits do not go into it, and
