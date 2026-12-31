@@ -619,7 +619,8 @@ def run(
             if time.monotonic() >= next_contact:
                 next_contact = time.monotonic() + _CONTACT_PERIOD
                 reached = _contact(client, reached, log)
-            if (left := wake - time.monotonic()) <= 0:
+            time.sleep(min(max(wake - time.monotonic(), 0), _STOP_CHECK_SECONDS))
+            # Directly after the sleep: a poll that is due goes before a contact that is due.
+            if time.monotonic() >= wake:
                 break
-            time.sleep(min(left, _STOP_CHECK_SECONDS))
     log.info("stopped on request")

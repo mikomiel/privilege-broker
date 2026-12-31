@@ -647,6 +647,7 @@ scripts/release_trial.sh --this-host-is-disposable
 
 It checks the attestations of the image, the wheel and the sample files of the public release with the
 real cosign, installs them, and writes an admin, a passkey and a request. A setting that the new version
-refuses, a forced return and a good update must then keep each stored value. Only the new version is a local
+refuses, a forced return and a good update must then keep each stored value and its storage type.
+Only the new version is a local
 image with a substitute for its signature. The trial does not update the updater and does not
 restart the host.
