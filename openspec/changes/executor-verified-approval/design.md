@@ -29,7 +29,7 @@ The page has its own host name, for example `approve.example.test`. Its RP ID is
 The page is static, without session, cookie, storage, service worker, external script or background request. The product releases its HTML, script and style with a digest. The deployer adds one configuration script with two values: the broker origin and `snapshot_retention_days`. The server sends these headers:
 
 - `Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`
-- `Cross-Origin-Opener-Policy: same-origin`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store` and `Strict-Transport-Security`
+- `Cross-Origin-Opener-Policy: same-origin`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store` and `Strict-Transport-Security: max-age=31536000`
 - `Permissions-Policy: publickey-credentials-create=(self), publickey-credentials-get=(self)`
 
 The page gets the request in the URL fragment, as base64url of UTF-8 JSON:
@@ -66,7 +66,7 @@ The present routes stay. The assertion travels by top-level navigation:
 
 1. On "Approve", the broker approval page (`GET /v1/broker/requests/{id}/approval`) calls `GET .../approval/options` (`broker_approval_options`, `begin_authentication`). With the setting of section 4, this returns the document of section 1. `ceremony.begin` must also give the nonce.
 2. The broker page, which has the page origin from the broker, navigates there with the document in the fragment.
-3. The approval page navigates to the broker approval page of that request on its configured broker origin, with the assertion in the fragment.
+3. The approval page navigates to the broker approval page of that request on its configured broker origin, with the assertion in the fragment, as base64url of UTF-8 JSON: `{id, rawId, type, response: {authenticatorData, clientDataJSON, signature}}`. The binary values are base64url. There is no user handle.
 4. The broker page removes the fragment from the history and posts `{credential}` to `POST .../approval` (`broker_approve`, `BrokerStore.approve`). `decision` finds the ceremony by the challenge, as today.
 
 `broker_approve` needs the exact broker `Origin` and a passkey, but no session cookie, so `SameSite` does not matter. A post from the approval page would need a new route, CORS and network access for the page. Navigation needs no popup or frame. A forged link does nothing without a valid assertion.
@@ -82,9 +82,9 @@ The broker and the nodes read one file format:
            "label": "main", "admin": "<admin ID>"}]}
 ```
 
-The only algorithm is `ES256`: WebAuthn requires `getPublicKey()` to give such a key, but not an `ES384` key. Names are closed; duplicates and an empty list are refused. A key fingerprint is SHA-256 of the DER public key.
+The only algorithm is `ES256`: WebAuthn requires `getPublicKey()` to give such a key, but not an `ES384` key. Names are closed. Duplicate JSON names, a duplicate credential ID or public key and an empty list are refused. `rp_id` must be exactly the host name of `origin`. A key fingerprint is SHA-256 of the DER public key.
 
-**Node.** File and claim database follow the ownership rules of the spec. The option `--approver-keys <path>` in the forced-command wrapper of root turns the check on. No input, lease or environment value can turn it off. A missing or unsafe file refuses each request. `--check` prints that the check is on, with each label and fingerprint, and keeps its last line `check passed`, which the updater requires.
+**Node.** File and claim database follow the ownership rules of the spec. With the check on, a missing claim database is a refusal and not a new database, because lost claims permit a second run. So the dispatcher gets one command, `--create-claims`, which makes an empty database only where none exists. The guide uses it once on a new node. The option `--approver-keys <path>` in the forced-command wrapper of root turns the check on. No input, lease or environment value can turn it off. A missing or unsafe file refuses each request. `--check` prints that the check is on, with each label and fingerprint, and keeps its last line `check passed`, which the updater requires.
 
 **Broker.** The setting `PVE_BROKER_APPROVER_KEYS_FILE` names a file of this format. A key approves only while `admin` is the ID of an active admin, and the approval records that admin; the host `list` command must show the ID. Neither an approver key nor a sign-in passkey can do the work of the other. The ceremony stays. For each PVE approval, the broker reads the file, checks key and admin in the approval transaction and verifies with the module of the node, without user handle or counter. A missing or invalid file refuses each PVE approval, with no fallback to sign-in passkeys. The broker also refuses to approve `ct.snapshot_prune` when the retention in its policy is not `snapshot_retention_days` of the file.
 
@@ -129,7 +129,7 @@ New parts are marked.
 3. Check the profile, policy, approver key file (new), lease lifetime, arguments digest, lease scope and fixed command.
 4. If the container is not on this node, answer `not_on_this_node` without a claim.
 5. New, the proof:
-   1. Exact names and types, canonical base64url and the size limits.
+   1. Exact names and types, canonical base64url and the size limits of section 5.
    2. A `ct.*` action. `action` and `ct_id` of the signed request equal those of the input.
    3. For `ct.snapshot_prune`, the retention in the node policy equals `snapshot_retention_days` of the key file. So the node never deletes by another limit than the one that the deployer gave to the page.
    4. The digest of the signed request, calculated here, equals `request_digest` of the lease.
@@ -149,13 +149,13 @@ The base package of a node has only `cryptography`; `webauthn` is in the `server
 
 ### 7. Single use and unknown result
 
-The claim store gets one nullable column for the request digest, with a unique index. The new dispatcher always writes it, also without the option. Rows are never deleted.
+The claim store gets one nullable column for the request digest, with a unique index. The new dispatcher always writes it, also without the option. Rows are never deleted. "Same lease" means the same lease ID and the same request digest.
 
 | Event | Behaviour |
 | --- | --- |
 | Same lease again, while it and the proof are valid | Stored result, or unknown if there is none |
 | Same lease again, later | Refusal, as today |
-| Other lease or second touch with a used digest | Run nothing, change no row, answer unknown |
+| Other lease or second touch with a used digest, or a used lease ID with another digest | Run nothing, change no row, answer unknown |
 | Process ends between claim and result | Unknown. The approval never runs again |
 | Claim cannot be written | Refusal |
 | Claim database lost or restored | Stop all access, wait 10 minutes, then start |

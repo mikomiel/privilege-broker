@@ -15,11 +15,18 @@ With the check on, the dispatcher MUST write the request digest, key label, acti
 - **THEN** the system log has these values before the operation starts
 
 ### Requirement: Approver keys of a node are local and protected
-With the check on, the dispatcher MUST take keys, RP ID and origin only from its approver key file, and accept only `ES256`. The file MUST be a regular file of root with one link and no write access for group or others. Root MUST own each directory on its path, without such access or a symbolic link. The claim database follows these rules, with the dispatcher account as owner. A missing, invalid or unsafe file or database MUST refuse each request.
+With the check on, the dispatcher MUST take keys, RP ID and origin only from its approver key file, and accept only `ES256`. The file MUST be a regular file of root with one link and no write access for group or others. Root MUST own each directory on its path, without such access or a symbolic link. A missing, invalid or unsafe file MUST refuse each request.
 
 #### Scenario: Broker sends another key
 - **WHEN** a proof names a credential that is not in the file, or has a signature of another key
 - **THEN** the dispatcher refuses it
+
+### Requirement: The claim database is never replaced silently
+With the check on, a missing, invalid or unsafe claim database MUST refuse each request. The database MUST belong to the dispatcher account, and each directory on its path to root or that account, with the other rules of the key file. Only a separate command MAY create an empty database, and only where none exists.
+
+#### Scenario: Claim database is lost
+- **WHEN** a request arrives and the claim database does not exist
+- **THEN** the dispatcher refuses it and creates no database
 
 ### Requirement: An approver key is proved without the broker
 The guide MUST tell the operator to prove each public key with a local random challenge that the security key signs, before the key is pinned. It MUST require a workstation and copy path that neither the broker nor a requesting agent can change, and a comparison of each pinned entry. The dispatcher check command MUST print the fingerprint of each pinned key.
