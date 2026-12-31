@@ -1235,8 +1235,12 @@ def test_a_new_name_that_grows_in_plain_text_does_not_push_out_the_current_name(
 
 @pytest.mark.parametrize("plain", [True, False])
 @pytest.mark.parametrize("field", ["name", "description"])
-@pytest.mark.parametrize("new", ["x" * 90, "@" * 90, "a." * 45, "." * 90, '"' * 90, "\\" * 90, "<#" * 45])
-@pytest.mark.parametrize("current", ["a." + "a" * 52, "a." + "a" * 37, "." * 90, '"' * 90, "y" * 90, "@" * 90])
+@pytest.mark.parametrize("new", ["x" * 90, "@" * 90, "a." * 45, "." * 90, '"' * 90, "\\" * 90, "<#" * 45,
+                                 "\u200b" * 90])
+@pytest.mark.parametrize(
+    "current",
+    ["a." + "a" * 52, "a." + "a" * 37, "." * 90, '"' * 90, "y" * 90, "@" * 90, "a" + "\u200b" * 89, "⟦" * 90]
+)
 def test_the_limit_of_a_change_cuts_no_name(current, new, field, plain):
     """The longest changes: two values and the current name, and for a list also its counts."""
     before = {**_rule(), "name": current, "description": current}

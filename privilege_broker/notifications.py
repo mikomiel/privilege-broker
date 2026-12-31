@@ -152,7 +152,12 @@ def _plain(text: str, limit: int = REASON_LIMIT) -> str:
     The replacements make a text longer, so the limit applies after them. The limits of the fields thus keep
     a message with a usual approval address within 1024 characters, and each message below 4096 bytes.
     """
-    return _cut(inert(visible_text(" ".join(text.split()))), limit, _CUT_REPLACEMENT)
+    return _plain_visible(visible_text(" ".join(text.split())), limit)
+
+
+def _plain_visible(text: str, limit: int) -> str:
+    """Do the same for text that already has code points. A second conversion makes them unreadable and longer."""
+    return _cut(inert(text), limit, _CUT_REPLACEMENT)
 
 
 def inert(text: str) -> str:
@@ -199,12 +204,14 @@ def unifi_approval_message(
     approval_url: str,
     plain: bool = False,
 ) -> str:
+    """*change_summary* already has a code point for each character without a glyph."""
     typed, label, free = _renderers(plain)
+    change = (_plain_visible if plain else neutralise)(change_summary, CHANGE_LIMIT)
     expiry = datetime.fromtimestamp(expires_at, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     return (
         f"🔐 UniFi approval requested: {typed(operation, 32)}\n"
         f"Target: {label(target_summary, 160)}\n"
-        f"Change: {label(change_summary, CHANGE_LIMIT)}\n"
+        f"Change: {change}\n"
         f"Reason: {free(reason, REASON_LIMIT)}\n"
         f"Expires: {expiry}\n"
         f"{approval_url}"
