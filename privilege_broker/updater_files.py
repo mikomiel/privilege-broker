@@ -63,12 +63,20 @@ _REDIRECT_LIMIT = 5
 _DOWNLOAD_SECONDS = 900
 _REPLY_SECONDS = 60
 _SOCKET_SECONDS = 30
+_TOKEN_LIMIT = 4096
+_TOKEN = re.compile(r"[\x21-\x7e]+")
 _WHEEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+]*(-[A-Za-z0-9_.+]+){4,5}\.whl")
 _UNREADABLE = (EOFError, RuntimeError, ValueError, zlib.error, zipfile.BadZipFile, tarfile.TarError)
 
 
 def fetch(
-    version: str, architecture: str, wanted: Collection[str], parent: str, source: str | None = None
+    version: str,
+    architecture: str,
+    wanted: Collection[str],
+    parent: str,
+    source: str | None = None,
+    *,
+    github_token: str | None = None,
 ) -> Path:
     """Return a new directory in *parent* with the *wanted* verified files of a release.
 
@@ -90,7 +98,7 @@ def fetch(
     with updater_storage._step("files"):
         directory = Path(tempfile.mkdtemp(prefix="files-", dir=parent))  # It has the mode 0700.
         try:
-            with _origin(version, source, directory) as (get_file, get_bundles, options):
+            with _origin(version, source, directory, github_token=github_token) as (get_file, get_bundles, options):
                 for kind in wanted:
                     get_file(names[kind], directory / names[kind])
                     _verify(directory / names[kind], version, get_bundles, options)
@@ -106,12 +114,14 @@ def fetch(
 
 
 @contextmanager
-def _origin(version: str, source: str | None, target: Path) -> Iterator[tuple[Callable, Callable, list[str]]]:
+def _origin(
+    version: str, source: str | None, target: Path, *, github_token: str | None = None
+) -> Iterator[tuple[Callable, Callable, list[str]]]:
     """Give a function for a release file, one for its bundles, and the options for cosign."""
     if source is None:
         yield (
             lambda name, path: _download(f"{_RELEASES}/v{version}/{name}", path, _FILE_LIMIT, _DOWNLOAD_SECONDS),
-            _downloaded_bundles,
+            lambda digest, path: _downloaded_bundles(digest, path, github_token=github_token),
             [],
         )
         return
@@ -156,6 +166,42 @@ def _require_only_root(step: str, path: str, expected: Callable[[int], bool]) ->
             raise UpdaterError(f"{step}: {part} must belong to root, without group or other write access")
 
 
+def _read_github_token(path: str) -> str:
+    """Read one GitHub API token from a root-only file without echoing its content."""
+    step = "github token"
+    _require_only_root(step, path, stat.S_ISREG)
+    try:
+        descriptor = os.open(path, updater_storage._READ)
+    except OSError as exc:
+        raise UpdaterError(f"{step}: {path} cannot be opened: {exc.strerror}") from None
+    try:
+        status = os.fstat(descriptor)
+        if not stat.S_ISREG(status.st_mode):
+            raise UpdaterError(f"{step}: {path} is not a regular file")
+        if status.st_uid != _ROOT_UID or (status.st_mode & 0o077):
+            raise UpdaterError(f"{step}: {path} must belong to root without group or other permissions")
+        data = bytearray()
+        while chunk := os.read(descriptor, _TOKEN_LIMIT + 1 - len(data)):
+            data += chunk
+            if len(data) > _TOKEN_LIMIT:
+                raise UpdaterError(f"{step}: {path} is larger than {_TOKEN_LIMIT} bytes")
+    except OSError as exc:
+        raise UpdaterError(f"{step}: {path} cannot be read: {exc.strerror}") from None
+    finally:
+        os.close(descriptor)
+    try:
+        text = data.decode("ascii")
+    except UnicodeDecodeError:
+        raise UpdaterError(f"{step}: {path} must contain ASCII text") from None
+    if text.endswith("\r\n"):
+        text = text[:-2]
+    elif text.endswith("\n"):
+        text = text[:-1]
+    if _TOKEN.fullmatch(text) is None:
+        raise UpdaterError(f"{step}: {path} must contain a single non-empty token without whitespace")
+    return text
+
+
 def _write(step: str, path: Path, read: Callable[[int], bytes], limit: int) -> int:
     """Write at most *limit* bytes into a new file and return their number."""
     size = 0
@@ -187,31 +233,36 @@ def _time_limit(step: str, seconds: int) -> Iterator[None]:
         signal.signal(signal.SIGALRM, previous)
 
 
-def _download(url: str, path: Path, limit: int, seconds: int) -> None:
+def _download(url: str, path: Path, limit: int, seconds: int, *, github_token: str | None = None) -> None:
     # Without a handler for redirects: that of urllib gives the password of the proxy to
     # the next server and reads the complete body of a redirect.
     opener = urllib.request.OpenerDirector()
     opener.add_handler(urllib.request.ProxyHandler())
     opener.add_handler(urllib.request.HTTPSHandler())
     step = f"download of {path.name}"
-    try:
-        with _time_limit(step, seconds):
-            for _ in range(_REDIRECT_LIMIT + 1):
-                if not url.startswith("https://"):
-                    raise UpdaterError(f"{step}: a redirect does not go to an HTTPS address")
-                with opener.open(url, timeout=_SOCKET_SECONDS) as reply:
-                    if reply.status == 200:
-                        return _write(step, path, reply.read, limit)
-                    target = reply.headers["Location"]
-                    if reply.status not in (301, 302, 303, 307, 308) or not target:
-                        raise UpdaterError(f"{step}: the server answered with status {reply.status} and no file")
-                url = urllib.parse.urljoin(url, target)
-            raise UpdaterError(f"{step}: there are more than {_REDIRECT_LIMIT} redirects")
-    except (OSError, http.client.HTTPException, ValueError) as exc:
-        # The complete text of the error can have the URL of a proxy with its password.
-        cause = exc.reason if isinstance(getattr(exc, "reason", None), Exception) else exc
-        reason = getattr(cause, "strerror", None) or type(cause).__name__
-        raise UpdaterError(f"{step}: the transfer over HTTPS failed: {reason}") from None
+    with updater._redacted_secret(github_token):
+        try:
+            with _time_limit(step, seconds):
+                for _ in range(_REDIRECT_LIMIT + 1):
+                    if not url.startswith("https://"):
+                        raise UpdaterError(f"{step}: a redirect does not go to an HTTPS address")
+                    headers = {}
+                    if github_token is not None and updater._is_github_api_url(url):
+                        headers["Authorization"] = f"Bearer {github_token}"
+                    request = urllib.request.Request(url, headers=headers)
+                    with opener.open(request, timeout=_SOCKET_SECONDS) as reply:
+                        if reply.status == 200:
+                            return _write(step, path, reply.read, limit)
+                        target = reply.headers["Location"]
+                        if reply.status not in (301, 302, 303, 307, 308) or not target:
+                            raise UpdaterError(f"{step}: the server answered with status {reply.status} and no file")
+                    url = urllib.parse.urljoin(url, target)
+                raise UpdaterError(f"{step}: there are more than {_REDIRECT_LIMIT} redirects")
+        except (OSError, http.client.HTTPException, ValueError) as exc:
+            # The complete text of the error can have the URL of a proxy with its password.
+            cause = exc.reason if isinstance(getattr(exc, "reason", None), Exception) else exc
+            reason = getattr(cause, "strerror", None) or type(cause).__name__
+            raise UpdaterError(f"{step}: the transfer over HTTPS failed: {updater._redact(reason)}") from None
 
 
 def _copy(directory: int, name: str, path: Path, limit: int) -> None:
@@ -226,8 +277,8 @@ def _copy(directory: int, name: str, path: Path, limit: int) -> None:
             os.close(descriptor)
 
 
-def _downloaded_bundles(digest: str, path: Path) -> list:
-    _download(f"{_ATTESTATIONS}/sha256:{digest}", path, _REPLY_LIMIT, _REPLY_SECONDS)
+def _downloaded_bundles(digest: str, path: Path, *, github_token: str | None = None) -> list:
+    _download(f"{_ATTESTATIONS}/sha256:{digest}", path, _REPLY_LIMIT, _REPLY_SECONDS, github_token=github_token)
     return [entry["bundle"] for entry in json.loads(path.read_bytes())["attestations"]]
 
 

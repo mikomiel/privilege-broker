@@ -34,6 +34,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager, suppress
@@ -50,6 +51,7 @@ _IMAGE = "ghcr.io/mikomiel/privilege-broker"
 _IDENTITY = "https://github.com/mikomiel/privilege-broker/.github/workflows/release.yml@refs/tags/v"
 _NOTES = "https://github.com/mikomiel/privilege-broker/releases/tag/v"
 _ISSUER = "https://token.actions.githubusercontent.com"
+_GITHUB_API_HOST = "api.github.com"
 _LATEST = "https://api.github.com/repos/mikomiel/privilege-broker/releases/latest"
 _LATEST_SECONDS = 5
 _LATEST_LIMIT = 1024 * 1024
@@ -208,6 +210,58 @@ def _command(step: str, program: str, arguments: list[str]) -> tuple[list[str], 
     return [executable, *arguments], environment
 
 
+_ACTIVE_SECRETS: dict[str, int] = {}
+
+
+def _is_github_api_url(url: str) -> bool:
+    """Return True only for https://api.github.com on the default port with no userinfo."""
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        port = parsed.port
+    except ValueError:
+        return False
+    return (
+        parsed.scheme.lower() == "https"
+        and (parsed.hostname or "").lower() == _GITHUB_API_HOST
+        and port in (None, 443)
+        and parsed.username is None
+        and parsed.password is None
+    )
+
+
+def _expand_secrets(tokens: Iterable[str], *, min_length: int = 4) -> list[str]:
+    """Return tokens and escaped variants sorted longest-first for redaction."""
+    expanded = {
+        variant
+        for token in tokens
+        for variant in (
+            token,
+            token.replace("/", r"\/"),
+            token.replace("\\", r"\\").replace('"', r"\"").replace("\n", r"\n").replace("\r", r"\r"),
+            token.replace("\t", r"\t"),
+        )
+        if len(variant) >= min_length
+    }
+    return sorted(expanded, key=len, reverse=True)
+
+
+@contextmanager
+def _redacted_secret(secret: str | None) -> Iterator[None]:
+    """Keep *secret* redacted from error and tool output while inside this block."""
+    if secret is None:
+        yield
+        return
+    _ACTIVE_SECRETS[secret] = _ACTIVE_SECRETS.get(secret, 0) + 1
+    try:
+        yield
+    finally:
+        remaining = _ACTIVE_SECRETS[secret] - 1
+        if remaining > 0:
+            _ACTIVE_SECRETS[secret] = remaining
+        else:
+            _ACTIVE_SECRETS.pop(secret, None)
+
+
 def _proxy_env_secrets() -> tuple[list[str], set[str]]:
     """Return credential strings and parsed host/port segments from configured proxy env vars."""
     tokens: set[str] = set()
@@ -233,18 +287,7 @@ def _proxy_env_secrets() -> tuple[list[str], set[str]]:
             if after and not re.fullmatch(r"\d+(?:/.*)?", after):
                 tokens.add(after)
                 segments.add(after)
-    expanded = {
-        variant
-        for token in tokens
-        for variant in (
-            token,
-            token.replace("/", r"\/"),
-            token.replace("\\", r"\\").replace('"', r"\"").replace("\n", r"\n").replace("\r", r"\r"),
-            token.replace("\t", r"\t"),
-        )
-        if len(variant) >= 4
-    }
-    return sorted(expanded, key=len, reverse=True), {item for item in segments if item}
+    return _expand_secrets(tokens), {item for item in segments if item}
 
 
 def _redact_scheme_urls(text: str) -> str:
@@ -269,8 +312,10 @@ def _redact_scheme_urls(text: str) -> str:
 
 
 def _redact(text: str) -> str:
-    """Remove proxy credentials and diagnostic host-segment leaks from tool output."""
+    """Remove proxy credentials, active tokens, and diagnostic host-segment leaks from tool output."""
     tokens, segments = _proxy_env_secrets()
+    if _ACTIVE_SECRETS:
+        tokens = sorted({*tokens, *_expand_secrets(_ACTIVE_SECRETS, min_length=1)}, key=len, reverse=True)
     text = _redact_scheme_urls(text)
     proxy_context = "proxy" in text.lower()
 
@@ -474,9 +519,12 @@ def find_update(pin: str, container: str) -> tuple[str, str, Release | None]:
     return version, image, release
 
 
-def _open_release() -> http.client.HTTPResponse:
+def _open_release(github_token: str | None = None) -> http.client.HTTPResponse:
     # A redirect is refused, so the request cannot leave this host name or HTTPS.
-    request = urllib.request.Request(_LATEST, headers={"User-Agent": "privilege-broker-updater"})
+    headers = {"User-Agent": "privilege-broker-updater"}
+    if github_token is not None and _is_github_api_url(_LATEST):
+        headers["Authorization"] = f"Bearer {github_token}"
+    request = urllib.request.Request(_LATEST, headers=headers)
     return urllib.request.build_opener(RejectRedirects).open(request, timeout=_LATEST_SECONDS)
 
 
@@ -488,17 +536,18 @@ def _program() -> str:
     return shlex.quote(path) if installed else name
 
 
-def _release_notice(known: str, pin: str, container: str) -> None:
+def _release_notice(known: str, pin: str, container: str, *, github_token: str | None = None) -> None:
     """Print one line if GitHub names a release after *known*. The reply is untrusted and changes nothing."""
     # The timeout of urllib is for each read, so a slow reply also needs a deadline.
     deadline = time.monotonic() + _LATEST_SECONDS
     try:
         body = bytearray()
-        with _open_release() as reply:
-            while chunk := reply.read1(65536):
-                body += chunk
-                if len(body) > _LATEST_LIMIT or time.monotonic() > deadline:
-                    raise ValueError("the reply is too large or too slow")
+        with _redacted_secret(github_token):
+            with _open_release() if github_token is None else _open_release(github_token) as reply:
+                while chunk := reply.read1(65536):
+                    body += chunk
+                    if len(body) > _LATEST_LIMIT or time.monotonic() > deadline:
+                        raise ValueError("the reply is too large or too slow")
         latest = re.fullmatch(f"v({_VERSION})", json.loads(body)["tag_name"])[1]
     except Exception:  # The text of an error can have the URL of a proxy with its password.
         print("The lookup of a newer release failed.")
@@ -523,16 +572,28 @@ def _pinned_home(directory: str) -> Iterator[None]:
         os.environ.pop("HOME", None) if previous is None else os.environ.__setitem__("HOME", previous)
 
 
-def check(pin: str, container: str, notice: bool) -> int:
+def check(pin: str, container: str, notice: bool, *, github_token_file: str | None = None) -> int:
     """Return 0 when the approved version runs and 3 when an attested update waits."""
-    with _pinned_home(updater_storage.ensure_state_directory()):
-        version, _, release = find_update(pin, container)
-    if release is None:
-        print(f"The approved version {version} runs.")
-    else:
-        print(f"Approved update: {version} -> {release.version} {release.digest}")
-    if notice:
-        _release_notice(release.version if release else version, pin, container)  # The newest with consent.
+    if github_token_file is not None and not notice:
+        raise UpdaterError("check: --github-token-file cannot be used with --no-release-notice")
+    token = None
+    if github_token_file is not None:
+        from . import updater_files  # It imports this module.
+
+        token = updater_files._read_github_token(github_token_file)
+    with _redacted_secret(token):
+        with _pinned_home(updater_storage.ensure_state_directory()):
+            version, _, release = find_update(pin, container)
+        if release is None:
+            print(f"The approved version {version} runs.")
+        else:
+            print(f"Approved update: {version} -> {release.version} {release.digest}")
+        if notice:
+            known = release.version if release else version
+            if token is None:
+                _release_notice(known, pin, container)  # The newest with consent.
+            else:
+                _release_notice(known, pin, container, github_token=token)
     return 0 if release is None else 3
 
 
@@ -1313,6 +1374,7 @@ def main(argv: list[str] | None = None) -> int:
         if name == "check":
             option = "do not ask GitHub for a newer release"
             command.add_argument("--no-release-notice", dest="notice", action="store_false", help=option)
+            command.add_argument("--github-token-file", metavar="FILE", help="read-only GitHub API token file")
     command.add_argument("--service", required=True, metavar="UNIT", help="systemd unit of the service")
     command.add_argument("--database", required=True, metavar="FILE", help="database of the service on this host")
     command.add_argument("--retry", action="store_true", help="try a digest again that had its attempt")
@@ -1328,6 +1390,7 @@ def main(argv: list[str] | None = None) -> int:
     command.add_argument("version", metavar="X.Y.Z", help="the version to install")
     command.add_argument("--with-mcp-server", action="store_true", help="also install the MCP server")
     command.add_argument("--from", dest="source", metavar="DIRECTORY", help="use the copied files of a release")
+    command.add_argument("--github-token-file", metavar="FILE", help="read-only GitHub API token file")
     back = commands.add_parser("return", help="go to the other installed version of the components, after a question")
     for each in (command, back):
         each.add_argument("--worker-unit", metavar="UNIT", help="default: privilege-broker-worker.service")
@@ -1336,12 +1399,19 @@ def main(argv: list[str] | None = None) -> int:
     target.add_argument("version", nargs="?", metavar="X.Y.Z", help="the version to install")
     target.add_argument("--return", dest="back", action="store_true", help="go to the other installed version")
     command.add_argument("--from", dest="source", metavar="DIRECTORY", help="use the copied files of a release")
+    command.add_argument("--github-token-file", metavar="FILE", help="read-only GitHub API token file")
     arguments = parser.parse_args(argv)
     try:
         if arguments.command == "upgrade":
             from .updater_components import upgrade  # It imports this module.
 
-            return upgrade(arguments.version, arguments.source, arguments.worker_unit, arguments.with_mcp_server)
+            return upgrade(
+                arguments.version,
+                arguments.source,
+                arguments.worker_unit,
+                arguments.with_mcp_server,
+                github_token_file=arguments.github_token_file,
+            )
         if arguments.command == "return":
             from .updater_components import return_to_other
 
@@ -1349,9 +1419,20 @@ def main(argv: list[str] | None = None) -> int:
         if arguments.command == "self-upgrade":
             from .updater_self import self_upgrade
 
-            return self_upgrade(None if arguments.back else arguments.version, arguments.source)
+            return self_upgrade(
+                None if arguments.back else arguments.version,
+                arguments.source,
+                github_token_file=arguments.github_token_file,
+            )
         if arguments.command == "check":
-            return check(arguments.pin, arguments.container, arguments.notice)
+            if arguments.github_token_file is None:
+                return check(arguments.pin, arguments.container, arguments.notice)
+            return check(
+                arguments.pin,
+                arguments.container,
+                arguments.notice,
+                github_token_file=arguments.github_token_file,
+            )
         service = Service(arguments.service, arguments.container, arguments.database)
         if arguments.command == "approve":
             consent = arguments.version, arguments.digest, arguments.later
