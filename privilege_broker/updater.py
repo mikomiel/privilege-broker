@@ -1017,8 +1017,11 @@ def exchange(storage: Storage, service: Service, update: Exchange) -> None:
             _tool("old image", "podman", ["image", "rm", before], _PODMAN_SECONDS)
 
 
-def _check_database(service: Service) -> None:
-    """Refuse a database that the running service does not use. Its ``closed`` file would be missed."""
+def _check_database(service: Service) -> str:
+    """Refuse a database that the running service does not use. Its ``closed`` file would be missed.
+
+    Return the path of the database in the container.
+    """
     entry = _inspect("container", service.container, "database")
     try:
         settings = dict(item.split("=", 1) for item in entry["Config"]["Env"])
@@ -1030,6 +1033,7 @@ def _check_database(service: Service) -> None:
         same = False
     if not same:
         raise UpdaterError(f"database: --database is not the file that {_DATABASE_SETTING} names in the container")
+    return str(inside)
 
 
 def apply(pin: str, service: Service, *, retry: bool = False) -> int:

@@ -1,20 +1,23 @@
 """The command ``doctor``: check a host for an update, and change nothing.
 
 It uses the checks of ``updater``. A line has no text of another program, because
-that text can have the value of a setting or the password of a proxy.
+that text can have the value of a setting or the password of a proxy. The only
+exception is a version or a number that has a strict form.
 It imports only the standard library.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import sys
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import PurePosixPath
 
 from . import updater, updater_storage
+from .core.version import package_version
 from .updater_storage import UpdaterError
 
 _PODMAN_MINIMUM = (4, 8)  # With an earlier Podman, the sample Quadlet file has no writable /tmp.
@@ -52,6 +55,19 @@ def _require(condition: bool, reason: str, correction: str) -> None:
         raise _Failed(reason, correction)
 
 
+def _schema_step(service: updater.Service) -> str | None:
+    """Return the schema step of the database as a text, or None if the running version does not give it."""
+    with suppress(UpdaterError, ValueError, KeyError, TypeError, RecursionError):
+        inside = updater._check_database(service)  # The step must be the one of the --database file.
+        command = [updater._STATE_COMMAND, "schema", "--database", inside]
+        arguments = ["exec", service.container, *command]
+        output = updater._tool("schema", "podman", arguments, updater._PODMAN_SECONDS, quiet=True).stdout
+        step = json.loads(output)["database"]
+        if type(step) is int and 0 <= step < 10**9:
+            return f"schema step {step}"
+    return None
+
+
 def diagnose(pin: str, service: updater.Service, unit: str) -> int:
     """Print one line for each check. Return 0 only if no check failed, or needs a failed one."""
     if not re.fullmatch(updater._UNIT, unit):
@@ -67,12 +83,13 @@ def diagnose(pin: str, service: updater.Service, unit: str) -> int:
     current, image = updater._CURRENT, updater._IMAGE
     state_directory = updater_storage._STATE_DIRECTORY
 
-    def check(name: str, test: Callable[[], None], *needs: str) -> None:
+    def check(name: str, test: Callable[[], str | None], *needs: str) -> None:
+        """Run one check. *test* can return a text for the line, only for information."""
         missing = [need for need in needs if need not in passed]
         try:
             if missing:
                 raise _Skipped(missing[0])
-            test()
+            detail = test()
         except _Skipped as cause:
             print(f"not checked: {name} (needs: {cause})")
         except _Unchecked as cause:
@@ -83,27 +100,32 @@ def diagnose(pin: str, service: updater.Service, unit: str) -> int:
             print(f"FAIL: {name}: {reason}. Correction: {correction}")
         else:
             passed.add(name)
-            print(f"ok: {name}")
+            print(f"ok: {name} ({detail})" if detail else f"ok: {name}")
         results.append(name in passed)
 
     def root() -> None:
         command = f"sudo {sys.argv[0]} doctor, with the same options"
         _require(os.geteuid() == updater._PIN_OWNER, "it does not run as root", command)
 
-    def podman() -> None:
+    def podman() -> str | None:
         wanted = ".".join(map(str, _PODMAN_MINIMUM))
         correction = f"install Podman {wanted} or later with the package manager of this host"
         arguments = ["version", "--format", "{{.Client.Version}}"]
         with _corrects(correction, "podman is missing or does not run"):
             output = updater._tool("podman", "podman", arguments, updater._PODMAN_SECONDS, quiet=True).stdout
-        found = re.match(r"(\d+)\.(\d+)", output.decode(errors="replace"))
+        text = output.decode(errors="replace")
+        found = re.match(r"(\d+)\.(\d+)", text)
         _require(bool(found) and tuple(map(int, found.groups())) >= _PODMAN_MINIMUM, "it is too old", correction)
+        return text.strip() if re.fullmatch(updater._VERSION, text.strip()) else None
 
-    def cosign() -> None:
+    def cosign() -> str | None:
         correction = f"install -o root -g root -m 0755 cosign {updater._COSIGN}, "
         correction += 'after the download of "Install cosign" in docs/updater.md'
         with _corrects(correction, f"{updater._COSIGN} is missing or does not run"):
-            updater._tool("cosign", updater._COSIGN, ["version"], updater._PODMAN_SECONDS, quiet=True)
+            result = updater._tool("cosign", updater._COSIGN, ["version"], updater._PODMAN_SECONDS, quiet=True)
+        text = (result.stdout + b"\n" + result.stderr).decode(errors="replace")  # A release can use either one.
+        found = re.search(rf"^GitVersion:[ \t]+v?({updater._VERSION})[ \t]*$", text, re.MULTILINE)
+        return found[1] if found else None
 
     def loaded(name: str, correction: str) -> None:
         with _corrects(f"make systemctl show {name} work on this host", "systemctl does not answer"):
@@ -129,13 +151,14 @@ def diagnose(pin: str, service: updater.Service, unit: str) -> int:
             raise _Failed(f"no container {service.container} runs", correction) from None
         create = (entry.get("Config") or {}).get("CreateCommand") or []
 
-    def running_image() -> None:
+    def running_image() -> str:
         nonlocal version, digests
         correction = f"podman tag {image}@sha256:DIGEST {current} && systemctl restart {service.unit}"
         with _corrects(correction, "the image has no usable version label"):
             version, digests, _ = updater.running_release(service.container)
         released = any(str(digest).startswith(f"{image}@") for digest in digests)
         _require(released, "the image has no registry digest of a release", f"podman pull {image}@sha256:DIGEST")
+        return version
 
     def current_tag() -> None:
         with _corrects(f"podman tag {running} {current}", f"{current} does not name the running image"):
@@ -152,10 +175,11 @@ def diagnose(pin: str, service: updater.Service, unit: str) -> int:
             reason = "the options of the service container cannot be repeated"
             raise _Unchecked(f"{reason}, so only the closed trial protects an update") from None
 
-    def database() -> None:
+    def database() -> str | None:
         correction = "give --database the path of the database on this host"
         with _corrects(correction), updater_storage.read_storage(service.database) as storage:
             storage.database_status()
+        return _schema_step(service)
 
     def load_state() -> updater_storage.State:
         with _corrects(f"install -d -o root -g root -m 0700 {state_directory}"):
@@ -207,11 +231,12 @@ def diagnose(pin: str, service: updater.Service, unit: str) -> int:
         with _corrects(f"write {pin} as root with mode 0644 and the one line {image}:X.Y.Z@sha256:DIGEST"):
             approved = updater.approved_release(pin)
 
-    def approved_release() -> None:
+    def approved_release() -> str:
         nonlocal pending
         correction = f"{sys.argv[0]} approve X.Y.Z with a newer release, or write the running one into {pin}"
         with _corrects(correction):
             pending = updater._is_update(approved, version, digests)
+        return f"{approved.version}, {'the update waits' if pending else 'it runs'}"
 
     def consent_directory() -> None:
         parent = os.path.dirname(pin)
@@ -240,6 +265,7 @@ def diagnose(pin: str, service: updater.Service, unit: str) -> int:
             with _corrects(f"{sys.argv[0]} approve X.Y.Z with a newer release"):
                 updater._require_attempt(approved, state)
 
+    print(f"Updater {package_version()}")
     check("root", root)
     check("Podman", podman, "root")
     check("cosign", cosign)
