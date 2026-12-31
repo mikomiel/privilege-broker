@@ -1,7 +1,7 @@
 """The R0 reads: structural metadata from the PVE API, only the members that are named here.
 
 An unknown member is dropped. A known member with a wrong type makes the read unavailable.
-For ``guest.status``, a denied guest and a guest that is not in the cluster cause the same network call and
+For a read of one guest, a denied guest and a guest that is not in the cluster cause the same network call and
 give the same result, also during a failure of PVE. So a caller cannot find the denied guests.
 """
 
@@ -25,6 +25,9 @@ _Get = Callable[..., Any]
 _INTEGER = re.compile(r"0|[1-9][0-9]{0,18}")
 _NUMBER = re.compile(r"[0-9]{1,18}(?:\.[0-9]{1,18})?")
 _KINDS = {"lxc": "ct", "qemu": "vm"}
+_GUEST_ID = re.compile(r"[1-9][0-9]{2,8}")
+#: The largest number of tasks in a reply.
+_MAX_TASKS = 100
 #: The names that PVE itself gives to a backup: of an archive file, and of a snapshot on a backup server.
 _VOLUME = re.compile(
     r"backup/(?:vzdump-(?P<subtype>lxc|qemu)-(?P<file_id>[1-9][0-9]{2,8})-[0-9]{4}(?:_[0-9]{2}){2}-[0-9]{2}(?:_[0-9]{2}){2}"
@@ -114,6 +117,33 @@ _BACKUP = {
 }
 
 
+def _vm_memory(value: Any) -> int:
+    # The schema of a VM also permits the long form of the same number.
+    return _integer(value.removeprefix("current=") if isinstance(value, str) else value)
+
+
+# Only the size of a guest and its switches. Left out, for example: text of a person, volumes, networks, hardware
+# with its own syntax, and the digest, which covers the complete file and so also its secrets.
+_CONFIG = {
+    **dict.fromkeys(("arch", "ostype", "lock", "tags"), _text),
+    **dict.fromkeys(("cores", "memory", "cpuunits"), _integer),
+    "cpulimit": _number,
+    **dict.fromkeys(("onboot", "protection", "template"), _flag),
+}
+_CONFIGS = {
+    "ct": {**_CONFIG, "hostname": _text, "swap": _integer, "unprivileged": _flag},
+    "vm": {
+        **_CONFIG,
+        **dict.fromkeys(("name", "bios"), _text),
+        **dict.fromkeys(("sockets", "vcpus", "balloon"), _integer),
+        "memory": _vm_memory,
+        "numa": _flag,
+    },
+}
+_SNAPSHOT = {"name": _text, "snaptime": _integer, "parent": _text}
+_TASK = {"type": _text, "starttime": _integer, "endtime": _integer}
+
+
 def _node_status(policy: Policy, request: ReadRequest, get: _Get) -> tuple[str, dict[str, Any]]:
     node = str(request.target_id)
     return node, _members(_NODE, get(ReadPath.NODE_STATUS, node=node), ("uptime",))
@@ -131,21 +161,41 @@ def _guest_list(policy: Policy, request: ReadRequest, get: _Get) -> tuple[str, d
     return node, {"guests": guests}
 
 
-def _guest_status(policy: Policy, request: ReadRequest, get: _Get) -> tuple[str, dict[str, Any]]:
+def _guest_node(policy: Policy, request: ReadRequest, get: _Get) -> str:
+    """Return the node of the guest. Each read of one guest must start here, before a call that names the guest."""
     kind, guest = request.target_kind, request.target_id
     # The request does not name the node, so the cluster must say where the guest is.
     for row in _rows(get(ReadPath.CLUSTER_GUESTS)):
         # Check both members of each row, so that a wrong one gives the same failure for each requested guest.
         found = (_KINDS.get(_text(row.get("type"))), _integer(row.get("vmid")))
         if found == (kind, guest) and not policy.is_denied(kind, guest):
-            node = _text(row.get("node"))
-            path = ReadPath.CT_STATUS if kind == "ct" else ReadPath.VM_STATUS
-            status = _members(_GUEST | {"vmid": _integer}, get(path, node=node, guest=guest), ("vmid", "status"))
-            if status.pop("vmid") != guest:
-                raise ReadError(ReadCode.UNAVAILABLE)  # It can be the status of a denied guest.
-            return node, status
+            return _text(row.get("node"))
     # The guest does not exist, or the policy denies it.
     raise ReadError(ReadCode.REFUSED)
+
+
+def _guest_status(policy: Policy, request: ReadRequest, get: _Get) -> tuple[str, dict[str, Any]]:
+    node, guest = _guest_node(policy, request, get), request.target_id
+    path = ReadPath.CT_STATUS if request.target_kind == "ct" else ReadPath.VM_STATUS
+    status = _members(_GUEST | {"vmid": _integer}, get(path, node=node, guest=guest), ("vmid", "status"))
+    if status.pop("vmid") != guest:
+        raise ReadError(ReadCode.UNAVAILABLE)  # It can be the status of a denied guest.
+    return node, status
+
+
+def _guest_config(policy: Policy, request: ReadRequest, get: _Get) -> tuple[str, dict[str, Any]]:
+    node, kind = _guest_node(policy, request, get), request.target_kind
+    path = ReadPath.CT_CONFIG if kind == "ct" else ReadPath.VM_CONFIG
+    # PVE always sends the digest. Without it, the reply is not a configuration.
+    return node, _members(_CONFIGS[kind], get(path, node=node, guest=request.target_id), ("digest",))
+
+
+def _guest_snapshots(policy: Policy, request: ReadRequest, get: _Get) -> tuple[str, dict[str, Any]]:
+    node = _guest_node(policy, request, get)
+    path = ReadPath.CT_SNAPSHOTS if request.target_kind == "ct" else ReadPath.VM_SNAPSHOTS
+    rows = [_members(_SNAPSHOT, row, ("name",)) for row in _rows(get(path, node=node, guest=request.target_id))]
+    # PVE adds a row with this reserved name for the present state, which is not a snapshot.
+    return node, {"snapshots": [row for row in rows if row["name"] != "current"]}
 
 
 def _storages(node: str, get: _Get) -> list[dict[str, Any]]:
@@ -200,22 +250,55 @@ def _backup_list(policy: Policy, request: ReadRequest, get: _Get) -> tuple[str, 
     return node, {"backups": backups, "unread_storages": unread}
 
 
+def _task_status(row: dict[str, Any]) -> str:
+    """Return one word of a closed list. The text of a failure can contain a command, an address or another guest."""
+    if "endtime" not in row:
+        return "running"
+    if "status" not in row:
+        return "unknown"
+    status = _text(row["status"])
+    return "ok" if status == "OK" else "warnings" if status.startswith("WARNINGS:") else "failed"
+
+
+def _task_list(policy: Policy, request: ReadRequest, get: _Get) -> tuple[str, dict[str, Any]]:
+    """Return the latest tasks, without the UPID: it contains the user, and can contain the name of an API token."""
+    node = str(request.target_id)
+    tasks = []
+    for row in _rows(get(ReadPath.TASKS, node=node)):
+        target = _text(row.get("id"))
+        shown = {}
+        if target:
+            # Another target, such as a volume, can belong to a denied guest, so its task is left out also.
+            if not _GUEST_ID.fullmatch(target):
+                continue
+            # The type does not always show the kind. A guest ID is unique in the cluster, so check both.
+            if any(policy.is_denied(kind, int(target)) for kind in _KINDS.values()):
+                continue
+            shown["vmid"] = int(target)
+        tasks.append({**shown, **_members(_TASK, row, ("type", "starttime")), "status": _task_status(row)})
+    tasks.sort(key=lambda task: task["starttime"], reverse=True)
+    return node, {"tasks": tasks[:_MAX_TASKS]}
+
+
 _READERS = {
     "node.status": _node_status,
     "guest.list": _guest_list,
     "guest.status": _guest_status,
+    "guest.config": _guest_config,
+    "guest.snapshots": _guest_snapshots,
     "storage.list": _storage_list,
     "backup.list": _backup_list,
+    "task.list": _task_list,
 }
 
 
 def read_metadata(policy: Policy, request: ReadRequest, client: PveReadClient) -> dict[str, Any]:
     """Return the ``pve-read.v1`` reply of one R0 action, or raise ``ReadError``.
 
-    A refused request causes no network call, except ``guest.status`` for a denied guest: an early refusal
-    would show that it is denied. One time limit covers all calls of the read.
+    A refused request causes no network call, except a read of one denied guest: an early refusal would show
+    that it is denied. That call does not name the guest. One time limit covers all calls of the read.
     """
-    if not (request.action == "guest.status" and request.names_guest):
+    if not (request.names_guest and request.target_kind in METADATA_ACTIONS.get(request.action, ())):
         authorize_read(policy, request)
     if request.action not in METADATA_ACTIONS:
         raise ReadError(ReadCode.REFUSED)

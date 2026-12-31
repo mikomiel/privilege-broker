@@ -37,6 +37,13 @@ class ReadPath(StrEnum):
     NODE_VMS = "/nodes/{node}/qemu"
     CT_STATUS = "/nodes/{node}/lxc/{guest}/status/current"
     VM_STATUS = "/nodes/{node}/qemu/{guest}/status/current"
+    # The values in force. Without current=1, PVE mixes in the changes that wait for a restart of the guest.
+    CT_CONFIG = "/nodes/{node}/lxc/{guest}/config?current=1"
+    VM_CONFIG = "/nodes/{node}/qemu/{guest}/config?current=1"
+    CT_SNAPSHOTS = "/nodes/{node}/lxc/{guest}/snapshot"
+    VM_SNAPSHOTS = "/nodes/{node}/qemu/{guest}/snapshot"
+    # More tasks than the reply shows, because the reader removes those of the denied guests after this limit.
+    TASKS = "/nodes/{node}/tasks?source=all&limit=500"
     CLUSTER_GUESTS = "/cluster/resources?type=vm"
     STORAGES = "/nodes/{node}/storage"
     BACKUPS = "/nodes/{node}/storage/{storage}/content?content=backup"
