@@ -61,7 +61,7 @@ from .core.refusals import Refusal
 from .core.request_body import InputError, JsonObject
 from .core.signing import SigningKey
 from .core.version import UNIFI_EXECUTOR_COMPONENTS, UNIFI_REQUESTER_COMPONENTS, ComponentVersions
-from .notifications import unifi_approval_message
+from .notifications import inert, unifi_approval_message
 from .ui.labels import UniFiDisplayLabels
 from .ui.pages import html_page
 from .ui.view_models import (
@@ -1549,7 +1549,7 @@ def install_unifi_routes(
             return replay_reply
         if notify is not None:
             target_summary, change_summary = summarize_unifi_notification(
-                body.model_dump(mode="json"), policy.labels
+                body.model_dump(mode="json"), policy.labels, form=inert if plain_notices else str
             )
             content = unifi_approval_message(
                 operation=body.operation,

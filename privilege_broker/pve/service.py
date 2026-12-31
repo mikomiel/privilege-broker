@@ -129,12 +129,15 @@ from ..core.request_body import JsonObject, install_request_body_rules
 from ..core.version import COMPONENTS, ComponentVersions
 from ..identity_notices import IdentityNotices
 from ..notifications import (
+    AppriseNotifier,
     DiscordNotifier,
     Notifier,
     NtfyNotifier,
     approval_message,
     describe_error,
+    read_login_file,
     read_token_file,
+    uses_plain_text,
 )
 from ..ui.admin import install_admin_ui
 from ..ui.labels import PveDisplayLabels, load_pve_labels
@@ -1473,7 +1476,7 @@ def create_broker_app(
                 expires_at=row["expires_at"],
                 approval_url=approval_url,
                 ct_label=effective_pve_labels.ct_label(row["ct_id"]),
-                plain=notifier.backend == "ntfy",
+                plain=uses_plain_text(notifier),
             )
             background_tasks.add_task(_notify, notifier, store, request_id, content)
         note_pve_version(client, request)
@@ -1828,7 +1831,7 @@ def create_broker_app(
         agent_extractors += install_unifi_routes(
             app, store, signer, verifier, limiter, refuse, unifi_policy, unifi_operator_token,
             rp_id, origin, APPROVAL_HTML_TEMPLATE, notify_unifi,
-            plain_notices=notifier is not None and notifier.backend == "ntfy",
+            plain_notices=uses_plain_text(notifier),
             component_versions=component_versions,
             hold_seconds=approval_hold_seconds,
         )
@@ -2038,13 +2041,15 @@ def read_settings() -> tuple[Path, dict[str, Any]]:
 
     # The value is not echoed: a credential can land in the wrong variable.
     backend = os.environ.get("PVE_BROKER_NOTIFY_BACKEND", "") or "discord"
-    if backend not in ("discord", "ntfy"):
-        raise RuntimeError("PVE_BROKER_NOTIFY_BACKEND is invalid: it must be discord or ntfy")
+    if backend not in ("discord", "ntfy", "apprise"):
+        raise RuntimeError("PVE_BROKER_NOTIFY_BACKEND is invalid: it must be discord, ntfy or apprise")
     token_path = os.environ.get("PVE_BROKER_NOTIFY_TOKEN_FILE", "")
-    if token_path and backend != "ntfy":
-        raise RuntimeError("PVE_BROKER_NOTIFY_TOKEN_FILE needs PVE_BROKER_NOTIFY_BACKEND=ntfy, or remove the file")
+    if token_path and backend == "discord":
+        raise RuntimeError(
+            "PVE_BROKER_NOTIFY_TOKEN_FILE needs PVE_BROKER_NOTIFY_BACKEND=ntfy or apprise, or remove the file"
+        )
     try:
-        token = read_token_file(token_path)
+        token = read_login_file(token_path) if backend == "apprise" else read_token_file(token_path)
     except ValueError as exc:
         raise RuntimeError(f"PVE_BROKER_NOTIFY_TOKEN_FILE is invalid: {exc}") from None
     # A path, never the URL itself: the webhook URL is a credential.
@@ -2053,6 +2058,8 @@ def read_settings() -> tuple[Path, dict[str, Any]]:
     try:
         if backend == "ntfy":
             notifier = NtfyNotifier.from_file(webhook_path, token)
+        elif backend == "apprise":
+            notifier = AppriseNotifier.from_file(webhook_path, token)
         else:
             notifier = DiscordNotifier.from_file(webhook_path)
     except ValueError as exc:

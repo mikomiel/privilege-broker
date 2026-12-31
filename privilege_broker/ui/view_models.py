@@ -14,11 +14,12 @@ import json
 import re
 import unicodedata
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from ..core.pickup import hold_applies, pve_execution_state, pve_is_pull, pve_picked_up, pve_row_expired
-from ..core.text import visible_text
+from ..core.text import CUT_CODE_POINT, visible_text
+from ..notifications import CHANGE_LIMIT
 from .labels import PveDisplayLabels, UniFiDisplayLabels
 
 _READONLY_POLICY_KEYS = frozenset({"id", "index", "metadata"})
@@ -254,24 +255,31 @@ def _token(value: Any) -> str:
     return _compact_json(value)
 
 
-def _clip(text: str) -> str:
-    return text if len(text) <= _TEXT_LIMIT else f"{text[: _TEXT_LIMIT - 1]}…"
+def _clip(text: str, form: Callable[[str], str] = str, limit: int = _TEXT_LIMIT) -> str:
+    """Clip a visible *text* so that *form* of it, which can be longer, is within *limit*. No code point is cut."""
+    clipped, end = text, min(len(text), limit)
+    while len(form(clipped)) > limit:
+        end -= 1
+        clipped = f"{CUT_CODE_POINT.sub('', text[:end])}…"
+    return clipped
 
 
-def _clip_pair(new: str, old: str) -> tuple[str, str]:
+def _clip_pair(new: str, old: str, form: Callable[[str], str] = str) -> tuple[str, str]:
     """Clip two texts. When only the clipped part differs, start both at the word with the first difference."""
-    if new != old and _clip(new) == _clip(old):
+    if new != old and _clip(new, form) == _clip(old, form):
         first = next((i for i, (a, b) in enumerate(zip(new, old)) if a != b), min(len(new), len(old)))
         word = new.rfind(" ", 0, first) + 1
         # A very long word would hide the difference again.
-        start = word if first - word < _TEXT_LIMIT // 2 else first
+        start = word if len(form(new[word:first])) < _TEXT_LIMIT // 2 else first
+        # The first difference can be inside a code point.
+        start -= len(cut[0]) if (cut := CUT_CODE_POINT.search(new[:start])) else 0
         new, old = f"…{new[start:]}", f"…{old[start:]}"
-    return _clip(new), _clip(old)
+    return _clip(new, form), _clip(old, form)
 
 
-def _quoted(text: str) -> str:
+def _quoted(text: str, form: Callable[[str], str] = str) -> str:
     """Quote a text of the requester for a notification, so that it cannot look like other text."""
-    return json.dumps(_clip(visible_text(text)), ensure_ascii=False)
+    return json.dumps(_clip(visible_text(text), form), ensure_ascii=False)
 
 
 def _tokens(values: list[Any]) -> str:
@@ -2180,8 +2188,24 @@ def build_unifi_history_item(
     return {**_visible(item), "search_text": item["search_text"]}
 
 
-def summarize_unifi_notification(proposal: Mapping[str, Any], labels: UniFiDisplayLabels) -> tuple[str, str]:
-    """Return (target_summary, change_summary) for a UniFi Discord notification."""
+def summarize_unifi_notification(
+    proposal: Mapping[str, Any], labels: UniFiDisplayLabels, form: Callable[[str], str] = str
+) -> tuple[str, str]:
+    """Return (target_summary, change_summary) for a UniFi notification.
+
+    *form* is what the message does to a text of the requester. The limit of each such text applies after it
+    and after the escapes of the quotes, so that a new value cannot push the current name out of the message.
+    """
+    message_form = form
+
+    def form(text: str) -> str:
+        return message_form(json.dumps(text, ensure_ascii=False))[1:-1]
+
+    def with_name(change: str, name: str) -> str:
+        """Put the current name last, and clip only the text before it."""
+        end = f"; {name}"
+        return _clip(change, lambda text: message_form(text + end), CHANGE_LIMIT) + end
+
     operation = str(proposal.get("operation", "unknown"))
     if operation == "policy_batch":
         target = proposal.get("target") if isinstance(proposal.get("target"), dict) else {}
@@ -2211,7 +2235,7 @@ def summarize_unifi_notification(proposal: Mapping[str, Any], labels: UniFiDispl
         tlist = _compute_traffic_list_view(operation, proposal.get("before"), proposal.get("after"))
         name = tlist["after_name"] or tlist["before_name"] or _short_id(proposal.get("list_id"))
         # As for a policy, the counts come first and the name of the current list comes last.
-        name = _quoted(str(tlist["before_name"] or name))
+        name = _quoted(str(tlist["before_name"] or name), form)
         target_summary = f"Site {site_ref['label'] or site_ref['short_id']} (site-wide)"
         if operation == "traffic_list_create":
             return target_summary, f"Create {tlist['list_type']} list ({tlist['after_count']} items): {name}"
@@ -2221,10 +2245,12 @@ def summarize_unifi_notification(proposal: Mapping[str, Any], labels: UniFiDispl
         removed = len(tlist["removed"])
         renamed = ""
         if tlist["name_changed"]:
-            names = _clip_pair(visible_text(str(tlist["after_name"])), visible_text(str(tlist["before_name"])))
+            after_name, before_name = (visible_text(str(tlist[key])) for key in ("after_name", "before_name"))
+            names = _clip_pair(after_name, before_name, form)
             new, old = (json.dumps(text, ensure_ascii=False) for text in names)
             renamed = f"; name is now {new} (was {old})"
-        return target_summary, f"Update {tlist['list_type']} list (+{added} / -{removed}){renamed}; list {name}"
+        change = f"Update {tlist['list_type']} list (+{added} / -{removed}){renamed}"
+        return target_summary, with_name(change, f"list {name}")
 
     target = proposal.get("target") if isinstance(proposal.get("target"), dict) else {}
     _, src_ref, dst_ref = _zone_pair_refs(target, labels)
@@ -2234,12 +2260,15 @@ def summarize_unifi_notification(proposal: Mapping[str, Any], labels: UniFiDispl
     effective = after if after is not None else (before or {})
     # For an update, name the rule that exists now. The proposed name is only a change.
     named = before if operation == "update" and before is not None else effective
-    rule_name = _quoted(str(named.get("name") or _short_id(proposal.get("policy_id"))))
+    rule_name = _quoted(str(named.get("name") or _short_id(proposal.get("policy_id"))), form)
 
     if operation == "create":
         return target_summary, f"Create disabled rule {rule_name}"
     if operation == "delete":
         return target_summary, f"Delete rule {rule_name}"
+
+    def key_text(key: str) -> str:
+        return _clip(_key_text(key), message_form)
 
     # The notification has a length limit, so the most important text comes first and the name comes last.
     def change_text(item: Mapping[str, Any]) -> str:
@@ -2249,18 +2278,18 @@ def summarize_unifi_notification(proposal: Mapping[str, Any], labels: UniFiDispl
         shown = (visible_text(value if isinstance(value, str) else text) for value, text in zip(values, texts))
         new, old = (
             json.dumps(text, ensure_ascii=False) if isinstance(value, str) else text
-            for value, text in zip(values, _clip_pair(*shown))
+            for value, text in zip(values, _clip_pair(*shown, form=form))
         )
-        return f"{_key_text(key)} is now {new} (was {old})"
+        return f"{key_text(key)} is now {new} (was {old})"
 
     changed = {item["field"]: item for item in _compute_policy_diff(before, after, labels)["changed"]}
     parts = [change_text(changed.pop(key)) for key in ("enabled", "action") if key in changed]
     for side, removed_keys, _, remains in _removed_filter_keys(before, after):
-        keys = ", ".join(map(_key_text, removed_keys))
+        keys = ", ".join(map(key_text, removed_keys))
         parts.append(f"removes {side} {keys}{'' if remains else ' (no filter remains)'}")
     if len(changed) == 1:
         parts.extend(change_text(item) for item in changed.values())
     elif changed:
         more = ", …" if len(changed) > 4 else ""
-        parts.append(f"changes {len(changed)} fields ({', '.join(map(_key_text, list(changed)[:4]))}{more})")
-    return target_summary, "; ".join([*(parts or ["no field changes"]), f"rule {rule_name}"])
+        parts.append(f"changes {len(changed)} fields ({', '.join(map(key_text, list(changed)[:4]))}{more})")
+    return target_summary, with_name("; ".join(parts or ["no field changes"]), f"rule {rule_name}")

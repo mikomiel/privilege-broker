@@ -146,9 +146,9 @@ find it there, and the lines of that logger appear twice.
 | `PVE_BROKER_EXECUTORS_JSON` | Optional map of the [PVE executors](#pve-executor-routes) to their addresses, in the same form, for example `{"pve-node-a.example.test":"192.0.2.20"}`. An executor must not be a PVE requester or a UniFi identity. Without it, the executor routes do not exist |
 | `PVE_BROKER_CA_KEY_PATH` | Optional private, unencrypted OpenSSH CA key for local `ssh-keygen`; absent returns `not_ready` for certificate fetch |
 | `PVE_BROKER_CERT_SOURCE` | Required when CA signing is configured: one explicit restricted address or CIDR with a prefix length (lists, netmasks and IPv6 zones are not supported) |
-| `PVE_BROKER_NOTIFY_BACKEND` | `discord` (default, also when empty) or `ntfy`. Any other value stops the start |
-| `PVE_BROKER_NOTIFY_WEBHOOK_FILE` | Optional private file containing the server-owned Discord webhook URL or ntfy topic URL. The service does not start when it cannot use the file (see [operator notifications](#operator-notifications)) |
-| `PVE_BROKER_NOTIFY_TOKEN_FILE` | Optional private file containing an [ntfy](#ntfy) access token. Only with the `ntfy` backend |
+| `PVE_BROKER_NOTIFY_BACKEND` | `discord` (default, also when empty), `ntfy` or `apprise`. Any other value stops the start |
+| `PVE_BROKER_NOTIFY_WEBHOOK_FILE` | Optional private file containing the server-owned Discord webhook URL, ntfy topic URL or [Apprise API](#apprise) notification URL. The service does not start when it cannot use the file (see [operator notifications](#operator-notifications)) |
+| `PVE_BROKER_NOTIFY_TOKEN_FILE` | Optional private file containing an [ntfy](#ntfy) access token, or the `user:password` login of an [Apprise API](#apprise) configuration. Not with the `discord` backend |
 | `PVE_BROKER_LABELS_FILE` | Optional version-1 JSON file mapping positive container ID strings to deployer-owned display labels (never grants authority; PVE `policy.json` remains unchanged) |
 | `PVE_BROKER_OPERATOR_SESSION_TTL_SECONDS` | Optional integer lifetime for operator console sessions on `/` (default `28800` / 8 hours, bounds `300` to `86400`) |
 | `PVE_BROKER_APPROVAL_HOLD_SECONDS` | Optional integer from `0` to `30`, default `15`: the [hold](#hold-after-an-approval) after the approval of a sensitive operation, for PVE and UniFi. `0` turns it off |
@@ -889,9 +889,9 @@ interval of the worker or the executor. The time for the pickup begins after the
   deadline has less: at least 30 seconds with a hold of 30 seconds, and 45 seconds with the default.
   The worker must ask in this time. The time between two questions is its interval
   (`PVE_WORKER_POLL_INTERVAL`) and the time of its calls to the broker, at most 15 seconds each.
-  The default interval of 5 seconds is sufficient, also if one call takes its complete limit; use
-  at most 10 seconds. A worker runs one operation at a time, so a long operation for another
-  request can use up this time. Then the request expires and nothing runs, as without a hold.
+  Keep the default interval of 5 seconds: it is sufficient, also if one call takes its complete
+  limit. A worker runs one operation at a time, so a long operation for another request can use
+  up this time. Then the request expires and nothing runs, as without a hold.
   The clocks of the broker and the agent host must agree: a worker whose clock is ahead stops
   earlier, which makes this short time shorter.
 
@@ -2154,10 +2154,59 @@ message, goes to the ntfy service.
 
 The service publishes plain text of at most 4096 bytes with the fixed title
 `privilege-broker`, and sends the token as `Authorization: Bearer`. In text that the
-broker did not create, it shows `.` inside a word as `[.]`, `://` as `[:]//` and `@`
-as `[@]`, so that no client turns it into a link. The token must be printable ASCII
+broker did not create, it shows `.` inside a word as `[.]`, `://` as `[:]//`, `@`
+as `[@]` and `<!` and `<#` as `<[!]` and `<[#]`, so that no client turns it into a link or a mention.
+The limit of each part of a message applies to the text with these replacements. The token must be printable ASCII
 without spaces. The service does not start with a token file that it cannot use, or
 with a token file and the `discord` backend.
+
+### Apprise
+
+[Apprise API](https://github.com/caronc/apprise-api) is a server that you run. It
+sends one message to the services of a saved configuration.
+
+```sh
+PVE_BROKER_NOTIFY_BACKEND=apprise
+PVE_BROKER_NOTIFY_WEBHOOK_FILE=/run/secrets/notify-url     # contains https://apprise.example.test/notify/broker?tag=approvals
+PVE_BROKER_NOTIFY_TOKEN_FILE=/run/secrets/notify-token     # contains broker-notify:synthetic-password
+```
+
+On the Apprise API server, make one saved configuration for the broker, with a login
+of its own. Do not give the broker the login of the administrator. In the example, the
+key of the configuration is `broker`.
+
+The token file contains the login as `user:password`, in printable ASCII without
+spaces. The user part has no colon, the password can have colons. The file is optional,
+for a server without authentication or a public configuration. The service sends the
+login only as `Authorization: Basic`. It does not start with a file that it cannot use,
+or with a token file and the `discord` backend. Use `https://`, because the login and
+the message go to that server.
+
+The service sends one JSON object with the title `privilege-broker`, the message as
+`body`, the `type` `info` and the `format` `text`. It sends no destination and no tag.
+Give each service in the configuration a tag and add `?tag=NAME` to the URL. Apprise API
+refuses a notification without a tag with status 400, also with `?tag=all`, when the
+configuration is locked (for example with `APPRISE_CONFIG_LOCK=yes`) and the login is not
+that of the administrator. Without a lock, a URL without a tag reaches only the services
+that have no tag.
+
+The message has the [plain form of ntfy](#ntfy). With an approval address of at most 160 characters, it has
+at most 1024 characters, which some services need.
+
+A service that reads Markdown in plain text, for example Discord or Mattermost, can
+format the reason and the names. For Discord, use the `discord` backend.
+
+The reason text of each request, with the targets and names in the message, goes to the
+Apprise API server and to its services.
+
+A delivery is successful only if the server accepts it:
+
+- Apprise API also answers with status 424 when only one of several services failed. The
+  audit log then names a failed delivery although a message arrived. The service tries a
+  [notice of an identity change](#notices-of-identity-changes) again, so such a notice can
+  arrive more than once.
+- Apprise API waits for its services, and the service waits at most 5 seconds for the
+  answer. A slow service thus gives a failed delivery, although the message can arrive.
 
 ### Notices of identity changes
 
