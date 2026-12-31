@@ -24,7 +24,7 @@ Rejected for version 1: a challenge from the node. The broker does not know the 
 
 ### 1. Approval page
 
-The page has its own host name, for example `approve.example.test`. Its RP ID is exactly that host name, never a parent domain. So a page of the broker cannot use the approver credentials, and a touch at broker sign-in is worthless to a node. The node also checks the exact origin. No other site runs on this host name or below it, except the optional sign-in of section 9, and it serves no `/.well-known/webauthn`.
+The page has its own host name, for example `approve.example.test`. Its RP ID is exactly that host name, never a parent domain. So a page of the broker cannot use the approver credentials, and a touch at broker sign-in is worthless to a node. The node also checks the exact origin. No other site runs on this host name or below it, and it serves no `/.well-known/webauthn`.
 
 The page is static, without session, cookie, storage, service worker, external script or background request. The product releases its HTML, script and style with a digest. The deployer adds one configuration script with one value, the broker origin. The server sends these headers:
 
@@ -40,9 +40,11 @@ The page gets the request in the URL fragment, as base64url of UTF-8 JSON:
  "deadline": 1798625400, "nonce": "<base64url>", "credential_ids": ["<base64url>"]}
 ```
 
+For `ct.snapshot_prune` only, the document also has `snapshot_retention_days`. It is not a part of the signed request.
+
 1. It checks exact names and types: a UUID, one of the six `ct.*` actions, positive safe integers, well-formed Unicode and the broker limits for reason (500), requester (100) and host name (255) in code points.
 2. It refuses a `deadline` in the past or more than 330 seconds ahead: 300 of the ceremony and 30 for clock error.
-3. It shows the action and container number large, and requester, reason and source under "Claims of the broker - not verified". The other fields are in a details part. Claims are inert text in their own box, which cannot cover the action or container number. Control and direction characters are made visible.
+3. It shows the action and container number large, and requester, reason and source under "Claims of the broker - not verified". For each action it has a fixed text of the effect. For `ct.snapshot_prune` this text says that the node deletes broker-owned snapshots older than the retention in its own policy, and the claims give the number of days from the policy of the broker. The other fields are in a details part. Claims are inert text in their own box, which cannot cover the action or container number. Control and direction characters are made visible.
 4. On the click it checks the deadline again, calculates the digest and challenge from the shown values and asks for user verification.
 
 It never takes a digest or challenge from its input. So with an honest page, a kept approval is usable only in the time window of the node.
@@ -188,7 +190,7 @@ Recommendation: a hosting service with its own account and strong sign-in, if it
 
 **Publication.** The release has the page files, a digest and a provenance record. A person compares them and publishes from a device on which no requesting agent runs. A deploy token is the right to change the page, so it is never on the broker, an agent host or in a CI job. Preview host names are off.
 
-**Limits on who can open the page** are optional: a sign-in at the hosting service, an address or VPN rule, or a client certificate. They do not limit who can change the page, and neither broker nor node takes them as an approval. The sign-in must keep the URL fragment (task 2.2), and the scheduled check needs its own read access. Each limit can also stop an approval, for example from a phone on another network. A private tunnel is only for a separate server, outside the networks of the broker and the agents.
+**Limits on who can open the page** are optional: a sign-in at the hosting service, an address or VPN rule, or a client certificate. They do not limit who can change the page, and neither broker nor node takes them as an approval. The sign-in page must have another origin and RP ID, because each script on the page origin can ask for an approval signature. On the page host, only the hosting provider, which can change the page anyway, may answer the return from the sign-in. The sign-in must keep the URL fragment (task 2.2), and the scheduled check needs its own read access. Each limit can also stop an approval, for example from a phone on another network. A private tunnel is only for a separate server, outside the networks of the broker and the agents.
 
 Example: static files on Cloudflare Workers in a separate account, with Cloudflare Access as the optional sign-in.
 

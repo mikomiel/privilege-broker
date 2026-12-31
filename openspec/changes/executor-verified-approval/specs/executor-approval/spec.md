@@ -42,6 +42,10 @@ The page MUST calculate the digest and challenge from the values that it shows, 
 - **WHEN** the input has a digest, another unknown name or a deadline more than 330 seconds ahead
 - **THEN** the page asks for no signature
 
+#### Scenario: Snapshot prune
+- **WHEN** the action is `ct.snapshot_prune`
+- **THEN** the page says that the node deletes broker-owned snapshots by the retention in its own policy, shows the number of days as a claim, and refuses an input without it
+
 #### Scenario: Claim looks like an operation
 - **WHEN** a reason has text or control characters that imitate an action or container
 - **THEN** the page shows it as inert text among the claims
@@ -54,14 +58,14 @@ The page MUST write the canonical JSON of the broker byte for byte, and MUST ref
 - **THEN** the node refuses the proof
 
 ### Requirement: The page is hosted apart from the broker
-The guide MUST require that the broker, its deployment path, proxy, DNS credentials and requesting agents cannot change the page files, its name resolution or hosting account, or use a certificate key that is valid for its name. Apart from a sign-in of the hosting service, the page host MUST serve nothing else, and it MUST NOT be the broker host or proxy. The guide MUST require a byte comparison with the release and configuration, and MUST state what a node cannot detect.
+The guide MUST require that the broker, its deployment path, proxy, DNS credentials and requesting agents cannot change the page files, its name resolution or hosting account, or use a certificate key that is valid for its name. The page host MUST serve nothing else, except the return from a sign-in that the hosting provider answers, and it MUST NOT be the broker host or proxy. The guide MUST require a byte comparison with the release and configuration, and MUST state what a node cannot detect.
 
 #### Scenario: One party controls broker and page
 - **WHEN** a deployer reads the limits of the check
 - **THEN** the guide says that the node cannot detect this and that the protection falls back to the level without the page
 
 ### Requirement: A person publishes the page
-The guide MUST require that a person compares the release and publishes it from a device on which no requesting agent runs, without a deploy token on the broker, an agent host or in a CI job. It MUST state that a limit on who can open the page is optional and does not protect its content. The broker and the node MUST NOT take such a limit as an approval.
+The guide MUST require that a person compares the release and publishes it from a device on which no requesting agent runs, without a deploy token on the broker, an agent host or in a CI job. It MUST state that a limit on who can open the page is optional and does not protect its content, and that a sign-in page needs another origin. The broker and the node MUST NOT take such a limit as an approval.
 
 #### Scenario: Sign-in in front of the page
 - **WHEN** a person passes the sign-in of the hosting service but gives no valid assertion
