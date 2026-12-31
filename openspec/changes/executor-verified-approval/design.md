@@ -26,7 +26,7 @@ Rejected for version 1: a challenge from the node. The broker does not know the 
 
 The page has its own host name, for example `approve.example.test`. Its RP ID is exactly that host name, never a parent domain. So a page of the broker cannot use the approver credentials, and a touch at broker sign-in is worthless to a node. The node also checks the exact origin. No other site runs on this host name or below it, and it serves no `/.well-known/webauthn`.
 
-The page is static, without session, cookie, storage, service worker, external script or background request. The product releases its HTML, script and style with a digest. The deployer adds one configuration script with one value, the broker origin. The server sends these headers:
+The page is static, without session, cookie, storage, service worker, external script or background request. The product releases its HTML, script and style with a digest. The deployer adds one configuration script with two values: the broker origin and `snapshot_retention_days`. The server sends these headers:
 
 - `Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`
 - `Cross-Origin-Opener-Policy: same-origin`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store` and `Strict-Transport-Security`
@@ -40,11 +40,9 @@ The page gets the request in the URL fragment, as base64url of UTF-8 JSON:
  "deadline": 1798625400, "nonce": "<base64url>", "credential_ids": ["<base64url>"]}
 ```
 
-For `ct.snapshot_prune` only, the document also has `snapshot_retention_days`. It is not a part of the signed request.
-
 1. It checks exact names and types: a UUID, one of the six `ct.*` actions, positive safe integers, well-formed Unicode and the broker limits for reason (500), requester (100) and host name (255) in code points.
 2. It refuses a `deadline` in the past or more than 330 seconds ahead: 300 of the ceremony and 30 for clock error.
-3. It shows the action and container number large, and requester, reason and source under "Claims of the broker - not verified". For each action it has a fixed text of the effect. For `ct.snapshot_prune` this text says that the node deletes broker-owned snapshots older than the retention in its own policy, and the claims give the number of days from the policy of the broker. The other fields are in a details part. Claims are inert text in their own box, which cannot cover the action or container number. Control and direction characters are made visible.
+3. It shows the action and container number large, and requester, reason and source under "Claims of the broker - not verified". For each action it has a fixed text of the effect. For `ct.snapshot_prune` this text has the retention of the page configuration, not a value of the broker. The other fields are in a details part. Claims are inert text in their own box, which cannot cover the action or container number. Control and direction characters are made visible.
 4. On the click it checks the deadline again, calculates the digest and challenge from the shown values and asks for user verification.
 
 It never takes a digest or challenge from its input. So with an honest page, a kept approval is usable only in the time window of the node.
@@ -79,7 +77,7 @@ The broker and the nodes read one file format:
 
 ```json
 {"schema": "pve-approver-keys-v1", "rp_id": "approve.example.test",
- "origin": "https://approve.example.test",
+ "origin": "https://approve.example.test", "snapshot_retention_days": 14,
  "keys": [{"credential_id": "<base64url>", "public_key": "<PEM>",
            "label": "main", "admin": "<admin ID>"}]}
 ```
@@ -133,13 +131,14 @@ New parts are marked.
 5. New, the proof:
    1. Exact names and types, canonical base64url and the size limits.
    2. A `ct.*` action. `action` and `ct_id` of the signed request equal those of the input.
-   3. The digest of the signed request, calculated here, equals `request_digest` of the lease.
-   4. `deadline - 300 <= now <= deadline + 180` on the node clock.
-   5. Calculate the challenge, with the constant `pve-approval` and the `approval_id` of the lease as subject.
-   6. The credential ID names one pinned key.
-   7. Client data: at most 4096 bytes, a JSON object without duplicate names. `type` is `webauthn.get`. `challenge` and `origin` are exact. `crossOrigin` is absent or `false`. `topOrigin` is absent. Other names are permitted.
-   8. Authenticator data: exactly 37 bytes with the hash of the RP ID. UP and UV are set. BE, BS, AT and ED are clear. The counter is ignored.
-   9. The `ES256` signature is valid over the authenticator data and the hash of the received client data bytes.
+   3. For `ct.snapshot_prune`, the retention in the node policy equals `snapshot_retention_days` of the key file. So the node never deletes by another limit than the one that the deployer gave to the page.
+   4. The digest of the signed request, calculated here, equals `request_digest` of the lease.
+   5. `deadline - 300 <= now <= deadline + 180` on the node clock.
+   6. Calculate the challenge, with the constant `pve-approval` and the `approval_id` of the lease as subject.
+   7. The credential ID names one pinned key.
+   8. Client data: at most 4096 bytes, a JSON object without duplicate names. `type` is `webauthn.get`. `challenge` and `origin` are exact. `crossOrigin` is absent or `false`. `topOrigin` is absent. Other names are permitted.
+   9. Authenticator data: exactly 37 bytes with the hash of the RP ID. UP and UV are set. BE, BS, AT and ED are clear. The counter is ignored.
+   10. The `ES256` signature is valid over the authenticator data and the hash of the received client data bytes.
 6. New: claim the lease ID and request digest in one durable transaction.
 7. New: write request digest, key label, action and container to syslog.
 8. Run the fixed command and store the result.
@@ -260,6 +259,6 @@ After a suspected compromise: stop all access, replace the lease key, user CA ke
 
 ## Open questions
 
-- Do USB and NFC keys with a PIN work on each phone and browser, with 37 bytes of authenticator data and ED clear? If not, change step 5.8. Task 2.2.
+- Do USB and NFC keys with a PIN work on each phone and browser, with 37 bytes of authenticator data and ED clear? If not, change step 5.9. Task 2.2.
 - Is a container number enough for a person, or must the page configuration map numbers to names?
 - When can `ML-DSA` keys be approver keys? [#96](https://github.com/mikomiel/privilege-broker/issues/96).

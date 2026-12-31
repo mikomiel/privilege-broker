@@ -44,7 +44,7 @@ The page MUST calculate the digest and challenge from the values that it shows, 
 
 #### Scenario: Snapshot prune
 - **WHEN** the action is `ct.snapshot_prune`
-- **THEN** the page says that the node deletes broker-owned snapshots by the retention in its own policy, shows the number of days as a claim, and refuses an input without it
+- **THEN** the page shows the retention of its own configuration and takes no retention from its input
 
 #### Scenario: Claim looks like an operation
 - **WHEN** a reason has text or control characters that imitate an action or container
@@ -95,6 +95,13 @@ The dispatcher MUST refuse a proof with unknown, missing or duplicate names, wro
 #### Scenario: Another operation or purpose
 - **WHEN** an assertion for another action, container or purpose arrives with a lease
 - **THEN** the dispatcher refuses it
+
+### Requirement: A prune uses the retention that the page shows
+The approver key file MUST have the snapshot retention that the deployer gave to the page. With the check on, the dispatcher MUST refuse `ct.snapshot_prune` when the retention in the node policy is different. The guide MUST tell the deployer to change the page, the key file and the node policy together.
+
+#### Scenario: Node policy has another retention
+- **WHEN** a valid proof for `ct.snapshot_prune` arrives and the node policy has another retention than the approver key file
+- **THEN** the dispatcher refuses it and deletes nothing
 
 ### Requirement: The assertion is checked completely
 The dispatcher MUST require client data of type `webauthn.get` with the calculated challenge, the pinned origin and no cross-origin frame. It MUST require authenticator data of exactly 37 bytes with the hash of the pinned RP ID, user presence and verification set, and the flags for backup eligibility, backup state, attested data and extensions clear. It MUST verify the signature with the pinned key, without a new dependency.
