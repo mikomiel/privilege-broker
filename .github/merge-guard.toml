@@ -52,3 +52,11 @@ ordinary = [
   "tests/vectors/*.json",
 ]
 dependency_update_exemption = false
+
+[advance]
+# After each merge run, update one approved pull request that is behind `main`. To stop
+# it, a maintainer merges `false` for both keys.
+enabled = true
+# Most changes here touch a path that only a person merges. Without this key they would
+# never be updated.
+include_sensitive = true

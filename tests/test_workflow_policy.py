@@ -28,7 +28,7 @@ PINNED_ACTION = re.compile(r"^[^@]+@[0-9a-f]{40}$")
 LOCAL_RELEASE = "./.github/workflows/release-please.yml"
 SHARED_SCAN = "mikomiel/merge-guard/.github/workflows/reusable-public-content.yml"
 FORK_SCAN = "mikomiel/merge-guard/.github/workflows/fork-scan.yml"
-MERGE_GUARD_WORKFLOWS = ("merge-guard-review.yml", "merge-guard-merge.yml")
+MERGE_GUARD_WORKFLOWS = ("merge-guard-review.yml", "merge-guard-merge.yml", "merge-guard-advance.yml")
 
 
 def workflow(name: str) -> dict:
@@ -42,12 +42,16 @@ def triggers(document: dict) -> dict:
     return value
 
 
-def test_the_merge_guard_kill_switch_guards_both_workflows() -> None:
-    """Both merge-guard jobs require MERGE_GUARD_ACTIVE == 'true' as a kill-switch."""
+def test_the_merge_guard_kill_switch_guards_every_workflow() -> None:
+    """Each merge-guard job requires MERGE_GUARD_ACTIVE == 'true' as a kill-switch."""
     assert workflow("merge-guard-review.yml")["jobs"]["gate"]["if"] == "vars.MERGE_GUARD_ACTIVE == 'true'"
     assert workflow("merge-guard-merge.yml")["jobs"]["merge"]["if"] == (
         "vars.MERGE_GUARD_ACTIVE == 'true' && "
         "(github.event_name != 'workflow_run' || github.event.workflow_run.event != 'schedule')"
+    )
+    assert workflow("merge-guard-advance.yml")["jobs"]["advance"]["if"] == (
+        "vars.MERGE_GUARD_ACTIVE == 'true' && "
+        "(github.event_name != 'workflow_run' || github.event.workflow_run.conclusion != 'skipped')"
     )
 
 
@@ -102,10 +106,38 @@ def test_merge_guard_runs_only_from_the_default_branch_and_a_full_pin(
     assert execute["with"] == {"mode": mode, "token": "${{ github.token }}"}
 
 
-def test_both_merge_guard_workflows_run_one_commit() -> None:
+def test_the_advance_workflow_keeps_the_app_key_away_from_pull_requests() -> None:
+    document = workflow("merge-guard-advance.yml")
+    assert triggers(document) == {
+        "workflow_run": {"workflows": ["merge-guard merge"], "types": ["completed"]},
+        "schedule": [{"cron": "37 * * * *"}],
+    }
+    assert document["permissions"] == {"contents": "read"}
+    assert document["concurrency"]["cancel-in-progress"] is False
+    (job,) = document["jobs"].values()
+    assert set(job) == {"if", "runs-on", "timeout-minutes", "environment", "steps"}
+    # Only the default branch can use this environment, which holds the key.
+    assert job["environment"] == {"name": "merge-guard-advance", "deployment": False}
+    checkout, token, execute = job["steps"]
+    assert checkout["with"] == {"ref": DEFAULT_BRANCH, "persist-credentials": False}
+    assert PINNED_ACTION.match(token["uses"])
+    assert token["with"] == {
+        "client-id": "${{ vars.ADVANCE_APP_CLIENT_ID }}",
+        "private-key": "${{ secrets.ADVANCE_APP_PRIVATE_KEY }}",
+        "permission-contents": "write",
+        "permission-pull-requests": "write",
+        "permission-actions": "read",
+        "permission-checks": "read",
+        "permission-issues": "read",
+        "permission-statuses": "read",
+    }
+    assert execute["with"] == {"mode": "advance", "token": "${{ steps.app-token.outputs.token }}"}
+
+
+def test_the_merge_guard_workflows_run_one_commit() -> None:
     text = "".join((WORKFLOWS / name).read_text(encoding="utf-8") for name in MERGE_GUARD_WORKFLOWS)
     pins = re.findall(r"mikomiel/merge-guard@(\S+)", text)
-    assert len(pins) == 2
+    assert len(pins) == len(MERGE_GUARD_WORKFLOWS)
     assert len(set(pins)) == 1
 
 
@@ -158,6 +190,7 @@ def test_the_merge_guard_policy_is_exactly_the_intended_one() -> None:
                 ],
                 "dependency_update_exemption": False,
             },
+            "advance": {"enabled": True, "include_sensitive": True},
         }
 
 
