@@ -126,6 +126,7 @@ class Host:
         monkeypatch.setattr(updater, "_COSIGN", str(self.tools / "cosign"))
         monkeypatch.setattr(updater, "_PIN_OWNER", os.getuid())
         monkeypatch.setattr(updater, "_OPEN_SECONDS", 0)
+        monkeypatch.setattr(updater, "_RETRY_SECONDS", 0)  # No pause, for example between two calls of cosign.
         monkeypatch.setattr(updater, "_MARGIN", 1 << 20)
         self.service = Service("broker.service", "broker", str(self.files.database))
         self.world = {

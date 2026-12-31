@@ -13,6 +13,7 @@ pytest.importorskip("fcntl")
 from test_updater_steps import CURRENT, DIGEST, IMAGE, NEW, OLD, OLD_DIGEST, Host  # noqa: E402
 
 from privilege_broker import updater, updater_storage  # noqa: E402
+from privilege_broker.core.version import package_version  # noqa: E402
 from privilege_broker.updater_storage import State  # noqa: E402
 
 UNIT, TIMER = "broker-updater.service", "broker-updater.timer"
@@ -37,6 +38,7 @@ class Doctor(Host):
             for key, value in (("LoadState", "loaded"), ("ActiveState", "active"), ("UnitFileState", "enabled"))
         }
         self.version, self.ran, real = "4.8.0", [], updater._tool
+        self.cosign, self.schema = "GitVersion:    v3.0.2\n", '{"database": 16, "release": 17}'
 
         def tool(step, program, arguments, *args, **options):
             self.ran.append(arguments)
@@ -44,6 +46,13 @@ class Doctor(Host):
                 reply = self.units[arguments[-1], arguments[1].removeprefix("--property=")]
             elif arguments[0] == "version" and program == "podman":
                 reply = self.version
+            elif arguments[0] == "exec" and arguments[3] == "schema":
+                command = ["privilege-broker-state", "schema", "--database", "/state/broker.sqlite3"]
+                assert arguments[1:] == ["broker", *command]
+                reply = self.schema
+            elif program == updater._COSIGN:
+                real(step, program, arguments, *args, **options)
+                reply = self.cosign
             else:
                 return real(step, program, arguments, *args, **options)
             if reply is None:
@@ -58,7 +67,9 @@ class Doctor(Host):
         status = updater.main(["doctor", *files, *names])
         output, error = capsys.readouterr()
         assert error == "" and SECRET not in output
-        lines = {line.split(": ", 1)[1].split(":")[0].split(" (")[0]: line for line in output.splitlines()}
+        first, *rest = output.splitlines()
+        assert first == f"Updater {package_version()}"
+        lines = {line.split(": ", 1)[1].split(":")[0].split(" (")[0]: line for line in rest}
         assert list(lines) == CHECKS
         return status, lines
 
@@ -210,6 +221,40 @@ def test_an_approval_that_the_next_run_accepts_is_ok(host, capsys, version, dige
     saved(State(failed=failed))(host)
     status, lines = host.run(capsys)
     assert (status, not_ok(lines, "ok: ")) == (0, CHECKS)
+
+
+VERSIONED = ["Podman", "cosign", "running image", "database", "approved release"]
+
+
+@pytest.mark.parametrize(
+    ("pin", "waits"),
+    [(("0.9.0", OLD_DIGEST), "0.9.0, it runs"), (("0.10.0", DIGEST), "0.10.0, the update waits")],
+    ids=["equal versions", "a waiting update"],
+)
+def test_the_lines_name_the_checked_versions_also_before_a_later_failure(host, capsys, pin, waits) -> None:
+    approved(*pin)(host)
+    host.units[TIMER, "UnitFileState"] = "disabled"
+    _, lines = host.run(capsys)
+    details = ["4.8.0", "3.0.2", "0.9.0", "schema step 16", waits]
+    assert [lines[name] for name in VERSIONED] == [f"ok: {name} ({text})" for name, text in zip(VERSIONED, details)]
+
+
+@pytest.mark.parametrize(
+    ("version", "cosign", "schema"),
+    [
+        (f"4.8.0-{SECRET}", f"GitVersion:    v3.0.2-{SECRET}\n", f'{{"database": "{SECRET}"}}'),
+        (f"4.8.0\n{SECRET}", SECRET, SECRET),
+        ("4.8", "", None),
+    ],
+    ids=["a suffix", "other text", "no answer"],
+)
+def test_an_unexpected_version_text_is_not_printed_and_changes_no_result(
+    host, capsys, version, cosign, schema
+) -> None:
+    host.version, host.cosign, host.schema = version, cosign, schema
+    status, lines = host.run(capsys)
+    assert (status, not_ok(lines, "ok: ")) == (0, CHECKS)
+    assert [lines[name] for name in VERSIONED[:2] + ["database"]] == ["ok: Podman", "ok: cosign", "ok: database"]
 
 
 def test_without_a_valid_approval_an_earlier_attempt_is_not_judged(host, capsys) -> None:
