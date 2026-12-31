@@ -107,6 +107,7 @@ SH
 }
 
 write_data() { # A first admin with a passkey of a software authenticator, and a request that its agent cancels.
+    # It prints only the ID of the request.
     podman exec -i privilege-broker python - <<'PY'
 import hashlib, json, os, secrets, urllib.request, uuid
 from base64 import urlsafe_b64encode
@@ -152,12 +153,13 @@ body["self_reported_hostname"] = "trial-host"
 body["ssh_public_key"] = public.decode()
 request = call("requests", body, AGENT | {"Idempotency-Key": str(uuid.uuid4())})["request_id"]
 call(f"requests/{request}/cancel", {}, AGENT)
+print(request)
 PY
 }
 
-records() { # The database of the running version, and what it answers about the request and its lease key.
-    podman exec -i privilege-broker python - <<'PY'
-import json, os, sqlite3, urllib.request
+records() { # REQUEST. The database of the running version, and what it answers about this request and its lease key.
+    podman exec -i privilege-broker python - "$1" <<'PY'
+import json, os, sqlite3, sys, urllib.request
 
 AGENT = {"X-Pve-Broker-Mtls-Identity": "agent-demo", "X-Pve-Broker-Mtls-Source-Ip": "127.0.0.1"}
 SKIPPED = {
@@ -165,7 +167,6 @@ SKIPPED = {
     "broker_event_totals",  # The totals grow with each event. The events themselves are compared.
 }
 database = sqlite3.connect(f"file:{os.environ['PVE_BROKER_DATABASE']}?mode=ro", uri=True)
-database.row_factory = sqlite3.Row
 
 
 def get(path):
@@ -174,11 +175,18 @@ def get(path):
         return json.load(reply)
 
 
+def rows(table):  # Each value with its storage type: a BLOB is printed as hex, so it can look like a TEXT.
+    columns = [column[0] for column in database.execute(f'SELECT * FROM "{table}" LIMIT 0').description]
+    fields = ", ".join(f'typeof("{column}"), "{column}"' for column in columns)
+    found = database.execute(f'SELECT {fields} FROM "{table}"')
+    return [dict(zip(columns, zip(row[::2], row[1::2]))) for row in found]
+
+
 # The tables sqlite_* belong to SQLite.
 query = "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
 names = {name for (name,) in database.execute(query)} - SKIPPED
-data = {name: [dict(row) for row in database.execute(f'SELECT * FROM "{name}"')] for name in sorted(names)}
-view = get(f"requests/{data['broker_requests'][0]['request_id']}")
+data = {name: rows(name) for name in sorted(names)}
+view = get(f"requests/{sys.argv[1]}")
 data["answer: request"] = [{name: view[name] for name in ("request_id", "status", "digest", "ssh_fingerprint")}]
 data["answer: lease key"] = [get("lease-public-key")]
 print(json.dumps(data, default=bytes.hex))
@@ -211,7 +219,7 @@ PY
 expect_release() { # VERSION SCHEMA. It runs open with this schema and has the data of the previous release.
     echo "$2" >"$TRIAL/schema"
     expect_open "$1"
-    records >"$TRIAL/records-now" || fail "$1 does not have the data"
+    records "$(cat "$TRIAL/request")" >"$TRIAL/records-now" || fail "$1 does not have the data"
     compare "$TRIAL/records" "$TRIAL/records-now" || fail "$1 has other data"
     echo "ok: $1 has the data and the lease key, schema step $2"
 }
@@ -251,8 +259,8 @@ install_updater
 start_service "$IMAGE@$(cat "$TRIAL/digest-$PREVIOUS")" "$FILES/examples/updater"
 approve "$PREVIOUS"
 "$LIB/bin/privilege-broker-updater" check --pin "$PIN" --container privilege-broker --no-release-notice
-write_data
-records >"$TRIAL/records"
+write_data >"$TRIAL/request"
+records "$(cat "$TRIAL/request")" >"$TRIAL/records"
 before=$(schema)
 expect_release "$PREVIOUS" "$before"
 
