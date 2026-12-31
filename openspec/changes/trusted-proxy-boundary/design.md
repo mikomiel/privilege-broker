@@ -2,17 +2,19 @@
 
 ### Present source (facts)
 
-Source state: commit `9b735e0`.
+Source state: release v0.17.0 (commit `65b8e17`).
 
 - `privilege_broker/core/identity.py`: `TrustedProxyMtlsExtractor` accepts `X-Pve-Broker-Mtls-Identity` and `X-Pve-Broker-Mtls-Source-Ip` only when the peer is `127.0.0.1` or `::1`. It refuses a repeated header, an unknown identity and an address that the identity does not list. It parses each listed source with `ipaddress.ip_address`, so a range stops the start.
-- `privilege_broker/unifi.py`: UniFi requesters and the executor use the same extractor. The operator routes also need a loopback peer, one `X-Unifi-Broker-Operator` token and, for a change, the `Origin`.
+- `privilege_broker/unifi.py`: UniFi requesters and the UniFi executor use the same extractor and headers, as PVE executors (`PVE_BROKER_EXECUTORS_JSON`, `privilege_broker/pve/service.py`) and the read lane (`privilege_broker/pve/read_command.py`) do. The operator routes also need a loopback peer, one `X-Unifi-Broker-Operator` token and, for a change, the `Origin`.
 - `privilege_broker/core/limits.py`: `X-Broker-Client-Address` counts only with `PVE_BROKER_TRUST_CLIENT_ADDRESS_HEADER` and a loopback peer. It affects request limits only.
 - `privilege_broker/core/monitoring.py`: `/ready` and `/metrics` need the bearer token. They do not check the peer.
 - `Containerfile`: uvicorn starts with `--host 127.0.0.1 --http h11 --no-proxy-headers`. `UVICORN_PORT` sets the port. The health check opens a TCP connection to `127.0.0.1`.
 - `privilege_broker/core/state_command.py`: `ready` and `facts` call `127.0.0.1` over plain HTTP and send the monitoring token.
 - `privilege_broker/updater.py`: `ready` and `facts` run with `podman exec`. Helper containers run with `--network=none`. `_service_options` repeats environment and volume options of the service. It ignores network and pod options.
-- `examples/updater/privilege-broker.container` uses `Network=host`. The sample proxies connect to `127.0.0.1:8940`.
-
+- `examples/updater/privilege-broker.container` uses `Network=host`, `ReadOnly=true`, `DropCapability=all` and `NoNewPrivileges=true`. The sample proxies connect to `127.0.0.1:8940`.
+- `privilege_broker/pve/read_command.py`: the read lane is a separate process. It listens only on `127.0.0.1` or `::1`, by default on port 8942, for a proxy on the same host.
+- `privilege_broker/notifications.py`: an `http://` notification URL works only for a loopback address. The service sends no test message at start.
+- `privilege_broker/pve/service.py`: `GET /v1/broker/lease-public-key` returns the key also when the identity is refused.
 - `privilege_broker/pve/service.py`: a PVE approval needs a passkey. A PVE denial needs only the correct `Origin` header and no identity header.
 - `examples/frontend/nginx.conf` and `Caddyfile`: port 443 is for browsers and asks for no client certificate. Port 8443 is for agents and needs one. Both listen on IPv4 only and forward neither `/ready` nor `/metrics`.
 
@@ -39,16 +41,11 @@ Non-goals: see [the proposal](proposal.md).
 
 A proxy that ends the TLS of the browser is trusted for the approval of the operator. This is true today with host networking and loopback, and in each option below. A separate container does not reduce this trust.
 
-Such a proxy serves the approval page on the WebAuthn origin and can change each reply. If it is compromised, this sequence is possible:
+Such a proxy serves the approval page on the WebAuthn origin. It can change each reply and read the session cookies. A compromised proxy can thus misuse an approval of an operator for a request of its own. The broker cannot detect this. The policy still limits which operations a request can contain.
 
-1. It asserts a listed agent and creates request B with its own SSH key.
-2. The operator opens request A. The proxy shows the page of A with the passkey options of B.
-3. The operator uses the passkey. The authenticator shows the name of the site, not the request.
-4. The proxy sends the signature to the approval route of B and collects the lease and the certificate of B.
+With admin management on, a compromised TLS proxy can also misuse the confirmation of an admin change, and so keep access after the proxy is repaired. After an incident, a person must check the admins and passkeys on the broker host.
 
-The broker cannot detect this. The policy still limits which operations B can contain, and the audit log records B. The proxy can also read the session cookies of the operators.
-
-The deployer must thus protect the proxy, its image, its files and its TLS key as strictly as the broker. `docs/first-installation.md` lists a person who controls the proxy as a case without protection. The documentation must also name the effect on approvals, for host networking too.
+The deployer must thus protect the proxy, its image, its files and its TLS key as strictly as the broker. `docs/first-installation.md` lists a person who controls the proxy as a case without protection. The documentation must also name these effects, for host networking too.
 
 ## Options
 
@@ -56,8 +53,8 @@ The deployer must thus protect the proxy, its image, its files and its TLS key a
 
 Two cases are different in all options:
 
-- **A process that can only assert headers** can create requests as each listed agent, read and cancel its requests, report false PVE results and collect the lease of an approved request. A PVE certificate is bound to the SSH key of the request. The process can also deny a pending PVE request if it knows the request ID. It cannot approve, because an approval needs a passkey. A caller that asserts the UniFi executor can claim an approved grant and report a false result.
-- **A compromised proxy** can do all of this. It can also get an approval for its own request when an operator uses the passkey, as the section above shows.
+- **A process that can only assert headers** can create requests as each listed agent, read and cancel its requests, report false PVE results and collect the lease of an approved request. A PVE certificate is bound to the SSH key of the request. The process can also deny a pending PVE request if it knows the request ID. It cannot approve, because an approval needs a passkey. A caller that asserts a UniFi or PVE executor can claim an approved request and report a false result. No released part creates PVE executor requests yet.
+- **A compromised proxy** can do all of this. It can also misuse the passkey of an operator, as the section above says.
 
 ### Option 1: shared network namespace
 
@@ -65,7 +62,7 @@ The proxy and the broker share one network namespace. They do not share the IPC,
 
 - **Who can assert:** each process in that namespace (broker, proxy, each other container that someone adds to it) and root on the host. A host process without root cannot, unless the port is published or forwarded. This is narrower than host networking today.
 - **Compromised neighbour outside the namespace:** it has no path to port 8940. This holds only while the port is not published and the kernel drops packets to `127.0.0.1` from other hosts (`route_localnet=0`, the Linux default). It can reach the two proxy listeners, on the published ports and possibly directly on the pod address. On port 8443 it needs a client certificate and the listed source address. On port 443 it needs no certificate and has the same access as each browser that reaches the port.
-- **Compromised member of the namespace:** it can assert each listed identity. When the broker is down, it can bind port 8940 first, then receive the headers of the proxy and the monitoring token of `ready`, and give its own pages to browsers. With `CAP_NET_RAW`, it can possibly read the loopback traffic. Thus the pod has no other application container.
+- **Compromised member of the namespace:** it can assert each listed identity. It can also take the place of a broker that is down, and with `CAP_NET_RAW` it can possibly read the loopback traffic. Thus the pod has no other application container.
 - **Source address:** the proxy must see the real address of the agent. A published port can translate it. The broker then refuses the agent (fail closed), or a deployer lists the translated address and the binding becomes useless. The test below must answer this.
 - **Tokens:** they stay on the loopback interface of the namespace. No token crosses a bridge or a physical network between proxy and broker.
 - **Code:** none for the trust rule, as far as the source shows. Nobody has run it.
@@ -106,6 +103,8 @@ A setting lists the addresses that can send trusted headers. An address alone is
 
 ## Decision: option 1, shared network namespace in a pod
 
+This is a recommendation on the condition that the test below passes. The default stays host networking and loopback only.
+
 It adds no trust rule and no setting. The health check, `ready`, `facts` and uvicorn stay as they are. A deployer can return to host networking without a data change.
 
 Option 2 has the finer control, by account instead of by namespace. It costs a new listener mode and changes to each local caller, and it gives the same source address result. Option 3 adds network exposure and key management.
@@ -117,16 +116,31 @@ The decision depends on the test below. If the test fails, no option is implemen
 - A pod owns the namespace. A restart of the broker or the proxy then keeps it. Do not use `--network container:<broker>`: a restart of the broker would leave the proxy in an old namespace.
 - The pod shares only the network namespace: `--share net`. The default of Podman also shares the IPC and UTS namespaces.
 - The pod has two application containers, the broker and the proxy, and the infra container of Podman, which owns the namespace. The infra container and its image are part of the trusted base. The deployer adds no sidecar, exporter or debug container.
+- The sample containers keep the hardening of the present deployment. The broker has a read-only root, no capabilities and no new privileges, as the present unit. The proxy has a read-only root with the temporary directories of the present guide.
+- The pod sample uses nginx, and the test covers only nginx. The Caddy sample stays for host networking: in a pod it needs its own test first, because it has other writable directories, no access log and another refusal without a client certificate. Another proxy must set the verified identity and the client address for each request, and must remove the identity, operator and client address headers that a client sends. Traefik is not supported: its documentation shows that [PassTLSClientCert](https://doc.traefik.io/traefik/reference/routing-configuration/http/middlewares/passtlsclientcert/) writes its own `X-Forwarded-Tls-Client-Cert` headers, and its [Headers](https://doc.traefik.io/traefik/reference/routing-configuration/http/middlewares/headers/) examples set only fixed values.
+- The pod sample with the updater needs Podman 5.0 or later, because Quadlet has pod units [only from 5.0.0](https://github.com/containers/podman/blob/v5.0.0/RELEASE_NOTES.md). The present sample keeps 4.8.
 - The pod has its own bridge network, which no other container uses. It publishes only the proxy ports 443 and 8443, and never the broker port.
 - The arrangement is IPv4 only, as the sample proxies are.
 - The broker image, its entry point and `--host 127.0.0.1` stay the same.
 - The reverse form also works on paper: the broker joins the namespace of a shared proxy. It gives each other member of that namespace the right to assert. It is not part of the supported sample.
 
+### Not supported in the pod arrangement
+
+A deployer who needs one of these stays with host networking.
+
+- **Read lane:** it listens only on loopback of its own network namespace, so a proxy in the pod cannot reach it on the host. The pod has no third application container.
+- **`/metrics` from the host:** the port is not published. The sample alerts and the counter of failed notifications are thus not available.
+- **A notification URL on the host loopback:** in the pod, `127.0.0.1` is the pod. The URL must be `https://` to a server that the pod can reach. A loopback URL or a wrong destination does not stop the start.
+- **Agents on the broker host:** also in containers on another Podman network. The proxy can see a translated address.
+- **IPv6.**
+
 ### Firewall
 
 The present guide permits port 8443 only from the agent host. With host networking, rules for traffic that enters the host (INPUT) can do this. With a published port, the kernel translates the destination and forwards the packet, so INPUT rules do not filter it. This is known kernel behaviour. Nobody tested it for this design. An operator who keeps the old rules loses the limit without a message.
 
-The control is a rule in the forward path. It drops traffic to port 8443 of the pod that does not come from the agent host. The rule matches the bridge or the subnet of the dedicated network, not the address of the pod, because the pod has no fixed address. If port 443 has a limit today, it needs the same type of rule. A publish address, such as `--publish 192.0.2.10:8443:8443`, selects only the host address. It does not limit the callers. Without the rule, the client certificate and the source address binding still protect the agent routes.
+The control is a persistent rule in the forward path, which is back after a reboot and a firewall reload. It drops traffic to port 8443 of the pod that does not come from the agent host. The rule matches the bridge or the subnet of the dedicated network, not the address of the pod, because the pod has no fixed address. If port 443 has a limit today, it needs the same type of rule. A publish address, such as `--publish 192.0.2.10:8443:8443`, selects only the host address. It does not limit the callers. The rule also does not limit processes on the broker host, which do not pass the forward path. Without the rule, the client certificate and the source address binding still protect the agent routes.
+
+The firewalld setting `StrictForwardPorts=yes` is not supported. The [netavark documentation](https://github.com/containers/netavark/blob/main/docs/netavark-firewalld.7.md) says that the publishing of rootful Podman then does not work, and that its separate firewalld driver bypasses the setting.
 
 ### Host commands
 
@@ -157,22 +171,26 @@ Both Python programs gave the expected replies from a broker process of this sou
 
 `podman exec ... privilege-broker-state ready` stays the check for operators and the updater.
 
+The check of port 8443 must run on the agent host, on a route that needs the identity, as the call of the test below. The present check with `lease-public-key` on `127.0.0.1` proves nothing about the identity.
+
 ### Monitoring
 
-This change adds no monitoring listener, and the sample proxies stay as they are. The exact readiness check works with `podman exec`. A monitoring system on the host cannot read `/metrics` in the pod arrangement. A deployer who needs this stays with host networking, or makes and protects a separate listener, as `docs/configuration.md` already says. A sample for it needs its own issue.
+This change adds no monitoring listener, and the sample proxies stay as they are. The exact readiness check works with `podman exec`. A monitoring system on the host cannot read `/metrics` in the pod arrangement, so the sample alerts do not work there. A deployer who needs this stays with host networking, or makes and protects a separate listener, as `docs/configuration.md` already says. A sample for it needs its own issue.
 
 ## How to test option 1
 
-Run this on a disposable host with rootful Podman, a test state directory, test keys and a test policy. Never use the state of a live broker. Use a second machine as the agent and a third machine as another caller. Set `PVE_BROKER_MTLS_CLIENTS_JSON` to the name of the test certificate and the IPv4 address of the agent machine. Set the enrollment settings as in the guide. Let `broker.example.test` point to the test host on both machines and trust the test CA in the browser. Do not start a worker. All values here are synthetic.
+Run this on a disposable host with rootful Podman 5.0 or later and netavark, a test state directory, test keys and a test policy. Never use the state of a live broker. Use a second machine as the agent and a third machine as another caller. Set `PVE_BROKER_MTLS_CLIENTS_JSON` to the name of the test certificate and the IPv4 address of the agent machine. Set the enrollment settings as in the guide. Let `broker.example.test` point to the test host on both machines and trust the test CA in the browser. Set a notification URL with `https://` to a test server that the pod can reach (a test CA needs `SSL_CERT_FILE`, not tried). Do not start a worker. All values here are synthetic.
 
 ```sh
 podman network create broker-test
 podman pod create --name broker-test --share net --network broker-test \
   --publish 443:443 --publish 8443:8443
 podman run --detach --pod broker-test --name broker-under-test \
+  --read-only --cap-drop=all --security-opt=no-new-privileges \
   --env-file ./broker.env --env PVE_BROKER_DATABASE=/state/broker.sqlite3 \
   --volume ./state:/state --volume ./service:/config:ro localhost/privilege-broker:current
 podman run --detach --pod broker-test --name proxy-under-test \
+  --read-only --tmpfs /run --tmpfs /var/cache/nginx \
   --volume ./proxy:/etc/nginx/broker:ro \
   --volume ./proxy/nginx.conf:/etc/nginx/nginx.conf:ro <the pinned nginx image of the guide>
 ```
@@ -190,7 +208,7 @@ curl --cacert broker-ca.pem --cert agent-cert.pem --key agent-key.pem -s -o /dev
 | 2 | `podman logs proxy-under-test` | The first field is the address of the agent machine, not an address of the bridge |
 | 3 | Call from the third machine with the same certificate | `403`, and the log shows the address of the third machine |
 | 4 | From a container on the same test network, outside the pod, make the call to the pod address without a certificate, then with the test certificate | `400`, then `403` |
-| 5 | Add the forward rule for port 8443, then call from the agent machine and from the third machine | `409` for the agent. No connection for the third machine |
+| 5 | Add the persistent forward rule for port 8443, then call from the agent machine and from the third machine | `409` for the agent. No connection for the third machine |
 | 6 | `podman run --rm --network broker-test --entrypoint python localhost/privilege-broker:current -c "import socket; socket.create_connection(('<pod address>', 8940), 3)"` | Connection refused |
 | 7 | On the host, connect to port 8940 on `127.0.0.1` and on the pod address | Both refused |
 | 8 | Run `readlink /proc/self/ns/net /proc/self/ns/ipc /proc/self/ns/uts` with `podman exec` in each of the two containers | The `net` values are equal. The `ipc` and `uts` values are different |
@@ -199,18 +217,23 @@ curl --cacert broker-ca.pem --cert agent-cert.pem --key agent-key.pem -s -o /dev
 | 11 | Run the command for the public lease key | The key that belongs to the test lease key |
 | 12 | `podman exec broker-under-test privilege-broker-state ready` and `podman healthcheck run broker-under-test` | Exit status 0 |
 | 13 | Restart each container, then the pod. Repeat step 1 and the calls of step 5 after each restart, without a change of the rule | `409` for the agent each time. No connection for the third machine |
-| 14 | Stop the broker and make the call | A proxy error, no other answer |
-| 15 | Install the pod as systemd units on a test host, then run `privilege-broker-updater doctor`, `check` and one `apply` | Success, and steps 1, 8 and the calls of step 5 pass after it |
+| 14 | Reload the firewall, if the host has a service for this. Reboot the host and start the pod. Repeat the calls of step 5 without a command for the rule | As in step 13 |
+| 15 | With the certificate, send forged `X-Pve-Broker-Mtls-Identity` and `X-Pve-Broker-Mtls-Source-Ip` headers: from the agent machine with other values, from the third machine (rule removed for this step only) with the values of the agent | `409` for the agent. `403` for the third machine |
+| 16 | Read the test notification server after the request of step 10 | One approval notification |
+| 17 | Observe: connect to port 8443 from the broker host and from a container on another network, and over IPv6 (host address and `::1`) | No pass condition. Record the address in the proxy log, or if the connection is refused or hangs |
+| 18 | Stop the broker and make the call | A proxy error, no other answer |
 
-Record the Podman version, the network backend, the firewall rule and the results in Issue 289, without real addresses or names. Remove the pod, the network, the firewall rule and the test keys after the test.
+The updater is not part of this test, because it needs the unit files of the sample. The acceptance with those files (task 3.1) starts from an installed older release: install the pod as systemd units, run `privilege-broker-updater doctor` and `check`, approve and `apply` a newer release, then repeat steps 1, 8 and the calls of step 5.
+
+Record the Podman version, the network backend, the firewall driver, whether firewalld runs, the firewall rule and the results in Issue 289, without real addresses or names. Remove the pod, the network, the firewall rule and the test keys after the test.
 
 ## Refusal tests
 
 These run in CI without containers.
 
-- The extractor refuses these peers: `192.0.2.5`, `0.0.0.0`, `::`, `::ffff:127.0.0.1`, `127.0.0.2` and no peer. This applies to PVE and UniFi agent routes and to the UniFi operator routes.
+- The extractor refuses these peers: `192.0.2.5`, `0.0.0.0`, `::`, `::ffff:127.0.0.1`, `127.0.0.2` and no peer. This applies to PVE and UniFi agent routes, the routes of PVE executors, the read lane (a separate server with its own test) and the UniFi operator routes.
 - `client_address_key` ignores the header for a connection without a peer address, also with the setting on.
-- The start fails when a source in `PVE_BROKER_MTLS_CLIENTS_JSON` or in the UniFi policy is `0.0.0.0/0`, `::/0` or another range.
+- The start fails when a source in `PVE_BROKER_MTLS_CLIENTS_JSON`, `PVE_BROKER_EXECUTORS_JSON`, `PVE_READ_CLIENTS_JSON` or the UniFi policy is `0.0.0.0/0`, `::/0` or another range.
 - `X-Forwarded-For` does not change the peer: the entry point keeps `--no-proxy-headers`.
 - The sample pod shares only the network namespace, publishes only ports 443 and 8443, and has only the broker and the proxy as application containers.
 
@@ -219,6 +242,7 @@ These run in CI without containers.
 - A deployer adds a container to the pod. The documentation states that each member can act as each agent. The broker cannot detect it.
 - A deployer keeps only INPUT rules in the firewall. Port 8443 is then open to other callers. The documentation gives the forward rule and a check from another machine.
 - A deployer lists the bridge address after an address translation. The documentation forbids this and step 2 detects it. The broker cannot detect it.
+- A move to the pod keeps a notification URL on the host loopback. Delivery then fails while the service starts. The documentation says to change the URL and to check one delivery.
 - A later Podman or network change starts to translate addresses. Agents then get `403`.
 - Rollback: stop the pod, restore the earlier firewall rules, start the host network unit of the earlier sample and start the proxy with host networking. The database, keys and settings do not change. The only source change (no peer is not loopback) needs no rollback step.
 
@@ -228,11 +252,12 @@ These run in CI without containers.
 | --- | --- |
 | Which option | Option 1, only after the test passes |
 | Owner of the namespace | A pod, not the broker container or the proxy container |
-| Default sample | Keep host networking. Add the pod as a second sample |
+| Default sample | Keep host networking and loopback only. Add the pod as a second sample |
+| Supported proxies in the pod | nginx. Caddy only after its own test. Traefik is not supported |
+| Not supported in the pod arrangement | Read lane, `/metrics` from the host, a notification URL on the host loopback, agents on the broker host, IPv6 |
 | Metrics in the pod arrangement | Not in this change. Make a separate issue if a user needs it. Do not add a scraper to the pod |
-| Trust in the TLS proxy | Accept it for the approval page, as today, and document it for all deployments |
-| IPv6 | Not supported in the first pod sample |
-| Podman version for the pod sample | State the tested version. Keep the minimum of the updater for the present sample |
+| Trust in the TLS proxy | Accept it, as today. Document for all deployments the effect on approvals and, with admin management on, on admin changes |
+| Podman version | Pod sample with the updater: 5.0 or later, and state the tested version. Present sample: 4.8 or later |
 | `UVICORN_UDS` and `UVICORN_FD` | Do not add a start refusal. Treat no peer as untrusted and document that they are not supported |
 | Test fails on the source address | Keep the address binding. Do not add a trusted range or a translated address. Revise the design |
 | When to close Issue 289 | After the test result and the released documentation, not after this design |
@@ -240,6 +265,6 @@ These run in CI without containers.
 ## Open Questions
 
 - Does a published port of a rootful bridge pod keep the IPv4 source address on the supported Podman versions? Steps 1 to 3 answer it for the tested version.
-- Which Podman version supports the pod as a systemd unit (Quadlet)? The updater accepts Podman 4.8 or later. The pod unit possibly needs a later version. Nobody verified this for this design. The unit must also be able to set `--share net`.
-- Does the updater work with a container that is a member of a pod? The source ignores the pod option in the settings check. Step 15 answers the rest.
-- Does a user of Issue 289 need a proxy that cannot share a namespace with the broker? If yes, option 1 does not serve that case.
+- Can the Quadlet pod unit of Podman 5.0 or later set `--share net`, for example with `PodmanArgs=`? Nobody tried this.
+- Does the updater work with a container that is a member of a pod? The source ignores the pod option in the settings check. The acceptance with the unit files answers the rest.
+- Which proxy does the reporter of Issue 289 use, and can it join a dedicated pod? Option 1 does not serve Traefik or a shared proxy that cannot.

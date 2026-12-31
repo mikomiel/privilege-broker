@@ -6,11 +6,11 @@ This change contains OpenSpec documents only. It authorizes no code change, rele
 
 ## What Changes
 
-- Support a proxy in another container through one shared network namespace, owned by a Podman pod. The broker and the proxy are its only application containers, and the pod shares no other namespace. The trust rule in the code stays the same.
+- Support a proxy in another container through one shared network namespace, owned by a Podman pod, on the condition that the test passes. The broker and the proxy are its only application containers, and the pod shares no other namespace. The trust rule in the code stays the same.
 - Verify this arrangement on a test host before any document calls it supported. The test includes the source address that the proxy sees, the firewall, the first enrollment and one approval.
 - Treat a connection without a peer address as not loopback in the request limits, and pin all refusals with tests.
 - State that a proxy that ends the TLS of the browser is trusted for the approval page. This is also true for the present loopback arrangement. A separate container does not change it.
-- Add a sample pod definition and the related documentation. Host networking stays the default sample, and the sample proxies do not change.
+- Add a sample pod definition and the related documentation. Host networking and loopback only stay the default, and the sample proxies (nginx and Caddy) do not change. The pod sample with the updater needs Podman 5.0 or later.
 
 ## Capabilities
 
@@ -28,8 +28,9 @@ None. `operation-authorization` keeps its requirement that identity comes from v
 - A Unix socket listener. The design compares it and does not select it.
 - TLS or mTLS inside the broker.
 - A proxy on another host.
-- A monitoring listener in the sample proxies. In the pod arrangement, a monitoring system on the host cannot read `/metrics` without a listener that the deployer makes.
-- IPv6 in the pod arrangement.
+- In the pod arrangement: the read lane, `/metrics` from the host, a notification URL on the host loopback, agents on the broker host and IPv6.
+- A monitoring listener in the sample proxies.
+- Traefik as the proxy.
 - Protection against a compromised TLS proxy.
 - Several certificate source networks (`PVE_BROKER_CERT_SOURCE`).
 - A change to agent identity names, `PVE_BROKER_MTLS_CLIENTS_JSON`, wire formats, leases or certificates.
