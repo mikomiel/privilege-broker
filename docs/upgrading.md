@@ -1,34 +1,38 @@
 # Upgrade
 
 This page is for a person who runs release 0.7.0, 0.8.0, 0.9.0, 0.10.0, 0.11.0,
-0.12.0, 0.13.0, 0.14.0 or 0.15.0. Releases 0.7.0 to 0.9.0 do not have `privilege-broker-state`, so make the
-backup with [`sqlite3`](database.md#upgrade). With 0.10.0 or later, you can use its
+0.12.0, 0.13.0, 0.14.0, 0.15.0 or 0.16.0. Releases 0.7.0 to 0.9.0 do not have
+`privilege-broker-state`, so make the backup with [`sqlite3`](database.md#upgrade). With
+0.10.0 or later, you can use its
 [`backup` command](database.md#check-for-work-and-make-a-backup).
 
-You do not need to install the releases between your release and 0.16.0, because the
+You do not need to install the releases between your release and 0.17.0, because the
 first start runs all missing database steps. In each row, correct the settings before
-the start and use the files of 0.16.0. The schema is then step 16. From 0.14.0 or
+the start and use the files of 0.17.0. The schema is then step 17. From 0.15.0 or
 earlier, you skip a minor release: upgrade the components directly after the broker,
 also if a section says that you can do it later. Where a section installs or approves
-0.13.0, 0.14.0 or 0.15.0, use 0.16.0. For an updater of 0.13.0 or earlier, follow
+0.13.0, 0.14.0, 0.15.0 or 0.16.0, use 0.17.0. For an updater of 0.13.0 or earlier, follow
 [step 4 of From 0.13.0 to 0.14.0](#from-0130-to-0140), also before the service.
 
-For each row, make a backup before the upgrade, and check each
+For each row, make a backup before the upgrade. From 0.15.0 or earlier, also check each
 [policy file for a repeated name](#check-the-policy-files). After the upgrade to
-0.16.0, a return to a release from 0.8.0 to 0.15.0 needs that backup, also if a section
-below says that you do not need it.
+0.17.0, a return to a release from 0.8.0 to 0.16.0 needs that backup, also if a section
+below says that you do not need it. For each return, first do
+[step 1 of Return to 0.16.0](#return-to-0160). For a return to 0.15.0 or earlier, also do
+[step 1 of Return to 0.15.0](#return-to-0150).
 
-| Upgrade to 0.16.0 from | Read |
+| Upgrade to 0.17.0 from | Read |
 | --- | --- |
-| 0.15.0 | [From 0.15.0 to 0.16.0](#from-0150-to-0160). The schema changes from step 15. |
-| 0.14.0 | The changes in [0.15.0](#changes-in-0150) and [0.16.0](#changes-in-0160). Then [From 0.14.0 to 0.15.0](#from-0140-to-0150). The schema changes from step 15. |
-| 0.13.0 | The changes in [0.14.0](#changes-in-0140), [0.15.0](#changes-in-0150) and [0.16.0](#changes-in-0160). Then [From 0.13.0 to 0.14.0](#from-0130-to-0140). The schema changes from step 15. |
-| 0.12.0 | The changes in [0.13.0](#changes-in-0130), [0.14.0](#changes-in-0140), [0.15.0](#changes-in-0150) and [0.16.0](#changes-in-0160). Then [From 0.12.0 to 0.13.0](#from-0120-to-0130). The schema changes from step 15. |
-| 0.11.0 | The changes in [0.12.0](#changes-in-0120), [0.13.0](#changes-in-0130), [0.14.0](#changes-in-0140), [0.15.0](#changes-in-0150) and [0.16.0](#changes-in-0160). Then [From 0.11.0 to 0.12.0](#from-0110-to-0120). The schema changes from step 14. |
-| 0.10.0 | The changes in [0.11.0](#changes-in-0110), [0.12.0](#changes-in-0120), [0.13.0](#changes-in-0130), [0.14.0](#changes-in-0140), [0.15.0](#changes-in-0150) and [0.16.0](#changes-in-0160). Then [From 0.10.0 to 0.11.0](#from-0100-to-0110). The schema changes from step 14. |
-| 0.9.0 | The changes in [0.11.0](#changes-in-0110), [0.12.0](#changes-in-0120), [0.13.0](#changes-in-0130), [0.14.0](#changes-in-0140), [0.15.0](#changes-in-0150) and [0.16.0](#changes-in-0160). Then [From 0.9.0 to 0.10.0](#from-090-to-0100). The schema changes from step 8. |
-| 0.8.0 | The changes in [0.10.0](#changes-in-0100), [0.11.0](#changes-in-0110), [0.12.0](#changes-in-0120), [0.13.0](#changes-in-0130), [0.14.0](#changes-in-0140), [0.15.0](#changes-in-0150) and [0.16.0](#changes-in-0160). Then [From 0.8.0 to 0.9.0](#from-080-to-090). The schema changes from step 7. |
-| 0.7.0 | The changes in [0.9.0](#changes-in-090), [0.10.0](#changes-in-0100), [0.11.0](#changes-in-0110), [0.12.0](#changes-in-0120), [0.13.0](#changes-in-0130), [0.14.0](#changes-in-0140), [0.15.0](#changes-in-0150) and [0.16.0](#changes-in-0160). Then [From 0.7.0 to 0.8.0](#from-070-to-080). |
+| 0.16.0 | [From 0.16.0 to 0.17.0](#from-0160-to-0170). The schema changes from step 16. |
+| 0.15.0 | The changes in [0.16.0](#changes-in-0160) and [0.17.0](#changes-in-0170). Then [From 0.15.0 to 0.16.0](#from-0150-to-0160). The schema changes from step 15. |
+| 0.14.0 | The changes in [0.15.0](#changes-in-0150), [0.16.0](#changes-in-0160) and [0.17.0](#changes-in-0170). Then [From 0.14.0 to 0.15.0](#from-0140-to-0150). The schema changes from step 15. |
+| 0.13.0 | The changes in [0.14.0](#changes-in-0140), [0.15.0](#changes-in-0150), [0.16.0](#changes-in-0160) and [0.17.0](#changes-in-0170). Then [From 0.13.0 to 0.14.0](#from-0130-to-0140). The schema changes from step 15. |
+| 0.12.0 | The changes in [0.13.0](#changes-in-0130), [0.14.0](#changes-in-0140), [0.15.0](#changes-in-0150), [0.16.0](#changes-in-0160) and [0.17.0](#changes-in-0170). Then [From 0.12.0 to 0.13.0](#from-0120-to-0130). The schema changes from step 15. |
+| 0.11.0 | The changes in [0.12.0](#changes-in-0120), [0.13.0](#changes-in-0130), [0.14.0](#changes-in-0140), [0.15.0](#changes-in-0150), [0.16.0](#changes-in-0160) and [0.17.0](#changes-in-0170). Then [From 0.11.0 to 0.12.0](#from-0110-to-0120). The schema changes from step 14. |
+| 0.10.0 | The changes in [0.11.0](#changes-in-0110), [0.12.0](#changes-in-0120), [0.13.0](#changes-in-0130), [0.14.0](#changes-in-0140), [0.15.0](#changes-in-0150), [0.16.0](#changes-in-0160) and [0.17.0](#changes-in-0170). Then [From 0.10.0 to 0.11.0](#from-0100-to-0110). The schema changes from step 14. |
+| 0.9.0 | The changes in [0.11.0](#changes-in-0110), [0.12.0](#changes-in-0120), [0.13.0](#changes-in-0130), [0.14.0](#changes-in-0140), [0.15.0](#changes-in-0150), [0.16.0](#changes-in-0160) and [0.17.0](#changes-in-0170). Then [From 0.9.0 to 0.10.0](#from-090-to-0100). The schema changes from step 8. |
+| 0.8.0 | The changes in [0.10.0](#changes-in-0100), [0.11.0](#changes-in-0110), [0.12.0](#changes-in-0120), [0.13.0](#changes-in-0130), [0.14.0](#changes-in-0140), [0.15.0](#changes-in-0150), [0.16.0](#changes-in-0160) and [0.17.0](#changes-in-0170). Then [From 0.8.0 to 0.9.0](#from-080-to-090). The schema changes from step 7. |
+| 0.7.0 | The changes in [0.9.0](#changes-in-090), [0.10.0](#changes-in-0100), [0.11.0](#changes-in-0110), [0.12.0](#changes-in-0120), [0.13.0](#changes-in-0130), [0.14.0](#changes-in-0140), [0.15.0](#changes-in-0150), [0.16.0](#changes-in-0160) and [0.17.0](#changes-in-0170). Then [From 0.7.0 to 0.8.0](#from-070-to-080). |
 
 For an upgrade to an earlier release, use the upgrade page of that release.
 
@@ -36,7 +40,8 @@ For an upgrade to an earlier release, use the upgrade page of that release.
 
 Update the broker first. A broker of release X.Y works with the worker, the bridge, the
 MCP server and the dispatcher of release X.Y and of the previous minor release. For
-example, a broker of 0.16 works with components of 0.15.
+example, a broker of 0.17 works with components of 0.17 and 0.16. Upgrade a component of
+0.15 or earlier directly after the broker.
 
 - Only one earlier minor release is supported. If your update of the broker skips a
   minor release, update the components directly after the broker.
@@ -51,19 +56,117 @@ so the components of the newest release are tested first in the pull request of 
 minor release. It does not test each operation or option, and it does not test a UniFi
 executor.
 
-## Changes after 0.16.0
+## From 0.16.0 to 0.17.0
 
-These changes are in the source, but in no release yet. The steps of the upgrade come with the
-release.
+1. Read the [changes in 0.17.0](#changes-in-0170). The approval of a sensitive operation
+   now starts with a [hold](configuration.md#hold-after-an-approval) of 15 seconds, also
+   without a new setting. 0.17.0 refuses one setting that 0.16.0 accepts: an empty identity
+   name in `PVE_BROKER_MTLS_CLIENTS_JSON`.
+2. Upgrade the service in one of these ways. The first start changes the database schema
+   from step 16 to step 17. **Without the backup from before this start, you cannot return
+   to 0.16.0.**
+   - With the [updater](updater.md): run [`approve 0.17.0`](updater.md#approve-an-update).
+     The updater of 0.16.0 is sufficient for this. Before your `y`, it shows
+     `step 16 -> 17` and that a return needs the backup. It makes the backup, the file
+     [`update-backup`](database.md#the-backup-of-the-updater) next to the database. It
+     replaces the file of the last update. The next update of the service can replace the
+     new file, also if that update fails. To keep one of them, copy it before the update
+     that replaces it. If 0.17.0 does not become ready while the service is still closed,
+     the updater restores the database and starts 0.16.0 again. After it opens 0.17.0, it
+     never restores the backup. With status 3, work is in progress and 0.16.0 still runs:
+     an active timer tries again.
+   - By hand: wait until no request is pending or approved, and the worker or the executor
+     has a result for each request. [Check the settings](database.md#check-the-settings)
+     with 0.17.0. Stop the bridge, the worker and your UniFi executor. Then stop the service
+     and make a [backup of the database](database.md#check-for-work-and-make-a-backup).
+     Start 0.17.0 with the same settings, and then the bridge, the worker and the executor.
+3. When 0.17.0 of the service runs, you can upgrade the bridge, the worker, the MCP server
+   and the dispatcher on
+   [each PVE node](node-installation.md#upgrade-or-go-back-to-an-earlier-version) now or
+   later, for example with [`upgrade 0.17.0`](component-updates.md). Their behavior did not
+   change.
+4. Upgrade the updater with [`self-upgrade 0.17.0`](updater.md#update-the-updater). You can
+   do this before or after the service. The updater and its sample files did not change, so
+   you do not need to install the units again.
+5. Do the [checks after the upgrade](#after-the-upgrade). The console then shows
+   `Version 0.17.0` to a signed-in admin.
+
+Optional, when 0.17.0 of the service runs:
+
+- **Hold.** Set [`PVE_BROKER_APPROVAL_HOLD_SECONDS`](configuration.md#hold-after-an-approval)
+  to a value from `0` to `30` and restart the service. `0` turns the hold off.
+- **Apprise.** Send the notifications through an
+  [Apprise API server](configuration.md#apprise). Do not set `apprise` before the upgrade:
+  0.16.0 does not start with it, also when the updater goes back to 0.16.0.
+- **Policy comparison.** [`privilege-broker-pve-policy compare`](configuration.md#compare-two-policy-files)
+  shows the differences between the policy file of the service and a copy of the file of a node.
+- **Read lane.** [`privilege-broker-pve-read`](configuration.md#read-lane) is a separate
+  process that gives agents metadata from the PVE API without an approval. It was not tested
+  with a real PVE API, and there is no sample unit yet.
+
+### Changes in 0.17.0
 
 | Change | Action |
 | --- | --- |
-| The approval of a sensitive operation starts with a [hold](configuration.md#hold-after-an-approval) of 15 seconds, for PVE and UniFi. Nobody can pick up the request in that time, and an admin can [withdraw](configuration.md#withdraw-an-approval) the approval. So each such operation starts at least 15 seconds later. The agent reads `pending` until the end of the hold. The bridge, the worker and the MCP server of 0.16 work without a change. | None. To turn the hold off, set `PVE_BROKER_APPROVAL_HOLD_SECONDS=0`. If you set a poll interval of more than 5 seconds for the worker, make it shorter. |
-| The database schema changes from step 16 to [step 17](database.md#return-to-an-earlier-release). It adds one column to each request table and changes one index. An approval that exists at the upgrade has no hold. Release 0.16.0 does not start with the upgraded database. | Keep the backup from before the upgrade until you are sure that you do not return. |
-| An admin can [withdraw](configuration.md#withdraw-an-approval) an approval until its pickup. The agent then reads the `status` `cancelled` with the `pickup_state` `withdrawn`. For a UniFi request, the `status` `cancelled` is new. | If you have a program of your own that reads the status, make sure that it accepts these values. |
+| The database schema changes from step 16 to [step 17](database.md#return-to-an-earlier-release). It adds one column to each request table and changes one index. An approval that exists at the upgrade has no hold. Release 0.16.0 does not start with the upgraded database. | Keep the backup until you are sure that you do not [return](#return-to-0160). |
+| A broker of 0.17 [supports components](#supported-versions-of-the-components) of 0.17 and 0.16, not of 0.15. | Upgrade a component of 0.15.0 or earlier directly after the service. |
+| The approval of a sensitive operation starts with a [hold](configuration.md#hold-after-an-approval) of 15 seconds, for PVE and UniFi. Nobody can pick up the request in that time, so each such operation starts at least 15 seconds later. The agent reads `pending` until the end of the hold, and the reply then has the additional field `approval_held_until`. | If you have a program of your own that reads the status, make sure that it accepts this field. If you set `PVE_WORKER_POLL_INTERVAL` to more than 5 seconds for the worker, make it shorter. |
+| An admin can [withdraw](configuration.md#withdraw-an-approval) an approval until its pickup. The agent then reads the `status` `cancelled` with the `pickup_state` `withdrawn`. For a UniFi request, the `status` `cancelled` is new. | If you have a program of your own that reads the status, make sure that it accepts these values. If your TLS frontend permits only listed paths, permit `/v1/operator/requests/{request_id}/withdrawal` for operators. The example frontends permit it. |
+| The pages show an update of one UniFi rule as a warning also if it removes a filter or has a warning of the level `danger`. Such an update has a hold. | None. |
 | The service does not start if `PVE_BROKER_MTLS_CLIENTS_JSON` has an empty identity name. Before, a call without an identity header from an address of that entry counted as verified. | Remove such an entry before the upgrade. |
-| `PVE_BROKER_NOTIFY_BACKEND` also takes [`apprise`](configuration.md#apprise). | None. Release 0.16.0 and 0.15.0 do not start with this value, so change it before a return to one of them. |
-| In a message for ntfy, the limit of each text applies after the replacements such as `[.]`. A text with many dots is thus cut earlier. | None. |
+| `PVE_BROKER_NOTIFY_BACKEND` also takes [`apprise`](configuration.md#apprise). | None. |
+| In a message for ntfy, the limit of each text applies after the replacements such as `[.]`, so a text with many dots is cut earlier. `<!` and `<#` are now `<[!]` and `<[#]`. For each backend, the text of a UniFi change can have 260 characters, before 200, and keeps the present name of the rule or list. | None. |
+| New commands: [`privilege-broker-pve-policy`](configuration.md#compare-two-policy-files) and [`privilege-broker-pve-read`](configuration.md#read-lane). Nothing starts them. | None. |
+| The service has [routes for a PVE executor](configuration.md#pve-executor-routes), which exist only with `PVE_BROKER_EXECUTORS_JSON`. No released part creates a request for them, and no executor program is available. PVE operations continue to use the worker and SSH. | None. Do not set the variable yet. |
+
+### Return to 0.16.0
+
+The database schema is step 17 in 0.17.0. Release 0.16.0 does not start, does not change the
+database and reports:
+
+```text
+the broker database has schema number 17, but this release knows only 16; start the newer release again, or restore the backup from before its upgrade
+```
+
+You need the backup from before the upgrade. A restored database does not contain what
+happened after the backup: for example, a passkey that you revoked is active again. It also
+does not have the requests and approvals from that time. Their links do not work, the agent
+gets `request_not_found`, and the broker no longer shows if such an operation ran. Read
+[Restore a backup](database.md#restore-a-backup) before you start. If possible, first wait
+until no request is pending or approved, and the worker or the executor has a result for each
+request.
+
+1. If you use the [read lane](configuration.md#read-lane), stop `privilege-broker-pve-read` and
+   disable its unit. No earlier release has this command, and a process that runs continues to
+   serve reads after the files are replaced.
+
+   If you use `PVE_BROKER_NOTIFY_BACKEND=apprise`, set `discord` or `ntfy` and put the URL
+   for it into the webhook file. Change `PVE_BROKER_NOTIFY_TOKEN_FILE` too: `discord`
+   does not start with it. Or remove these three settings. Release 0.16.0 does not start
+   with `apprise`. It ignores `PVE_BROKER_APPROVAL_HOLD_SECONDS` and
+   `PVE_BROKER_EXECUTORS_JSON`, so you can keep them, but it has no hold. For a return to
+   0.10.0 or earlier, also with ntfy: these releases know only Discord. Put a Discord webhook
+   URL into the webhook file, or remove `PVE_BROKER_NOTIFY_WEBHOOK_FILE`.
+2. Stop the bridge, the worker and the executor. Put 0.16.0 of the components that you
+   upgraded back, for example with
+   [`return`](component-updates.md#return-to-the-other-version), and
+   [on each node](node-installation.md#upgrade-or-go-back-to-an-earlier-version). On a
+   node, keep the claim database. If `upgrade 0.17.0` was the first use of
+   `upgrade`, `return` has no 0.16.0 to go to:
+   [give the old directory its name back](component-updates.md#first-use).
+3. Restore the database and start 0.16.0 of the service:
+   - If the updater made the upgrade, use the steps in
+     [Return to the earlier version after an update](updater.md#return-to-the-earlier-version-after-an-update)
+     with `update-backup`, and do steps 3 to 6 of
+     [Restore a backup](database.md#restore-a-backup) while the service is closed.
+   - Else stop the service, [restore your backup](database.md#restore-a-backup) and start
+     0.16.0.
+4. Start the bridge, the worker and the executor. Before a new request repeats an operation,
+   check the target: the operation can already have run.
+
+Components of 0.16.0 that you did not upgrade stay as they are, and the updater can stay at
+0.17.0. The refusal of 0.16.0 to start was tested with the source of both releases and an
+empty database. This return by hand was not run as a test.
 
 ## From 0.15.0 to 0.16.0
 
@@ -138,11 +241,13 @@ If it names a repeated name, keep one entry. To keep the present grants, keep th
 
 The database schema is step 16 in 0.16.0. Release 0.15.0 reports that it knows only 15
 steps, does not start and does not change the database. You need the backup from before
-the upgrade. A restored database does not contain what happened after the backup: for
+the upgrade to 0.16.0. After 0.17.0, `update-backup` can be from 0.16.0, and 0.15.0 does not
+start with it. A restored database does not contain what happened after the backup: for
 example, a passkey that you revoked is active again, and an operation can run two times.
 Read [Restore a backup](database.md#restore-a-backup) before you start.
 
-1. If you use version 3, put the version 2 policy files back first, for the service and
+1. After 0.17.0, first do [step 1 of Return to 0.16.0](#return-to-0160).
+   If you use version 3, put the version 2 policy files back, for the service and
    for each node. Release 0.15.0 refuses a version 3 file.
 2. Stop the bridge, the worker and the executor. Put 0.15.0 of the components that you
    upgraded back, for example with
@@ -203,8 +308,8 @@ New and optional:
 ### Return to 0.14.0
 
 The database schema is step 15 in both releases, so 0.14.0 starts with the database of
-0.15.0. You do not need the backup, and there is no setting to undo. After 0.16.0,
-you [need it](#return-to-0150): restore it, and do not keep the database.
+0.15.0. After 0.15.0, you do not need the backup, and there is no setting to undo. After
+0.16.0 or later, you [need it](#return-to-0150): restore it, and do not keep the database.
 
 1. Stop the bridge, the worker and the executor. If you upgraded the components, put 0.14.0 of
    them back, for example with [`return`](component-updates.md#return-to-the-other-version). If `upgrade 0.15.0`
@@ -212,8 +317,8 @@ you [need it](#return-to-0150): restore it, and do not keep the database.
    [give the old directory its name back](component-updates.md#first-use).
 2. Start 0.14.0 of the service. If the updater made the upgrade, use the steps in
    [Return to the earlier version after an update](updater.md#return-to-the-earlier-version-after-an-update)
-   and keep the database. After 0.16.0, do not keep it: do
-   [step 3 of Return to 0.15.0](#return-to-0150) with this release.
+   and keep the database. After 0.16.0 or later, do not keep it: do
+   [steps 1 and 3 of Return to 0.15.0](#return-to-0150) with this release.
 3. Start the bridge, the worker and the executor.
 
 The updater can stay at 0.15.0. CI tries the automatic return of the updater when 0.15.0 does
@@ -275,8 +380,8 @@ New and optional:
 ### Return to 0.13.0
 
 The database schema is step 15 in both releases, so 0.13.0 starts with the database of
-0.14.0. You do not need the backup, and there is no setting to undo. After 0.16.0,
-you [need it](#return-to-0150): restore it, and do not keep the database.
+0.14.0. After 0.14.0, you do not need the backup, and there is no setting to undo. After
+0.16.0 or later, you [need it](#return-to-0150): restore it, and do not keep the database.
 
 1. Stop the bridge, the worker and the executor. If you upgraded the bridge, the worker or
    the MCP server, put 0.13.0 of them back. After the first use of `upgrade`,
@@ -285,8 +390,8 @@ you [need it](#return-to-0150): restore it, and do not keep the database.
    0.13.0 again. On a node, keep the claim database.
 2. Start 0.13.0 of the service. If the updater made the upgrade, use the steps in
    [Return to the earlier version after an update](updater.md#return-to-the-earlier-version-after-an-update)
-   and keep the database. After 0.16.0, do not keep it: do
-   [step 3 of Return to 0.15.0](#return-to-0150) with this release.
+   and keep the database. After 0.16.0 or later, do not keep it: do
+   [steps 1 and 3 of Return to 0.15.0](#return-to-0150) with this release.
 3. Start the bridge, the worker and the executor.
 
 The updater can stay at 0.14.0. After its first use, `self-upgrade --return` has no 0.13.0
@@ -387,9 +492,9 @@ New and optional:
 ### Return to 0.12.0
 
 The database schema is step 15 in both releases, so 0.12.0 starts with the database of
-0.13.0. You do not need the backup, and there is no setting to undo. After 0.16.0, you
-[need it](#return-to-0150): restore it, and do not keep the database. The TLS frontend can
-keep the lines for the two headers.
+0.13.0. After 0.13.0, you do not need the backup, and there is no setting to undo. After
+0.16.0 or later, you [need it](#return-to-0150): restore it, and do not keep the database. The
+TLS frontend can keep the lines for the two headers.
 
 1. Stop the bridge, the worker and the executor. If you upgraded the bridge, the worker or
    the MCP server, install 0.12.0 of them again, because a newer component with an older
@@ -397,8 +502,8 @@ keep the lines for the two headers.
 2. Start 0.12.0 of the service. The updater refuses a version that is older than the running
    one. If it made the upgrade, use the steps in
    [Return to the earlier version after an update](updater.md#return-to-the-earlier-version-after-an-update)
-   and keep the database. After 0.16.0, do not keep it: do
-   [step 3 of Return to 0.15.0](#return-to-0150) with this release. The updater itself can stay at 0.13.0.
+   and keep the database. After 0.16.0 or later, do not keep it: do
+   [steps 1 and 3 of Return to 0.15.0](#return-to-0150) with this release. The updater itself can stay at 0.13.0.
 3. Start the bridge, the worker and the executor.
 
 A return to 0.11.0 needs the backup from before 0.12.0. See
@@ -442,7 +547,8 @@ Release 0.11.0 reports that it knows only 14 schema steps, does not start and do
 change the database. Remove `policy_batch` from the capabilities of your executor. Stop
 the bridge, the worker, the executor and the service. Then
 [restore the backup](database.md#restore-a-backup) from before the upgrade. Read there
-first what a restored database does not contain. Start 0.11.0.
+first what a restored database does not contain. Start 0.11.0. After 0.16.0 or later, first do
+[step 1 of Return to 0.15.0](#return-to-0150) with this release.
 
 A return to 0.10.0 needs the same backup. Then also undo the settings in
 [Return to 0.10.0](#return-to-0100). The refusal of 0.10.0 and 0.11.0 to start was
@@ -523,8 +629,8 @@ the service, undo these settings and start 0.10.0:
   `ssh://` entries stay as they are: in both releases, `PVE_WORKER_SSH_PORT` replaces
   their port.
 - 0.10.0 ignores `PVE_BROKER_NOTIFY_BACKEND` and `PVE_BROKER_NOTIFY_TOKEN_FILE`, and
-  sends the Discord format without a token to the URL in the webhook file. With ntfy,
-  put a Discord webhook URL in the file or remove
+  sends the Discord format without a token to the URL in the webhook file. With ntfy or
+  Apprise, put a Discord webhook URL in the file or remove
   `PVE_BROKER_NOTIFY_WEBHOOK_FILE`.
 
 ## From 0.9.0 to 0.10.0
@@ -727,13 +833,15 @@ older service is [not supported](#supported-versions-of-the-components).
 
 Stop the bridge and the worker first. Then follow
 [Return to an earlier release](database.md#return-to-an-earlier-release). Release
-0.7.0 starts with the database of 0.8.0 to 0.16.0, so you do not need the backup. After
+0.7.0 starts with the database of 0.8.0 to 0.17.0, so you do not need the backup. After
 the return:
 
 - `execution_state` is always `not_executed` again, and the reports are not visible.
 - A repeated create call makes a second request.
 - `/ready`, `/metrics` and the commands for the worker, the bridge and the audit export
   do not exist.
+- A [hold](configuration.md#hold-after-an-approval) does not exist, so an approval on hold
+  can be picked up at once.
 - The [closed state](configuration.md#closed-state) does not exist. If the service
   must stay closed, do not start 0.7.0.
 - The passkeys and the operator sessions stay valid. The next start of 0.9.0 or later
