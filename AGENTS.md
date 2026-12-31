@@ -51,6 +51,8 @@ git diff --check
 
 - Follow the issue-first tracking and PR-link rules in
   [CONTRIBUTING.md](CONTRIBUTING.md) for every repository change.
+- Before a design change, read `docs/decisions/`. If the task conflicts with
+  an active entry, stop and ask the maintainer.
 - Use a task branch and one pull request to `main`. Keep one writer per
   branch and worktree. Preserve unrelated work.
 - Do not rewrite published history. Branch protection refuses a force-push.

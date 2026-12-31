@@ -184,12 +184,12 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-go-
       - name: Check the module
-        uses: mikomiel/merge-guard/actions/go-check@e685646230da4f122c491697693776f49ae44a9a  # v0.26.2
+        uses: mikomiel/merge-guard/actions/go-check@96261e998ba27040ed259fe26b9905816675f151  # v0.26.3
         with:
           working-directory: mcp-server
       # The same action as in the release, so a release is not its first run.
       - name: Build the release archives
-        uses: mikomiel/merge-guard/actions/release-go@e685646230da4f122c491697693776f49ae44a9a  # v0.26.2
+        uses: mikomiel/merge-guard/actions/release-go@96261e998ba27040ed259fe26b9905816675f151  # v0.26.3
         with:
           working-directory: mcp-server
           version: 0.0.0
@@ -256,7 +256,7 @@ jobs:
   # The scan of the tree, the whole history and the commit messages. On a pull request it reads
   # .gitleaks.toml from the base commit, so the pull request cannot change the rules of its own scan.
   shared-scan:
-    uses: mikomiel/merge-guard/.github/workflows/reusable-public-content.yml@e685646230da4f122c491697693776f49ae44a9a  # v0.26.2
+    uses: mikomiel/merge-guard/.github/workflows/reusable-public-content.yml@96261e998ba27040ed259fe26b9905816675f151  # v0.26.3
     with:
       check-identifiers: true
       blob-config: .gitleaks.toml

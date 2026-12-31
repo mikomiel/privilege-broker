@@ -93,7 +93,8 @@ def test_the_time_limit_is_longer_than_the_longest_run(tmp_path, monkeypatch) ->
     counted("_try", lambda args: TRIAL + RETRY + updater._PODMAN_SECONDS + updater._COMMAND_SECONDS)
     assert apply(host) == 1
     assert host.state().phase == "idle" and host.calls().count("run backup") == 1
-    longest = sum(spent)
+    # The verification of the update can fail and be repeated, with a wait before each further call.
+    longest = sum(spent) + (updater._COSIGN_ATTEMPTS - 1) * (updater._COSIGN_SECONDS + RETRY)
 
     amount, unit = re.fullmatch(r"(\d+)(s|min|h)", _setting("TimeoutStartSec")).groups()
     assert int(amount) * {"s": 1, "min": 60, "h": 3600}[unit] > longest
