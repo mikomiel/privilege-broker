@@ -5,15 +5,21 @@ from __future__ import annotations
 import fcntl
 import os
 import stat
+import time
 from enum import StrEnum
 from pathlib import Path
 
 from ..core.canonical import canonical_json
 from ..core.text import visible_text
+from ._paths import require_access
 from .read_policy import ReadCode, ReadError, ReadRequest
 
 _MAX_NAME_CHARS = 256
-_FLAGS = os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+#: The time to wait for the lock. Each waiting call keeps a connection of the service.
+_LOCK_SECONDS = 5.0
+#: The records must not use the last space of the disk. With less than 16 MiB, a broker on it is not ready.
+MIN_FREE_BYTES = 64 * 1024 * 1024
+_FLAGS = os.O_RDWR | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 
 
 class ReadOutcome(StrEnum):
@@ -70,19 +76,39 @@ class ReadAudit:
         except OSError:
             raise ReadError(ReadCode.UNAVAILABLE) from None
 
-    def _append(self, line: bytes) -> None:
-        descriptor = os.open(self._path, _FLAGS, 0o600)
+    def check(self) -> None:
+        """Raise ``OSError`` if a record is not possible. This creates and writes nothing."""
         try:
-            state = os.fstat(descriptor)
-            if (
-                not stat.S_ISREG(state.st_mode)
-                or stat.S_IMODE(state.st_mode) != 0o600
-                or state.st_uid != os.geteuid()
-            ):
-                raise OSError("the read audit log must be a private regular file with mode 0600")
+            descriptor = os.open(self._path, _FLAGS)
+        except FileNotFoundError:
+            os.stat(self._path.parent)  # Names a missing directory as the reason.
+            require_access(self._path.parent, os.R_OK | os.W_OK | os.X_OK)
+            return
+        try:
+            self._require_private(descriptor)
+        finally:
+            os.close(descriptor)
+
+    @staticmethod
+    def _require_private(descriptor: int) -> None:
+        state = os.fstat(descriptor)
+        if (
+            not stat.S_ISREG(state.st_mode)
+            or stat.S_IMODE(state.st_mode) != 0o600
+            or state.st_uid != os.geteuid()
+        ):
+            raise OSError("the read audit log must be a private regular file with mode 0600")
+
+    def _append(self, line: bytes) -> None:
+        descriptor = os.open(self._path, _FLAGS | os.O_CREAT, 0o600)
+        try:
+            self._require_private(descriptor)
             # After the check, so that no other user can hold the lock. The size and the last byte must stay
             # true until the write. The close releases the lock.
-            fcntl.flock(descriptor, fcntl.LOCK_EX)
+            self._lock(descriptor)
+            space = os.fstatvfs(descriptor)
+            if space.f_bavail * space.f_frsize < MIN_FREE_BYTES:
+                raise OSError("the disk of the read audit log has too little free space")
             size = os.fstat(descriptor).st_size
             if not size:
                 # Before the write: after a failure, the file stays empty and the next record tries again.
@@ -94,6 +120,18 @@ class ReadAudit:
             os.fsync(descriptor)
         finally:
             os.close(descriptor)
+
+    @staticmethod
+    def _lock(descriptor: int) -> None:
+        deadline = time.monotonic() + _LOCK_SECONDS
+        while True:
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise
+            time.sleep(0.01)
 
     def _sync_directory(self) -> None:
         """Make the name of a new file durable."""

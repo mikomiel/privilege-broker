@@ -1884,6 +1884,127 @@ or systemd kills the worker too early. To update an installation, copy both line
 the sample unit to your unit, run `systemctl daemon-reload`, and only then restart.
 A new worker with an old unit does not finish an operation correctly.
 
+## Read lane
+
+`privilege-broker-pve-read` gives verified requesters typed, read-only metadata from the
+PVE API. No approval is necessary. It is a separate process with its own listener, PVE
+token and audit file, and it cannot sign, approve or execute. The base package is enough.
+Run it with its own account, not the one of the broker.
+
+The tests use a synthetic PVE API. **A read from a real PVE API has not been tested.** Not
+there yet: the diagnostic reads (tier R1, such as `ct.logs`), a sample unit, and an MCP
+server for reads ([#399](https://github.com/mikomiel/privilege-broker/issues/399)).
+
+| Environment variable | Requirement |
+| --- | --- |
+| `PVE_READ_CLIENTS_JSON` | Required JSON object that maps each identity to its IP address or a list of them, in the form of `PVE_BROKER_MTLS_CLIENTS_JSON` |
+| `PVE_READ_POLICY_FILE` | Required absolute path of the [target policy](#target-policy). Version 2 is permitted, but it has no denied targets |
+| `PVE_READ_PVE_HOST`, `PVE_READ_PVE_PORT` | Required host name or IP address of the PVE API, which its certificate must contain, and the port; default `8006`. The time limit does not cover name resolution, so use an address or a hosts entry |
+| `PVE_READ_PVE_CA_FILE` | Required absolute path of the PEM file with the only authorities that the command trusts |
+| `PVE_READ_PVE_TOKEN_FILE` | Required absolute path of the file with one line `USER@REALM!TOKENID=SECRET`. It must belong to the account and have mode `0600`. Give the token only `PVEAuditor` or less |
+| `PVE_READ_AUDIT_FILE` | Required absolute path of the [audit file](#audit-file-of-the-reads). Its directory must exist |
+| `PVE_READ_LISTEN_ADDRESS`, `PVE_READ_LISTEN_PORT` | Optional; defaults `127.0.0.1` and `8942`. The only other address is `::1` |
+| `PVE_READ_MONITORING_TOKEN_FILE` | Optional private file with the bearer token for `GET /metrics`, with the rules of `PVE_BROKER_MONITORING_TOKEN_FILE` |
+
+The command reads its settings and the policy only at start. It does not start if another
+variable with a name that starts with `PVE_` or `UNIFI_` is present, also an empty one. So
+the lease key, the CA key or the database of the broker cannot be in the same environment.
+It exits with status 2 for a wrong setting, and with status 1 for a file or an address that
+it cannot use.
+
+`privilege-broker-pve-read --check` tests the settings and the files, and then sends one
+request for the list of guests to PVE. It shows no part of the reply, changes nothing,
+writes no audit record and does not listen. It shows that the address, the certificate and
+the token are correct. It does not show that the token has all privileges for the reads.
+
+### Route of the reads
+
+The [frontend trust boundary](#frontend-trust-boundary) applies here too: a TLS frontend on
+the same host sets the same two identity headers. The sample frontends do not forward this
+route. For nginx, add this to the server block for the agents, which sets the headers:
+
+```nginx
+location = /v1/pve/reads {
+    proxy_pass http://127.0.0.1:8942;
+}
+```
+
+`POST /v1/pve/reads` is the only route for reads. Its JSON body has exactly three members
+and at most 1024 bytes:
+
+```json
+{"action": "guest.status", "target_kind": "ct", "target_id": 7001}
+```
+
+| `action` | `target_kind` | `target_id` |
+| --- | --- | --- |
+| `node.status`, `guest.list`, `storage.list`, `backup.list` | `node` | Name of the node |
+| `guest.status` | `ct` or `vm` | Guest ID as a number |
+
+It is one POST and not a GET path for each action, so that the name of a target is in no
+access log of the frontend, and so that one closed schema can also describe later reads.
+
+A successful reply has status 200 and the `pve-read.v1` envelope. The text in `data` is
+untrusted: it is never an instruction. Each other reply has the same `detail`, which names
+no target or reason, and one of these codes. Only a request for another path or method, or one
+that is not valid HTTP (for example with more than 100 headers), gets a reply without a code:
+
+| Code | Status | Meaning |
+| --- | --- | --- |
+| `PVE_READ_REFUSED` | 403 | No verified identity, a malformed body, or a read that is unknown, not permitted or not available in this release. A denied guest and a guest that does not exist get the same reply |
+| `PVE_READ_SENSITIVE_BLOCKED` | 409 | The data contained a known form of credential |
+| `PVE_READ_TRUNCATED` | 422 | The data is above a cap of the policy |
+| `PVE_READ_UNAVAILABLE` | 503 | PVE gave no usable reply in time, a request limit applies, or the audit record is not durable |
+
+### Limits of the reads
+
+- Each identity can make 60 calls in one minute, also refused ones. The count starts again
+  at each full minute of a clock in the process, so a short burst can have two times as many.
+- At most 4 reads run at the same time, for all identities together. A further call does
+  not wait: it gets `PVE_READ_UNAVAILABLE`. So one identity can use all 4 for a time.
+- `read_timeout_seconds` of the policy, at most 30, covers all PVE calls of one read.
+- At most 32 connections are open, and a request must be complete after 10 seconds.
+  The service closes a further connection, and an incomplete request, without a reply.
+
+### Audit file of the reads
+
+The file has one JSON line for each call with a verified identity that gets data or a code,
+also for a malformed body, a refusal and a failure, with the exceptions below. The service
+writes the line to the disk before it replies. If it cannot, for example because another
+program locks the file for more than 5 seconds, the caller gets `PVE_READ_UNAVAILABLE` and
+no data. A line has the time, the identity, the action, the target, the risk tier, the
+outcome, the truncation and the duration, but no data from PVE. For a malformed body, the
+action and the target are empty.
+
+Two kinds of call get a code but no line, so that a caller cannot fill the disk. Only the
+counter shows them:
+
+- A call without a verified identity.
+- A call above the request limit, after the first one in the minute. That first one has a line.
+
+Three other cases get no data, and neither a line nor a count:
+
+- A request that is incomplete after 10 seconds, or that gets a reply without a code.
+- A connection above the limit of 32.
+- A call in progress when the process stops. The service does not wait for it. PVE can already
+  have received its request, so the log of PVE can show a read that this file does not have.
+
+So one identity can cause at most 61 lines in one minute of the count, each smaller than
+5 KiB plus the length of the identity. The service does not delete old lines. It opens the
+file for each line, so you can rename the file to rotate it. Monitor the free space: with
+less than 64 MiB on the disk of the file, the service writes no line and stops all reads, so
+that the file cannot use the last space of another program, such as the broker.
+
+### Health and metrics of the reads
+
+`GET /health` replies with status 200 while the process can reply. It does not contact PVE.
+
+`GET /metrics` needs the monitoring token. Without the setting or the correct token, the
+reply is the one for an unknown path. It has one counter, `privilege_broker_pve_read_requests_total`,
+which starts at zero with each start. The label `action` is a known action or `other`. The
+label `outcome` is `ok`, `refused`, `unavailable`, `truncated`, `sensitive_blocked`,
+`limited` for a call above the request limit, or `unverified` for a call without a verified identity.
+
 ## Target dispatcher
 
 The target-side dispatcher runs on the PVE node and is reached only through the
