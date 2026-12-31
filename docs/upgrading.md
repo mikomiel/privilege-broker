@@ -136,7 +136,11 @@ gets `request_not_found`, and the broker no longer shows if such an operation ra
 until no request is pending or approved, and the worker or the executor has a result for each
 request.
 
-1. If you use `PVE_BROKER_NOTIFY_BACKEND=apprise`, set `discord` or `ntfy` and put the URL
+1. If you use the [read lane](configuration.md#read-lane), stop `privilege-broker-pve-read` and
+   disable its unit. No earlier release has this command, and a process that runs continues to
+   serve reads after the files are replaced.
+
+   If you use `PVE_BROKER_NOTIFY_BACKEND=apprise`, set `discord` or `ntfy` and put the URL
    for it into the webhook file. Change `PVE_BROKER_NOTIFY_TOKEN_FILE` too: `discord`
    does not start with it. Or remove these three settings. Release 0.16.0 does not start
    with `apprise`. It ignores `PVE_BROKER_APPROVAL_HOLD_SECONDS` and
@@ -149,8 +153,7 @@ request.
    [on each node](node-installation.md#upgrade-or-go-back-to-an-earlier-version). On a
    node, keep the claim database. If `upgrade 0.17.0` was the first use of
    `upgrade`, `return` has no 0.16.0 to go to:
-   [give the old directory its name back](component-updates.md#first-use). The two new
-   commands do not exist in 0.16.0, so stop a read lane that uses the same installation.
+   [give the old directory its name back](component-updates.md#first-use).
 3. Restore the database and start 0.16.0 of the service:
    - If the updater made the upgrade, use the steps in
      [Return to the earlier version after an update](updater.md#return-to-the-earlier-version-after-an-update)
