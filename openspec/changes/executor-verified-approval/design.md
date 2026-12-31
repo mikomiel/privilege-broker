@@ -1,89 +1,112 @@
 ## Context
 
-Facts of the present code:
+- `core/ceremony.py`: the challenge is SHA-256 of the canonical JSON of `deadline`, `digest`, `nonce`, `purpose` and `subject`. For PVE: 300 seconds after the start, the request digest, a nonce, `pve-approval` and the request ID.
+- `pve/authorization.py`: the request digest covers the ten fields of `CanonicalRequest`, with `action` and `ct_id` but no node name.
+- `pve/service.py`: `BrokerStore.approve` verifies the assertion, stores the lease and drops the assertion, nonce and deadline.
+- `pve/worker.py` copies each member of the lease reply except `signature` into the dispatcher input. `parse_request` in `pve/dispatcher.py` ignores an unknown member.
+- `ClaimStore` in `pve/dispatcher.py` has only `lease_id` as its key. The broker selects it, so two leases for one approval would both run.
 
-- `core/ceremony.py`: the challenge is SHA-256 of the canonical JSON of `deadline`, `digest`, `nonce`, `purpose` and `subject`. For a PVE approval, `purpose` is `pve-approval`, `subject` is the request ID and `deadline` is 300 seconds after the start of the ceremony.
-- `pve/authorization.py`: `digest` covers the ten fields of `CanonicalRequest`, which include `action` and `ct_id`. It covers no node name.
-- `pve/service.py`: `approve()` verifies the assertion, stores the lease and then drops the assertion, the nonce and the deadline.
-- `pve/worker.py`: the worker copies each member of the lease reply except `signature` into the dispatcher input. `pve/dispatcher.py` ignores an unknown member there, before the signature check.
-- `pve/dispatcher.py`: `ClaimStore` has only `lease_id` as its key. The broker selects that value. Two leases for one approval would both run.
-
-So the node proves that the broker signed. It does not prove that a person approved.
+So a node proves that the broker signed, not that a person approved. The broker also serves the page that the person reads.
 
 ## Goal
 
-With the check on, and under the conditions of section 8, a broker that an attacker controls, with all its signing keys, cannot make a node run an operation without a passkey signature by a person over that operation.
+With the check on, and under the conditions of sections 9 and 10, a compromised broker with all its keys cannot make a node run an operation that was not signed on the approval page.
 
-The exact promise is: **a person with an approver key signed this operation, and it runs at most once on this node.** It is not "the person saw this text", and not "the person signed just now".
+The promise is: **a person with an approver key signed this action and container on the approval page, not more than 510 seconds before it runs, and it runs at most once on this node.** It needs an honest page and correct clocks on the device and the node. It is not "the person read the page".
 
 ## Recommendation
 
-The node verifies the same assertion that the person gives today. One touch is sufficient.
+The node verifies the assertion of the person, who signs on a small static page that the broker cannot change.
 
-Rejected for version 1: a document and a nonce that the node makes. It gives recent consent and names the node. But it needs an exchange with the node before the approval. On the SSH path the certificate exists only after the approval, and the broker does not know which node has the container. It also needs a second challenge format, key and signature. It stays the candidate for operations that need a preview from the node.
+Rejected for version 1: a challenge from the node. The broker does not know the node of a container, and on SSH the certificate exists only after the approval.
 
 ## Decisions
 
-### 1. Approver key file
+### 1. Approval page
+
+The page has its own host name, for example `approve.example.test`. Its RP ID is exactly that host name, never a parent domain. So a page of the broker cannot use the approver credentials, and a touch at broker sign-in is worthless to a node. The node also checks the exact origin. No other site runs on this host name or below it, except the optional sign-in of section 9, and it serves no `/.well-known/webauthn`.
+
+The page is static, without session, cookie, storage, service worker, external script or background request. The product releases its HTML, script and style with a digest. The deployer adds one configuration script with one value, the broker origin. The server sends these headers:
+
+- `Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`
+- `Cross-Origin-Opener-Policy: same-origin`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store` and `Strict-Transport-Security`
+- `Permissions-Policy: publickey-credentials-create=(self), publickey-credentials-get=(self)`
+
+The page gets the request in the URL fragment, as base64url of UTF-8 JSON:
 
 ```json
-{
-  "schema": "pve-approver-keys-v1",
-  "rp_id": "broker.example.test",
-  "origin": "https://broker.example.test",
-  "keys": [
-    {"credential_id": "<base64url>", "algorithm": "ES256", "public_key": "<PEM>", "label": "key-a"}
-  ]
-}
+{"schema": "pve-approval-page-v1", "request_id": "<uuid>",
+ "request": {"action": "ct.start", "ct_id": 101, "...": "eight more"},
+ "deadline": 1798625400, "nonce": "<base64url>", "credential_ids": ["<base64url>"]}
 ```
 
-- The file is a regular file of root with one link. Group and others cannot write it. The dispatcher account can read it.
-- Root owns each directory on the path. Group and others cannot write any of them. No part of the path is a symbolic link.
-- With the check on, the claim database has the same rules, with one difference: the dispatcher account owns the file and its own directory. Root owns each directory above.
-- `algorithm` is `ES256`, `ES384` or `EdDSA` (Ed25519). The type and the curve of the key must agree with it. The input never selects the algorithm.
-- Names are closed, and duplicate names or credential IDs are refused. An empty list is refused.
+1. It checks exact names and types: a UUID, one of the six `ct.*` actions, positive safe integers, well-formed Unicode and the broker limits for reason (500), requester (100) and host name (255) in code points.
+2. It refuses a `deadline` in the past or more than 330 seconds ahead: 300 of the ceremony and 30 for clock error.
+3. It shows the action and container number large, and requester, reason and source under "Claims of the broker - not verified". The other fields are in a details part. Claims are inert text in their own box, which cannot cover the action or container number. Control and direction characters are made visible.
+4. On the click it checks the deadline again, calculates the digest and challenge from the shown values and asks for user verification.
 
-The setting is the option `--approver-keys <path>` in the forced-command wrapper, which root owns. With this option each request needs a proof. A missing or unsafe file refuses each request. The dispatcher reads no such setting from its input, the lease or the environment, so the broker cannot turn the check off. `--check` tests the files and prints that the check is on, with each label and fingerprint. It still ends with the line `check passed`, which the component updater requires. The fingerprint is SHA-256 of the public key in DER form.
+It never takes a digest or challenge from its input. So with an honest page, a kept approval is usable only in the time window of the node.
 
-### 2. Security keys and the first key
+### 2. Canonical JSON in JavaScript
 
-Use at least two FIDO2 security keys with a PIN and `ES256`. Register both in the broker. Pin one and use it only for PVE approvals. Use the other one for sign-in and for everything else. If the first is lost, a person with root pins a replacement.
+`canonical_json` in `core/canonical.py` is `json.dumps` with `separators=(",", ":")`, `sort_keys=True` and `ensure_ascii=True`. The page writes the same bytes:
 
-The broker offers `ES256` for an added passkey only with `PVE_BROKER_PASSKEY_LEGACY_ALGORITHMS=true`, which is off by default. The node accepts what the key registered, if it is in the list of section 1. The broker pages recommend that a person replaces an `ES256` or `EdDSA` passkey. A node accepts a replacement only after a person pins it.
+- No white space. The names are fixed ASCII names in sorted order.
+- Each string is `JSON.stringify(text)`, and then each UTF-16 code unit from U+007F becomes `\u` with four lower-case hex digits. This gives the Python form, also for DEL and surrogate pairs. Neither side escapes `/`.
+- A lone surrogate is refused, as in a request body of the broker.
+- Numbers are integers up to 2^53 - 1.
 
-The public key on a broker page is not trusted. The operator reads it from the security key, on a workstation with `libfido2` and direct access to the device:
+A difference gives another challenge, so the node refuses. It cannot give another approval, because no string value can change the structure.
 
-```sh
-fido2-token -L                                  # find <device>
-fido2-token -L -k broker.example.test <device>  # find <credential-id>
-fido2-token -I -k broker.example.test -i <credential-id> <device>
+Python and JavaScript tests read one file, `tests/vectors/pve-approval-challenge-v1.json`. It covers each rule above, control characters, U+2028 and text that looks like JSON.
+
+### 3. Transport
+
+The present routes stay. The assertion travels by top-level navigation:
+
+1. On "Approve", the broker approval page (`GET /v1/broker/requests/{id}/approval`) calls `GET .../approval/options` (`broker_approval_options`, `begin_authentication`). With the setting of section 4, this returns the document of section 1. `ceremony.begin` must also give the nonce.
+2. The broker page, which has the page origin from the broker, navigates there with the document in the fragment.
+3. The approval page navigates to the broker approval page of that request on its configured broker origin, with the assertion in the fragment.
+4. The broker page removes the fragment from the history and posts `{credential}` to `POST .../approval` (`broker_approve`, `BrokerStore.approve`). `decision` finds the ceremony by the challenge, as today.
+
+`broker_approve` needs the exact broker `Origin` and a passkey, but no session cookie, so `SameSite` does not matter. A post from the approval page would need a new route, CORS and network access for the page. Navigation needs no popup or frame. A forged link does nothing without a valid assertion.
+
+### 4. Approver keys
+
+The broker and the nodes read one file format:
+
+```json
+{"schema": "pve-approver-keys-v1", "rp_id": "approve.example.test",
+ "origin": "https://approve.example.test",
+ "keys": [{"credential_id": "<base64url>", "public_key": "<PEM>",
+           "label": "main", "admin": "<admin ID>"}]}
 ```
 
-1. Register the key in the browser as usual. Then run the three commands. Type the RP ID; do not copy it from a page.
-2. The last command prints the credential ID and the public key in PEM form. Save the PEM as `key.pem`.
-3. Change the credential ID from base64 to base64url without padding. Write the entry, and set the algorithm that the key has.
-4. Calculate the fingerprint: `openssl pkey -pubin -in key.pem -outform DER | sha256sum`.
-5. Bring the file to each node on a path that the broker cannot write. As the dispatcher account, run the dispatcher check of the node guide with the options of the wrapper and `--approver-keys <path>`. Compare the fingerprint. The wrapper itself passes no argument on.
+The only algorithm is `ES256`: WebAuthn requires `getPublicKey()` to give such a key, but not an `ES384` key. Names are closed; duplicates and an empty list are refused. A key fingerprint is SHA-256 of the DER public key.
 
-`fido2-token` shows only resident (discoverable) credentials, and the broker asks for one only as `preferred`. If the key has no resident credential for this registration, or cannot list its credentials, take the credential ID and a candidate `key.pem` from the broker and prove them with a local random challenge:
+**Node.** File and claim database follow the ownership rules of the spec. The option `--approver-keys <path>` in the forced-command wrapper of root turns the check on. No input, lease or environment value can turn it off. A missing or unsafe file refuses each request. `--check` prints that the check is on, with each label and fingerprint, and keeps its last line `check passed`, which the updater requires.
+
+**Broker.** The setting `PVE_BROKER_APPROVER_KEYS_FILE` names a file of this format. A key approves only while `admin` is the ID of an active admin, and the approval records that admin; the host `list` command must show the ID. Neither an approver key nor a sign-in passkey can do the work of the other. The ceremony stays. For each PVE approval, the broker reads the file, checks key and admin in the approval transaction and verifies with the module of the node, without user handle or counter. A missing or invalid file refuses each PVE approval, with no fallback to sign-in passkeys.
+
+**New key.** Without a fragment, the page offers to make one: a security key, `ES256`, user verification, resident key discouraged. It refuses a credential with BE set, and shows the public key as PEM and the credential ID, also in standard base64. The page is not trusted for this key: the person proves it on a workstation that neither the broker nor a requesting agent can change. Type the RP ID; do not copy it from a page.
 
 ```sh
 openssl rand -base64 32 > param
-echo broker.example.test >> param
+echo approve.example.test >> param
 echo <credential-id-in-base64> >> param
 fido2-assert -G -p -v -i param <device> > proof
 fido2-assert -V -p -v -i proof key.pem es256
 ```
 
-Use the type of the key in the last command. Exit status 0 proves that the public key belongs to the security key in the hand, so the broker cannot put its own key there. Do not use the `windows://hello` device: it can offer a key of the computer.
+Exit status 0 proves that `key.pem` belongs to the security key in the hand. Do not use the `windows://hello` device, which can offer a key of the computer. See the [`fido2-assert` manual](https://developers.yubico.com/libfido2/Manuals/fido2-assert.html). Nobody has tested this with a key that a browser registered (task 2.1).
 
-The [`fido2-token`](https://developers.yubico.com/libfido2/Manuals/fido2-token.html) and [`fido2-assert`](https://developers.yubico.com/libfido2/Manuals/fido2-assert.html) manuals describe these commands. Nobody has tested them yet with a key that a browser registered. Task 2.1 does this.
+The person writes the key file and copies it to the broker and each node on a path that neither of them can change. Each entry that `--check` prints must be a proved key, with no extra entry. The broker file must have the SHA-256 of the written file. Pin a main and a spare security key; they can also hold sign-in passkeys. To revoke, remove the entry at the broker and on each node; removal of an admin stops the key at the broker only. No configuration tool or snapshot restore may bring back an old file.
 
-Revocation: a person removes the entry on each node. The next request with that key is refused. A revocation in the broker does not reach a node. The deployer makes sure that no configuration tool or snapshot restore brings back an old file, and that the broker has no authority over that tool.
+A synced passkey has BE set and stays refused, so a phone needs a security key.
 
-### 3. Approval proof
+### 5. Approval proof
 
-In `approve()`, after a successful verification, the broker adds one unsigned member `approval_proof` to the stored lease reply, in the same transaction:
+With the setting, after a successful verification, `approve` adds one unsigned member `approval_proof` to the stored lease reply, in the same transaction:
 
 ```json
 {"schema": "pve-approval-proof-v1", "request": {"action": "ct.start", "...": "all ten fields"},
@@ -91,139 +114,150 @@ In `approve()`, after a successful verification, the broker adds one unsigned me
  "authenticator_data": "...", "client_data_json": "...", "signature": "..."}
 ```
 
-- The signed lease fields do not change. An older worker carries the member, and an older dispatcher ignores it.
-- The broker gives the proof only with the lease. So the hold and a withdrawal apply as today.
-- Before it stores the approval, the broker refuses an assertion above 4 KiB of authenticator data, 4 KiB of client data or 8 KiB of signature. The complete dispatcher input then stays below its limit of 64 KiB.
+- The signed lease fields do not change. Older workers and dispatchers work.
+- The broker gives the proof only with the lease, so hold and withdrawal apply as today.
+- It refuses an assertion above 4 KiB of authenticator data, 4 KiB of client data or 8 KiB of signature. The dispatcher input then stays below 64 KiB.
 - The proof goes into no log, audit event or notification.
-- The challenge calculation moves to one module of the base package. The broker and the node both use it. A change of it, or of the 300 seconds of the ceremony, needs a new proof schema.
+- The challenge calculation moves to the base package. A change of it, or of the 300 seconds, needs a new proof schema.
 
-### 4. Checks of the node
+### 6. Checks of the node
 
-In this order. Steps 1 to 4 are the present checks with two additions, and the order of the present checks does not change.
+New parts are marked.
 
-1. Read the input, at most 64 KiB. With the check on, refuse duplicate names at every level.
+1. Read at most 64 KiB. New: refuse duplicate names at every level.
 2. Verify the form, audience, times and signature of the lease.
-3. Check the profile, the local policy, the approver key file (new), the lease lifetime, the arguments digest, the lease scope and the fixed command.
-4. If the container is not on this node, answer `not_on_this_node` without a claim. The worker can then try the next node.
-5. Check the proof:
-   1. Exact names and types, canonical base64url and the size limits of section 3.
-   2. The action is one of the six `ct.*` actions. `action` and `ct_id` of the signed request are equal to those of the input.
-   3. The digest of the signed request, calculated here, is equal to `request_digest` in the lease.
-   4. `deadline - 300 <= now <= deadline + 180` on the clock of the node.
-   5. The node calculates the challenge. `purpose` is the constant `pve-approval`, and `subject` is the `approval_id` of the lease.
-   6. The credential ID names one key in the approver key file.
-   7. Client data: at most 4096 bytes, a JSON object without duplicate names. `type` is `webauthn.get`. `challenge` and `origin` are exact. `crossOrigin` is absent or `false`. `topOrigin` is absent. Other names are permitted, because browsers add them.
-   8. Authenticator data: exactly 37 bytes with the hash of the RP ID. User presence (UP) and user verification (UV) are set. The flags BE, BS, AT and ED are clear. The counter is ignored.
-   9. The signature is valid over the authenticator data and the SHA-256 of the received client data bytes.
-6. Claim the lease ID and the request digest in one durable transaction.
-7. With the check on, write the request digest, key label, action and container to the system log (syslog) of the node. Standard error goes to the SSH client, so it is not a log of the node.
+3. Check the profile, policy, approver key file (new), lease lifetime, arguments digest, lease scope and fixed command.
+4. If the container is not on this node, answer `not_on_this_node` without a claim.
+5. New, the proof:
+   1. Exact names and types, canonical base64url and the size limits.
+   2. A `ct.*` action. `action` and `ct_id` of the signed request equal those of the input.
+   3. The digest of the signed request, calculated here, equals `request_digest` of the lease.
+   4. `deadline - 300 <= now <= deadline + 180` on the node clock.
+   5. Calculate the challenge, with the constant `pve-approval` and the `approval_id` of the lease as subject.
+   6. The credential ID names one pinned key.
+   7. Client data: at most 4096 bytes, a JSON object without duplicate names. `type` is `webauthn.get`. `challenge` and `origin` are exact. `crossOrigin` is absent or `false`. `topOrigin` is absent. Other names are permitted.
+   8. Authenticator data: exactly 37 bytes with the hash of the RP ID. UP and UV are set. BE, BS, AT and ED are clear. The counter is ignored.
+   9. The `ES256` signature is valid over the authenticator data and the hash of the received client data bytes.
+6. New: claim the lease ID and request digest in one durable transaction.
+7. New: write request digest, key label, action and container to syslog.
 8. Run the fixed command and store the result.
 
-A failure in steps 1 to 5 is a refusal, and this input ran nothing. After a refusal the worker tries no other node. So an unsafe key file on one node also stops requests for containers on nodes that the worker would try later.
+A failure in steps 1 to 5 is a refusal, and the worker tries no other node. An honest pickup can end 60 seconds after the deadline, and the certificate then lives 120 seconds.
 
-BE set means that the passkey can be synchronized. The node refuses it. BE clear does **not** prove a security key, because a key of one computer or phone can also have it clear. Only the first-key procedure of section 2 shows that.
+The base package of a node has only `cryptography`; `webauthn` is in the `server` extra. So the verifier is one small own module.
 
-The time window is 480 seconds. An honest pickup can end 60 seconds after the deadline, and the certificate then lives 120 seconds. The lease cannot start in the future, so an honest approval needs no margin at the start.
-
-### 5. Single use and unknown result
+### 7. Single use and unknown result
 
 The claim store gets one nullable column for the request digest, with a unique index. The new dispatcher always writes it, also without the option. Rows are never deleted.
 
 | Event | Behaviour |
 | --- | --- |
-| Same lease again, while it and the proof are valid | Return the stored result, as today, or answer unknown if there is none. Run nothing |
-| Same lease again, after that time | Refusal, as today. The result is no longer available from the node |
-| Other lease with a used digest | Run nothing, change no row and answer that the outcome is unknown |
-| Second touch for the same request | Same digest, so the same answer |
-| End of the process between claim and result | The outcome is unknown. The approval never runs again |
-| Claim cannot be written | Refusal. Run nothing |
-| Claim database is lost or restored | Stop all access, wait 10 minutes, then start |
+| Same lease again, while it and the proof are valid | Stored result, or unknown if there is none |
+| Same lease again, later | Refusal, as today |
+| Other lease or second touch with a used digest | Run nothing, change no row, answer unknown |
+| Process ends between claim and result | Unknown. The approval never runs again |
+| Claim cannot be written | Refusal |
+| Claim database lost or restored | Stop all access, wait 10 minutes, then start |
 
-A row that an older dispatcher wrote has no digest. The same lease still gets its stored result. Another lease for that approval is not detected, so the wait before the option applies (see [Versions and rollback](#versions-and-rollback)).
+A used digest is not a refusal, because the operation can have run. After an unknown result, check the container, then make a new request.
 
-The answer to another lease with a used digest is not a refusal. The worker would report a refusal as `refused`, although the approved operation can have run with the first lease.
+### 8. Which approvals use the page
 
-An unknown result does not block the container. A new request with a new approval can run. The person must check the container first. This is the present behaviour.
+The six `ct.*` actions of the SSH dispatcher. UniFi and sign-in stay on the broker: no executor behind them checks a passkey, so the page would add nothing.
 
-The wait of 10 minutes is longer than the time window of 480 seconds. It replaces the 300 seconds of the present node guide.
+Without the setting, everything works as today. With it, each PVE approval uses the page, also for a node without the check, which ignores the proof. The broker cannot know which nodes check, because the dispatcher reports no version.
 
-### 6. Own verifier
+**No node name or deployment identifier in the signed request now.** With one page per broker, the RP ID identifies the deployment. A node name needs a map from containers to nodes that the broker does not have. Unique container numbers replace it until the next request version.
 
-The base package on a node has only `cryptography`, and `webauthn` is in the `server` extra. The recommendation is one small own module, because the key is a PEM key and no CBOR, COSE or attestation is necessary. The risk is an error in our own check. So the tests compare it with `webauthn` on the same assertions.
+### 9. Hosting of the page
 
-### 7. Delivery paths and later consumers
+- The broker, its deployment path, reverse proxy, DNS or ACME credentials and the agents that send requests have no write access to the page files, the DNS record of the page or its hosting account. None of them can read or use a key of a certificate that is valid for the page name, also a wildcard, or change how the approving devices resolve that name.
+- The page is not on the host of the broker or behind its proxy. A DNS credential often covers a whole zone; then the page needs another zone.
+- No host feature rewrites the page.
+- After each publication and on a schedule, the deployer compares the delivered bytes and headers with the release and the expected configuration script, and checks that `/.well-known/webauthn` returns 404. A host can send other bytes to other clients, so this is not a proof.
 
-| Consumer | State |
-| --- | --- |
-| SSH dispatcher, six `ct.*` actions | Version 1 |
-| Pull executor | Blocked. The signed digest does not cover `proposal_json`, `arguments_digest`, `target_kind` or `target_id` |
-| [#404](https://github.com/mikomiel/privilege-broker/issues/404) node operations | Blocked until an independent preview exists. A wrong operation affects all guests |
-| [#143](https://github.com/mikomiel/privilege-broker/issues/143) policy change | Blocked until an independent preview exists. It moves the limit itself |
-| [#144](https://github.com/mikomiel/privilege-broker/issues/144) Ansible operation | Can use the key file rules and the verifier later. It needs its own signed request with the operation, source revision and inputs. Free input also needs an independent preview |
-| [#142](https://github.com/mikomiel/privilege-broker/issues/142) broker update | Not a consumer. The consent file that only root writes is stronger |
+| | Static or edge hosting service | Small separate server |
+| --- | --- | --- |
+| Who can change the content | Account owners, deploy tokens, the provider | Root, its deployment path, the machine provider |
+| Response headers | Only if the service permits them; if not, do not use it | Full control |
+| TLS key | Provider | Deployer |
+| Patching | Provider | Deployer |
+| Provider trust | The provider can change the page | The machine provider can, with more effort |
 
-No route creates pull requests yet, so the change there is cheap now. Before the first one, define a new signed request with its own schema name, `target_kind`, `target_id`, `arguments_digest` and the node. The ceremony must use its digest. The claim reply then carries the signed request and the proof beside the grant. The executor uses the same verifier and key file rules, and its option is in its local configuration. The separate schema makes sure that one proof is valid for only one path.
+Recommendation: a hosting service with its own account and strong sign-in, if it sets the headers. Select the final host name first: a change of the name makes each approver key useless.
 
-### 8. Conditions on the node
+**Publication.** The release has the page files, a digest and a provenance record. A person compares them and publishes from a device on which no requesting agent runs. A deploy token is the right to change the page, so it is never on the broker, an agent host or in a CI job. Preview host names are off.
 
-- Only the dedicated SSH service with `ForceCommand` trusts the user CA of the broker. No other SSH service on the node trusts it. No other route leads to the dispatcher account. Without this, the broker could use the `sudo` rules without the dispatcher.
-- Container numbers are unique over all nodes that pin a key for the same RP ID. The signature names no node, so equal numbers would let one approval run once on each node.
-- Do not move a container to another node within 10 minutes after the last operation that ran for it. The time of the approval is not sufficient, because a compromised broker can run an old approval late.
-- No other executor on the node changes anything for this broker without this check. This includes a pull executor (section 7) that trusts only a signature of the broker.
-- The clock is synchronized, as the lease check needs today.
+**Limits on who can open the page** are optional: a sign-in at the hosting service, an address or VPN rule, or a client certificate. They do not limit who can change the page, and neither broker nor node takes them as an approval. The sign-in must keep the URL fragment (task 2.2), and the scheduled check needs its own read access. Each limit can also stop an approval, for example from a phone on another network. A private tunnel is only for a separate server, outside the networks of the broker and the agents.
 
-### 9. Product and deployment
+Example: static files on Cloudflare Workers in a separate account, with Cloudflare Access as the optional sign-in.
 
-The product owns the formats, the verifier, the claim store, `--check`, the sample files and the guide. The deployer owns the approver key files and their delivery, the security keys and PINs, the local policy, the `sudo` rules, the SSH service, the clocks, the container numbers and the wait after a restore.
+The limits:
+
+- If one party controls broker and page, the protection falls back to the level without the page, and the node cannot detect it.
+- A compromised page alone has no lease key and runs nothing. But if the attacker also has the ceremony data of a request, the page can show another operation and get a signature for that request. An honest broker accepts it.
+- The security key itself shows no text.
+- If the page is not reachable, there are no PVE approvals.
+
+### 10. Conditions on the node
+
+- Only the dedicated SSH service with `ForceCommand` trusts the user CA of the broker, and no other route leads to the dispatcher account. Without this, the broker could use the `sudo` rules without the dispatcher.
+- Container numbers are unique over all nodes that pin the same RP ID, or one approval could run on each.
+- Do not move a container within 10 minutes after the last operation that ran for it.
+- No other executor on the node acts for this broker without this check.
+- The clock is synchronized.
 
 ## Versions and rollback
 
-| Broker | Worker, bridge | Dispatcher | Result |
-| --- | --- | --- | --- |
-| New | Old or new | Old, or new without the option | Works as today, without the new protection |
-| New | Old or new | New with the option | The check is on |
-| Old | Any | New with the option | Each request is refused |
-| Any | Any | Old with the option in the wrapper | The dispatcher does not start, so nothing runs. The worker reports `uncertain` |
+| Broker | Dispatcher | Result |
+| --- | --- | --- |
+| New, without the setting | Old, or new without the option | As today |
+| New, with the setting | Old, or new without the option | Approval on the page, no node check |
+| New, with the setting | New with the option | The check is on |
+| Old, or without the setting | New with the option | Each request is refused |
+| Any | Old with the option | The dispatcher does not start. The worker reports `uncertain` |
 
-The bridge does not see the proof. The broker does not know which nodes have the check on, because the dispatcher reports no version.
+Order: publish the page; make and prove the keys; update the broker and set the file; then for each node the dispatcher, key file and option. Before the option, stop all access for 10 minutes: an approval that an older dispatcher ran has no digest.
 
-Order: broker, then the dispatcher on each node, then the key file and the option. Before a person turns the option on, stop all access for 10 minutes. An approval that ran with an older dispatcher has no digest in the claim store. If the broker was honest, that approval is then too old.
-
-The sample wrapper does not have the option. A person who installs the node files again adds it again. If not, the check is off without an error.
-
-To go back, a person with root removes the option first. The component updater runs the check of the other version with the options of the wrapper, so an older version fails that check while the option is there. If the updater cannot run the check, the older dispatcher does not start. Keep the claim database: an older dispatcher can use it. Before a return to a broker without the proof, remove the option on each node.
+To go back, remove the option on each node first, then the broker setting. While the option is there, the updater refuses an older version. The broker has no database step. An older dispatcher can use the claim database; keep it. The sample wrapper has no option, so a new installation of the node files turns the check off without an error.
 
 ## Threats that stay
 
-A compromised broker can still do these things:
+A compromised broker can still:
 
-- **Show a false text.** It can get a signature for another operation that the node policy permits. The policy and the `sudo` rules are the real limit. The system log of the node shows afterwards what ran; it stops nothing.
-- **Use another touch.** Each touch and PIN of a pinned key on the broker origin can approve one operation, also at sign-in. Insert the separate key only for a PVE approval. This is a habit and not a technical control.
-- **Keep an approval for later.** The broker selects the deadline, and an assertion does not say when the person made it. The window limits its width, not the age of the consent.
-- **Ignore hold, withdrawal and expiry.** These are states of the broker. The node cannot see them. They protect against a mistake of a person with an honest broker. A denial makes no signature, but a broker can keep a signature, show that the approval failed and run it after the person denies the request.
-- **Give a false status.** A person can then approve the operation again with a new request. Check the container first.
-- **Refuse or delay operations, and give false values for the requester, reason and source.** The node makes no decision with these values. The broker also selects the lease ID, from which the snapshot name comes. The retention of a prune comes from the node policy, also if the page shows another value.
+- **Send another operation to the page.** The person must read the action and the container number. False claims can persuade. Node policy and `sudo` rules are the real limit.
+- **Run an approval late**, within the window, also during a hold or after a denial or withdrawal. These are states of the broker.
+- **Give a false status.** A person can then approve again. Check the container first.
+- **Refuse or delay operations**, and select the lease ID, from which the snapshot name comes.
 
-After a suspected compromise: stop all access, replace the lease key and the user CA key on each node, and replace each pinned key. If the pinned key stays, the approvals that the attacker kept become usable again at a later compromise.
+A compromised device or browser of the person can show other text. Root or the dispatcher account on a node, a wrong clock and an error in the key proof also defeat the check.
 
-Root or the dispatcher account on the node, a wrong clock, and an error in the first-key procedure also defeat the check.
+After a suspected compromise: stop all access, replace the lease key, user CA key and each pinned key, and check the page. A compromised page can leave a service worker in a browser. So use a new host name, or delete the site data and cache of the page on each approving device.
+
+## Alternatives and prior art
+
+- **Trusted broker.** [Boundary](https://developer.hashicorp.com/boundary/docs/secure/security-model) excludes a compromised controller from its threat model, and [Vault](https://developer.hashicorp.com/vault/docs/internals/security) excludes memory analysis of a running server.
+- **Sign on a page of the broker.** The broker could show a false text, and each touch at sign-in could approve an operation.
+- **OpenSSH SSHSIG with a FIDO key.** No practical use from a phone. The `allowed_signers` options that make `ssh-keygen -Y verify` require touch and PIN exist only since [OpenSSH 10.7](https://www.openssh.org/txt/release-10.7). It still needs its own replay and scope checks.
+- **[Secure Payment Confirmation](https://www.w3.org/TR/secure-payment-confirmation/).** For payments only. It calls operation data in the challenge a misuse of that field. So our challenge format is a convention of this product, not a standard function of WebAuthn.
+- **Precedents.** [sudo-approve](https://github.com/stanleysvk87/sudo-approve) v2 verifies on the host, but its backend serves the page; a small project without a known audit. [Turnkey stamps](https://docs.turnkey.com/api-reference/overview/stamps): the service verifies a client signature over the exact request. [ginaos](https://github.com/jpzk/ginaos/blob/main/specs/trusted-display.md) has a separate approval origin with a shared RP ID and an origin check; a small project, not audited.
+- **Why an independent display.** In the [Bybit incident](https://www.sygnia.co/blog/sygnia-investigation-bybit-hack), a changed hosted script showed a normal transaction while the signers signed another one. So the page needs its own owner and a byte check.
 
 ## Decisions for the maintainer
 
 | # | Decision | Recommendation |
 | --- | --- | --- |
-| M1 | Accept the promise "signed once", without proof of recent consent or of the text that the person saw | Yes, for the six `ct.*` actions only. If recent consent is necessary, this design is not sufficient |
-| M2 | Accept that no signature names the node, with unique container numbers as a rule | Yes for version 1. Add the node to the next signed request |
-| M3 | Pin one key that signs only PVE approvals, and use another key for the rest | Yes. A second pinned key is a spare, but its other touches could then approve an operation |
-| M4 | Accept `ES256`, `ES384` and `EdDSA`, and refuse BE | Yes. `ES256` alone would refuse keys that the broker registers by default |
-| M5 | Read the first key from the security key, not from the broker | Yes, if task 2.1 confirms the procedure |
-| M6 | Send the proof as an unsigned member of the lease reply | Yes. It needs no schema step and no worker change |
-| M7 | Own verifier, not the `server` extra | Yes, with comparison tests |
-| M8 | Keep #404 and #143 blocked, and keep the consent file for #142 | Yes |
+| M1 | Accept the promise, without proof that the person read the page | Yes, for the six `ct.*` actions only |
+| M2 | No node name or deployment identifier in version 1 | Yes, with one page per broker and unique container numbers |
+| M3 | Approver keys in a deployer file, not in the broker database | Yes. Sign-in passkeys then no longer approve PVE |
+| M4 | `ES256` only, and refuse BE | Yes |
+| M5 | Make the key on the page and prove it with `fido2-assert` | Yes, if task 2.1 confirms it |
+| M6 | Send the proof as an unsigned member of the lease reply | Yes |
+| M7 | Own verifier for broker and node | Yes, with comparison tests |
+| M8 | Keep #404 and #143 blocked, and the broker update ([#142](https://github.com/mikomiel/privilege-broker/issues/142)) on its consent file that only root writes | Yes |
 
 ## Open questions
 
-- Does each type of security key give its public key with `fido2-token`, or is the second procedure necessary? For the second one, the broker needs a command that exports the candidate key. Task 2.1.
-- Is the authenticator data always 37 bytes with ED clear, in each browser and device that a person uses for approvals? If not, change step 5.8 before product code. Task 2.2.
-- Which algorithm does each key register with the present broker settings? Task 2.1.
-- When do `ML-DSA` keys become possible as approver keys? The `libfido2` manual does not name them. [#96](https://github.com/mikomiel/privilege-broker/issues/96).
+- Do USB and NFC keys with a PIN work on each phone and browser, with 37 bytes of authenticator data and ED clear? If not, change step 5.8. Task 2.2.
+- Is a container number enough for a person, or must the page configuration map numbers to names?
+- When can `ML-DSA` keys be approver keys? [#96](https://github.com/mikomiel/privilege-broker/issues/96).
