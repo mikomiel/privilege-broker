@@ -143,6 +143,24 @@ A worker that will report sends the header `Execution-Report: expected` with its
 certificate request. The header has no effect on the certificate. Without it, a
 missing report is normal for that worker.
 
+`GET /v1/broker/requests` lists the requests of the agent that calls it, for example after a
+create call whose reply was lost. It has only the requests that the same caller can
+read one by one: the same mTLS identity and the same observed source address. An
+executor gets HTTP 403. The order is the creation time, newest first, and then the
+request ID, also from high to low. The reply is
+`{"requests": [...], "next_cursor": ...}`. Each item has `request_id`, `action`,
+`target_kind`, `target_id`, `status`, `execution_state`, `has_result`, `created_at`
+and `expires_at`. The states have the same meaning and deadlines as in the read of one
+request, and the list also stores an expiry that it finds. `has_result` says that a
+report or a result is stored, not that the operation succeeded.
+
+The query accepts `limit` (`1` to `100`, default `20`) and `cursor`, the `next_cursor`
+of the page before. `next_cursor` is `null` on the last page. A client must not make or
+change a cursor. The broker refuses an unknown, a repeated or an invalid parameter with
+HTTP 422. A new request does not move the next pages. The list does not have a request
+without a stored creation time, which only release 0.4.0 or earlier creates. The index
+`idx_broker_requests_requester_created` of schema step 16 serves each page.
+
 The create reply of both providers contains `approval_url`, the same link as in
 the notification. The create and status replies contain `expires_at`, the
 deadline of the present phase, and `poll_after_seconds`, the advised time until
@@ -221,7 +239,7 @@ the client, the read lane, the policy command and the other `privilege-broker-st
 | Interface | Entry point | Purpose |
 | --- | --- | --- |
 | Approval service | `privilege_broker.pve.service.create_broker_app(...)` | FastAPI app over an explicit `BrokerStore`, `LeaseSigner`, identity extractor, policy and optional certificate signer |
-| Approval HTTP API | `GET /` (passkey-gated operator console); `POST /v1/operator/session/options`; `POST /v1/operator/session`; `POST /v1/operator/logout`; `GET /v1/operator/requests`; `POST /v1/operator/requests/{request_id}/checked`; `POST /v1/operator/requests/{request_id}/withdrawal`; with the Security page also `GET /security`, `GET /v1/operator/security`, `POST /v1/operator/passkeys/options`, `POST /v1/operator/passkeys/complete`, `POST /v1/operator/changes` and `POST /v1/operator/changes/{change_id}/apply`; `POST /v1/broker/requests`; `GET /v1/broker/requests/{request_id}`; `GET /v1/broker/requests/{request_id}/approval` (browser page); `POST /v1/broker/requests/{request_id}/approval` (assertion); `GET /v1/broker/requests/{request_id}/approval/options`; `POST /v1/broker/requests/{request_id}/denial`; `POST /v1/broker/requests/{request_id}/cancel`; `GET /v1/broker/requests/{request_id}/lease`; `POST /v1/broker/requests/{request_id}/certificate`; `GET /v1/broker/requests/{request_id}/status`; `POST /v1/broker/enrollments`; `GET /v1/broker/enrollments/{enrollment_id}/options`; `POST /v1/broker/enrollments/{enrollment_id}/complete`; `GET /v1/broker/enroll/{enrollment_id}`; `GET /v1/broker/register` (browser page); `POST /v1/broker/registrations/options`; `POST /v1/broker/registrations/complete`; `GET /v1/broker/lease-public-key`; `GET /health` | Typed request, passkey approval, enrollment, registration for a recovery or an invitation, operator history console that can mark an unknown outcome as checked and withdraw an approval, one-time lease and certificate, lifecycle status. The agent reads `GET /v1/broker/requests/{request_id}`; the browser polls `/status`. `create_broker_app_from_env` is the deployment factory described in [configuration](configuration.md) |
+| Approval HTTP API | `GET /` (passkey-gated operator console); `POST /v1/operator/session/options`; `POST /v1/operator/session`; `POST /v1/operator/logout`; `GET /v1/operator/requests`; `POST /v1/operator/requests/{request_id}/checked`; `POST /v1/operator/requests/{request_id}/withdrawal`; with the Security page also `GET /security`, `GET /v1/operator/security`, `POST /v1/operator/passkeys/options`, `POST /v1/operator/passkeys/complete`, `POST /v1/operator/changes` and `POST /v1/operator/changes/{change_id}/apply`; `POST /v1/broker/requests`; `GET /v1/broker/requests`; `GET /v1/broker/requests/{request_id}`; `GET /v1/broker/requests/{request_id}/approval` (browser page); `POST /v1/broker/requests/{request_id}/approval` (assertion); `GET /v1/broker/requests/{request_id}/approval/options`; `POST /v1/broker/requests/{request_id}/denial`; `POST /v1/broker/requests/{request_id}/cancel`; `GET /v1/broker/requests/{request_id}/lease`; `POST /v1/broker/requests/{request_id}/certificate`; `GET /v1/broker/requests/{request_id}/status`; `POST /v1/broker/enrollments`; `GET /v1/broker/enrollments/{enrollment_id}/options`; `POST /v1/broker/enrollments/{enrollment_id}/complete`; `GET /v1/broker/enroll/{enrollment_id}`; `GET /v1/broker/register` (browser page); `POST /v1/broker/registrations/options`; `POST /v1/broker/registrations/complete`; `GET /v1/broker/lease-public-key`; `GET /health` | Typed request, passkey approval, enrollment, registration for a recovery or an invitation, operator history console that can mark an unknown outcome as checked and withdraw an approval, one-time lease and certificate, lifecycle status. The agent reads `GET /v1/broker/requests/{request_id}` and lists its own requests with `GET /v1/broker/requests`; the browser polls `/status`. `create_broker_app_from_env` is the deployment factory described in [configuration](configuration.md) |
 | Operator UI | `privilege_broker.ui.labels`, `privilege_broker.ui.view_models`, `privilege_broker.ui.operator`, `privilege_broker.ui.admin` | Deployer-owned display labels, semantic diffs and history rows, passkey-gated console routes, the routes of the [Security page](configuration.md#security-page-security) (off by default) and packaged HTML templates |
 | Agent bridge | `privilege_broker.pve.bridge.ApprovalBridge` with `BridgeConfig` | Create a typed request, publish pending input atomically, read the worker status |
 | Broker client | `privilege_broker.pve.client.BrokerClient` with `BrokerClientConfig` | mTLS HTTPS calls with explicit trust material; redirects refused |
