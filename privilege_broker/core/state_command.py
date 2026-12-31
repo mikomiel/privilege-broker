@@ -25,7 +25,7 @@ from pathlib import Path
 from .codes import Code
 from .migrations import STEPS, SchemaVersionError, schema_number, stored_number
 from .monitoring import load_token
-from .pickup import pve_expired, unifi_expired, unifi_grant_deadline
+from .pickup import pve_claim_active, pve_picked_up, pve_row_expired, unifi_expired, unifi_grant_deadline
 from .store import DatabaseRefusedError, check_owner, has_table, open_read_only
 
 _FAILED = 1
@@ -66,10 +66,9 @@ def _open_database(path: Path, *, newer: bool = False) -> sqlite3.Connection:
 
 
 def _pve_in_progress(row: sqlite3.Row, now: int) -> bool:
-    """A request that waits for its decision or for its pickup, until that deadline."""
-    picked_up = bool(row["certificate_fetched"])
-    waits = row["status"] == "pending" or (row["status"] == "approved" and not picked_up)
-    return waits and not pve_expired(row["status"], row["expires_at"], now, picked_up=picked_up)
+    """A request that waits for its decision or for its pickup, or a grant without a result, until that deadline."""
+    waits = row["status"] == "pending" or (row["status"] == "approved" and not pve_picked_up(row))
+    return pve_claim_active(row, now) or (waits and not pve_row_expired(row, now))
 
 
 def _unifi_in_progress(row: sqlite3.Row, now: int) -> bool:
@@ -84,7 +83,11 @@ def in_progress(database: Path, now: int | None = None) -> tuple[int, int]:
     """Return how many PVE and UniFi requests have a deadline that is not over."""
     now = int(time.time()) if now is None else now
     with closing(_open_database(database)) as connection:
-        rows = connection.execute("SELECT status, expires_at, certificate_fetched FROM broker_requests").fetchall()
+        columns = "status, expires_at, certificate_fetched"
+        # A database before schema step 16 has no claims of PVE requests.
+        if schema_number(connection) >= 16:
+            columns += ", execution_mode, claimed_at, grant_expires_at, result_state"
+        rows = connection.execute(f"SELECT {columns} FROM broker_requests").fetchall()
         unifi_rows = []
         # A database of the first releases has no UniFi table.
         if has_table(connection, "unifi_broker_requests"):

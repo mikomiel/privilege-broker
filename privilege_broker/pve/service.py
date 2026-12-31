@@ -19,7 +19,7 @@ from collections.abc import Sequence
 from contextlib import asynccontextmanager, contextmanager, nullcontext, suppress
 from importlib.resources import files
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Any
 from urllib.parse import urlsplit
 
 from cryptography.exceptions import UnsupportedAlgorithm
@@ -33,7 +33,7 @@ from cryptography.hazmat.primitives.serialization import (
 try:
     from fastapi import BackgroundTasks, Depends, FastAPI, Header, Request
     from fastapi.responses import HTMLResponse, Response
-    from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+    from pydantic import BaseModel, Field
     from slowapi import Limiter
     from slowapi.middleware import SlowAPIASGIMiddleware
     from webauthn import (
@@ -63,7 +63,7 @@ from ..core.algorithms import ADDED_PASSKEY_ALGORITHMS, LEGACY_ALGORITHMS, PASSK
 from ..core.audit import MINIMUM_RETENTION_SECONDS, append_event, list_events
 from ..core.audit import retention_job as audit_retention_job
 from ..core.authenticator_data import check_assertion, check_registration
-from ..core.canonical import b64decode, b64encode, unique_names
+from ..core.canonical import b64decode, b64encode
 from ..core.ceremony import AssertionVerifier, CeremonyError, Purpose, begin, decision
 from ..core.closed import ClosedLayer
 from ..core.codes import Code, RefusedError
@@ -73,6 +73,7 @@ from ..core.identity import (
     RejectingExtractor,
     TrustedProxyMtlsExtractor,
     VerifiedClient,
+    extractor_from_json,
 )
 from ..core.limits import (
     MAX_PENDING_REQUESTS_PER_IDENTITY,
@@ -87,7 +88,7 @@ from ..core.limits import (
 from ..core.maintenance import Job, Maintenance
 from ..core.metrics import metrics_reply
 from ..core.migrations import migrate
-from ..core.outcomes import open_case, open_cases_job
+from ..core.outcomes import open_cases_job
 from ..core.passkeys import (
     CHALLENGE_TTL_SECONDS,
     BrokerPasskey,
@@ -95,7 +96,23 @@ from ..core.passkeys import (
     RegistrationResult,
     RegistrationVerifier,
 )
-from ..core.pickup import pickup_view, poll_after_seconds, pve_expired, pve_pickup_deadline
+from ..core.pickup import (
+    DEFAULT_APPROVAL_HOLD_SECONDS,
+    HELD_TEXT,
+    MAX_APPROVAL_HOLD_SECONDS,
+    PVE_NOT_PICKED_UP_SQL,
+    agent_pickup_view,
+    approval_held,
+    hold_end,
+    hold_summary,
+    pickup_view,
+    poll_after_seconds,
+    pve_execution_state,
+    pve_is_pull,
+    pve_picked_up,
+    pve_pickup_deadline,
+    pve_row_expired,
+)
 from ..core.refusals import Refusal, install_refusal_format
 from ..core.registrations import (
     BOOTSTRAP_CLOSED,
@@ -108,16 +125,19 @@ from ..core.registrations import (
     open_bootstrap,
 )
 from ..core.replies import HttpReplies, ReplyCounterLayer
-from ..core.request_body import InputError, JsonObject, install_request_body_rules
+from ..core.request_body import JsonObject, install_request_body_rules
 from ..core.version import COMPONENTS, ComponentVersions
 from ..identity_notices import IdentityNotices
 from ..notifications import (
+    AppriseNotifier,
     DiscordNotifier,
     Notifier,
     NtfyNotifier,
     approval_message,
     describe_error,
+    read_login_file,
     read_token_file,
+    uses_plain_text,
 )
 from ..ui.admin import install_admin_ui
 from ..ui.labels import PveDisplayLabels, load_pve_labels
@@ -130,7 +150,7 @@ from ..ui.operator import (
     validate_session_ttl,
 )
 from ..ui.pages import html_page
-from ..ui.view_models import build_pve_approval_view, html_json_attribute
+from ..ui.view_models import build_pve_approval_view, html_json_attribute, pve_severity
 from ..unifi import (
     GRANT_TTL as UNIFI_GRANT_TTL,
 )
@@ -161,6 +181,8 @@ from .authorization import (
 from .authorization import create_request as broker_create_request
 from .common import is_excluded_action
 from .environment import https_origin
+from .pull import claim_counter, install_pull_routes, result_counter
+from .results import CONFLICT_TEXT, ExecutionReport, record_result
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -169,13 +191,15 @@ from .environment import https_origin
 BROKER_GRANT_TTL_SECONDS = 300  # 5 minutes
 
 _EXPIRY_BATCH_SIZE = 100
-#: The rows for which ``pve_expired`` is true. Each part has its partial index.
-_EXPIRED_SQL = """
+#: The rows for which ``pve_row_expired`` is true. Each part has its partial index. The first comparison is for
+#: the index, and the second one has the last second of each mode.
+_EXPIRED_SQL = f"""
     SELECT request_id, status, expires_at FROM broker_requests
-    WHERE status = 'pending' AND expires_at < :now
+    WHERE status = 'pending' AND expires_at <= :now AND expires_at < :now + (execution_mode IS 'pull')
     UNION ALL
     SELECT request_id, status, expires_at FROM broker_requests
-    WHERE status = 'approved' AND COALESCE(certificate_fetched, 0) = 0 AND expires_at < :now
+    WHERE status = 'approved' AND {PVE_NOT_PICKED_UP_SQL}
+      AND expires_at <= :now AND expires_at < :now + (execution_mode IS 'pull')
     LIMIT :batch
 """
 
@@ -191,6 +215,16 @@ _MISSING_REPORT_SQL = """
     LIMIT :batch
 """
 
+#: The claims of an executor whose grant ended without a result. The partial index has only these, the active
+#: grants and the uncertain results.
+_MISSING_RESULT_SQL = """
+    SELECT request_id, 'no result when the grant ended at ' || grant_expires_at AS summary
+    FROM broker_requests
+    WHERE execution_mode = 'pull' AND claimed_at IS NOT NULL AND outcome_unknown_at IS NULL
+      AND result_state IS NULL AND grant_expires_at <= :now
+    LIMIT :batch
+"""
+
 #: No setting permits the deletion of a younger request. A worker sends its report until 86400 seconds after the
 #: deadline, and a client must not repeat an idempotency key more than one hour after the first call.
 MINIMUM_REQUEST_RETENTION_SECONDS = 2 * 24 * 60 * 60
@@ -198,14 +232,18 @@ MINIMUM_REQUEST_RETENTION_SECONDS = 2 * 24 * 60 * 60
 _RETENTION_MINIMUMS = {"request": MINIMUM_REQUEST_RETENTION_SECONDS, "audit": MINIMUM_RETENTION_SECONDS}
 _RETENTION_BATCH_SIZE = 100
 #: The old requests that nothing needs. No request ends before it was created, so the index of the creation time
-#: finds them. An announced report that is missing keeps its request: it can still arrive, or it becomes a case.
-_PRUNE_SQL = """
+#: finds them. An announced report or the result of a claim that is missing keeps its request: it can still arrive,
+#: or it becomes a case.
+_PRUNE_SQL = f"""
     SELECT request_id FROM broker_requests
     WHERE (created_at IS NULL OR created_at <= :cutoff) AND expires_at <= :cutoff
-      AND (status IN ('denied', 'cancelled', 'expired') OR (status = 'approved' AND certificate_fetched = 1))
+      AND (status IN ('denied', 'cancelled', 'expired') OR (status = 'approved' AND NOT {PVE_NOT_PICKED_UP_SQL}))
       AND (
         outcome_checked_at IS NOT NULL
-        OR (outcome_unknown_at IS NULL AND (report_expected IS NOT 1 OR result_state IS NOT NULL))
+        OR (
+          outcome_unknown_at IS NULL
+          AND ((report_expected IS NOT 1 AND claimed_at IS NULL) OR result_state IS NOT NULL)
+        )
       )
     LIMIT :batch
 """
@@ -218,14 +256,12 @@ APPROVAL_STATES: frozenset[str] = frozenset({"pending", "approved", "denied", "e
 #: Execution-outcome vocabulary of the agent-facing status contract. Approval,
 #: lease fetch and certificate issuance are never an outcome. After the
 #: certificate, the state is ``awaiting_report`` or what the worker reported,
-#: which is a claim and not proof. PVE does not use ``executing``, because the
+#: which is a claim and not proof. A request that an executor claimed is
+#: ``claimed`` until its grant ends. PVE does not use ``executing``, because the
 #: broker does not see the start.
 EXECUTION_STATES: frozenset[str] = frozenset(
-    {"not_executed", "awaiting_report", "executing", "succeeded", "failed", "refused", "uncertain"}
+    {"not_executed", "claimed", "awaiting_report", "executing", "succeeded", "failed", "refused", "uncertain"}
 )
-
-#: The code that the broker stores after two different reports. A worker cannot send it.
-CONFLICTING_REPORTS = "CONFLICTING_REPORTS"
 
 #: A worker sends ``expected`` with its certificate request when it will report the result.
 EXECUTION_REPORT_HEADER = "Execution-Report"
@@ -250,21 +286,6 @@ class CertificateRequest(BaseModel):
     """Other fields, such as a "serial", are ignored: the broker assigns the serial."""
 
     ssh_public_key: str = ""
-
-
-class ExecutionReport(BaseModel):
-    """The result that a worker claims: one state and one short code, and no other text."""
-
-    model_config = ConfigDict(extra="forbid")
-    state: Literal["succeeded", "failed", "refused", "uncertain"]
-    code: Annotated[str, StringConstraints(pattern=r"^[A-Z][A-Z0-9_]{0,63}$")]
-
-    @field_validator("code")
-    @classmethod
-    def check_code(cls, code: str) -> str:
-        if code == CONFLICTING_REPORTS:
-            raise InputError(f"the code {CONFLICTING_REPORTS} is reserved for the broker")
-        return code
 
 
 class CompleteAssertion(BaseModel):
@@ -642,7 +663,7 @@ class BrokerStore(PasskeyStore):
                     raise refusal
             pending = self._connection.execute(
                 """SELECT COUNT(*) FROM broker_requests
-                WHERE status = 'pending' AND expires_at >= ? AND mtls_identity = ?""",
+                WHERE status = 'pending' AND expires_at >= ? + (execution_mode IS 'pull') AND mtls_identity = ?""",
                 (now, client.identity),
             ).fetchone()[0]
             if pending >= MAX_PENDING_REQUESTS_PER_IDENTITY:
@@ -687,8 +708,8 @@ class BrokerStore(PasskeyStore):
     def get_broker_request(self, request_id: str, now: int | None = None) -> dict[str, Any]:
         """Return the full broker request row as a dict, with its ``pickup_state``.
 
-        A pending request, or an approved one whose certificate was never
-        fetched, becomes ``expired`` once read past its deadline. Without this
+        A pending request, or an approved one that nobody picked up,
+        becomes ``expired`` once read past its deadline. Without this
         nothing ever reached a terminal state, and the worker polled dead
         requests until it exhausted its status rate limit.
 
@@ -703,23 +724,22 @@ class BrokerStore(PasskeyStore):
             if row is None:
                 raise RefusedError("request not found", Code.REQUEST_NOT_FOUND)
             request = dict(row)
-            picked_up = bool(request["certificate_fetched"])
-            if pve_expired(request["status"], request["expires_at"], now, picked_up=picked_up):
+            if pve_row_expired(request, now):
                 with nullcontext() if self._connection.in_transaction else self.transaction():
                     expired = self._expire(request_id, request["status"], request["expires_at"], now)
                 if not expired:
                     # Another process changed the request after the read.
                     return self.get_broker_request(request_id, now)
                 request["status"] = "expired"
-        return request | pickup_view(
-            request["status"], request["pickup_deadline"], picked_up=bool(request["certificate_fetched"])
-        )
+        picked_up = pve_picked_up(request)
+        held = approval_held(request["status"], request["hold_until"], now, picked_up=picked_up)
+        return request | pickup_view(request["status"], request["pickup_deadline"], picked_up=picked_up, held=held)
 
     def _expire(self, request_id: str, status: str, expires_at: int, now: int) -> bool:
         """Store the expiry and its event, unless the request changed. The caller has a transaction."""
         expired = self._connection.execute(
             "UPDATE broker_requests SET status = 'expired' "
-            "WHERE request_id = ? AND status = ? AND expires_at = ? AND COALESCE(certificate_fetched, 0) = 0",
+            f"WHERE request_id = ? AND status = ? AND expires_at = ? AND {PVE_NOT_PICKED_UP_SQL}",
             (request_id, status, expires_at),
         )
         if expired.rowcount != 1:
@@ -749,6 +769,17 @@ class BrokerStore(PasskeyStore):
             raise RefusedError(
                 "only the original requester identity and source can access this request", Code.ACCESS_DENIED
             )
+
+    @staticmethod
+    def _require_no_hold(request: dict[str, Any]) -> None:
+        if request["pickup_state"] == "held":
+            raise RefusedError(HELD_TEXT, Code.REQUEST_STATE_CONFLICT)
+
+    @staticmethod
+    def _require_ssh(request: dict[str, Any]) -> None:
+        """Refuse the lease, certificate and report routes of the worker for a request of another mode."""
+        if request["execution_mode"] not in (None, "ssh"):
+            raise RefusedError("this request is not for execution through SSH", Code.EXECUTION_MODE_MISMATCH)
 
     def begin_authentication(self, request_id: str, now: int | None = None) -> tuple[bytes, list[BrokerPasskey]]:
         """Create a WebAuthn authentication challenge for a pending request.
@@ -787,12 +818,15 @@ class BrokerStore(PasskeyStore):
         verifier: AssertionVerifier,
         lease_factory: LeaseFactory,
         now: int | None = None,
+        *,
+        hold_seconds: int = 0,
     ) -> None:
         """Approve a request via WebAuthn, creating a signed capability lease.
 
         The browser caller receives only a status — the lease is stored and
         must be fetched separately through the mTLS lease endpoint. The pickup
-        deadline is set here and never outlasts the lease.
+        deadline is set here and never outlasts the lease. So is the end of the
+        hold, if the severity of the stored operation needs one.
         """
         with (
             self._stored_expiry(request_id, now),
@@ -841,13 +875,14 @@ class BrokerStore(PasskeyStore):
                 raise CeremonyError("request is not awaiting approval", Code.REQUEST_STATE_CONFLICT)
             if lease.expires_at < now:
                 raise CeremonyError("lease has expired", Code.REQUEST_EXPIRED)
-            pickup_deadline = pve_pickup_deadline(request["expires_at"], now, lease.expires_at)
+            hold_until = hold_end(pve_severity(request["action"]), hold_seconds, now)
+            pickup_deadline = pve_pickup_deadline(request["expires_at"], now, lease.expires_at, hold_until)
             self._connection.execute(
                 """UPDATE broker_requests SET
                     status = 'approved', approved_by = ?,
                     approved_admin_id = ?, approved_passkey = ?,
                     lease_id = ?, lease_json = ?,
-                    expires_at = ?, pickup_deadline = ?
+                    expires_at = ?, pickup_deadline = ?, hold_until = ?
                 WHERE request_id = ?""",
                 (
                     passkey.operator,
@@ -857,6 +892,7 @@ class BrokerStore(PasskeyStore):
                     lease_json,
                     pickup_deadline,
                     pickup_deadline,
+                    hold_until,
                     request_id,
                 ),
             )
@@ -864,7 +900,8 @@ class BrokerStore(PasskeyStore):
                 self,
                 request_id,
                 "request_approved",
-                f"approved by {passkey.operator}, lease {lease.lease_id}, fingerprint {canonical.ssh_fingerprint}",
+                f"approved by {passkey.operator}, lease {lease.lease_id}, fingerprint {canonical.ssh_fingerprint}"
+                + hold_summary(hold_until),
                 now,
             )
 
@@ -887,22 +924,28 @@ class BrokerStore(PasskeyStore):
             )
 
     def cancel(self, request_id: str, client: VerifiedClient, now: int | None = None) -> None:
-        """Cancel a pending request.  Only the original mTLS requester can cancel."""
+        """Cancel a pending request.  Only the original mTLS requester can cancel.
+
+        The requester reads ``pending`` also during the hold after an approval,
+        and can then still cancel. Without its deadline, the approval does not
+        look like one that an operator withdrew.
+        """
         with self._decision(request_id, now):
             now = now if now is not None else int(time.time())
             request = self.get_broker_request(request_id, now)
             self._require_original_client(request, client)
-            if request["status"] != "pending":
+            held = request["pickup_state"] == "held"
+            if request["status"] != "pending" and not held:
                 raise RefusedError("request cannot be cancelled", Code.REQUEST_STATE_CONFLICT)
             self._connection.execute(
-                "UPDATE broker_requests SET status = 'cancelled' WHERE request_id = ?",
+                "UPDATE broker_requests SET status = 'cancelled', pickup_deadline = NULL WHERE request_id = ?",
                 (request_id,),
             )
             append_event(
                 self,
                 request_id,
                 "request_cancelled",
-                f"cancelled by {client.identity}",
+                f"cancelled by {client.identity}" + (" during the hold of the approval" if held else ""),
                 now,
             )
 
@@ -915,10 +958,12 @@ class BrokerStore(PasskeyStore):
             now = now if now is not None else int(time.time())
             request = self.get_broker_request(request_id, now)
             self._require_original_client(request, client)
+            self._require_ssh(request)
             if request["status"] == "expired":
                 raise RefusedError("request has expired", Code.REQUEST_EXPIRED)
             if request["status"] != "approved":
                 raise RefusedError("request is not approved", Code.REQUEST_STATE_CONFLICT)
+            self._require_no_hold(request)
             if request["expires_at"] < now:
                 raise RefusedError("lease has expired", Code.REQUEST_EXPIRED)
             if request["lease_json"] is None:
@@ -963,12 +1008,14 @@ class BrokerStore(PasskeyStore):
             checked_at = now if now is not None else int(time.time())
             request = self.get_broker_request(request_id, checked_at)
             self._require_original_client(request, client)
+            self._require_ssh(request)
             if request["status"] == "expired" or (
                 request["status"] == "approved" and request["expires_at"] < checked_at
             ):
                 raise RefusedError("request has expired", Code.REQUEST_EXPIRED)
             if request["status"] != "approved":
                 raise RefusedError("request is not approved", Code.REQUEST_STATE_CONFLICT)
+            self._require_no_hold(request)
             if request["lease_json"] is None:
                 raise RefusedError("no active lease", Code.REQUEST_STATE_CONFLICT)
             if json.loads(request["lease_json"])["expires_at"] < checked_at:
@@ -1027,31 +1074,16 @@ class BrokerStore(PasskeyStore):
             now = now if now is not None else int(time.time())
             request = self.get_broker_request(request_id, now)
             self._require_original_client(request, client)
+            self._require_ssh(request)
             if not request["certificate_fetched"]:
                 raise RefusedError(
                     "the certificate of this request was not fetched", Code.REQUEST_STATE_CONFLICT
                 )
-            stored = (request["result_state"], request["result_code"])
-            conflict = stored not in ((None, None), (state, code))
-            if stored == (None, None):
-                self._store_result(request_id, state, code, now)
-                append_event(self, request_id, "execution_reported", f"{state}: {code}", now)
-            elif conflict and stored[1] != CONFLICTING_REPORTS:
-                self._store_result(request_id, "uncertain", CONFLICTING_REPORTS, now)
-                summary = f"{stored[0]}: {stored[1]}, then {state}: {code}"
-                append_event(self, request_id, "execution_report_conflict", summary, now)
+            conflict = record_result(self, request, state, code, now)
             request = self.get_broker_request(request_id, now)
-            if request["result_state"] == "uncertain":
-                open_case(self, "pve", request_id, f"the stored result is uncertain: {request['result_code']}", now)
         if conflict:
-            raise RefusedError("the report differs from an earlier report", Code.RESULT_CONFLICT)
+            raise RefusedError(CONFLICT_TEXT, Code.RESULT_CONFLICT)
         return request
-
-    def _store_result(self, request_id: str, state: str, code: str, now: int) -> None:
-        self._connection.execute(
-            "UPDATE broker_requests SET result_state = ?, result_code = ?, reported_at = ? WHERE request_id = ?",
-            (state, code, now, request_id),
-        )
 
     def _reconstruct_canonical(self, request: dict[str, Any]) -> CanonicalRequest:
         """Rebuild a ``CanonicalRequest`` from stored field values."""
@@ -1099,35 +1131,38 @@ def _agent_status_view(row: dict[str, Any]) -> dict[str, Any]:
     """Build the agent-facing status contract for one broker request.
 
     The view keeps the approval lifecycle (``status``) and the execution
-    outcome (``execution_state``) distinct. The outcome is what the worker
-    reported, so ``execution_report`` marks it as not verified. An unknown
-    stored value fails closed instead of leaking to the agent.
+    outcome (``execution_state``) distinct. During the hold after an approval,
+    the ``status`` stays ``pending``. The outcome is what the worker
+    reported, so ``execution_report`` marks it as not verified. Only a result
+    of the executor that claimed the request is verified. An unknown stored
+    value fails closed instead of leaking to the agent.
     """
     status = row["status"]
     if status not in APPROVAL_STATES:
         raise RefusedError("unknown broker request state", Code.REQUEST_STATE_CONFLICT)
-    picked_up = bool(row["certificate_fetched"])
-    execution_state = (row["result_state"] or "awaiting_report") if picked_up else "not_executed"
+    execution_state = pve_execution_state(row, int(time.time()))
     if execution_state not in EXECUTION_STATES:
         raise RefusedError("broker execution state is outside the status contract", Code.REQUEST_STATE_CONFLICT)
+    report = None
+    if row["result_state"] is not None:
+        report = {"code": row["result_code"], "reported_at": row["reported_at"], "verified": False}
+        if pve_is_pull(row):
+            report |= {"verified": row["result_verified"] == 1, "execution_source": "executor"}
+    pickup = agent_pickup_view(status, row, row["hold_until"])
     return {
         "request_id": row["request_id"],
         "action": row["action"],
         "ct_id": row["ct_id"],
         "reason": row["reason"],
-        "status": status,
         "execution_state": execution_state,
-        "execution_report": None
-        if row["result_state"] is None
-        else {"code": row["result_code"], "reported_at": row["reported_at"], "verified": False},
+        "execution_report": report,
         "expires_at": row["expires_at"],
         "ssh_fingerprint": row["ssh_fingerprint"],
         "digest": row["digest"],
-        "certificate_fetched": picked_up,
-        "pickup_state": row["pickup_state"],
-        "pickup_deadline": row["pickup_deadline"],
+        "certificate_fetched": bool(row["certificate_fetched"]),
+        **pickup,
         "poll_after_seconds": poll_after_seconds(
-            status, execution_state, picked_up=picked_up, report_expected=bool(row["report_expected"])
+            status, execution_state, picked_up=pve_picked_up(row), report_expected=bool(row["report_expected"])
         ),
     }
 
@@ -1141,8 +1176,8 @@ def _browser_status(row: dict[str, Any]) -> dict[str, Any]:
         "report_state": row["result_state"],
         "poll_after_seconds": poll_after_seconds(
             row["status"],
-            row["result_state"] or "awaiting_report",
-            picked_up=bool(row["certificate_fetched"]),
+            pve_execution_state(row, int(time.time())),
+            picked_up=pve_picked_up(row),
             report_expected=bool(row["report_expected"]),
         ),
     }
@@ -1168,6 +1203,11 @@ def _notify(notifier: Notifier, store: BrokerStore, request_id: str, content: st
 def missing_report_job(store: BrokerStore) -> Job:
     """Open the case of one batch of requests whose announced report did not arrive in each step."""
     return open_cases_job(store, "pve", _MISSING_REPORT_SQL, wait=_REPORT_WAIT_SECONDS)
+
+
+def missing_result_job(store: BrokerStore) -> Job:
+    """Open the case of one batch of claimed requests whose grant ended without a result in each step."""
+    return open_cases_job(store, "pve", _MISSING_RESULT_SQL)
 
 
 def request_retention_job(store: BrokerStore, retention_seconds: int) -> Job:
@@ -1209,6 +1249,7 @@ def create_broker_app(
     cert_signer: CaCertificateSigner | None = None,
     *,
     policy: Policy,
+    executor_extractor: MtlsIdentityExtractor | None = None,
     notifier: Notifier | None = None,
     lifespan: Any = None,
     unifi_policy: UniFiPolicy | None = None,
@@ -1221,6 +1262,7 @@ def create_broker_app(
     audit_retention_seconds: int | None = None,
     admin_management_enabled: bool = False,
     passkey_legacy_algorithms: bool = False,
+    approval_hold_seconds: int = 0,
 ) -> FastAPI:
     """Create the broker FastAPI application.
 
@@ -1254,6 +1296,9 @@ def create_broker_app(
     policy:
         Which typed actions and containers may be requested.  Required: there
         is no permissive default.
+    executor_extractor:
+        Knows the PVE executors, which must have other identities than each
+        requester. Without it, the executor routes do not exist.
     notifier:
         Sends each new request's approval link and a notice of each identity
         change to the operator.  ``None`` disables both. FastAPI owns the
@@ -1282,12 +1327,18 @@ def create_broker_app(
     passkey_legacy_algorithms:
         Also offer ES256 and EdDSA for a passkey that an admin adds. The
         bootstrap enrollment and a recovery always offer them.
+    approval_hold_seconds:
+        Time from 0 to 30 after the approval of a sensitive operation, of either
+        provider, in which nobody can pick it up. 0 is no hold. The environment
+        factory uses 15 if the setting is missing.
     """
     if store is None or signer is None:
         raise ValueError("an explicit store and lease signer are required")
     for name, seconds in (("request", pve_request_retention_seconds), ("audit", audit_retention_seconds)):
         if seconds is not None and seconds < _RETENTION_MINIMUMS[name]:
             raise ValueError(_retention_too_short(name))
+    if type(approval_hold_seconds) is not int or not 0 <= approval_hold_seconds <= MAX_APPROVAL_HOLD_SECONDS:
+        raise ValueError(f"the approval hold must be an integer from 0 to {MAX_APPROVAL_HOLD_SECONDS}")
     migrate(store)
     store.adopt_passkeys()
     effective_pve_labels = pve_labels if pve_labels is not None else PveDisplayLabels()
@@ -1303,6 +1354,7 @@ def create_broker_app(
         store.expire_requests,
         request_expiry_job(store),
         missing_report_job(store),
+        missing_result_job(store),
         unknown_outcome_job(store),
     ]
     if unifi_policy is not None:
@@ -1337,7 +1389,7 @@ def create_broker_app(
 
     refuse = refusal(limiter)
     agent_extractors = [extractor]
-    component_versions = ComponentVersions()
+    component_versions = ComponentVersions(pve_executors=executor_extractor is not None)
 
     def note_pve_version(client: VerifiedClient, request: Request) -> None:
         component_versions.note(client.identity, request.headers, allowed_components=COMPONENTS)
@@ -1424,7 +1476,7 @@ def create_broker_app(
                 expires_at=row["expires_at"],
                 approval_url=approval_url,
                 ct_label=effective_pve_labels.ct_label(row["ct_id"]),
-                plain=notifier.backend == "ntfy",
+                plain=uses_plain_text(notifier),
             )
             background_tasks.add_task(_notify, notifier, store, request_id, content)
         note_pve_version(client, request)
@@ -1704,7 +1756,9 @@ def create_broker_app(
     ) -> dict[str, str]:
         require_origin(request)
         try:
-            store.approve(request_id, body.credential, verifier, lease_factory)
+            store.approve(
+                request_id, body.credential, verifier, lease_factory, hold_seconds=approval_hold_seconds
+            )
         except ValueError as exc:
             raise _http_error(exc) from exc
         # Browser receives status only — never the lease or certificate data.
@@ -1735,6 +1789,7 @@ def create_broker_app(
             pve_labels=effective_pve_labels,
             now=now,
             grant_ttl_seconds=BROKER_GRANT_TTL_SECONDS,
+            hold_seconds=approval_hold_seconds,
         )
         view_model |= _browser_status(req)
         return html_page(
@@ -1761,6 +1816,13 @@ def create_broker_app(
             raise Refusal(404, Code.REQUEST_NOT_FOUND, "not found") from exc
         return _browser_status(req)
 
+    pve_claims, pve_results = claim_counter(), result_counter()
+    if executor_extractor is not None:
+        agent_extractors.append(executor_extractor)
+        install_pull_routes(
+            app, store, signer, policy, executor_extractor, limiter, refuse, component_versions, pve_claims,
+            pve_results,
+        )
     if unifi_policy is not None:
         def notify_unifi(request_id: str, message: str) -> None:
             if notifier is not None:
@@ -1769,8 +1831,9 @@ def create_broker_app(
         agent_extractors += install_unifi_routes(
             app, store, signer, verifier, limiter, refuse, unifi_policy, unifi_operator_token,
             rp_id, origin, APPROVAL_HTML_TEMPLATE, notify_unifi,
-            plain_notices=notifier is not None and notifier.backend == "ntfy",
+            plain_notices=uses_plain_text(notifier),
             component_versions=component_versions,
+            hold_seconds=approval_hold_seconds,
         )
     install_operator_ui(
         app,
@@ -1813,7 +1876,11 @@ def create_broker_app(
             token=monitoring_token,
             pages={
                 "/ready": readiness.reply,
-                "/metrics": lambda: metrics_reply(store, readiness, replies, maintenance, component_versions),
+                "/metrics": lambda: metrics_reply(
+                    store, readiness, replies, maintenance, component_versions,
+                    pve_claims.samples() if executor_extractor is not None else None,
+                    pve_results.samples() if executor_extractor is not None else None,
+                ),
             },
         )
         app.add_middleware(ReplyCounterLayer, replies=replies)
@@ -1865,6 +1932,31 @@ def _boolean_setting(name: str) -> bool:
         return False
     # The value is not echoed: a credential can land in the wrong variable.
     raise RuntimeError(f"{name} is invalid: it must be true, false, 0, no, off or empty")
+
+
+def _integer_setting(name: str, default: int, minimum: int, maximum: int) -> int:
+    """Read an integer setting. Without a value, it is *default*."""
+    raw = os.environ.get(name, "")
+    if not raw:
+        return default
+    with suppress(ValueError):
+        value = int(raw)
+        if str(value) == raw.strip() and minimum <= value <= maximum:
+            return value
+    # The value is not echoed: a credential can land in the wrong variable.
+    raise RuntimeError(f"{name} is invalid: it must be a plain integer from {minimum} to {maximum}")
+
+
+def _mtls_identities(variable: str) -> tuple[set[str], TrustedProxyMtlsExtractor | None]:
+    """Read the identities of one role and their addresses. Without the setting, the role has no identity."""
+    raw = os.environ.get(variable, "")
+    if not raw:
+        return set(), None
+    try:
+        extractor = extractor_from_json(raw)
+    except ValueError as reason:
+        raise RuntimeError(f"{variable} {reason}") from None
+    return set(extractor.identities), extractor
 
 
 def read_settings() -> tuple[Path, dict[str, Any]]:
@@ -1930,40 +2022,15 @@ def read_settings() -> tuple[Path, dict[str, Any]]:
             raise RuntimeError(
                 f"UNIFI_BROKER_OPERATOR_PROXY_TOKEN must have at least {OPERATOR_TOKEN_MIN_LENGTH} characters"
             )
-    mtls_clients_json = os.environ.get("PVE_BROKER_MTLS_CLIENTS_JSON", "")
-    extractor: MtlsIdentityExtractor = RejectingExtractor()
-    if mtls_clients_json:
-        try:
-            expected_clients = json.loads(mtls_clients_json, object_pairs_hook=unique_names)
-        except (ValueError, RecursionError):
-            raise RuntimeError(
-                "PVE_BROKER_MTLS_CLIENTS_JSON is invalid: it must be a JSON object without a duplicate name"
-            ) from None
-
-        # A value is one address or a list of them. The list form exists because
-        # one identity can legitimately serve two hosts during a controller
-        # handover -- see TrustedProxyMtlsExtractor. This validator has to allow
-        # it too: it runs first, so a str-only check here would reject the list
-        # before the extractor ever saw it and make that support unreachable.
-        def _valid(sources: object) -> bool:
-            if isinstance(sources, str):
-                return True
-            return isinstance(sources, list) and bool(sources) and all(isinstance(item, str) for item in sources)
-
-        if not isinstance(expected_clients, dict) or not all(
-            isinstance(identity, str) and _valid(sources) for identity, sources in expected_clients.items()
-        ):
-            raise RuntimeError("PVE_BROKER_MTLS_CLIENTS_JSON must map identities to an IP or a non-empty list of IPs")
-        if unifi_policy is not None and set(expected_clients).intersection(
-            {*unifi_policy.requesters, unifi_policy.executor}
-        ):
-            raise RuntimeError("PVE and UniFi mTLS identities must be disjoint")
-        try:
-            extractor = TrustedProxyMtlsExtractor(expected_clients)
-        except ValueError:
-            raise RuntimeError(
-                "PVE_BROKER_MTLS_CLIENTS_JSON is invalid: it needs at least one identity, and only IP addresses"
-            ) from None
+    unifi_identities = {*unifi_policy.requesters, unifi_policy.executor} if unifi_policy is not None else set()
+    clients, extractor = _mtls_identities("PVE_BROKER_MTLS_CLIENTS_JSON")
+    if clients & unifi_identities:
+        raise RuntimeError("PVE and UniFi mTLS identities must be disjoint")
+    executors, executor_extractor = _mtls_identities("PVE_BROKER_EXECUTORS_JSON")
+    if executors & (clients | unifi_identities):
+        raise RuntimeError(
+            "PVE_BROKER_EXECUTORS_JSON is invalid: an executor must not be a PVE requester or a UniFi identity"
+        )
 
     cert_signer: CaCertificateSigner | None = None
     if ca_key_path:
@@ -1974,13 +2041,15 @@ def read_settings() -> tuple[Path, dict[str, Any]]:
 
     # The value is not echoed: a credential can land in the wrong variable.
     backend = os.environ.get("PVE_BROKER_NOTIFY_BACKEND", "") or "discord"
-    if backend not in ("discord", "ntfy"):
-        raise RuntimeError("PVE_BROKER_NOTIFY_BACKEND is invalid: it must be discord or ntfy")
+    if backend not in ("discord", "ntfy", "apprise"):
+        raise RuntimeError("PVE_BROKER_NOTIFY_BACKEND is invalid: it must be discord, ntfy or apprise")
     token_path = os.environ.get("PVE_BROKER_NOTIFY_TOKEN_FILE", "")
-    if token_path and backend != "ntfy":
-        raise RuntimeError("PVE_BROKER_NOTIFY_TOKEN_FILE needs PVE_BROKER_NOTIFY_BACKEND=ntfy, or remove the file")
+    if token_path and backend == "discord":
+        raise RuntimeError(
+            "PVE_BROKER_NOTIFY_TOKEN_FILE needs PVE_BROKER_NOTIFY_BACKEND=ntfy or apprise, or remove the file"
+        )
     try:
-        token = read_token_file(token_path)
+        token = read_login_file(token_path) if backend == "apprise" else read_token_file(token_path)
     except ValueError as exc:
         raise RuntimeError(f"PVE_BROKER_NOTIFY_TOKEN_FILE is invalid: {exc}") from None
     # A path, never the URL itself: the webhook URL is a credential.
@@ -1989,6 +2058,8 @@ def read_settings() -> tuple[Path, dict[str, Any]]:
     try:
         if backend == "ntfy":
             notifier = NtfyNotifier.from_file(webhook_path, token)
+        elif backend == "apprise":
+            notifier = AppriseNotifier.from_file(webhook_path, token)
         else:
             notifier = DiscordNotifier.from_file(webhook_path)
     except ValueError as exc:
@@ -2005,19 +2076,13 @@ def read_settings() -> tuple[Path, dict[str, Any]]:
             reason = "the file cannot be read as JSON" if exc.__cause__ else str(exc)
             raise RuntimeError(f"PVE_BROKER_LABELS_FILE is invalid: {reason}") from None
 
-    operator_ttl_raw = os.environ.get("PVE_BROKER_OPERATOR_SESSION_TTL_SECONDS", "")
-    operator_session_ttl = DEFAULT_OPERATOR_SESSION_TTL_SECONDS
-    if operator_ttl_raw:
-        try:
-            parsed_ttl = int(operator_ttl_raw)
-            if str(parsed_ttl) != operator_ttl_raw.strip():
-                raise ValueError("must be a plain integer")
-            operator_session_ttl = validate_session_ttl(parsed_ttl)
-        except ValueError:
-            raise RuntimeError(
-                "PVE_BROKER_OPERATOR_SESSION_TTL_SECONDS is invalid: it must be a plain integer from "
-                f"{MIN_OPERATOR_SESSION_TTL_SECONDS} to {MAX_OPERATOR_SESSION_TTL_SECONDS}"
-            ) from None
+    operator_session_ttl = _integer_setting(
+        "PVE_BROKER_OPERATOR_SESSION_TTL_SECONDS", DEFAULT_OPERATOR_SESSION_TTL_SECONDS,
+        MIN_OPERATOR_SESSION_TTL_SECONDS, MAX_OPERATOR_SESSION_TTL_SECONDS,
+    )
+    approval_hold = _integer_setting(
+        "PVE_BROKER_APPROVAL_HOLD_SECONDS", DEFAULT_APPROVAL_HOLD_SECONDS, 0, MAX_APPROVAL_HOLD_SECONDS
+    )
 
     retentions: dict[str, int] = {}
     for name, minimum in _RETENTION_MINIMUMS.items():
@@ -2052,6 +2117,7 @@ def read_settings() -> tuple[Path, dict[str, Any]]:
     return Path(database_path), {
         "signer": signer,
         "extractor": extractor,
+        "executor_extractor": executor_extractor,
         "cert_signer": cert_signer,
         "rp_id": rp_id,
         "origin": origin,
@@ -2069,6 +2135,7 @@ def read_settings() -> tuple[Path, dict[str, Any]]:
         "audit_retention_seconds": retentions.get("audit"),
         "admin_management_enabled": admin_management,
         "passkey_legacy_algorithms": legacy_algorithms,
+        "approval_hold_seconds": approval_hold,
     }
 
 

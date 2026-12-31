@@ -63,7 +63,7 @@ This protocol directly reuses the claim/grant/recovery structure of `privilege_b
 `GET /v1/pve/work`:
 
 - Reads the optional header `X-PVE-Executor-Capabilities` (comma-separated closed capability tokens, e.g. `ct.lifecycle`, `ct.snapshot`, `vm.lifecycle`, `vm.snapshot`, `node.service`). Duplicate headers, unknown tokens, or malformed values fail closed with `400` (`Code.INVALID_REQUEST`). An absent header defaults to baseline `{"ct.lifecycle"}` (mirroring UniFi's absent-capability baseline).
-- Capability headers **only filter work discovery**. Both the broker (at `claim` and `recovery`) and the executor (before dispatch) independently enforce Policy v3 and capability checks.
+- Capability headers **only filter work discovery**. Both the broker (at `claim`) and the executor (before dispatch) independently enforce Policy v3 and capability checks. At `recovery` the broker evaluates both checks but never refuses because of them: the operation can already have run, and a refusal after a policy change would hide an unknown outcome from the only executor that can report it. The reply is `{"proposal": <canonical proposal object>, "read_back_permitted": <bool>}`; with `false`, the executor must not read the target and reports from its `ClaimStore` and the status of its own UPID, or `uncertain`. `result` depends on neither check.
 - Returns JSON:
 
 ```json
@@ -122,10 +122,10 @@ Partial indexes (mirrors `unifi_broker_requests`):
 
 | Mode | Pickup / Claim | Stored result | `execution_state` | `pickup_state` | `poll_after_seconds` |
 | --- | --- | --- | --- | --- | --- |
-| `ssh` | `certificate_fetched = 0` | None | `not_executed` | `waiting` (if approved) / `expired_unused` / `null` | `5` (pending/waiting) / `null` |
+| `ssh` | `certificate_fetched = 0` | None | `not_executed` | `waiting` (if approved) / `expired_unused` / `withdrawn` / `null` | `5` (pending/waiting) / `null` |
 | `ssh` | `certificate_fetched = 1` | None | `awaiting_report` | `picked_up` | `15` if `report_expected` else `null` |
 | `ssh` | `certificate_fetched = 1` | Set | Reported state (`verified: false`) | `picked_up` | `null` |
-| `pull` | `claimed_at IS NULL` | None | `not_executed` | `waiting` (if approved) / `expired_unused` / `null` | `5` (pending/waiting) / `null` |
+| `pull` | `claimed_at IS NULL` | None | `not_executed` | `waiting` (if approved) / `expired_unused` / `withdrawn` / `null` | `5` (pending/waiting) / `null` |
 | `pull` | `claimed_at IS NOT NULL`, `now < grant_expires_at` | None | `claimed` (broker recorded a claim; NOT confirmed dispatch start) | `picked_up` | `15` |
 | `pull` | `claimed_at IS NOT NULL`, `now >= grant_expires_at` | None | `awaiting_report` (case opened via `unknown_outcome_job` -> `outcome_unknown_at`) | `picked_up` | `null` |
 | `pull` | `claimed_at IS NOT NULL` | Set | Reported state (`verified: true`, `execution_source: "executor"`) | `picked_up` | `null` |
@@ -169,8 +169,8 @@ WHERE request_id = :request_id
 
 - `fetch_certificate_gate` refuses with `409` (`Code.EXECUTION_MODE_MISMATCH`) when `execution_mode = 'pull'` and `409` (`Code.REQUEST_STATE_CONFLICT`) when `claimed_at IS NOT NULL`.
 - Pull `claim` refuses with `409` (`Code.EXECUTION_MODE_MISMATCH`) when `COALESCE(execution_mode, 'ssh') != 'pull'` and `409` (`Code.REQUEST_STATE_CONFLICT`) when `COALESCE(certificate_fetched, 0) != 0`.
-- Requester cancellation of `pending` requests and operator withdrawal of `pending` or unclaimed `approved` requests (`status = 'cancelled'`) execute a single conditional `UPDATE` inside `store.transaction()`:
-  `WHERE request_id = :id AND status IN ('pending', 'approved') AND claimed_at IS NULL AND COALESCE(certificate_fetched, 0) = 0 AND expires_at > :now` (for requester cancel: `status = 'pending'`; for operator withdrawal: `pending` or unclaimed `approved`).
+- Requester cancellation of `pending` requests and operator withdrawal of unclaimed `approved` requests (`status = 'cancelled'`) execute a single conditional `UPDATE` inside `store.transaction()`:
+  `WHERE request_id = :id AND status = 'approved' AND claimed_at IS NULL AND COALESCE(certificate_fetched, 0) = 0 AND expires_at > :now` (for requester cancel: `status = 'pending'`). An operator ends a `pending` request with the present denial. A withdrawn request has `pickup_state = 'withdrawn'`. Until the SSH boundary is aligned, the withdrawal of an `ssh` request uses the present SSH rule (`expires_at >= :now`).
 - SQLite serializes `UPDATE` statements across threads and processes, so withdrawal, SSH certificate issuance, and pull claim are mutually exclusive: at most one transitions the row and the losers get `409` (`Code.REQUEST_STATE_CONFLICT`).
 
 ### 1.4 `pve-grant-v1` Signed Grant Envelope
@@ -227,7 +227,7 @@ Bounded-cardinality Prometheus metrics (fixed label values only; zero `request_i
 - `privilege_broker_pve_claims_total{outcome="claimed|conflict|expired|refused"}` (broker)
 - `privilege_broker_pve_results_total{state="succeeded|failed|refused|uncertain|conflict"}` (broker)
 - `privilege_broker_component_last_call_timestamp_seconds{component="pve-executor"}` (broker, via `ComponentVersions` fixed label)
-- `privilege_broker_pve_read_requests_total{tier="R0|R1",outcome="ok|refused|truncated|sensitive_blocked|unavailable"}` (standalone read lane metrics endpoint only; never shares broker signing keys or DB)
+- `privilege_broker_pve_read_requests_total{action="...",outcome="ok|refused|truncated|sensitive_blocked|unavailable|limited|unverified"}` (standalone read lane metrics endpoint only; never shares broker signing keys or DB). `action` is from the closed list of `R0` and `R1` actions, or `other`, and gives the tier; `limited` is a call above the request limit, and `unverified` is a call without a verified identity
 
 ## 2. Dual Execution Backend (`privilege-broker-pve-executor`)
 

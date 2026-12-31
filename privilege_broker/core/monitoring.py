@@ -19,12 +19,12 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .store import Store
-
 if TYPE_CHECKING:
     from starlette.datastructures import Headers
     from starlette.responses import Response
     from starlette.types import ASGIApp, Receive, Scope, Send
+
+    from .store import Store
 
 MIN_TOKEN_LENGTH = 32
 #: A small commit succeeds on a full disk, because it needs no new page.
@@ -61,6 +61,15 @@ def load_token(path: Path) -> str:
 def _require_token(token: str) -> None:
     if len(token) < MIN_TOKEN_LENGTH or not all("!" <= char <= "~" for char in token):
         raise ValueError(f"the token must have at least {MIN_TOKEN_LENGTH} printable ASCII characters and no spaces")
+
+
+def has_token(headers: Headers, token: str) -> bool:
+    """Check the one ``Authorization`` header. Only the ``getlist`` method of *headers* is used."""
+    values = headers.getlist("authorization")
+    if len(values) != 1:
+        return False
+    scheme, _, given = values[0].partition(" ")
+    return scheme.lower() == "bearer" and hmac.compare_digest(given.encode("latin-1"), token.encode("ascii"))
 
 
 def check_database(store: Store) -> str:
@@ -156,7 +165,7 @@ class MonitoringLayer:
     def __init__(self, app: ASGIApp, *, token: str, pages: Mapping[str, Callable[[], Response]]) -> None:
         _require_token(token)
         self._app = app
-        self._token = token.encode("ascii")
+        self._token = token
         self._pages = dict(pages)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -167,17 +176,10 @@ class MonitoringLayer:
             scope["type"] != "http"
             or scope["method"] != "GET"
             or scope["path"] not in self._pages
-            or not self._authorized(Headers(scope=scope))
+            or not has_token(Headers(scope=scope), self._token)
         ):
             await self._app(scope, receive, send)
             return
         scope[PAGE_KEY] = scope["path"]
         reply = await run_in_threadpool(self._pages[scope["path"]])
         await reply(scope, receive, send)
-
-    def _authorized(self, headers: Headers) -> bool:
-        values = headers.getlist("authorization")
-        if len(values) != 1:
-            return False
-        scheme, _, token = values[0].partition(" ")
-        return scheme.lower() == "bearer" and hmac.compare_digest(token.encode("latin-1"), self._token)

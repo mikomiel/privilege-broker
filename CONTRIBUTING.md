@@ -40,8 +40,9 @@ messages. A check reads the whole history; see
 - The workflow files define no approval step for these checks. GitHub settings,
   which are not in this repository, can hold a run until the maintainer approves
   it.
-- The checks `checks`, `public-content`, `dependency-review`, `go` and `review`
-  are required. Your branch must be up to date with `main`.
+- The checks `checks`, `checks-python-3.11`, `build`, `previous-release`,
+  `public-content`, `dependency-review`, `go` and `review` are required. Your
+  branch must be up to date with `main`.
 - `review` stays pending until the exact head commit is approved. A requested
   change blocks it. After each push, a new approval is necessary.
 - The automation merges a pull request only when every changed file is a
@@ -96,8 +97,9 @@ uv run python scripts/check_estate_identifiers.py
 git diff --check
 ```
 
-For a faster local loop, run the tests on four workers. CI runs the serial
-command above.
+For a faster local loop, run the tests on four workers. CI runs the complete
+suite with `-n auto`, one worker for each processor of the runner. So a test must
+not depend on another test or on the order.
 
 ```sh
 uv run python -m pytest -q -n 4

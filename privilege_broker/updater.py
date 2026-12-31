@@ -72,6 +72,7 @@ _NOT_REPEATED += ["--volumes-from", "--workdir"]
 _FLAGS = ("", "ro", "rw", "z")  # Of a volume that a helper can also mount.
 _PODMAN_SECONDS = 60
 _COSIGN_SECONDS = 300
+_COSIGN_ATTEMPTS = 3  # The registry can fail to give a stored attestation for a short time.
 _PULL_SECONDS = 900
 _COMMAND_SECONDS = 300  # A command of an image, systemctl and sync.
 _BACKUP_SECONDS = 600
@@ -130,6 +131,10 @@ _STDERR_LIMIT = 65536
 
 class WorkInProgress(UpdaterError):
     """Somebody waits for a decision, a pickup or a grant, so the update waits."""
+
+
+class _ToolFailed(UpdaterError):
+    """A tool ran and ended with a status that is a failure."""
 
 
 class _TrialOpened(UpdaterError):
@@ -300,7 +305,7 @@ def _failure(step: str, name: str, status: int, stderr: bytes) -> UpdaterError:
     lines = text.strip().splitlines()
     if lines:
         message += f": {_plain(lines[-1])}"
-    return UpdaterError(message)
+    return _ToolFailed(message)
 
 
 def _plain(line: str) -> str:
@@ -428,7 +433,14 @@ def _identity(version: str) -> list[str]:
 def _attestations(version: str, reference: str) -> subprocess.CompletedProcess:
     """Return the signed statements of this image. Without one of the release workflow of *version*, fail."""
     arguments = ["verify-attestation", "--type", "slsaprovenance1", *_identity(version), reference]
-    return _tool("attestation", _COSIGN, arguments, _COSIGN_SECONDS)
+    for attempt in range(1, _COSIGN_ATTEMPTS + 1):
+        try:
+            return _tool("attestation", _COSIGN, arguments, _COSIGN_SECONDS)
+        except _ToolFailed as exc:  # Not after a timeout or a failed start.
+            if attempt == _COSIGN_ATTEMPTS:
+                hint = "the registry can fail for a short time, and you can run the same command again"
+                raise UpdaterError(f"{exc}; {hint}") from None
+        time.sleep(_RETRY_SECONDS)
 
 
 def verify_attestation(release: Release) -> None:

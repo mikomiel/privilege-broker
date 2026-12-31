@@ -34,6 +34,8 @@ def metrics_reply(
     replies: HttpReplies,
     maintenance: Maintenance,
     components: ComponentVersions | None = None,
+    pve_claims: Iterable[_Sample] | None = None,
+    pve_results: Iterable[_Sample] | None = None,
 ) -> Response:
     """Write all metrics. Without an answer of the database, the event totals are left out."""
     lines = _metric(
@@ -80,6 +82,20 @@ def metrics_reply(
             "gauge",
             "Time of the last call that named this component, or 0 before the first one since the start.",
             [({"component": label}, seen) for label, seen in components.last_calls().items()],
+        )
+    if pve_claims is not None:
+        lines += _metric(
+            "privilege_broker_pve_claims_total",
+            "counter",
+            "Claim calls of PVE executors since the start of the process.",
+            pve_claims,
+        )
+    if pve_results is not None:
+        lines += _metric(
+            "privilege_broker_pve_results_total",
+            "counter",
+            "Result calls of PVE executors since the start of the process.",
+            pve_results,
         )
     totals = _totals(store)
     if totals is not None:

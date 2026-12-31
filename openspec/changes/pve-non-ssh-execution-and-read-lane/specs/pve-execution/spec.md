@@ -34,7 +34,7 @@ The broker MUST persist `arguments_digest` separately from `broker_requests.dige
 - **THEN** the executor refuses dispatch without writing an executable claim
 
 ### Requirement: Durable UPID tracking and read-only recovery prevent blind redispatch
-When a backend returns an asynchronous task UPID, `privilege-broker-pve-executor` MUST persist that UPID in its local non-NFS `ClaimStore` before completing polling or reporting results. Durable UPIDs support bounded polling and safe single-pass read-back. `GET /v1/pve/requests/{request_id}/recovery` MUST be read-only (never issuing a grant or write authority) and available only to `claimed_by` when `result_state IS NULL` and `grant_expires_at <= now`. A lost dispatch without a durable UPID MUST be reported as `uncertain` and MUST NOT be retried or reassigned.
+When a backend returns an asynchronous task UPID, `privilege-broker-pve-executor` MUST persist that UPID in its local non-NFS `ClaimStore` before completing polling or reporting results. Durable UPIDs support bounded polling and safe single-pass read-back. `GET /v1/pve/requests/{request_id}/recovery` MUST be read-only (never issuing a grant or write authority) and available only to `claimed_by` when `result_state IS NULL` and `grant_expires_at <= now`. It MUST return the digest-checked proposal and `read_back_permitted`, which is true only when the present policy and the advertised capability permit the operation. A changed policy or missing capability MUST NOT refuse `/recovery` or `/result`. A lost dispatch without a durable UPID MUST be reported as `uncertain` and MUST NOT be retried or reassigned.
 
 #### Scenario: Executor crashes after persisting UPID
 - **WHEN** the executor restarts with a local claim containing a UPID and no delivered result
@@ -43,6 +43,10 @@ When a backend returns an asynchronous task UPID, `privilege-broker-pve-executor
 #### Scenario: Executor crashes before persisting UPID
 - **WHEN** the executor restarts after a claim whose local state has no durable UPID
 - **THEN** it reports `uncertain` (`NO_UPID_AFTER_CLAIM`), never retries dispatch, and never asks another node to execute
+
+#### Scenario: Policy changes after the claim
+- **WHEN** the present policy no longer permits a claimed operation whose grant ended without a result
+- **THEN** `/recovery` returns the proposal with `read_back_permitted: false`, the executor does not read the target, and `/result` still accepts its report
 
 ### Requirement: Broker distinguishes verified executor results from legacy worker claims
 The broker MUST accept `POST /v1/pve/requests/{request_id}/result` idempotently from `claimed_by` for `execution_mode = 'pull'` requests, persisting `result_verified = 1` and reporting `verified: true` with `execution_source: "executor"` (indicating authenticated executor identity, not hypervisor attestation). Legacy `execution_mode = 'ssh'` reports on `POST /v1/broker/requests/{request_id}/result` MUST remain marked `verified: false` and MUST be rejected on `pull` rows. Identical replays MUST return HTTP 200 without duplicate audit events; conflicting reports MUST store `uncertain` (`CONFLICTING_REPORTS`), write `pve_execution_result_conflict`, open an unknown-outcome case, and return HTTP 409 (`result_conflict`).

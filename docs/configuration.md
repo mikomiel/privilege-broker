@@ -52,6 +52,41 @@ canonicalized policy structure, distinct from schema `version` (`2` or `3`).
 The dispatcher enforces `snapshot_retention_days` against broker-owned
 snapshots.
 
+### Compare two policy files
+
+`privilege-broker-pve-policy compare BROKER_POLICY DISPATCHER_POLICY` compares
+the effective policy of the broker file with the one of a dispatcher file. It
+needs only the base package. It reads both files with `load_policy`, makes no
+network call and writes nothing. It compares files only. It does not prove what
+a node has loaded.
+
+The output names the two sides `broker` and `dispatcher`, not their paths. After
+the first line, which states that limit, it has these lines:
+
+| Line | When |
+|---|---|
+| `schema version: broker 2, dispatcher 3` | The versions differ |
+| `mutation grants: same` or `different`, `read grants: same` or `different` | Always |
+| `mutation grant only in broker: ct.start 7001, 7002`, also for `read grant` and `dispatcher` | One side has a grant that the other side does not have |
+| `denied target only in broker: ct 7099`, also for `vm` and `dispatcher` | The denied targets differ |
+| `host unit only in broker: pveproxy.service`, also for `dispatcher` | The host units differ |
+| `limit max_read_lines: broker not set, dispatcher 500` | A limit differs. A version 2 file has only `snapshot_retention_days` |
+
+The order of keys and repeated IDs or host units in a list do not matter.
+
+| Status | Meaning |
+|---|---|
+| 0 | The same effect |
+| 1 | A difference |
+| 2 | A file cannot be read or is not valid, or wrong use. The message names the side |
+
+A different schema version is a difference: the status is 1, also when all
+grants are the same. The `policy_revision` of the two files is then not the
+same. To check a change from version 2 to version 3, do not use the status
+alone. Make sure that the output has the line `mutation grants: same`. Then
+examine each other line. A version 3 file has limits that a version 2 file does
+not have, and they show as `not set`.
+
 ## Approval service
 
 The service needs the `server` extra. The base package does not include FastAPI,
@@ -102,19 +137,21 @@ find it there, and the lines of that logger appear twice.
 | --- | --- |
 | `PVE_BROKER_DATABASE` | Required private SQLite state path; protect the database, WAL and shared-memory files together. Before an upgrade, make a [backup](database.md#upgrade) |
 | `PVE_BROKER_LEASE_KEY_PATH` | Required persistent Ed25519 PKCS#8 PEM private-key file, readable only by its owner |
-| `PVE_BROKER_POLICY_FILE` | Required version-2 JSON policy path |
+| `PVE_BROKER_POLICY_FILE` | Required path of the JSON [target policy](#target-policy), version 2 or 3 |
 | `PVE_BROKER_RP_ID` | Required WebAuthn relying-party hostname: the host of the origin or a parent domain of it, without a scheme, port or path |
 | `PVE_BROKER_ORIGIN` | Required browser origin, exactly as a browser sends it: `https://`, a lower-case host name (not an IP address) and a port only if it is not the default. No path, slash at the end or space. `http://` is permitted only for `localhost` and `*.localhost` |
 | `PVE_BROKER_ENROLLMENT_KEY` | Bootstrap secret, required only while enrollment is enabled (then not empty and not only spaces), supplied by the deployment's credential mechanism; never print it or put it in command arguments |
 | `PVE_BROKER_ENROLLMENT_ENABLED` | On or off (see below), default off. On enables initial bootstrap enrollment |
-| `PVE_BROKER_MTLS_CLIENTS_JSON` | Explicit identity-to-observed-IP map; unset rejects all agent calls. A value may be one address or a non-empty list, for example `{"agent-demo":"192.0.2.10"}`. An identity must not appear twice |
+| `PVE_BROKER_MTLS_CLIENTS_JSON` | Explicit identity-to-observed-IP map; unset rejects all agent calls. A value may be one address or a non-empty list, for example `{"agent-demo":"192.0.2.10"}`. An identity must not be empty or appear twice |
+| `PVE_BROKER_EXECUTORS_JSON` | Optional map of the [PVE executors](#pve-executor-routes) to their addresses, in the same form, for example `{"pve-node-a.example.test":"192.0.2.20"}`. An executor must not be a PVE requester or a UniFi identity. Without it, the executor routes do not exist |
 | `PVE_BROKER_CA_KEY_PATH` | Optional private, unencrypted OpenSSH CA key for local `ssh-keygen`; absent returns `not_ready` for certificate fetch |
 | `PVE_BROKER_CERT_SOURCE` | Required when CA signing is configured: one explicit restricted address or CIDR with a prefix length (lists, netmasks and IPv6 zones are not supported) |
-| `PVE_BROKER_NOTIFY_BACKEND` | `discord` (default, also when empty) or `ntfy`. Any other value stops the start |
-| `PVE_BROKER_NOTIFY_WEBHOOK_FILE` | Optional private file containing the server-owned Discord webhook URL or ntfy topic URL. The service does not start when it cannot use the file (see [operator notifications](#operator-notifications)) |
-| `PVE_BROKER_NOTIFY_TOKEN_FILE` | Optional private file containing an [ntfy](#ntfy) access token. Only with the `ntfy` backend |
+| `PVE_BROKER_NOTIFY_BACKEND` | `discord` (default, also when empty), `ntfy` or `apprise`. Any other value stops the start |
+| `PVE_BROKER_NOTIFY_WEBHOOK_FILE` | Optional private file containing the server-owned Discord webhook URL, ntfy topic URL or [Apprise API](#apprise) notification URL. The service does not start when it cannot use the file (see [operator notifications](#operator-notifications)) |
+| `PVE_BROKER_NOTIFY_TOKEN_FILE` | Optional private file containing an [ntfy](#ntfy) access token, or the `user:password` login of an [Apprise API](#apprise) configuration. Not with the `discord` backend |
 | `PVE_BROKER_LABELS_FILE` | Optional version-1 JSON file mapping positive container ID strings to deployer-owned display labels (never grants authority; PVE `policy.json` remains unchanged) |
 | `PVE_BROKER_OPERATOR_SESSION_TTL_SECONDS` | Optional integer lifetime for operator console sessions on `/` (default `28800` / 8 hours, bounds `300` to `86400`) |
+| `PVE_BROKER_APPROVAL_HOLD_SECONDS` | Optional integer from `0` to `30`, default `15`: the [hold](#hold-after-an-approval) after the approval of a sensitive operation, for PVE and UniFi. `0` turns it off |
 | `PVE_BROKER_REQUEST_RETENTION_SECONDS` | Optional time in seconds, at least `172800` (2 days), after which the service deletes [old PVE requests](#retention-of-pve-requests). Without it, no PVE request is deleted |
 | `PVE_BROKER_AUDIT_RETENTION_SECONDS` | Optional age in seconds, at least `7776000` (90 days), after which the service deletes [audit rows](#audit-retention) that no request needs. Without it, no row is deleted |
 | `PVE_BROKER_ADMIN_MANAGEMENT_ENABLED` | On or off (see below), default off. On enables the [Security page](#security-page-security). Read [before you enable it](#before-you-enable-it) |
@@ -244,9 +281,11 @@ needs the same token as `/ready`, and hides itself in the same way.
 | `privilege_broker_database_free_bytes` | Gauge | Free bytes on the file system of the database |
 | `privilege_broker_http_replies_total` | Counter | HTTP replies for each `route`, `method` and `status` |
 | `privilege_broker_audit_events_total` | Counter | Audit events for each `event` name |
+| `privilege_broker_pve_claims_total` | Counter | Claim calls of PVE executors since the start, for each `outcome`: `claimed`, `conflict`, `expired`, or `refused` for each other refusal. Only with `PVE_BROKER_EXECUTORS_JSON`. An internal error counts only as an HTTP reply with status 500 |
+| `privilege_broker_pve_results_total` | Counter | Result calls of PVE executors since the start, for each `state`: `succeeded`, `failed`, `refused` or `uncertain` for an accepted call, or `conflict` for one that differs from an earlier result. The same result again also counts. Each other refusal counts only as an HTTP reply. Only with `PVE_BROKER_EXECUTORS_JSON` |
 | `privilege_broker_maintenance_last_success_timestamp_seconds` | Gauge | Time of the last complete [maintenance](#maintenance) run, or 0 before the first one |
 | `privilege_broker_maintenance_failures_total` | Counter | Failed maintenance runs |
-| `privilege_broker_component_last_call_timestamp_seconds` | Gauge | Time of the last call of a verified identity that named this `component` (`worker`, `bridge` or `mcp_server`), or 0 before the first one since the start. The name is a [claim](#versions-of-the-components). The bridge, the MCP server and a worker of 0.14.0 or earlier make no call while idle, so an old time of one of them is not a failure. A running [worker command](#worker-command) of a later version calls about every 30 seconds |
+| `privilege_broker_component_last_call_timestamp_seconds` | Gauge | Time of the last call of a verified identity that named this `component` (`worker`, `bridge` or `mcp_server`, and `pve-executor` with `PVE_BROKER_EXECUTORS_JSON`), or 0 before the first one since the start. The name is a [claim](#versions-of-the-components). The bridge, the MCP server and a worker of 0.14.0 or earlier make no call while idle, so an old time of one of them is not a failure. A running [worker command](#worker-command) of a later version calls about every 30 seconds |
 
 A request for the metrics also runs the readiness check, so the monitoring
 system does not need to call `/ready`. If the database does not answer, the
@@ -308,8 +347,8 @@ The outcome of an operation is unknown in these cases:
 
 | Case | PVE | UniFi |
 | --- | --- | --- |
-| The result is `uncertain`. The case opens at once. | The worker reported it, or it sent two different reports | The executor reported it |
-| There is no result. The [maintenance](#maintenance) finds this case. | The worker announced a report, and none arrived until 90000 seconds (25 hours) after the last deadline of the request, `expires_at` | The executor claimed the request, and its grant ended |
+| The result is `uncertain`. The case opens at once. | The worker or the executor reported it, or it sent two different reports | The executor reported it |
+| There is no result. The [maintenance](#maintenance) finds this case. | The worker announced a report, and none arrived until 90000 seconds (25 hours) after the last deadline of the request, `expires_at`. Or an executor claimed the request, and its grant ended | The executor claimed the request, and its grant ended |
 
 A PVE worker tries to send its report until 24 hours after the deadline. A worker that
 does not announce a report, such as one of an early release, opens no case when it
@@ -345,7 +384,7 @@ With it, the [maintenance](#maintenance) deletes a request when its last deadlin
 `expires_at`, is at least this number of seconds ago and one of these is true:
 
 - It was denied or cancelled, or it expired.
-- The worker fetched its certificate.
+- The worker fetched its certificate, or an executor claimed it.
 
 It never deletes these requests:
 
@@ -353,6 +392,8 @@ It never deletes these requests:
   checked first.
 - A request whose announced report did not arrive. The report can still arrive, or the
   request becomes an unknown outcome.
+- A claimed request without a result, until its case is
+  [checked](#unknown-outcomes).
 - A request with a status that this release does not know.
 
 The smallest value is `172800` (2 days). It is longer than the time in which a worker
@@ -360,7 +401,7 @@ sends its report and in which a client can repeat an `Idempotency-Key`. With a s
 value, or with text that is not a number, the service does not start.
 
 A deleted request is no longer in the console, and its approval page and its status no
-longer exist. For the agent and the worker, the reply is `request_not_found`. The worker
+longer exist. For the agent, the worker and the executor, the reply is `request_not_found`. The worker
 does not try again and keeps its local result. A create call with the key of a deleted
 request makes a new request, which needs its own approval.
 
@@ -588,10 +629,11 @@ Each JSON refusal has a text for a person in `detail` and a `code` for a program
 | `access_denied` | 403, 409 | The identity, its source, its role or the origin is not accepted |
 | `authentication_required` | 401 | The enrollment key is missing or wrong, or the operator is not signed in |
 | `body_too_large` | 413 | The request body or the proposal is above the size limit |
-| `capability_missing` | 409 | The UniFi executor does not report the capability for this operation |
+| `capability_missing` | 409 | The executor does not report the capability for this operation |
 | `certificate_already_fetched` | 409 | The one certificate of this request is already issued |
 | `connection_closed` | 400 | The client closed the connection before the end of the body |
-| `digest_mismatch` | 409 | The stored proposal does not match its digest |
+| `digest_mismatch` | 409 | The stored proposal does not match its digest or its request, or JSON cannot carry one of its values |
+| `execution_mode_mismatch` | 409 | The request is for an executor and this route is only for execution through SSH, or the reverse |
 | `idempotency_conflict` | 409 | The `Idempotency-Key` belongs to a request with different input |
 | `internal_error` | 409 | An error in the broker. The operator of the broker must check it, not the agent. Only the log of the broker has the reason |
 | `invalid_request` | 400, 409, 422 | A value is not valid; `fields` names it, if present |
@@ -637,12 +679,13 @@ worker, which asks for the status of each request every 5 seconds:
 | Lease | 120 | - |
 | Certificate, cancel and lease public key, each | 60 | - |
 | Result | 120 | 120 |
-| Work, claim and recovery, each | - | 120 |
+| Work and claim, each | 120 | 120 |
+| Recovery | 120 | 120 |
 
 The status limit is enough for 10 active requests of one identity, if the client
 waits for `poll_after_seconds` between two status calls of a request. A PVE
-worker with the same identity is included. An active request waits for a decision
-or for its pickup. The limit of 10 pending requests does not count an approved
+worker with the same identity is included. An active request waits for a decision,
+for the end of a [hold](#hold-after-an-approval) or for its pickup. The limit of 10 pending requests does not count an approved
 one, so an identity can have more active requests. A client then needs a longer
 interval, or some calls can get 429.
 
@@ -673,8 +716,8 @@ The PVE approval page, its options and status, the approval and the denial are
 for the browser of an operator. The broker refuses a caller with a configured
 mTLS identity, of either provider, on these five routes with HTTP 403. It does
 this before it reads the request. An agent reads
-`GET /v1/broker/requests/{request_id}` and withdraws its own pending request with
-`POST /v1/broker/requests/{request_id}/cancel`. The three routes of the recovery page
+`GET /v1/broker/requests/{request_id}` and withdraws its own pending request, also during a
+[hold](#hold-after-an-approval), with `POST /v1/broker/requests/{request_id}/cancel`. The three routes of the recovery page
 and the six routes of the Security page refuse such a caller in the same way. An
 operator must thus not use a browser with a client certificate of an agent. This
 rule separates roles; it is not a barrier. A caller without a certificate that can
@@ -798,8 +841,95 @@ passkey; denial grants no authority. Approval, denial, the completion of an
 enrollment, both calls of the recovery page and each `POST` of the Security page
 require an `Origin` header that
 matches the configured origin. A browser sends it, and a proxy must not remove
-it. Protect these URLs against unwanted cancellation and metadata disclosure. There is no
+it. After the approval, a denial is not possible, but an admin can
+[withdraw the approval](#withdraw-an-approval). Protect these URLs against unwanted cancellation and metadata disclosure. There is no
 authenticated generic execution-outcome API yet.
+
+### Hold after an approval
+
+A worker or an executor picks up an approval after some seconds. So that an admin has time to
+[withdraw](#withdraw-an-approval) a wrong approval, the approval of a sensitive operation starts
+with a hold. During the hold, nobody can pick up the request: the broker gives no lease, no
+certificate and no grant, and the work lists do not have the request.
+
+`PVE_BROKER_APPROVAL_HOLD_SECONDS` gives the length, for both providers. The default is 15
+seconds and the maximum is 30. With `0`, there is no hold. The service reads the setting at its
+start. The approval stores the end of its hold, so a later change of the setting does not change
+it. The broker counts whole seconds and never makes the hold shorter than the setting, so the
+hold can be up to one second longer.
+
+The severity that the approval page shows for the operation decides:
+
+| Operation | Hold |
+| --- | --- |
+| PVE: `ct.start`, `ct.snapshot` | No |
+| PVE: `ct.reboot`, `ct.shutdown`, `ct.stop`, `ct.snapshot_prune` and each action that the page does not know | Yes |
+| UniFi: a new rule, which is always disabled, a new traffic list, and each other update of a rule | No |
+| UniFi: an update that enables a rule, removes a filter or has a warning of the level `danger`, a reorder, a change of a traffic list, and each deletion | Yes |
+| UniFi batch: if a step deletes or enables a rule, removes a filter or has a warning of the level `danger`, or if the batch changes the order | Yes |
+
+**For the operator:** the approval page says before the approval that a hold applies and how long
+it is. After the approval, it shows the time that is left next to **Withdraw approval**, and then
+the usual text about the pickup. The [console](#operator-history-console-) shows `On hold until`
+with the time. No control ends the hold early. The event of the approval in the audit log has
+`on hold until` with the time in Unix seconds. The end of the hold has no event.
+
+**For the agent:** the `status` stays `pending` during the hold, and
+`approval_held_until` gives the first second in which a pickup is possible. Then the `status`
+is `approved`. The agent of a PVE request can still
+[cancel](#request-limits) it during the hold. A worker, a bridge or an MCP server of 0.16 needs
+no change.
+
+**The delay:** each held operation starts later by the length of the hold, and up to one more
+interval of the worker or the executor. The time for the pickup begins after the hold:
+
+- UniFi: 90 seconds, as without a hold.
+- PVE: at least 60 seconds, but never later than 60 seconds after the deadline for the decision,
+  because a worker does not ask after that. Only an approval in the last seconds before this
+  deadline has less: at least 30 seconds with a hold of 30 seconds, and 45 seconds with the default.
+  The worker must ask in this time. The time between two questions is its interval
+  (`PVE_WORKER_POLL_INTERVAL`) and the time of its calls to the broker, at most 15 seconds each.
+  Keep the default interval of 5 seconds: it is sufficient, also if one call takes its complete
+  limit. A worker runs one operation at a time, so a long operation for another request can use
+  up this time. Then the request expires and nothing runs, as without a hold.
+  The clocks of the broker and the agent host must agree: a worker whose clock is ahead stops
+  earlier, which makes this short time shorter.
+
+### Withdraw an approval
+
+An admin can withdraw an approval until its pickup, and always during the [hold](#hold-after-an-approval). The pickup is the certificate of a
+worker, or the claim of a PVE or UniFi executor. A worker that has only the lease did not
+pick up the request, and then gets no certificate.
+
+1. Sign in to the [console](#operator-history-console-). The session is necessary because the
+   audit log names the admin who withdrew the approval. A denial needs no session, but it
+   ends only a request that has no authority yet.
+2. Select **Withdraw approval** in the row of the request or on its approval page, and
+   confirm. No passkey is necessary, because this only takes authority away. Each admin
+   can do it, not only the one who approved.
+
+The control exists only during the hold and while the request waits for the pickup. It sends `POST` to
+`/v1/operator/requests/{request_id}/withdrawal` with the `Origin` header, for both providers.
+The limit is 60 calls per minute for each address and URL path. The replies are:
+
+| Case | Reply |
+| --- | --- |
+| The approval is withdrawn | 200 with `request_id` and `status` `cancelled` |
+| The origin is wrong or missing | 403 `access_denied` |
+| There is no session, also for an agent | 401 `authentication_required` |
+| The ID is not a UUID | 422 `invalid_request`, also without a session |
+| No request has this ID | 404 `request_not_found` |
+| The approval was picked up | 409 `request_state_conflict`. The text says that the operation can already run. Check its result on the target |
+| The pickup deadline is over | 409 `request_expired` |
+| The request is pending, denied or already cancelled, also by an earlier withdrawal | 409 `request_state_conflict` |
+
+The withdrawal is final: the operation needs a new request. If it arrives at the same time
+as the pickup, only one of them succeeds, and the other one gets 409. The request has the
+status `cancelled`, as after a cancellation by the agent, but its `pickup_state` is
+`withdrawn`, for the agent and on the pages. The audit event is `approval_withdrawn` for PVE
+and `unifi_approval_withdrawn` for UniFi, with the name of the admin. A PVE worker that
+already read the status `approved` usually ends with the local status `error`, because the
+broker refuses the lease or the certificate.
 
 ### Browser security headers
 
@@ -829,7 +959,8 @@ clears the cookie. The session ends when its passkey or its admin is not active.
 
 The session gives access to the history and can mark an
 [unknown outcome](#unknown-outcomes) as checked, with `POST` to
-`/v1/operator/requests/{request_id}/checked` and the matching `Origin` header. It
+`/v1/operator/requests/{request_id}/checked` and the matching `Origin` header. It can also
+[withdraw an approval](#withdraw-an-approval). It
 can do nothing else without a passkey. The console shows a signed-in admin the
 version of the service that runs and the
 [versions of the components](#versions-of-the-components). No reply without
@@ -838,8 +969,9 @@ still requires a fresh per-request, digest-bound passkey assertion, and direct
 approval URLs remain reachable without signing in first. A PVE row shows the
 state and the code that the worker reported, with the words `reported by the
 worker, not verified`. Without a report, it shows `no report yet` when the worker
-announced one, or `no report, and the worker did not announce one`. The approval
-page shows the same. A report never has the colour of success, because the broker
+announced one, or `no report, and the worker did not announce one`. For the result
+of an executor, the words are `reported by the executor`. The approval page shows
+the same. A report never has the colour of success, because the broker
 does not observe a PVE execution. UniFi rows report approval status separately
 from executor-reported execution outcomes.
 
@@ -857,6 +989,48 @@ the bootstrap enrollment on a new installation, or the
 extra keys, non-integer versions, non-positive or non-decimal container keys,
 and empty or overlong labels fail closed at startup.
 
+### PVE executor routes
+
+These routes exist only with `PVE_BROKER_EXECUTORS_JSON`. They accept only an identity and address
+from that setting. Each other caller gets 403 `access_denied`, which does not show if a request exists.
+The checks of the [request body](#request-bodies) come before this one, for each caller: a body that is too
+large gets 413, and a body that is not valid JSON gets 422. These replies also do not show if a request exists.
+No released part creates a request for an executor yet, and no executor program is available.
+
+- `GET /v1/pve/work` gives at most 20 `candidates` that the present policy permits. Each one has only
+  `request_id`, `action`, `target_kind`, `target_id`, `arguments_digest` and `expires_at`. It also gives at
+  most 20 `recover_ids`: claims of this executor whose grant ended without a result.
+- `POST /v1/pve/requests/{request_id}/claim` reserves one approved request and replies with `grant`,
+  `signature` and `proposal`. The `pve-grant-v1` grant lasts at most 90 seconds. Each later claim gets
+  409, also from the same executor, and there is never a second grant.
+- `GET /v1/pve/requests/{request_id}/recovery` is for a claim whose grant ended without a result, and only
+  for the executor that made it. It changes nothing, gives no grant and permits no new execution. The reply
+  has the `proposal`, after a check of its digest, and `read_back_permitted`. Before the end of the grant,
+  with a stored result and for each other executor, the reply is 409 `request_state_conflict`.
+- `POST /v1/pve/requests/{request_id}/result` stores the result from the executor that made the claim. The body
+  has only a `state` (`succeeded`, `failed`, `refused` or `uncertain`) and a `code` of at most 64 uppercase
+  letters, digits and underscores, which starts with a letter. `CONFLICTING_REPORTS` is reserved. The reply has
+  `request_id`, `state`, `code` and `reported_at`. Without a claim of this executor, it is 409 `result_conflict`.
+
+`read_back_permitted` is true only if the present policy permits the operation and the executor reports the
+capability for it. With false, the executor must not read the target. It then reports from its own records and
+its own task, or `uncertain`. A changed policy does not refuse the recovery, because the operation can already have run, and only
+this executor can report it. For the same reason, the result needs no policy, capability or recovery. If the
+stored proposal is damaged, the recovery gives 409 `digest_mismatch`, and the executor can still report.
+
+The first result writes the audit event `pve_execution_result`. The same result again gives 200 and changes
+nothing. A different one gives 409 `result_conflict`, makes the outcome `uncertain` for good with the code
+`CONFLICTING_REPORTS`, and writes `pve_execution_result_conflict` with both results. An uncertain result opens an
+[unknown outcome](#unknown-outcomes). A late result is stored as long as the request exists. It does not close an
+open case, and it does not open a checked one again.
+
+The header `X-PVE-Executor-Capabilities` has a comma-separated part of `ct.lifecycle`, `ct.snapshot`,
+`vm.lifecycle`, `vm.snapshot` and `node.service`. Without it, the value is `ct.lifecycle`. Work,
+claim and recovery read the header, and an empty, unknown or repeated one gets 400. The result route ignores
+it. A capability only limits what the executor finds and can claim. For the recovery, it only changes
+`read_back_permitted`. The policy still decides. A TLS frontend that does not forward all headers, such as the sample of the
+[first installation](first-installation.md), must also forward this one.
+
 ### Versions of the components
 
 The worker, the bridge, the MCP server, and companion UniFi clients can report their
@@ -866,12 +1040,12 @@ of its last call.
 
 | Header | Sent by | Value |
 | --- | --- | --- |
-| `Component-Version` | Worker, bridge command, or companion UniFi client, with each call | `worker/`, `bridge/`, `unifi-mcp/`, or `unifi-executor/` and the version, for example `worker/1.2.3` |
+| `Component-Version` | Worker, bridge command, PVE executor, or companion UniFi client, with each call | `worker/`, `bridge/`, `pve-executor/`, `unifi-mcp/`, or `unifi-executor/` and the version, for example `worker/1.2.3` |
 | `Mcp-Server-Version` | Bridge command, when an MCP server started it and gave its version | The version, for example `1.2.3` |
 
 - A version is a claim of the component. The broker does not verify it, and it has no
   effect on a permission, a limit or a reply. It is not in the audit log or the metrics,
-  which have only the time of the last call of `worker`, `bridge`, or `mcp_server`.
+  which have only the time of the last call of `worker`, `bridge`, `mcp_server`, or `pve-executor`.
 - `unknown` means that the header was missing or its value was not usable. A usable
   version has 1 to 64 letters, digits or characters of `.+!_-`. An older component or an
   unrecognized client name is `unknown`.
@@ -979,7 +1153,7 @@ summary of it. The admin then confirms exactly this change with a passkey, withi
 must look again. An applied change commits together with its event and audit row, and then
 gives one [notice](#notices-of-identity-changes). If the reply is lost, the change can be
 applied: load the list again before you repeat it. The end of a session does not recall
-an approval that is already given.
+an approval that is already given: [withdraw it](#withdraw-an-approval).
 
 | Route | Effect |
 | --- | --- |
@@ -1016,7 +1190,8 @@ invitation also ends if the admin who created it is removed.
 
 The removal of an admin ends all passkeys, sessions and open invitations of this admin in
 one step, and the summary shows their number. It does not recall an approval that is
-already given, which stays valid until its deadline. An open [recovery](database.md#recover-an-admin)
+already given, which stays valid until its deadline or until an admin
+[withdraws](#withdraw-an-approval) it. An open [recovery](database.md#recover-an-admin)
 from the host stays too. Admins that the removed admin invited before also stay: look at
 "Invited by" in the list if you do not trust them.
 
@@ -1089,18 +1264,18 @@ service is open.
    not trust. If you cannot, for example because the thief removed you,
    [recover an admin](database.md#recover-an-admin) with `--remove-others`.
 4. **Check the approvals that are not picked up.** The console at `/` shows them as
-   `Waiting for worker` or `Waiting for executor`, with the name of the admin who approved.
-   **The broker cannot deny or cancel them.** A revocation does not end them. Each one ends
-   as follows:
+   `On hold until`, `Waiting for worker` or `Waiting for executor`, with the name of the admin who approved.
+   A revocation does not end them. [Withdraw](#withdraw-an-approval) each approval that this
+   passkey gave, or that you do not trust. Without a withdrawal, each one ends as follows:
 
 | Approval | Ends |
 | --- | --- |
-| PVE | The pickup ends 5 minutes after the request was created, or 60 seconds after the approval, whichever is later. That is at most 5 minutes after the approval |
-| UniFi | The pickup ends 90 seconds after the approval. A grant that was picked up ends 90 seconds after the pickup |
+| PVE | The pickup ends 5 minutes after the request was created, or 60 seconds after the approval or its [hold](#hold-after-an-approval), whichever is later. After a hold, it ends at the latest 6 minutes after the request was created. That is at most 5 minutes after the approval |
+| UniFi | The pickup ends 90 seconds after the approval or its hold. A grant that was picked up ends 90 seconds after the pickup |
 
-Only a [closed](#closed-state) or stopped service prevents the pickup earlier. To let the
-approvals expire, keep the service closed or stopped until 5 minutes after you revoked the
-passkey. A recovery needs an open service. The broker cannot recall an operation that was
+A pickup can come before your withdrawal. Only a [closed](#closed-state) or stopped service
+prevents each pickup, but it also refuses the withdrawal. To let the approvals expire, keep
+the service closed or stopped until 5 minutes after you revoked the passkey. A recovery needs an open service. The broker cannot recall an operation that was
 already picked up: check its result on the target.
 
 ## UniFi firewall approvals
@@ -1160,9 +1335,12 @@ observed source address, newest first, returning `{"requests": [...]}` with only
 non-secret summary fields (`request_id`, `operation`, `status`,
 `execution_state`, `created_at`, `expires_at`, `pickup_deadline`, and `result`).
 It accepts optional `status` (`pending`, `approved`, `denied`, or `expired`,
-matched against effective status including unclaimed expiry) and `limit`
+matched against effective status including unclaimed expiry; a request on
+[hold](#hold-after-an-approval) is `pending`) and `limit`
 (`1` to `100`, default `20`, applied after effective-status filtering);
-invalid query values fail with `422`. `GET /v1/unifi/requests/{id}` reads one request for the same requester and
+invalid query values fail with `422`. A
+[withdrawn](#withdraw-an-approval) request has the status `cancelled`; the list shows it only without
+the `status` filter. `GET /v1/unifi/requests/{id}` reads one request for the same requester and
 source, including full `result.batch` details (`created_policy_ids`,
 `updated_policy_ids`, `deleted_policy_ids`, and `steps`) for `policy_batch`
 requests. `GET /v1/unifi/requests` returns compact `result.batch` counts only
@@ -1184,7 +1362,7 @@ scope keys (`batch:{site}:{src}:{dst}` when `after_order` is `null` and
 claim, and recovery. The claim response contains the proposal, its signed
 Ed25519 grant (`unifi-firewall-approval.v1`, TTL up to 90 seconds), and a
 base64url signature. An approved request can be claimed for 90 seconds after
-approval, and the grant expires 90 seconds after the claim. The claimed
+approval or its [hold](#hold-after-an-approval), and the grant expires 90 seconds after the claim. The claimed
 executor reports an outcome at `/v1/unifi/requests/{id}/result`; repeating the
 same outcome is idempotent. For `policy_batch`, `result.batch` is mutually
 exclusive with `observed_policy_id` and `observed_list_id`, is required on
@@ -1199,7 +1377,7 @@ The [maintenance task](#maintenance) deletes old rows from
 `unifi_broker_requests`, at most 100 in each transaction, until no eligible row
 is left. Eligible rows are strictly at least
 `request_retention_seconds` past their deadline: unclaimed rows in `pending`,
-`approved`, `denied`, or `expired` with `expires_at <= now - retention`, and
+`approved`, `denied`, `expired`, or `cancelled` with `expires_at <= now - retention`, and
 claimed rows with `max(expires_at, claimed_at + 90) <= now - retention` that have a
 recorded `result` or a checked [unknown outcome](#unknown-outcomes). Active rows,
 recently terminal rows, unknown statuses, claims without a result that are not
@@ -1329,8 +1507,8 @@ A closed service answers 503 and does not record the call. `process_pending_once
 `--check` do not make this call.
 A request past its deadline plus `expiry_grace` is
 expired locally without asking the broker, which bounds all retries. Do not set
-`expiry_grace` below the 60-second minimum pickup time, or the worker can drop a
-request that was approved close to its decision deadline. The library accepts a
+`expiry_grace` below 60 seconds, because a pickup can end 60 seconds after the
+decision deadline. With less, the worker can drop a request that was approved close to it. The library accepts a
 smaller value; the worker command refuses it. An input
 file that is not a JSON object ends as `error` when it is older than
 `expiry_grace`, counted from its modification time. Such a file names no key, so
@@ -1613,7 +1791,7 @@ or the state directory. The sample unit then starts it again.
 | `PVE_WORKER_SSH_PORT` | Required SSH port of each target that names none |
 | `PVE_WORKER_KNOWN_HOSTS` | Required absolute path of the pinned host keys |
 | `PVE_WORKER_POLL_INTERVAL`, `PVE_WORKER_SSH_TIMEOUT` | Optional positive seconds; defaults `5` and `240` |
-| `PVE_WORKER_EXPIRY_GRACE` | Optional seconds, at least `60`, the minimum pickup time; default `60` |
+| `PVE_WORKER_EXPIRY_GRACE` | Optional seconds, at least `60`, because a pickup can end 60 seconds after the decision deadline; default `60` |
 
 The command holds a lock on `worker.lock` in the state directory. A second
 worker command for the same directory exits with status 2. The lock does not
@@ -1706,6 +1884,127 @@ or systemd kills the worker too early. To update an installation, copy both line
 the sample unit to your unit, run `systemctl daemon-reload`, and only then restart.
 A new worker with an old unit does not finish an operation correctly.
 
+## Read lane
+
+`privilege-broker-pve-read` gives verified requesters typed, read-only metadata from the
+PVE API. No approval is necessary. It is a separate process with its own listener, PVE
+token and audit file, and it cannot sign, approve or execute. The base package is enough.
+Run it with its own account, not the one of the broker.
+
+The tests use a synthetic PVE API. **A read from a real PVE API has not been tested.** Not
+there yet: the diagnostic reads (tier R1, such as `ct.logs`), a sample unit, and an MCP
+server for reads ([#399](https://github.com/mikomiel/privilege-broker/issues/399)).
+
+| Environment variable | Requirement |
+| --- | --- |
+| `PVE_READ_CLIENTS_JSON` | Required JSON object that maps each identity to its IP address or a list of them, in the form of `PVE_BROKER_MTLS_CLIENTS_JSON` |
+| `PVE_READ_POLICY_FILE` | Required absolute path of the [target policy](#target-policy). Version 2 is permitted, but it has no denied targets |
+| `PVE_READ_PVE_HOST`, `PVE_READ_PVE_PORT` | Required host name or IP address of the PVE API, which its certificate must contain, and the port; default `8006`. The time limit does not cover name resolution, so use an address or a hosts entry |
+| `PVE_READ_PVE_CA_FILE` | Required absolute path of the PEM file with the only authorities that the command trusts |
+| `PVE_READ_PVE_TOKEN_FILE` | Required absolute path of the file with one line `USER@REALM!TOKENID=SECRET`. It must belong to the account and have mode `0600`. Give the token only `PVEAuditor` or less |
+| `PVE_READ_AUDIT_FILE` | Required absolute path of the [audit file](#audit-file-of-the-reads). Its directory must exist |
+| `PVE_READ_LISTEN_ADDRESS`, `PVE_READ_LISTEN_PORT` | Optional; defaults `127.0.0.1` and `8942`. The only other address is `::1` |
+| `PVE_READ_MONITORING_TOKEN_FILE` | Optional private file with the bearer token for `GET /metrics`, with the rules of `PVE_BROKER_MONITORING_TOKEN_FILE` |
+
+The command reads its settings and the policy only at start. It does not start if another
+variable with a name that starts with `PVE_` or `UNIFI_` is present, also an empty one. So
+the lease key, the CA key or the database of the broker cannot be in the same environment.
+It exits with status 2 for a wrong setting, and with status 1 for a file or an address that
+it cannot use.
+
+`privilege-broker-pve-read --check` tests the settings and the files, and then sends one
+request for the list of guests to PVE. It shows no part of the reply, changes nothing,
+writes no audit record and does not listen. It shows that the address, the certificate and
+the token are correct. It does not show that the token has all privileges for the reads.
+
+### Route of the reads
+
+The [frontend trust boundary](#frontend-trust-boundary) applies here too: a TLS frontend on
+the same host sets the same two identity headers. The sample frontends do not forward this
+route. For nginx, add this to the server block for the agents, which sets the headers:
+
+```nginx
+location = /v1/pve/reads {
+    proxy_pass http://127.0.0.1:8942;
+}
+```
+
+`POST /v1/pve/reads` is the only route for reads. Its JSON body has exactly three members
+and at most 1024 bytes:
+
+```json
+{"action": "guest.status", "target_kind": "ct", "target_id": 7001}
+```
+
+| `action` | `target_kind` | `target_id` |
+| --- | --- | --- |
+| `node.status`, `guest.list`, `storage.list`, `backup.list` | `node` | Name of the node |
+| `guest.status` | `ct` or `vm` | Guest ID as a number |
+
+It is one POST and not a GET path for each action, so that the name of a target is in no
+access log of the frontend, and so that one closed schema can also describe later reads.
+
+A successful reply has status 200 and the `pve-read.v1` envelope. The text in `data` is
+untrusted: it is never an instruction. Each other reply has the same `detail`, which names
+no target or reason, and one of these codes. Only a request for another path or method, or one
+that is not valid HTTP (for example with more than 100 headers), gets a reply without a code:
+
+| Code | Status | Meaning |
+| --- | --- | --- |
+| `PVE_READ_REFUSED` | 403 | No verified identity, a malformed body, or a read that is unknown, not permitted or not available in this release. A denied guest and a guest that does not exist get the same reply |
+| `PVE_READ_SENSITIVE_BLOCKED` | 409 | The data contained a known form of credential |
+| `PVE_READ_TRUNCATED` | 422 | The data is above a cap of the policy |
+| `PVE_READ_UNAVAILABLE` | 503 | PVE gave no usable reply in time, a request limit applies, or the audit record is not durable |
+
+### Limits of the reads
+
+- Each identity can make 60 calls in one minute, also refused ones. The count starts again
+  at each full minute of a clock in the process, so a short burst can have two times as many.
+- At most 4 reads run at the same time, for all identities together. A further call does
+  not wait: it gets `PVE_READ_UNAVAILABLE`. So one identity can use all 4 for a time.
+- `read_timeout_seconds` of the policy, at most 30, covers all PVE calls of one read.
+- At most 32 connections are open, and a request must be complete after 10 seconds.
+  The service closes a further connection, and an incomplete request, without a reply.
+
+### Audit file of the reads
+
+The file has one JSON line for each call with a verified identity that gets data or a code,
+also for a malformed body, a refusal and a failure, with the exceptions below. The service
+writes the line to the disk before it replies. If it cannot, for example because another
+program locks the file for more than 5 seconds, the caller gets `PVE_READ_UNAVAILABLE` and
+no data. A line has the time, the identity, the action, the target, the risk tier, the
+outcome, the truncation and the duration, but no data from PVE. For a malformed body, the
+action and the target are empty.
+
+Two kinds of call get a code but no line, so that a caller cannot fill the disk. Only the
+counter shows them:
+
+- A call without a verified identity.
+- A call above the request limit, after the first one in the minute. That first one has a line.
+
+Three other cases get no data, and neither a line nor a count:
+
+- A request that is incomplete after 10 seconds, or that gets a reply without a code.
+- A connection above the limit of 32.
+- A call in progress when the process stops. The service does not wait for it. PVE can already
+  have received its request, so the log of PVE can show a read that this file does not have.
+
+So one identity can cause at most 61 lines in one minute of the count, each smaller than
+5 KiB plus the length of the identity. The service does not delete old lines. It opens the
+file for each line, so you can rename the file to rotate it. Monitor the free space: with
+less than 64 MiB on the disk of the file, the service writes no line and stops all reads, so
+that the file cannot use the last space of another program, such as the broker.
+
+### Health and metrics of the reads
+
+`GET /health` replies with status 200 while the process can reply. It does not contact PVE.
+
+`GET /metrics` needs the monitoring token. Without the setting or the correct token, the
+reply is the one for an unknown path. It has one counter, `privilege_broker_pve_read_requests_total`,
+which starts at zero with each start. The label `action` is a known action or `other`. The
+label `outcome` is `ok`, `refused`, `unavailable`, `truncated`, `sensitive_blocked`,
+`limited` for a call above the request limit, or `unverified` for a call without a verified identity.
+
 ## Target dispatcher
 
 The target-side dispatcher runs on the PVE node and is reached only through the
@@ -1717,7 +2016,7 @@ from pathlib import Path
 from privilege_broker.pve.dispatcher import DispatchConfig, dispatch, parse_request
 
 config = DispatchConfig(
-    policy_path=Path("/etc/example-dispatcher/policy.json"),  # same version 2 policy as the broker
+    policy_path=Path("/etc/example-dispatcher/policy.json"),  # same policy grants as the broker, version 2 or 3
     lease_public_key_path=Path("/etc/ssh/example-lease.pub"),  # Ed25519 lease signer key
     claim_db_path=Path("/var/lib/example-dispatcher/claims.sqlite3"),  # deployer-protected
     lxc_conf_dir=Path("/etc/pve/lxc"),  # lists only this node's containers
@@ -1855,10 +2154,59 @@ message, goes to the ntfy service.
 
 The service publishes plain text of at most 4096 bytes with the fixed title
 `privilege-broker`, and sends the token as `Authorization: Bearer`. In text that the
-broker did not create, it shows `.` inside a word as `[.]`, `://` as `[:]//` and `@`
-as `[@]`, so that no client turns it into a link. The token must be printable ASCII
+broker did not create, it shows `.` inside a word as `[.]`, `://` as `[:]//`, `@`
+as `[@]` and `<!` and `<#` as `<[!]` and `<[#]`, so that no client turns it into a link or a mention.
+The limit of each part of a message applies to the text with these replacements. The token must be printable ASCII
 without spaces. The service does not start with a token file that it cannot use, or
 with a token file and the `discord` backend.
+
+### Apprise
+
+[Apprise API](https://github.com/caronc/apprise-api) is a server that you run. It
+sends one message to the services of a saved configuration.
+
+```sh
+PVE_BROKER_NOTIFY_BACKEND=apprise
+PVE_BROKER_NOTIFY_WEBHOOK_FILE=/run/secrets/notify-url     # contains https://apprise.example.test/notify/broker?tag=approvals
+PVE_BROKER_NOTIFY_TOKEN_FILE=/run/secrets/notify-token     # contains broker-notify:synthetic-password
+```
+
+On the Apprise API server, make one saved configuration for the broker, with a login
+of its own. Do not give the broker the login of the administrator. In the example, the
+key of the configuration is `broker`.
+
+The token file contains the login as `user:password`, in printable ASCII without
+spaces. The user part has no colon, the password can have colons. The file is optional,
+for a server without authentication or a public configuration. The service sends the
+login only as `Authorization: Basic`. It does not start with a file that it cannot use,
+or with a token file and the `discord` backend. Use `https://`, because the login and
+the message go to that server.
+
+The service sends one JSON object with the title `privilege-broker`, the message as
+`body`, the `type` `info` and the `format` `text`. It sends no destination and no tag.
+Give each service in the configuration a tag and add `?tag=NAME` to the URL. Apprise API
+refuses a notification without a tag with status 400, also with `?tag=all`, when the
+configuration is locked (for example with `APPRISE_CONFIG_LOCK=yes`) and the login is not
+that of the administrator. Without a lock, a URL without a tag reaches only the services
+that have no tag.
+
+The message has the [plain form of ntfy](#ntfy). With an approval address of at most 160 characters, it has
+at most 1024 characters, which some services need.
+
+A service that reads Markdown in plain text, for example Discord or Mattermost, can
+format the reason and the names. For Discord, use the `discord` backend.
+
+The reason text of each request, with the targets and names in the message, goes to the
+Apprise API server and to its services.
+
+A delivery is successful only if the server accepts it:
+
+- Apprise API also answers with status 424 when only one of several services failed. The
+  audit log then names a failed delivery although a message arrived. The service tries a
+  [notice of an identity change](#notices-of-identity-changes) again, so such a notice can
+  arrive more than once.
+- Apprise API waits for its services, and the service waits at most 5 seconds for the
+  answer. A slow service thus gives a failed delivery, although the message can arrive.
 
 ### Notices of identity changes
 

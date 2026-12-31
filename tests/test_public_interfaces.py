@@ -22,6 +22,8 @@ DOCUMENTED_MODULES = (
     "privilege_broker.pve.common",
     "privilege_broker.pve.dispatcher",
     "privilege_broker.pve.environment",
+    "privilege_broker.pve.policy_command",
+    "privilege_broker.pve.read_command",
     "privilege_broker.pve.service",
     "privilege_broker.pve.state_command",
     "privilege_broker.pve.worker",

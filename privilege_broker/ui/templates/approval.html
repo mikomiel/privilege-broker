@@ -187,8 +187,8 @@ pre.json-view {
 .buttons button:disabled { opacity: .35; cursor: not-allowed; }
 #approve { background: #16a34a; color: #fff; }
 #approve:hover:not(:disabled) { background: #15803d; }
-#deny { background: #dc2626; color: #fff; }
-#deny:hover:not(:disabled) { background: #b91c1c; }
+#deny, #withdraw { background: #dc2626; color: #fff; }
+#deny:hover:not(:disabled), #withdraw:hover:not(:disabled) { background: #b91c1c; }
 .hidden { display: none !important; }
 @media (max-width: 640px) {
   body { padding: .85rem .7rem 7.5rem; }
@@ -250,6 +250,7 @@ pre.json-view {
     <div class="buttons">
       <button id="approve">Approve with passkey</button>
       <button id="deny">Deny</button>
+      <button id="withdraw" class="hidden">Withdraw approval</button>
     </div>
   </div>
 </div>
@@ -602,15 +603,16 @@ if (view.kind === 'unifi_policy') {
   addKvRow(dl, 'Action', el('span', 'mono', view.operation));
   addKvRow(dl, 'Execution', view.execution_note);
   const report = view.worker_report;
+  const reportLabel = view.execution_mode === 'pull' ? 'Executor report' : 'Worker report';
   if (report && report.state) {
     // The view model gives the colour, which is never the colour of success.
     const claim = el('div');
     claim.append(el('span', 'pill ' + report.level, report.state), el('span', '', ` ${report.code}, ${report.note}`));
-    addKvRow(dl, 'Worker report', claim);
+    addKvRow(dl, reportLabel, claim);
   } else if (report) {
-    addKvRow(dl, 'Worker report', report.note);
+    addKvRow(dl, reportLabel, report.note);
   }
-  if (view.status === 'approved') {
+  if (view.status === 'approved' && view.execution_mode === 'ssh') {
     addKvRow(dl, 'Certificate', view.certificate_fetched ? 'Issued (fetched by worker)' : 'Not yet fetched');
   }
   card.append(dl);
@@ -636,6 +638,7 @@ addKvRow(auditDl, 'Request ID', copyable(view.request_id));
 addKvRow(auditDl, 'Request digest', copyable(view.digest));
 addKvRow(auditDl, 'Created', formatTs(view.created_at));
 addKvRow(auditDl, 'Expires', formatTs(view.expires_at));
+if (view.hold_until) addKvRow(auditDl, 'On hold until', formatTs(view.hold_until));
 if (view.pickup_deadline) addKvRow(auditDl, 'Pickup deadline', formatTs(view.pickup_deadline));
 if (view.approved_by) addKvRow(auditDl, 'Approved by', view.approved_by);
 if (view.worker_report && view.worker_report.reported_at) addKvRow(auditDl, 'Reported at', formatTs(view.worker_report.reported_at));
@@ -676,6 +679,7 @@ Object.entries(details).forEach(([key, value]) => {
 const stateEl = document.getElementById('state');
 const approveBtn = document.getElementById('approve');
 const denyBtn = document.getElementById('deny');
+const withdrawBtn = document.getElementById('withdraw');
 const countdownEl = document.getElementById('countdown');
 let pollTimer = null;
 let countdownTimer = null;
@@ -691,6 +695,7 @@ function setFinal(className, text, statusName) {
   if (statusName) setStatusBadge(statusName);
   approveBtn.disabled = true;
   denyBtn.disabled = true;
+  withdrawBtn.disabled = true;
 }
 
 function updateCountdown() {
@@ -711,9 +716,17 @@ const LATE_POLL_SECONDS = 15;
 const LATE_POLL_LIMIT_MS = 30 * 60 * 1000;
 const loadedAt = Date.now();
 
+const loadAgain = async () => {
+  try {
+    if (!(await fetch(window.location.href)).ok) return;
+    clearInterval(pollTimer);
+    window.location.reload();
+  } catch (_) { /* the next status answer tries again */ }
+};
+
 const startPolling = lateSeconds => {
   if (pollTimer) clearInterval(pollTimer);
-  pollTimer = setInterval(async () => {
+  const ask = async () => {
     if (lateSeconds && Date.now() - loadedAt > LATE_POLL_LIMIT_MS) {
       clearInterval(pollTimer);
       return;
@@ -732,19 +745,22 @@ const startPolling = lateSeconds => {
       setFinal('pending', 'The state of this request changed. Reload the page to see it.', data.status);
       countdownEl.textContent = '';
       startPolling(data.pickup_state === 'picked_up' ? LATE_POLL_SECONDS : null);
-      if (!(await fetch(window.location.href)).ok) return;
-      clearInterval(pollTimer);
-      window.location.reload();
+      await loadAgain();
     } catch (_) { /* ignore network errors */ }
-  }, (lateSeconds || 3) * 1000);
+  };
+  pollTimer = setInterval(ask, (lateSeconds || 3) * 1000);
 };
 
 const showStatus = () => {
   const pickupText = view.pickup_texts[view.pickup_state];
-  if (view.pickup_state === 'waiting') {
+  // An approval of an early version has no pickup state until its pickup.
+  const canWithdraw = view.status === 'approved' && view.pickup_state !== 'picked_up';
+  withdrawBtn.classList.toggle('hidden', !canWithdraw);
+  if (view.pickup_state === 'waiting' || view.pickup_state === 'held') {
     setFinal('approved', pickupText, 'approved');
-    deadline = view.pickup_deadline;
-    deadlineText = ['Pickup ends in', 'Pickup time ended'];
+    const held = view.pickup_state === 'held';
+    deadline = held ? view.hold_until : view.pickup_deadline;
+    deadlineText = held ? ['Hold ends in', 'Hold ended'] : ['Pickup ends in', 'Pickup time ended'];
     updateCountdown();
     countdownTimer = setInterval(updateCountdown, 1000);
     startPolling();
@@ -757,6 +773,7 @@ const showStatus = () => {
     const name = view.status.charAt(0).toUpperCase() + view.status.slice(1);
     setFinal('denied', (pickupText || name + '.') + ' No action will run.', view.status);
   }
+  withdrawBtn.disabled = !canWithdraw;
 };
 
 const watchPending = () => {
@@ -766,11 +783,13 @@ const watchPending = () => {
   startPolling();
 };
 
-const retryTexts = {approval: ['Not approved', 'Approve with passkey'], denial: ['Not denied', 'Deny']};
+const retryTexts = {approval: ['Not approved', 'Approve with passkey'], denial: ['Not denied', 'Deny'],
+  withdrawal: ['Not withdrawn', 'Withdraw approval']};
 // The broker can have refused the attempt whose answer was lost, so say only what the status shows.
 const stillPending = {
   approval: 'the request is still pending, and a new attempt needs a new challenge',
-  denial: 'the request is still pending'
+  denial: 'the request is still pending',
+  withdrawal: 'the approval still waits for the pickup'
 };
 
 // Each approval starts with a new challenge, so the operator can repeat a refused attempt.
@@ -780,8 +799,12 @@ const offerRetry = (decision, detail) => {
   const reason = typeof detail === 'string' ? detail : 'the broker gave no reason';
   stateEl.className = 'error';
   stateEl.textContent = `${result}: ${reason}. Click "${button}" to try again.`;
-  approveBtn.disabled = Boolean(view.ineligible_reason);
-  denyBtn.disabled = false;
+  if (decision === 'withdrawal') {
+    withdrawBtn.disabled = false;
+  } else {
+    approveBtn.disabled = Boolean(view.ineligible_reason);
+    denyBtn.disabled = false;
+  }
   watchPending();
 };
 
@@ -793,8 +816,17 @@ const readResult = decision => {
   watchPending();
 };
 
-const refusal = async response =>
-  response.status === 429 ? 'too many attempts, wait one minute' : (await response.json()).detail;
+const refusal = async response => {
+  if (response.status === 429) return 'too many attempts, wait one minute';
+  if (response.status === 401) return 'sign in under "All requests" first';
+  return (await response.json()).detail;
+};
+
+// The decisions that need no passkey: the text during the call, the route, and the text and the status after it.
+const plainDecisions = {
+  denial: ['Sending the denial...', `__REQUEST_API_PREFIX__/${id}/denial`, 'Denied.', 'denied'],
+  withdrawal: ['Sending the withdrawal...', `/v1/operator/requests/${id}/withdrawal`, view.pickup_texts.withdrawn, 'cancelled']
+};
 
 setStatusBadge(view.status);
 
@@ -815,13 +847,24 @@ const decide = async decision => {
   stateEl.className = 'pending';
   approveBtn.disabled = true;
   denyBtn.disabled = true;
-  if (decision === 'denial') {
-    stateEl.textContent = 'Sending the denial...';
+  withdrawBtn.disabled = true;
+  if (plainDecisions[decision]) {
+    const [sending, url, done, status] = plainDecisions[decision];
+    stateEl.textContent = sending;
     try {
-      const result = await fetch(`__REQUEST_API_PREFIX__/${id}/denial`, {method: 'POST'});
+      const result = await fetch(url, {method: 'POST'});
       if (result.status >= 500) throw new Error('no answer from the broker');
-      if (result.ok) setFinal('denied', 'Denied. No action will run.', 'denied');
-      else offerRetry(decision, await refusal(result));
+      if (result.ok) {
+        setFinal('denied', done + ' No action will run.', status);
+        countdownEl.textContent = '';
+      } else if (decision === 'withdrawal' && result.status === 409) {
+        // The request changed for good, so there is no other attempt. The next status answer loads the page again.
+        setFinal('error', `Not withdrawn: ${await refusal(result)}.`);
+        countdownEl.textContent = '';
+        startPolling();
+      } else {
+        offerRetry(decision, await refusal(result));
+      }
     } catch (_) { readResult(decision); }
     return;
   }
@@ -854,6 +897,8 @@ const decide = async decision => {
     }
     setFinal('approved', 'Approval recorded.', 'approved');
     startPolling();
+    // The hold is short, so the page with the withdrawal must not wait for the interval or for the limit of the status.
+    if (view.hold_seconds > 0) loadAgain();
   } catch (_) {
     if (sent) readResult(decision);
     else offerRetry(decision, 'passkey confirmation was not completed');
@@ -861,6 +906,9 @@ const decide = async decision => {
 };
 approveBtn.onclick = () => decide('approval');
 denyBtn.onclick = () => decide('denial');
+withdrawBtn.onclick = () => {
+  if (window.confirm('Withdraw this approval? The operation then needs a new request.')) decide('withdrawal');
+};
 </script>
 </body>
 </html>

@@ -22,10 +22,11 @@ from typing import Any
 
 from ..core.canonical import unique_names
 from ..core.version import plain_version
+from ._client_settings import client_config
 from .bridge import ApprovalBridge, BridgeConfig, validate_mutation, validate_request_id
 from .client import BrokerClient, BrokerClientConfig, BrokerHTTPError, BrokerUnavailable
 from .dispatcher import read_request
-from .environment import ConfigurationError, Environment, absolute_path, client_config, https_url
+from .environment import ConfigurationError, Environment, absolute_path, https_url
 
 FRAME_VERSION = 1
 _ID_RE = re.compile(r"[0-9a-f]{32}")

@@ -50,12 +50,13 @@ Run all commands as root, in one shell for each host, from step 1 to the end.
 
 ## 1. Get the files
 
-On the broker host and on the agent host:
+On the broker host and on the agent host, clone the release tag, so that the sample files
+match the images and the wheel:
 
 ```sh
 umask 077
 cd /root
-git clone https://github.com/mikomiel/privilege-broker.git
+git clone --branch vX.Y.Z --depth 1 https://github.com/mikomiel/privilege-broker.git
 ```
 
 On the broker host, also get the two images:
@@ -506,12 +507,13 @@ in the directories of the host. You need release 0.10.0 or later and the Podman 
 [upgrade](database.md#upgrade) first. The service is down for a part of these steps, so
 [make a backup](database.md#check-for-work-and-make-a-backup) first.
 
-On the broker host, as root, update the clone, and give the image that runs now the local
-name of the unit:
+On the broker host, as root, take the files of the release that runs now, and give its
+image the local name of the unit. Replace `X.Y.Z` with that release:
 
 ```sh
 umask 077
-git -C /root/privilege-broker pull --ff-only
+git -C /root/privilege-broker fetch origin tag vX.Y.Z
+git -C /root/privilege-broker checkout --detach vX.Y.Z
 podman tag "$(podman container inspect --format '{{.Image}}' privilege-broker)" \
     localhost/privilege-broker:current
 ```
