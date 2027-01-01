@@ -38,7 +38,7 @@
 > Simplified scope: stateless Python bridge `pull` mode is dropped and remote HTTP/mTLS MCP listeners are deferred; Go MCP speaks direct mTLS over stdio in `pull` mode.
 
 - [ ] 1.4.1 Add `PVE_BROKER_EXECUTION_MODE=pull|ssh` (default `ssh`), keyless `POST /v1/broker/requests` in `pull` mode, `409 execution_mode_mismatch` on SSH cert/lease routes for pull rows, optional CA settings in `pull` mode, and `/ready` `certificate_authority: "not_required"`. ([Issue #397](https://github.com/mikomiel/privilege-broker/issues/397))
-- [ ] 1.4.2 Implement requester listing `GET /v1/broker/requests` scoped to `(mtls_identity, observed_source_ip)` with bounded limit, effective-status filter, and non-secret summary fields. ([Issue #411](https://github.com/mikomiel/privilege-broker/issues/411))
+- [x] 1.4.2 Implement requester listing `GET /v1/broker/requests` scoped to `(mtls_identity, observed_source_ip)` with bounded limit, effective-status filter, and non-secret summary fields. ([Issue #411](https://github.com/mikomiel/privilege-broker/issues/411))
 - [ ] 1.4.4 Update Go `mcp-server/` with direct mTLS stdio broker client mode, explicit `ToolAnnotations`, closed failure outcomes (`refused`, `not_sent`, `uncertain`, `#102`), and requester listing tool (retaining legacy stdio command mode for `ssh` backward compatibility until retirement). ([Issue #397](https://github.com/mikomiel/privilege-broker/issues/397))
 - [ ] 1.4.5 Gate: public-content scan, exact-head CI (Python + Go), and independent review with `Reviewed-Head:`. ([Issue #397](https://github.com/mikomiel/privilege-broker/issues/397))
 
