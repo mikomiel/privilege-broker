@@ -506,8 +506,20 @@ def test_a_proxy_in_the_environment_has_no_effect(server, monkeypatch) -> None:
     assert read_metadata(POLICY, NODE_STATUS, server.client)["data"]["uptime"] == 60
 
 
+def test_a_token_file_of_a_secret_manager_is_read_for_each_call(server, tmp_path) -> None:
+    for name, text in (("first", TOKEN + "\r\n"), ("second", TOKEN.replace("=", "=f") + "\n")):
+        (tmp_path / name).write_text(text, newline="")
+        (tmp_path / name).chmod(0o400)
+    client = replace(server.client, token_path=str(tmp_path / "linked"))
+    for name in ("first", "second"):
+        (tmp_path / "linked").unlink(missing_ok=True)
+        (tmp_path / "linked").symlink_to(name)
+        assert client.token() == (tmp_path / name).read_text().strip()
+        assert read_metadata(POLICY, NODE_STATUS, client)["data"]["uptime"] == 60
+
+
 def test_the_token_file_must_be_private(server, tmp_path, monkeypatch) -> None:
-    (tmp_path / "link").symlink_to(tmp_path / "token")
+    (tmp_path / "link").symlink_to(tmp_path / "open")
     for name, text, mode in (("open", TOKEN, 0o644), ("lines", f"{TOKEN}\nX-Other: 1", 0o600), ("empty", "", 0o600)):
         (tmp_path / name).write_text(text)
         (tmp_path / name).chmod(mode)

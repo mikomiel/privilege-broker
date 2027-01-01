@@ -159,6 +159,7 @@ find it there, and the lines of that logger appear twice.
 | `PVE_BROKER_RP_ID` | Required WebAuthn relying-party hostname: the host of the origin or a parent domain of it, without a scheme, port or path |
 | `PVE_BROKER_ORIGIN` | Required browser origin, exactly as a browser sends it: `https://`, a lower-case host name (not an IP address) and a port only if it is not the default. No path, slash at the end or space. `http://` is permitted only for `localhost` and `*.localhost` |
 | `PVE_BROKER_ENROLLMENT_KEY` | Bootstrap secret, required only while enrollment is enabled (then not empty and not only spaces), supplied by the deployment's credential mechanism; never print it or put it in command arguments |
+| `PVE_BROKER_ENROLLMENT_KEY_FILE` | Optional path of a [private file](#private-secret-files) with the key. Use it or `PVE_BROKER_ENROLLMENT_KEY`, not both |
 | `PVE_BROKER_ENROLLMENT_ENABLED` | On or off (see below), default off. On enables initial bootstrap enrollment |
 | `PVE_BROKER_MTLS_CLIENTS_JSON` | Explicit identity-to-observed-IP map; unset rejects all agent calls. A value may be one address or a non-empty list, for example `{"agent-demo":"192.0.2.10"}`. An identity must not be empty or appear twice |
 | `PVE_BROKER_EXECUTORS_JSON` | Optional map of the [PVE executors](#pve-executor-routes) to their addresses, in the same form, for example `{"pve-node-a.example.test":"192.0.2.20"}`. An executor must not be a PVE requester or a UniFi identity. Without it, the executor routes do not exist |
@@ -189,6 +190,40 @@ The factory does not create keys, install a TLS frontend, populate a target
 policy or provision credentials. Protect secret files and process access with
 the deployment's service identity. Do not store secrets in source or an
 unprotected environment file.
+
+### Private secret files
+
+`PVE_BROKER_ENROLLMENT_KEY_FILE`, `UNIFI_BROKER_OPERATOR_PROXY_TOKEN_FILE` and
+`PVE_READ_PVE_TOKEN_FILE` name a file with these rules:
+
+- It is a regular file of at most 4096 bytes. A symbolic link to such a file is
+  permitted. A FIFO, a device or a directory is not.
+- Group and others have no access: use the mode `0400` or `0600`. The only permitted ACL is
+  the one of systemd `LoadCredential` for a service with `User=`: root has the file, and
+  only the account of the process can also read it. Its mode shows as `0440`.
+- It belongs to the account of the process, or to root with exactly the mode `0400`.
+  The process must be able to read it.
+- It has one line of ASCII text. One line end, LF or CRLF, at the end is not a part of
+  the secret.
+
+For the first two settings, the variable without `_FILE` and the one with it exclude each
+other: with both, the service does not start. An empty variable counts as not set. An
+error names the variable, never the value or the path. The service reads the file also
+when it does not need the secret, so remove the setting together with the file.
+
+### Rotation of secrets
+
+| Secret | When it is read | After a change |
+| --- | --- | --- |
+| `PVE_BROKER_ENROLLMENT_KEY`, `UNIFI_BROKER_OPERATOR_PROXY_TOKEN`, also from `_FILE` | Start | Restart the service |
+| Files of `PVE_BROKER_LEASE_KEY_PATH`, `PVE_BROKER_MONITORING_TOKEN_FILE`, `PVE_BROKER_NOTIFY_TOKEN_FILE`, `PVE_BROKER_NOTIFY_WEBHOOK_FILE` | Start | Restart the service |
+| File of `PVE_BROKER_CA_KEY_PATH` | Each certificate and the readiness check; `ssh-keygen` reads it | No restart |
+| File of `PVE_READ_PVE_TOKEN_FILE` | Start, and each call to the PVE API | No restart |
+| File of `PVE_READ_MONITORING_TOKEN_FILE` | Start | Restart the read lane |
+| File of `PVE_BROKER_MTLS_KEY_PATH` | Start of the worker; each run of the bridge command | Restart the worker |
+
+The table shows only when this product reads a secret. The other side, for example the
+frontend, a dispatcher or PVE, must also get the new one.
 
 ### Frontend trust boundary
 
@@ -1342,7 +1377,8 @@ identity and observed address using the broker's existing mTLS headers.
 Bind the broker behind that frontend on loopback.
 
 Set `UNIFI_BROKER_OPERATOR_PROXY_TOKEN` to a dedicated random secret with at
-least 32 characters. The frontend authenticates the operator before routing a
+least 32 characters, or name a [private file](#private-secret-files) with it in
+`UNIFI_BROKER_OPERATOR_PROXY_TOKEN_FILE`. The frontend authenticates the operator before routing a
 UniFi approval page, status poll, or passkey request. It strips incoming
 `x-unifi-broker-operator` values and supplies its own header from the shared
 secret on those authenticated routes. Serve the pages on the configured
@@ -1935,7 +1971,7 @@ server for reads ([#399](https://github.com/mikomiel/privilege-broker/issues/399
 | `PVE_READ_POLICY_FILE` | Required absolute path of the [target policy](#target-policy). Version 2 is permitted, but it has no denied targets |
 | `PVE_READ_PVE_HOST`, `PVE_READ_PVE_PORT` | Required host name or IP address of the PVE API, which its certificate must contain, and the port; default `8006`. The time limit does not cover name resolution, so use an address or a hosts entry |
 | `PVE_READ_PVE_CA_FILE` | Required absolute path of the PEM file with the only authorities that the command trusts |
-| `PVE_READ_PVE_TOKEN_FILE` | Required absolute path of the file with one line `USER@REALM!TOKENID=SECRET`. It must belong to the account and have mode `0600`. Give the token only `PVEAuditor` or less |
+| `PVE_READ_PVE_TOKEN_FILE` | Required absolute path of the file with one line `USER@REALM!TOKENID=SECRET`. It must be a [private file](#private-secret-files). Give the token only `PVEAuditor` or less |
 | `PVE_READ_AUDIT_FILE` | Required absolute path of the [audit file](#audit-file-of-the-reads). Its directory must exist |
 | `PVE_READ_LISTEN_ADDRESS`, `PVE_READ_LISTEN_PORT` | Optional; defaults `127.0.0.1` and `8942`. The only other address is `::1` |
 | `PVE_READ_MONITORING_TOKEN_FILE` | Optional private file with the bearer token for `GET /metrics`, with the rules of `PVE_BROKER_MONITORING_TOKEN_FILE` |

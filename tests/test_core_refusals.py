@@ -90,8 +90,9 @@ PLAIN_ERRORS = {
     "core/canonical.py": {"unique_names"},
     "core/identity.py": {"__init__", "extract", "extractor_from_json"},
     "core/monitoring.py": {"_require_token", "load_token"},
+    "core/private_file.py": {"read_private_file"},
     "core/state_command.py": {"tcp_port"},
-    "pve/service.py": {"_new_public_key", "create_broker_app", "read_settings", "verify"},
+    "pve/service.py": {"_new_public_key", "_secret_setting", "create_broker_app", "read_settings", "verify"},
     "ui/operator.py": {"validate_session_ttl"},
     "unifi.py": {"_operation_capability", "check_identities", "install_unifi_routes"},
 }
