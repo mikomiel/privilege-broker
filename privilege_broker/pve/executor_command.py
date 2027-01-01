@@ -32,8 +32,8 @@ from .read_client import PveReadClient, pinned_context
 
 _PROGRAM = "privilege-broker-pve-executor"
 _EXECUTOR_ID = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
-# Base-package-safe closed set matching the API-only ct.* backend (no server-extra pull.py import).
-_ALLOWED_CAPABILITIES = frozenset({"ct.lifecycle"})
+# Base-package-safe closed set matching pull.py for the six ct.* actions.
+_SUPPORTED_CAPABILITIES = frozenset({"ct.lifecycle", "ct.snapshot"})
 _STATE_COLUMNS = (
     "request_id, arguments_digest, executor, issued_at, expires_at, state, upid, result_code, updated_at"
 )
@@ -86,7 +86,7 @@ def _executor_id(value: str) -> str:
 
 def _capabilities(value: str) -> tuple[str, ...]:
     items = tuple(part.strip() for part in value.split(","))
-    if not items or any(item not in _ALLOWED_CAPABILITIES for item in items):
+    if not items or any(item not in _SUPPORTED_CAPABILITIES for item in items):
         raise ValueError
     return items
 
@@ -140,13 +140,23 @@ def _check_state_db(path: Path) -> None:
     _require_private(os.stat(path.parent))
     require_access(path.parent, os.W_OK | os.X_OK)
     for candidate in (path, *(path.with_name(path.name + suffix) for suffix in ("-wal", "-shm"))):
+        is_sidecar = candidate != path
         try:
             info = os.lstat(candidate)
         except FileNotFoundError:
             continue
         _require_regular_owner(info)
         _require_private(info)
-        require_access(candidate, os.R_OK | os.W_OK)
+        try:
+            require_access(candidate, os.R_OK | os.W_OK)
+        except PermissionError:
+            if not is_sidecar:
+                raise
+            try:
+                _require_regular_owner(os.lstat(candidate))
+            except FileNotFoundError:
+                continue
+            raise
     try:
         os.lstat(path)
     except FileNotFoundError:

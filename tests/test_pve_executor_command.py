@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import socket
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -84,7 +85,9 @@ def test_version_and_argument_errors(capsys: pytest.CaptureFixture[str]) -> None
 
 
 def test_check_passes_without_creating_db_or_using_network(tmp_path: Path, monkeypatch, capsys) -> None:
-    _set_env(monkeypatch, _env(tmp_path))
+    values = _env(tmp_path)
+    values["PVE_EXECUTOR_CAPABILITIES"] = "ct.lifecycle,ct.snapshot"
+    _set_env(monkeypatch, values)
     monkeypatch.setattr(socket, "create_connection", _forbid_network)
     assert executor_command.main(["--check"]) == 0
     assert capsys.readouterr() == ("privilege-broker-pve-executor: check passed\n", "")
@@ -122,7 +125,10 @@ def test_check_accepts_ipv6_loopback_and_existing_wal_db_read_only(tmp_path: Pat
         ("PVE_EXECUTOR_BROKER_URL", "https://broker.example.test/path"),
         ("PVE_EXECUTOR_ID", "bad id"),
         ("PVE_EXECUTOR_CAPABILITIES", "ct.lifecycle\r\nX: 1"),
-        ("PVE_EXECUTOR_CAPABILITIES", "ct.unknown"),
+        ("PVE_EXECUTOR_CAPABILITIES", "ct.typo"),
+        ("PVE_EXECUTOR_CAPABILITIES", "vm.lifecycle"),
+        ("PVE_EXECUTOR_CAPABILITIES", "vm.snapshot"),
+        ("PVE_EXECUTOR_CAPABILITIES", "node.service"),
         ("PVE_EXECUTOR_POLL_INTERVAL", "0"),
         ("PVE_EXECUTOR_BROKER_TIMEOUT", "-1"),
         ("PVE_EXECUTOR_BROKER_TIMEOUT", "nan"),
@@ -139,20 +145,27 @@ def test_invalid_configuration_is_rejected(tmp_path: Path, monkeypatch, capsys, 
     assert name in capsys.readouterr().err
 
 
+def _group_readable(st: os.stat_result) -> os.stat_result:
+    return os.stat_result((stat.S_IFREG | stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP, *st[1:]))
+
+
 def test_token_mode_symlink_and_content_are_enforced_without_leaking(tmp_path: Path, monkeypatch, capsys) -> None:
     values = _env(tmp_path)
-    token_path, link_path, secret = Path(values["PVE_EXECUTOR_PVE_TOKEN_FILE"]), tmp_path / "tok", "SECRET-TOK"
-    os.chmod(token_path, 0o644)
+    token_path, link_path, marker = (
+        Path(values["PVE_EXECUTOR_PVE_TOKEN_FILE"]), tmp_path / "tok", "INVALID-FORMAT-MARKER"
+    )
+    real_fstat, target_ino = os.fstat, token_path.stat().st_ino
     _set_env(monkeypatch, values)
-    assert executor_command.main(["--check"]) == 1 and "PVE_EXECUTOR_PVE_TOKEN_FILE" in capsys.readouterr().err
-    os.chmod(token_path, 0o600)
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "fstat", lambda fd: _group_readable(st) if (st := real_fstat(fd)).st_ino == target_ino else st)
+        assert executor_command.main(["--check"]) == 1 and "PVE_EXECUTOR_PVE_TOKEN_FILE" in capsys.readouterr().err
     link_path.symlink_to(token_path)
     monkeypatch.setenv("PVE_EXECUTOR_PVE_TOKEN_FILE", str(link_path))
     assert executor_command.main(["--check"]) == 1 and "PVE_EXECUTOR_PVE_TOKEN_FILE" in capsys.readouterr().err
-    token_path.write_text(secret + "\n", encoding="utf-8")
+    token_path.write_text(marker + "\n", encoding="utf-8")
     monkeypatch.setenv("PVE_EXECUTOR_PVE_TOKEN_FILE", str(token_path))
     err = (executor_command.main(["--check"]), capsys.readouterr().err)
-    assert err[0] == 1 and "PVE_EXECUTOR_PVE_TOKEN_FILE" in err[1] and secret not in err[1]
+    assert err[0] == 1 and "PVE_EXECUTOR_PVE_TOKEN_FILE" in err[1] and marker not in err[1]
 
 
 @pytest.mark.parametrize(
@@ -179,9 +192,26 @@ def test_non_ed25519_key_and_bad_state_db_are_rejected(tmp_path: Path, monkeypat
     db_path = Path(values["PVE_EXECUTOR_STATE_DB"])
     ExecutionStore(db_path).close()
     _set_env(monkeypatch, values)
-    os.chmod(db_path, 0o644)
-    assert executor_command.main(["--check"]) == 1 and "PVE_EXECUTOR_STATE_DB" in capsys.readouterr().err
-    os.chmod(db_path, 0o600)
+    real_lstat = os.lstat
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "lstat", lambda p: _group_readable(real_lstat(p)) if Path(p) == db_path else real_lstat(p))
+        assert executor_command.main(["--check"]) == 1 and "PVE_EXECUTOR_STATE_DB" in capsys.readouterr().err
+    real_access = executor_command.require_access
+    for suffix in ("-wal", "-shm"):
+        sidecar = db_path.with_name(db_path.name + suffix)
+        sidecar.write_bytes(b"")
+        os.chmod(sidecar, 0o600)
+
+        def _vanish(p: object, mode: int, target: Path = sidecar) -> None:
+            if Path(p) == target:
+                target.unlink()
+                raise PermissionError(13, "denied")
+            real_access(p, mode)
+
+        with monkeypatch.context() as mp:
+            mp.setattr(executor_command, "require_access", _vanish)
+            assert executor_command.main(["--check"]) == 0
+            assert capsys.readouterr().out == "privilege-broker-pve-executor: check passed\n"
     db_path.write_bytes(b"not a sqlite database")
     assert executor_command.main(["--check"]) == 1 and "PVE_EXECUTOR_STATE_DB" in capsys.readouterr().err
     link_db = db_path.with_name("link.sqlite3")
