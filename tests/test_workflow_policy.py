@@ -232,7 +232,7 @@ def test_the_review_relay_holds_no_permission_and_wakes_on_a_new_base() -> None:
     assert job["steps"] == [{"run": 'echo "Pull request or review event received"'}]
 
 
-@pytest.mark.parametrize("name", ["checks", "checks-python-3-11"])
+@pytest.mark.parametrize("name", ["checks", "checks-python-3-11", "checks-python-3-13"])
 def test_both_test_jobs_run_the_complete_suite_in_parallel_with_a_margin(name: str) -> None:
     """One process needed up to 15 minutes, so a slow runner reached the limit of the job."""
     job = workflow("ci.yml")["jobs"][name]
