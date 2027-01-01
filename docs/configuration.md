@@ -1785,15 +1785,24 @@ The bridge and the worker share two files, both readable only by their owner.
 
 `privilege-broker-mcp` is a Go program in `mcp-server/`. It gives an MCP client
 the tools `pve_mutation_request` and `pve_mutation_status` over stdio. It has no
-network listener and reads no credential. For each call it starts the configured
-command once, sends one frame through stdin and reads one reply.
+network listener. In default `command` mode it reads no credential: for each call
+it starts the configured command once, sends one frame through stdin and reads one
+reply. In `PVE_MCP_MODE=direct` it reads explicit mTLS client certificate, private
+key and CA bundle files and calls the broker over HTTPS directly (no proxy, no
+redirects, no automatic retry on create).
 [The release process](releases.md) describes the files with the program.
 Its only argument is `--version`, which prints the version and ends; it needs no setting.
 
 | Environment variable | Requirement |
 | --- | --- |
-| `PVE_MCP_COMMAND` | Required JSON list of strings that starts `privilege-broker-bridge`, directly or through `sudo` or `ssh`, for example `["/usr/local/lib/privilege-broker/bin/privilege-broker-bridge"]`. The first item is an absolute path. No shell reads the list |
+| `PVE_MCP_MODE` | Optional: `command` (default when unset) or `direct` |
+| `PVE_MCP_COMMAND` | Required in `command` mode (forbidden in `direct` mode): JSON list of strings that starts `privilege-broker-bridge`, directly or through `sudo` or `ssh`, for example `["/usr/local/lib/privilege-broker/bin/privilege-broker-bridge"]`. The first item is an absolute path. No shell reads the list |
 | `PVE_BROKER_PUBLIC_URL` | Required `https://` base URL of the approval pages, the same value as for the bridge command. The server refuses a reply with another approval URL |
+| `PVE_BROKER_URL` | Required in `direct` mode: `https://` base URL of the broker's mTLS API endpoint |
+| `PVE_BROKER_CLIENT_CERT` | Required in `direct` mode: absolute path to the PEM client certificate |
+| `PVE_BROKER_CLIENT_KEY` | Required in `direct` mode: absolute path to the PEM client private key |
+| `PVE_BROKER_CA_CERT` | Required in `direct` mode: absolute path to the PEM CA bundle for verifying the broker certificate |
+| `PVE_MCP_REQUESTER` | Required in `direct` mode: requester name (1-100 characters) sent on create calls |
 
 The list selects one of three placements; the server itself does not change:
 
