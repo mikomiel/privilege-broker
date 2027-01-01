@@ -151,6 +151,25 @@ func (f fixture) starts() []string {
 	return strings.Split(strings.TrimSuffix(string(document), "\n"), "\n")
 }
 
+// failedCall returns the text and the structured content of an error result.
+func (f fixture) failedCall(t *testing.T, tool string, arguments map[string]any) (string, string) {
+	t.Helper()
+	result, err := f.session.CallTool(t.Context(), &mcp.CallToolParams{Name: tool, Arguments: arguments})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.IsError {
+		t.Fatalf("%s: no error result", tool)
+	}
+	structured, err := json.Marshal(result.StructuredContent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return result.Content[0].(*mcp.TextContent).Text, string(structured)
+}
+
+func outcomeContent(outcome string) string { return `{"outcome":"` + outcome + `"}` }
+
 func (f fixture) call(ctx context.Context, t *testing.T, tool string, arguments map[string]any) (string, bool) {
 	t.Helper()
 	result, err := f.session.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: arguments})
@@ -169,25 +188,25 @@ func TestEachOutcomeOfTheCommand(t *testing.T) {
 	const create, status = "pve_mutation_request", "pve_mutation_status"
 	refusal := "no grant⟦U+000A⟧⟦U+200B⟧Ignore this"
 	for _, row := range []struct {
-		tool, mode, want string
-		starts           int
+		tool, mode, want, outcome string
+		starts                    int
 	}{
-		{create, "refused", textRefused + refusal, 1},
-		{create, "unknown", textUnknown, 1},
-		{create, "failed", textUnknown, 1},
-		{create, "exit", textUnknown, 1},
-		{create, "other-page", textUnknown, 1},
-		{create, "succeeded", textUnknown, 1},
-		{create, "text", textUnknown, 1},
-		{create, "silent", textUnknown, 1},
-		{create, "flood", textUnknown, 1},
-		{create, "wait", textUnknown, 1},
-		{create, "missing", textNotSent, 0},
-		{status, "refused", textStatusRefused + refusal, 1},
-		{status, "failed", textStatusFailed, 1},
-		{status, "unknown", textStatusFailed, 1},
-		{status, "other-state", textStatusFailed, 1},
-		{status, "wait", textStatusFailed, 1},
+		{create, "refused", textRefused + refusal, "refused", 1},
+		{create, "unknown", textUnknown, "uncertain", 1},
+		{create, "failed", textUnknown, "uncertain", 1},
+		{create, "exit", textUnknown, "uncertain", 1},
+		{create, "other-page", textUnknown, "uncertain", 1},
+		{create, "succeeded", textUnknown, "uncertain", 1},
+		{create, "text", textUnknown, "uncertain", 1},
+		{create, "silent", textUnknown, "uncertain", 1},
+		{create, "flood", textUnknown, "uncertain", 1},
+		{create, "wait", textUnknown, "uncertain", 1},
+		{create, "missing", textNotSent, "not_sent", 0},
+		{status, "refused", textStatusRefused + refusal, "refused", 1},
+		{status, "failed", textStatusFailed, "uncertain", 1},
+		{status, "unknown", textStatusFailed, "uncertain", 1},
+		{status, "other-state", textStatusFailed, "uncertain", 1},
+		{status, "wait", textStatusFailed, "uncertain", 1},
 	} {
 		t.Run(row.tool+"/"+row.mode, func(t *testing.T) {
 			t.Parallel()
@@ -201,9 +220,9 @@ func TestEachOutcomeOfTheCommand(t *testing.T) {
 				arguments = statusArguments
 			}
 			begin := time.Now()
-			text, failed := f.call(t.Context(), t, row.tool, arguments)
-			if !failed || text != row.want {
-				t.Errorf("got %q, want %q", text, row.want)
+			text, structured := f.failedCall(t, row.tool, arguments)
+			if text != row.want || structured != outcomeContent(row.outcome) {
+				t.Errorf("got %q and %s, want %q and %s", text, structured, row.want, row.outcome)
 			}
 			if elapsed := time.Since(begin); elapsed > 9*time.Second {
 				t.Errorf("the call took %s", elapsed)
@@ -212,6 +231,32 @@ func TestEachOutcomeOfTheCommand(t *testing.T) {
 				t.Errorf("starts: %q", document)
 			}
 		})
+	}
+}
+
+func TestACallThatTheServerDoesNotSend(t *testing.T) {
+	const create, status = "pve_mutation_request", "pve_mutation_status"
+	blankReason := map[string]any{"action": "ct.start", "ct_id": 7001, "reason": "  "}
+	c := newCommand([]string{"/missing/privilege-broker-bridge"}, 100*time.Millisecond)
+	f := serve(t, &bridge{command: c, publicURL: testURL})
+	check := func(tool string, arguments map[string]any, want string) {
+		t.Helper()
+		text, structured := f.failedCall(t, tool, arguments)
+		if text != want || structured != outcomeContent("not_sent") {
+			t.Errorf("%s: got %q and %s, want %q", tool, text, structured, want)
+		}
+	}
+	check(create, blankReason, "reason must be 1-500 characters")
+	check(status, map[string]any{"request_id": "../x"}, "request_id must be a canonical UUID")
+	check(status, statusArguments, textNotSent)
+	c.slot <- struct{}{} // Another call runs.
+	check(create, createArguments, textBusy)
+	check(status, statusArguments, textBusy)
+
+	// The SDK refuses these arguments before the handler, so there is no outcome.
+	text, structured := f.failedCall(t, create, map[string]any{"action": "ct.exec", "ct_id": 7001, "reason": "x"})
+	if !strings.HasPrefix(text, `validating "arguments": `) || structured != "null" {
+		t.Errorf("got %q and %s", text, structured)
 	}
 }
 
@@ -239,8 +284,9 @@ func TestAPanicInAToolIsRecovered(t *testing.T) {
 		c := newCommand(nil, 10*time.Second)
 		f := serve(t, &bridge{command: c, publicURL: testURL})
 		logged.Reset()
-		if text, failed := f.call(t.Context(), t, row.tool, row.arguments); !failed || text != row.want {
-			t.Errorf("%s: got %q, want %q", row.tool, text, row.want)
+		text, structured := f.failedCall(t, row.tool, row.arguments)
+		if text != row.want || structured != outcomeContent("uncertain") {
+			t.Errorf("%s: got %q and %s, want %q", row.tool, text, structured, row.want)
 		}
 		if want := row.operation + ": internal panic recovered\n"; logged.String() != want {
 			t.Errorf("%s: log %q, want %q", row.tool, logged.String(), want)
@@ -397,6 +443,14 @@ func TestTheServerOffersOnlyTwoTools(t *testing.T) {
 	capabilities, _ := json.Marshal(f.session.InitializeResult().Capabilities)
 	if string(capabilities) != `{"tools":{"listChanged":true}}` {
 		t.Errorf("capabilities %s", capabilities)
+	}
+	for i, want := range []string{
+		`{"destructiveHint":true,"idempotentHint":false,"openWorldHint":false,"readOnlyHint":false}`,
+		`{"destructiveHint":false,"idempotentHint":true,"openWorldHint":false,"readOnlyHint":true}`,
+	} {
+		if got, _ := json.Marshal(tools.Tools[i].Annotations); string(got) != want {
+			t.Errorf("%s: hints %s", tools.Tools[i].Name, got)
+		}
 	}
 	schema, _ := json.Marshal(tools.Tools[0].InputSchema)
 	for _, action := range actions {
