@@ -34,6 +34,8 @@ _PROPOSAL_KEYS = frozenset({"schema", "action", "target_kind", "target_id", "par
 _RESULT_STATES = frozenset({"SUCCEEDED", "FAILED", "REFUSED", "UNCERTAIN"})
 # The broker accepts only this form of a code.
 _CODE_RE = re.compile(r"\A[A-Z][A-Z0-9_]{0,63}\Z")
+# Keep aligned with privilege_broker.pve.results.CONFLICTING_REPORTS; results.py needs the server extra.
+_CONFLICTING_REPORTS = "CONFLICTING_REPORTS"
 _UPID_RE = re.compile(r"\AUPID:[\x21-\x7e]{1,250}\Z")
 
 
@@ -177,7 +179,7 @@ class ExecutionStore(DurableStore):
 
     def finish(self, request_id: str, state: str, code: str, now: int) -> None:
         """Store the only result: ``SUCCEEDED``, ``FAILED``, ``REFUSED`` or ``UNCERTAIN``, with a short code."""
-        if state not in _RESULT_STATES or not _CODE_RE.match(code):
+        if state not in _RESULT_STATES or not _CODE_RE.match(code) or code == _CONFLICTING_REPORTS:
             raise ValueError("the result state or code is invalid")
         change = "state = ?, result_code = ?, updated_at = ?"
         self._step(request_id, change, (state, code, now), "'CLAIMED', 'DISPATCHED'")
