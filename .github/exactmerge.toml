@@ -17,7 +17,7 @@ reviewer_type = "Bot"
 require_app_approval = false
 required_checks = [
     "checks",
-    "checks-python-3.11",
+    "checks-python-3.13",
     "build",
     "previous-release",
     "public-content",
