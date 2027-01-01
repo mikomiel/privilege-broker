@@ -40,7 +40,7 @@ messages. A check reads the whole history; see
 - The workflow files define no approval step for these checks. GitHub settings,
   which are not in this repository, can hold a run until the maintainer approves
   it.
-- The checks `checks`, `checks-python-3.11`, `build`, `previous-release`,
+- The checks `checks`, `checks-python-3.13`, `build`, `previous-release`,
   `public-content`, `dependency-review`, `go` and `review` are required. Your
   branch must be up to date with `main`.
 - `review` stays pending until the exact head commit is approved. A requested

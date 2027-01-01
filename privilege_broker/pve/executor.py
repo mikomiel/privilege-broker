@@ -5,7 +5,7 @@ of a caller is: ``accept_grant``, ``claim``, call PVE only if ``claim`` returned
 ID before any wait, ``finish``. After a crash, ``recover`` returns what is known, and nothing permits a second call.
 
 Nothing here opens a connection or calls PVE. ``executor_client`` makes the calls to the broker.
-No program uses them yet.
+``executor_command`` runs ``privilege-broker-pve-executor`` on top of this core.
 """
 
 from __future__ import annotations
@@ -183,6 +183,21 @@ class ExecutionStore(DurableStore):
             raise ValueError("the result state or code is invalid")
         change = "state = ?, result_code = ?, updated_at = ?"
         self._step(request_id, change, (state, code, now), "'CLAIMED', 'DISPATCHED'")
+
+    def record_terminal(
+        self, request_id: str, state: str, code: str, now: int, *,
+        arguments_digest: str = "", executor: str = "", issued_at: int = 0, expires_at: int = 0,
+    ) -> bool:
+        """Persist a terminal no-dispatch row once so retries report the same outcome."""
+        if state not in _RESULT_STATES or not _CODE_RE.match(code) or code == _CONFLICTING_REPORTS:
+            raise ValueError("the result state or code is invalid")
+        cursor = self._connection.execute(
+            "INSERT INTO executions "
+            "(request_id, arguments_digest, executor, issued_at, expires_at, state, result_code, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (request_id) DO NOTHING",
+            (request_id, arguments_digest, executor, issued_at, expires_at, state, code, now),
+        )
+        return cursor.rowcount == 1
 
     def recover(self, request_id: str, now: int) -> dict[str, Any] | None:
         """Return the record, or ``None`` if this node never claimed the request.

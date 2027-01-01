@@ -2,9 +2,9 @@
 
 This page describes the settings and the behaviour of these parts: the approval
 service, the UniFi provider, the bridge, the worker, the read lane, the target
-dispatcher and notifications. A generic execution-outcome API is not included
-yet. Deployment, credentials and TLS remain decisions of the operator. No
-example grants access to a real target.
+dispatcher, the pull executor and notifications. A generic execution-outcome API
+is not included yet. Deployment, credentials and TLS remain decisions of the
+operator. No example grants access to a real target.
 
 New here? Start with [first installation](first-installation.md). The
 [updater](updater.md) has its own page.
@@ -21,6 +21,7 @@ New here? Start with [first installation](first-installation.md). The
 | Understand a refused call | [Refusal codes](#refusal-codes), [request limits](#request-limits) |
 | Connect an agent | [Bridge command](#bridge-command), [MCP server](#mcp-server) |
 | Run approved operations | [Worker command](#worker-command), [target dispatcher](#target-dispatcher) |
+| Run approved operations without SSH | [Pull executor command](#pull-executor-command) |
 | Let an agent read PVE metadata | [Read lane](#read-lane) |
 | Get told about new requests | [Operator notifications](#operator-notifications) |
 | Use UniFi firewall approvals | [UniFi firewall approvals](#unifi-firewall-approvals) |
@@ -159,6 +160,7 @@ find it there, and the lines of that logger appear twice.
 | `PVE_BROKER_RP_ID` | Required WebAuthn relying-party hostname: the host of the origin or a parent domain of it, without a scheme, port or path |
 | `PVE_BROKER_ORIGIN` | Required browser origin, exactly as a browser sends it: `https://`, a lower-case host name (not an IP address) and a port only if it is not the default. No path, slash at the end or space. `http://` is permitted only for `localhost` and `*.localhost` |
 | `PVE_BROKER_ENROLLMENT_KEY` | Bootstrap secret, required only while enrollment is enabled (then not empty and not only spaces), supplied by the deployment's credential mechanism; never print it or put it in command arguments |
+| `PVE_BROKER_ENROLLMENT_KEY_FILE` | Optional path of a [private file](#private-secret-files) with the key. Use it or `PVE_BROKER_ENROLLMENT_KEY`, not both |
 | `PVE_BROKER_ENROLLMENT_ENABLED` | On or off (see below), default off. On enables initial bootstrap enrollment |
 | `PVE_BROKER_MTLS_CLIENTS_JSON` | Explicit identity-to-observed-IP map; unset rejects all agent calls. A value may be one address or a non-empty list, for example `{"agent-demo":"192.0.2.10"}`. An identity must not be empty or appear twice |
 | `PVE_BROKER_EXECUTORS_JSON` | Optional map of the [PVE executors](#pve-executor-routes) to their addresses, in the same form, for example `{"pve-node-a.example.test":"192.0.2.20"}`. An executor must not be a PVE requester or a UniFi identity. Without it, the executor routes do not exist |
@@ -189,6 +191,40 @@ The factory does not create keys, install a TLS frontend, populate a target
 policy or provision credentials. Protect secret files and process access with
 the deployment's service identity. Do not store secrets in source or an
 unprotected environment file.
+
+### Private secret files
+
+`PVE_BROKER_ENROLLMENT_KEY_FILE`, `UNIFI_BROKER_OPERATOR_PROXY_TOKEN_FILE` and
+`PVE_READ_PVE_TOKEN_FILE` name a file with these rules:
+
+- It is a regular file of at most 4096 bytes. A symbolic link to such a file is
+  permitted. A FIFO, a device or a directory is not.
+- Group and others have no access: use the mode `0400` or `0600`. The only permitted ACL is
+  the one of systemd `LoadCredential` for a service with `User=`: root has the file, and
+  only the account of the process can also read it. Its mode shows as `0440`.
+- It belongs to the account of the process, or to root with exactly the mode `0400`.
+  The process must be able to read it.
+- It has one line of ASCII text. One line end, LF or CRLF, at the end is not a part of
+  the secret.
+
+For the first two settings, the variable without `_FILE` and the one with it exclude each
+other: with both, the service does not start. An empty variable counts as not set. An
+error names the variable, never the value or the path. The service reads the file also
+when it does not need the secret, so remove the setting together with the file.
+
+### Rotation of secrets
+
+| Secret | When it is read | After a change |
+| --- | --- | --- |
+| `PVE_BROKER_ENROLLMENT_KEY`, `UNIFI_BROKER_OPERATOR_PROXY_TOKEN`, also from `_FILE` | Start | Restart the service |
+| Files of `PVE_BROKER_LEASE_KEY_PATH`, `PVE_BROKER_MONITORING_TOKEN_FILE`, `PVE_BROKER_NOTIFY_TOKEN_FILE`, `PVE_BROKER_NOTIFY_WEBHOOK_FILE` | Start | Restart the service |
+| File of `PVE_BROKER_CA_KEY_PATH` | Each certificate and the readiness check; `ssh-keygen` reads it | No restart |
+| File of `PVE_READ_PVE_TOKEN_FILE` | Start, and each call to the PVE API | No restart |
+| File of `PVE_READ_MONITORING_TOKEN_FILE` | Start | Restart the read lane |
+| File of `PVE_BROKER_MTLS_KEY_PATH` | Start of the worker; each run of the bridge command | Restart the worker |
+
+The table shows only when this product reads a secret. The other side, for example the
+frontend, a dispatcher or PVE, must also get the new one.
 
 ### Frontend trust boundary
 
@@ -1013,9 +1049,9 @@ These routes exist only with `PVE_BROKER_EXECUTORS_JSON`. They accept only an id
 from that setting. Each other caller gets 403 `access_denied`, which does not show if a request exists.
 The checks of the [request body](#request-bodies) come before this one, for each caller: a body that is too
 large gets 413, and a body that is not valid JSON gets 422. These replies also do not show if a request exists.
-No released part creates a request for an executor yet, and no executor program is available.
-The package has a client for these routes, `privilege_broker.pve.executor_client`, but no command uses it, and it
-executes nothing.
+No released part creates a request for an executor yet.
+The package includes the opt-in API-only `privilege-broker-pve-executor` command (built on
+`privilege_broker.pve.executor_client`, `executor_backend` and `executor_loop`) for these routes.
 
 - `GET /v1/pve/work` gives at most 20 `candidates` that the present policy permits. Each one has only
   `request_id`, `action`, `target_kind`, `target_id`, `arguments_digest` and `expires_at`. It also gives at
@@ -1342,7 +1378,8 @@ identity and observed address using the broker's existing mTLS headers.
 Bind the broker behind that frontend on loopback.
 
 Set `UNIFI_BROKER_OPERATOR_PROXY_TOKEN` to a dedicated random secret with at
-least 32 characters. The frontend authenticates the operator before routing a
+least 32 characters, or name a [private file](#private-secret-files) with it in
+`UNIFI_BROKER_OPERATOR_PROXY_TOKEN_FILE`. The frontend authenticates the operator before routing a
 UniFi approval page, status poll, or passkey request. It strips incoming
 `x-unifi-broker-operator` values and supplies its own header from the shared
 secret on those authenticated routes. Serve the pages on the configured
@@ -1846,7 +1883,7 @@ and ephemeral keys are readable only by their owner.
 #### SSH port of a target
 
 A target can end with its own SSH port, from 1 to 65535. An IPv6 address then needs
-brackets:
+brackets. A target cannot start with `-` or hold a space or a control character.
 
 | Target | Port |
 | --- | --- |
@@ -1857,13 +1894,14 @@ brackets:
 | `ops@[2001:db8::10]` or `ops@2001:db8::10` | `PVE_WORKER_SSH_PORT` |
 
 An IPv6 address without brackets never names a port. The worker command does not start
-with a bad entry, but it does not check an `ssh://` target. In an `ssh://` target the
-port of the address has no effect, because the worker gives `ssh` the option `-p` with
+with a bad entry, but it does not check the host and port of an `ssh://` target. There,
+the port has no effect, because the worker gives `ssh` the option `-p` with
 `PVE_WORKER_SSH_PORT`. Logs and results name a target as you wrote it.
 
-In the known-hosts file, OpenSSH finds the key of a node on a port other than 22 only
-under `[host]:port`, for example `[2001:db8::10]:2222`. For port 22, write the host
-alone, an IPv6 address without brackets.
+In the known-hosts file, write the key of a node on a port other than 22 under
+`[host]:port`, for example `[2001:db8::10]:2222`. For port 22, write the host alone, an
+IPv6 address without brackets. If the file has no key under `[host]:port`, OpenSSH also
+accepts a matching key under the host alone.
 
 #### A node that is offline
 
@@ -1934,7 +1972,7 @@ server for reads ([#399](https://github.com/mikomiel/privilege-broker/issues/399
 | `PVE_READ_POLICY_FILE` | Required absolute path of the [target policy](#target-policy). Version 2 is permitted, but it has no denied targets |
 | `PVE_READ_PVE_HOST`, `PVE_READ_PVE_PORT` | Required host name or IP address of the PVE API, which its certificate must contain, and the port; default `8006`. The time limit does not cover name resolution, so use an address or a hosts entry |
 | `PVE_READ_PVE_CA_FILE` | Required absolute path of the PEM file with the only authorities that the command trusts |
-| `PVE_READ_PVE_TOKEN_FILE` | Required absolute path of the file with one line `USER@REALM!TOKENID=SECRET`. It must belong to the account and have mode `0600`. Give the token only `PVEAuditor` or less |
+| `PVE_READ_PVE_TOKEN_FILE` | Required absolute path of the file with one line `USER@REALM!TOKENID=SECRET`. It must be a [private file](#private-secret-files). Give the token only `PVEAuditor` or less |
 | `PVE_READ_AUDIT_FILE` | Required absolute path of the [audit file](#audit-file-of-the-reads). Its directory must exist |
 | `PVE_READ_LISTEN_ADDRESS`, `PVE_READ_LISTEN_PORT` | Optional; defaults `127.0.0.1` and `8942`. The only other address is `::1` |
 | `PVE_READ_MONITORING_TOKEN_FILE` | Optional private file with the bearer token for `GET /metrics`, with the rules of `PVE_BROKER_MONITORING_TOKEN_FILE` |
@@ -2140,6 +2178,60 @@ one `command_timeout` budget. The report carries `deleted`, `kept`, `failed` and
 `kept_over_limit`; a failed delete makes the exit code non-zero, and a delete
 that times out may still complete, so it is reported as an unknown outcome. The
 approval page states the retention the policy will apply.
+
+## Pull executor command
+
+`privilege-broker-pve-executor` runs the API-only pull executor against the
+broker's [PVE executor routes](#pve-executor-routes) and the local PVE HTTPS API.
+The base package is enough (no `server` extra). It reads all settings from the
+environment, opens no listening port and uses no SSH.
+
+| Environment variable | Requirement |
+| --- | --- |
+| `PVE_EXECUTOR_BROKER_URL` | Required `https://` URL of the broker without path, query, fragment or userinfo; port must be non-zero (defaults to `443`) |
+| `PVE_EXECUTOR_ID` | Required executor and PVE node name: 1-253 `[A-Za-z0-9.-]` characters, starting with an ASCII letter or digit |
+| `PVE_EXECUTOR_CAPABILITIES` | Optional comma-separated capability names; default `ct.lifecycle`. Supported values: `ct.lifecycle` and opt-in `ct.snapshot` |
+| `PVE_EXECUTOR_BROKER_CA_FILE`, `PVE_EXECUTOR_BROKER_CERT_FILE`, `PVE_EXECUTOR_BROKER_KEY_FILE` | Required absolute paths of the pinned broker CA and mTLS client certificate and key |
+| `PVE_EXECUTOR_LEASE_PUBLIC_KEY_FILE` | Required absolute path of the Ed25519 lease-verification public key |
+| `PVE_EXECUTOR_POLICY_FILE` | Required absolute path of the [target policy](#target-policy) (version 2 or 3) |
+| `PVE_EXECUTOR_STATE_DB` | Required absolute path of the local execution SQLite database (see rules below) |
+| `PVE_EXECUTOR_PVE_URL` | Required explicit loopback URL: `https://127.0.0.1:<port>/api2/json` or `https://[::1]:<port>/api2/json` with a numeric non-zero port, no query, fragment or userinfo |
+| `PVE_EXECUTOR_PVE_CA_FILE` | Required absolute path of the PEM file with the only authorities trusted for the local PVE API |
+| `PVE_EXECUTOR_PVE_TOKEN_FILE` | Required absolute path of the PVE API token file (`USER@REALM!TOKENID=SECRET`); must satisfy the descriptor-checked [private file](#private-secret-files) rules |
+| `PVE_EXECUTOR_POLL_INTERVAL`, `PVE_EXECUTOR_BROKER_TIMEOUT`, `PVE_EXECUTOR_PVE_TIMEOUT` | Required positive finite number of seconds |
+
+State database checks require an existing parent directory to be owned by the
+executor account with no group or other access (mode `0700`) and writable and
+searchable by it; an absent parent must be creatable. When present, the database
+and any `-wal` or `-shm` sidecar must be regular non-symlink files owned by the
+executor account with no group or other access (mode `0600`) and readable and
+writable by it. An existing database is inspected in an in-memory copy and must
+expose the expected `executions` columns with `request_id` as a single-column
+`PRIMARY KEY` or non-partial single-column `UNIQUE` index.
+
+`PVE_EXECUTOR_PVE_TOKEN_FILE` is opened with `O_NONBLOCK | O_NOCTTY` (symlinks
+followed) and checked on the open file descriptor: regular file up to 4096 bytes,
+single-line ASCII text, owner-owned `0400`/`0600`, root-owned `0400`, or
+root-owned `0440` with the exact systemd `LoadCredential` POSIX ACL.
+
+The command accepts:
+
+- `--version`: print the package version and exit `0`.
+- `--check`: mutually exclusive with `--once`. Run offline, side-effect-free
+  validation of all settings, policy, broker trust material, lease public key,
+  PVE CA, PVE token file permissions and read-only state database schema. It sends
+  no network request and creates or writes nothing, then prints one line and
+  exits `0`.
+- `--once`: validate configuration, run one recovery and poll cycle, and exit
+  `0` (or `1` if the broker poll fails).
+- No mode flag: validate configuration and run the sequential daemon loop until
+  `SIGTERM` (handled through a non-blocking pipe). When `NOTIFY_SOCKET` starts
+  with `/` or `@`, it sends systemd `sd_notify` datagrams: `READY=1`,
+  `WATCHDOG=1` after each cycle, and `STOPPING=1` on exit.
+
+It exits with status `2` for missing or invalid environment settings (all
+problems reported together without echoing values), `1` for an unusable file,
+token, state database or failed `--once` poll, and `130` on `KeyboardInterrupt`.
 
 ## Certificate source restriction
 

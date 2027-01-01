@@ -21,9 +21,11 @@ OTHER_IDENTITY = AGENT | {IDENTITY: "agent-other"}
 OTHER_SOURCE = AGENT | {SOURCE: "192.0.2.99"}
 EXECUTOR = {IDENTITY: "pve-node-a", SOURCE: "192.0.2.21"}
 ITEM = {
-    "request_id", "action", "target_kind", "target_id", "status", "execution_state", "has_result", "created_at",
-    "expires_at",
+    "request_id", "action", "target_kind", "target_id", "execution_mode", "status", "execution_state",
+    "pickup_state", "pickup_deadline", "has_result", "created_at", "expires_at",
 }
+#: "expired" is first, because the other reads can store an expiry.
+STATUSES = ("expired", "pending", "approved", "denied")
 
 
 @pytest.fixture
@@ -139,7 +141,9 @@ def test_the_page_size_has_a_default_and_a_maximum(broker):
 @pytest.mark.parametrize(
     "query",
     [
-        "limit=0", "limit=-1", "limit=101", "limit=abc", "limit=", "limit=1&limit=2", "status=pending", "private=1",
+        "limit=0", "limit=-1", "limit=101", "limit=abc", "limit=", "limit=1&limit=2", "private=1",
+        "status=", "status=private", "status=cancelled", "status=held", "status=Pending",
+        "status=pending&status=pending",
         "cursor=", "cursor=1", f"cursor={_uuid(1)}", f"cursor=-1.{_uuid(1)}", f"cursor=1.{_uuid(1)}%0A",
         f"cursor=1.{_uuid(10).upper()}", f"cursor={'9' * 16}.{_uuid(1)}", f"cursor=1.{_uuid(1)}&cursor=2.{_uuid(1)}",
     ],
@@ -236,3 +240,110 @@ def test_each_page_uses_the_index_for_the_filter_the_cursor_and_the_order(broker
     assert len(plan) == 1, plan
     assert plan[0].startswith("SEARCH broker_requests USING") and "idx_broker_requests_requester_created" in plan[0]
     assert "mtls_identity=? AND observed_source_ip=? AND " in plan[0] and "created_at" in plan[0]
+
+
+@pytest.mark.parametrize("mode", ["ssh", "pull", None])
+def test_the_status_filter_and_the_pickup_fields_agree_with_the_single_read(broker, clock, mode):  # noqa: F811
+    store, client = broker
+    now = NOW + 100
+    # A pull request ends at ``expires_at``, and an SSH request one second later.
+    at_end = "expired" if mode == "pull" else "approved"
+    taken = {"claimed_at": NOW, "grant_expires_at": now} if mode == "pull" else {"certificate_fetched": 1}
+    rows = [
+        ({"status": "pending", "expires_at": now + 1}, "pending", None),
+        ({"status": "pending", "expires_at": now}, "expired" if mode == "pull" else "pending", None),
+        ({"status": "pending", "expires_at": now - 1}, "expired", None),
+        ({"expires_at": now + 1}, "approved", "waiting"),
+        ({"expires_at": now}, at_end, "expired_unused" if mode == "pull" else "waiting"),
+        ({"expires_at": now - 1}, "expired", "expired_unused"),
+        ({"expires_at": now + 9, "hold_until": now + 1}, "pending", None),
+        ({"expires_at": now + 9, "hold_until": now}, "approved", "waiting"),
+        (taken | {"expires_at": now - 1}, "approved", "picked_up"),
+        (taken | {"expires_at": now + 9, "hold_until": now + 5}, "approved", "picked_up"),
+        ({"status": "denied", "expires_at": now - 1, "pickup_deadline": None}, "denied", None),
+        ({"status": "cancelled", "pickup_deadline": None}, "cancelled", None),
+        ({"status": "expired", "pickup_deadline": None}, "expired", None),
+    ]
+    expected = {}
+    for changes, status, pickup in rows:
+        # A pending request has no pickup deadline yet.
+        deadline = None if changes.get("status") == "pending" else changes.get("expires_at", now + 9)
+        expected[_add(store, **{"pickup_deadline": deadline, "execution_mode": mode} | changes)] = (status, pickup)
+    clock[0] = now
+    # The filtered reads come before the others, so the query itself must find each expiry.
+    found = {status: _list(client, status=status, limit=100)["requests"] for status in STATUSES}
+    for status, items in found.items():
+        assert {item["request_id"] for item in items} == {name for name, row in expected.items() if row[0] == status}
+    everything = {item["request_id"]: item for item in _list(client, limit=100)["requests"]}
+    assert set(everything) == set(expected)
+    assert all(item == everything[item["request_id"]] for items in found.values() for item in items)
+    for name, (status, pickup) in expected.items():
+        item = everything[name]
+        view = client.get(f"{BASE}/{name}", headers=AGENT).json()
+        assert (item["status"], item["pickup_state"]) == (status, pickup), name
+        assert item["execution_mode"] == (mode or "ssh")
+        for key in ("status", "pickup_state", "pickup_deadline"):
+            assert item[key] == view[key], (name, key)
+
+
+def test_the_filter_applies_before_the_limit_and_the_cursor_continues_it(broker):
+    store, client = broker
+    for number in range(1, 10):
+        status = "denied" if number in (2, 5, 6) else "cancelled"
+        _add(store, request_id=_uuid(number), created_at=NOW + number, status=status)
+    page = _list(client, status="denied", limit=1)
+    found = _ids(page)
+    while page["next_cursor"] is not None:
+        page = _list(client, status="denied", limit=1, cursor=page["next_cursor"])
+        found += _ids(page)
+        assert len(page["requests"]) == 1
+    assert found == [_uuid(6), _uuid(5), _uuid(2)]
+    assert _list(client, status="denied", limit=3)["next_cursor"] is None
+    assert _list(client, status="approved") == {"requests": [], "next_cursor": None}
+
+
+def test_the_filter_keeps_the_scope_of_the_caller(broker):
+    store, client = broker
+    callers = [AGENT, OTHER_IDENTITY, OTHER_SOURCE]
+    known = [
+        _add(store, status="denied", mtls_identity=who[IDENTITY], observed_source_ip=who[SOURCE]) for who in callers
+    ]
+    for caller, own in zip(callers, known, strict=True):
+        assert _ids(_list(client, caller, status="denied")) == [own]
+
+
+def test_a_row_that_another_process_changes_during_the_list_is_not_in_the_wrong_filter(broker, monkeypatch):
+    store, client = broker
+    for number in (1, 2):
+        _add(store, request_id=_uuid(number), created_at=NOW + number, status="pending")
+    read = store.get_broker_request
+
+    def read_after_the_denial(request_id, now=None):
+        store.connection.execute("UPDATE broker_requests SET status = 'denied' WHERE request_id = ?", (_uuid(2),))
+        return read(request_id, now)
+
+    monkeypatch.setattr(store, "get_broker_request", read_after_the_denial)
+    assert _ids(_list(client, status="pending")) == [_uuid(1)]
+
+
+def test_a_filtered_page_uses_the_same_index(broker):
+    store, _ = broker
+    values = {
+        "identity": "a", "source": "b", "created_at": NOW, "request_id": _uuid(1), "rows": 21,
+        "now": NOW, "status": "pending",
+    }
+    plan = [row[3] for row in store.connection.execute(f"EXPLAIN QUERY PLAN {service._LIST_BY_STATUS_SQL}", values)]
+    assert len(plan) == 1, plan
+    assert "idx_broker_requests_requester_created (mtls_identity=? AND observed_source_ip=? AND " in plan[0]
+
+
+def test_an_expiry_that_is_not_stored_yet_takes_no_place_in_a_filtered_page(broker, clock):  # noqa: F811
+    store, client = broker
+    now = NOW + 100
+    live = _add(store, request_id=_uuid(1), created_at=NOW + 1, status="pending", expires_at=now + 9)
+    old = _add(store, request_id=_uuid(2), created_at=NOW + 2, status="pending", expires_at=now - 1)
+    clock[0] = now
+    page = _list(client, status="pending", limit=1)
+    assert (_ids(page), page["next_cursor"]) == ([live], None)
+    assert list_events(store, old) == []
+    assert _ids(_list(client, status="expired", limit=1)) == [old]

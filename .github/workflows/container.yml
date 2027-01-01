@@ -41,7 +41,7 @@ jobs:
           tags: privilege-broker:smoke
       - name: The image starts the service module as a non-root user
         run: |
-          # The image entrypoint is uvicorn, so a command must replace it.
+          # The image entrypoint is `python -m privilege_broker.pve.server_command`, so a command must replace it.
           docker run --rm --entrypoint python privilege-broker:smoke \
             -c "import os, privilege_broker.pve.service as s; assert os.getuid() != 0; print('imports ok, uid', os.getuid())"
       - name: Certificate signing works on a read-only root filesystem
