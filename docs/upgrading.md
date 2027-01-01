@@ -1,38 +1,40 @@
 # Upgrade
 
 This page is for a person who runs release 0.7.0, 0.8.0, 0.9.0, 0.10.0, 0.11.0,
-0.12.0, 0.13.0, 0.14.0, 0.15.0 or 0.16.0. Releases 0.7.0 to 0.9.0 do not have
+0.12.0, 0.13.0, 0.14.0, 0.15.0, 0.16.0 or 0.17.0. Releases 0.7.0 to 0.9.0 do not have
 `privilege-broker-state`, so make the backup with [`sqlite3`](database.md#upgrade). With
 0.10.0 or later, you can use its
 [`backup` command](database.md#check-for-work-and-make-a-backup).
 
-You do not need to install the releases between your release and 0.17.0, because the
+You do not need to install the releases between your release and 0.18.0, because the
 first start runs all missing database steps. In each row, correct the settings before
-the start and use the files of 0.17.0. The schema is then step 17. From 0.15.0 or
+the start and use the files of 0.18.0. The schema is then step 17. From 0.16.0 or
 earlier, you skip a minor release: upgrade the components directly after the broker,
 also if a section says that you can do it later. Where a section installs or approves
-0.13.0, 0.14.0, 0.15.0 or 0.16.0, use 0.17.0. For an updater of 0.13.0 or earlier, follow
-[step 4 of From 0.13.0 to 0.14.0](#from-0130-to-0140), also before the service.
+0.13.0, 0.14.0, 0.15.0, 0.16.0 or 0.17.0, use 0.18.0. For an updater of 0.13.0 or earlier,
+follow [step 4 of From 0.13.0 to 0.14.0](#from-0130-to-0140), also before the service.
 
 For each row, make a backup before the upgrade. From 0.15.0 or earlier, also check each
 [policy file for a repeated name](#check-the-policy-files). After the upgrade to
-0.17.0, a return to a release from 0.8.0 to 0.16.0 needs that backup, also if a section
-below says that you do not need it. For each return, first do
-[step 1 of Return to 0.16.0](#return-to-0160). For a return to 0.15.0 or earlier, also do
-[step 1 of Return to 0.15.0](#return-to-0150).
+0.18.0, a return to a release from 0.8.0 to 0.16.0 needs a backup that the same or an
+earlier release made, also if a section below says that you do not need it. A
+[return to 0.17.0](#return-to-0170) needs no backup. For a return to 0.16.0 or earlier,
+first do [step 1 of Return to 0.16.0](#return-to-0160). For a return to 0.15.0 or earlier,
+also do [step 1 of Return to 0.15.0](#return-to-0150).
 
-| Upgrade to 0.17.0 from | Read |
+| Upgrade to 0.18.0 from | Read |
 | --- | --- |
-| 0.16.0 | [From 0.16.0 to 0.17.0](#from-0160-to-0170). The schema changes from step 16. |
-| 0.15.0 | The changes in [0.16.0](#changes-in-0160) and [0.17.0](#changes-in-0170). Then [From 0.15.0 to 0.16.0](#from-0150-to-0160). The schema changes from step 15. |
-| 0.14.0 | The changes in [0.15.0](#changes-in-0150), [0.16.0](#changes-in-0160) and [0.17.0](#changes-in-0170). Then [From 0.14.0 to 0.15.0](#from-0140-to-0150). The schema changes from step 15. |
-| 0.13.0 | The changes in [0.14.0](#changes-in-0140), [0.15.0](#changes-in-0150), [0.16.0](#changes-in-0160) and [0.17.0](#changes-in-0170). Then [From 0.13.0 to 0.14.0](#from-0130-to-0140). The schema changes from step 15. |
-| 0.12.0 | The changes in [0.13.0](#changes-in-0130), [0.14.0](#changes-in-0140), [0.15.0](#changes-in-0150), [0.16.0](#changes-in-0160) and [0.17.0](#changes-in-0170). Then [From 0.12.0 to 0.13.0](#from-0120-to-0130). The schema changes from step 15. |
-| 0.11.0 | The changes in [0.12.0](#changes-in-0120), [0.13.0](#changes-in-0130), [0.14.0](#changes-in-0140), [0.15.0](#changes-in-0150), [0.16.0](#changes-in-0160) and [0.17.0](#changes-in-0170). Then [From 0.11.0 to 0.12.0](#from-0110-to-0120). The schema changes from step 14. |
-| 0.10.0 | The changes in [0.11.0](#changes-in-0110), [0.12.0](#changes-in-0120), [0.13.0](#changes-in-0130), [0.14.0](#changes-in-0140), [0.15.0](#changes-in-0150), [0.16.0](#changes-in-0160) and [0.17.0](#changes-in-0170). Then [From 0.10.0 to 0.11.0](#from-0100-to-0110). The schema changes from step 14. |
-| 0.9.0 | The changes in [0.11.0](#changes-in-0110), [0.12.0](#changes-in-0120), [0.13.0](#changes-in-0130), [0.14.0](#changes-in-0140), [0.15.0](#changes-in-0150), [0.16.0](#changes-in-0160) and [0.17.0](#changes-in-0170). Then [From 0.9.0 to 0.10.0](#from-090-to-0100). The schema changes from step 8. |
-| 0.8.0 | The changes in [0.10.0](#changes-in-0100), [0.11.0](#changes-in-0110), [0.12.0](#changes-in-0120), [0.13.0](#changes-in-0130), [0.14.0](#changes-in-0140), [0.15.0](#changes-in-0150), [0.16.0](#changes-in-0160) and [0.17.0](#changes-in-0170). Then [From 0.8.0 to 0.9.0](#from-080-to-090). The schema changes from step 7. |
-| 0.7.0 | The changes in [0.9.0](#changes-in-090), [0.10.0](#changes-in-0100), [0.11.0](#changes-in-0110), [0.12.0](#changes-in-0120), [0.13.0](#changes-in-0130), [0.14.0](#changes-in-0140), [0.15.0](#changes-in-0150), [0.16.0](#changes-in-0160) and [0.17.0](#changes-in-0170). Then [From 0.7.0 to 0.8.0](#from-070-to-080). |
+| 0.17.0 | [From 0.17.0 to 0.18.0](#from-0170-to-0180). The schema stays at step 17. |
+| 0.16.0 | The changes in [0.17.0](#changes-in-0170) and [0.18.0](#changes-in-0180). Then [From 0.16.0 to 0.17.0](#from-0160-to-0170). The schema changes from step 16. |
+| 0.15.0 | The changes in [0.16.0](#changes-in-0160), [0.17.0](#changes-in-0170) and [0.18.0](#changes-in-0180). Then [From 0.15.0 to 0.16.0](#from-0150-to-0160). The schema changes from step 15. |
+| 0.14.0 | The changes in [0.15.0](#changes-in-0150), [0.16.0](#changes-in-0160), [0.17.0](#changes-in-0170) and [0.18.0](#changes-in-0180). Then [From 0.14.0 to 0.15.0](#from-0140-to-0150). The schema changes from step 15. |
+| 0.13.0 | The changes in [0.14.0](#changes-in-0140), [0.15.0](#changes-in-0150), [0.16.0](#changes-in-0160), [0.17.0](#changes-in-0170) and [0.18.0](#changes-in-0180). Then [From 0.13.0 to 0.14.0](#from-0130-to-0140). The schema changes from step 15. |
+| 0.12.0 | The changes in [0.13.0](#changes-in-0130), [0.14.0](#changes-in-0140), [0.15.0](#changes-in-0150), [0.16.0](#changes-in-0160), [0.17.0](#changes-in-0170) and [0.18.0](#changes-in-0180). Then [From 0.12.0 to 0.13.0](#from-0120-to-0130). The schema changes from step 15. |
+| 0.11.0 | The changes in [0.12.0](#changes-in-0120), [0.13.0](#changes-in-0130), [0.14.0](#changes-in-0140), [0.15.0](#changes-in-0150), [0.16.0](#changes-in-0160), [0.17.0](#changes-in-0170) and [0.18.0](#changes-in-0180). Then [From 0.11.0 to 0.12.0](#from-0110-to-0120). The schema changes from step 14. |
+| 0.10.0 | The changes in [0.11.0](#changes-in-0110), [0.12.0](#changes-in-0120), [0.13.0](#changes-in-0130), [0.14.0](#changes-in-0140), [0.15.0](#changes-in-0150), [0.16.0](#changes-in-0160), [0.17.0](#changes-in-0170) and [0.18.0](#changes-in-0180). Then [From 0.10.0 to 0.11.0](#from-0100-to-0110). The schema changes from step 14. |
+| 0.9.0 | The changes in [0.11.0](#changes-in-0110), [0.12.0](#changes-in-0120), [0.13.0](#changes-in-0130), [0.14.0](#changes-in-0140), [0.15.0](#changes-in-0150), [0.16.0](#changes-in-0160), [0.17.0](#changes-in-0170) and [0.18.0](#changes-in-0180). Then [From 0.9.0 to 0.10.0](#from-090-to-0100). The schema changes from step 8. |
+| 0.8.0 | The changes in [0.10.0](#changes-in-0100), [0.11.0](#changes-in-0110), [0.12.0](#changes-in-0120), [0.13.0](#changes-in-0130), [0.14.0](#changes-in-0140), [0.15.0](#changes-in-0150), [0.16.0](#changes-in-0160), [0.17.0](#changes-in-0170) and [0.18.0](#changes-in-0180). Then [From 0.8.0 to 0.9.0](#from-080-to-090). The schema changes from step 7. |
+| 0.7.0 | The changes in [0.9.0](#changes-in-090), [0.10.0](#changes-in-0100), [0.11.0](#changes-in-0110), [0.12.0](#changes-in-0120), [0.13.0](#changes-in-0130), [0.14.0](#changes-in-0140), [0.15.0](#changes-in-0150), [0.16.0](#changes-in-0160), [0.17.0](#changes-in-0170) and [0.18.0](#changes-in-0180). Then [From 0.7.0 to 0.8.0](#from-070-to-080). |
 
 For an upgrade to an earlier release, use the upgrade page of that release.
 
@@ -40,8 +42,8 @@ For an upgrade to an earlier release, use the upgrade page of that release.
 
 Update the broker first. A broker of release X.Y works with the worker, the bridge, the
 MCP server and the dispatcher of release X.Y and of the previous minor release. For
-example, a broker of 0.17 works with components of 0.17 and 0.16. Upgrade a component of
-0.15 or earlier directly after the broker.
+example, a broker of 0.18 works with components of 0.18 and 0.17. Upgrade a component of
+0.16 or earlier directly after the broker.
 
 - Only one earlier minor release is supported. If your update of the broker skips a
   minor release, update the components directly after the broker.
@@ -55,6 +57,67 @@ server to the result and its report. "Previous" is relative to the version in th
 so the components of the newest release are tested first in the pull request of the next
 minor release. It does not test each operation or option, and it does not test a UniFi
 executor.
+
+## From 0.17.0 to 0.18.0
+
+1. Read the [changes in 0.18.0](#changes-in-0180). No setting changed, and 0.18.0 refuses
+   no value that 0.17.0 accepts. The database schema stays at step 17.
+2. Upgrade the service in one of these ways:
+   - With the [updater](updater.md): run [`approve 0.18.0`](updater.md#approve-an-update).
+     The updater of 0.17.0 is sufficient for this. Before your `y`, it shows
+     `step 17, no change`. It still makes the backup, the file
+     [`update-backup`](database.md#the-backup-of-the-updater), and replaces the file of the
+     last update. If you may return to 0.16.0 or earlier and that file is your only backup
+     from before step 17, copy it first. If 0.18.0 does not become ready while the service
+     is still closed, the updater restores the database and starts 0.17.0 again. After it
+     opens 0.18.0, it never restores the backup. With status 3, work is in progress and
+     0.17.0 still runs: an active timer tries again.
+   - By hand: wait until no request is pending or approved, and the worker or the executor
+     has a result for each request. This is a precaution. Stop the bridge, the worker and
+     your UniFi executor. Then stop the service and make a
+     [backup of the database](database.md#check-for-work-and-make-a-backup). Start 0.18.0
+     with the same settings, and then the bridge, the worker and the executor.
+3. When 0.18.0 of the service runs, upgrade the worker now or later, for example with
+   [`upgrade 0.18.0`](component-updates.md). The behavior of the bridge, the MCP server and
+   the dispatcher did not change. If you use the [read lane](configuration.md#read-lane),
+   upgrade and restart `privilege-broker-pve-read` to get the new reads.
+4. Upgrade the updater with [`self-upgrade 0.18.0`](updater.md#update-the-updater). You can
+   do this before or after the service. You do not need to install the units again, because
+   only a comment changed in the sample files.
+5. Do the [checks after the upgrade](#after-the-upgrade). The console then shows
+   `Version 0.18.0` to a signed-in admin.
+
+### Changes in 0.18.0
+
+| Change | Action |
+| --- | --- |
+| A broker of 0.18 [supports components](#supported-versions-of-the-components) of 0.18 and 0.17, not of 0.16. | Upgrade a component of 0.16.0 or earlier directly after the service. |
+| An agent can list its own PVE requests with [`GET /v1/broker/requests`](architecture.md#implemented-source-boundary), at most 60 times per minute. Release 0.17.0 replies 405. The bridge and the MCP server of this project do not use the route. | If your TLS frontend permits only listed methods, permit `GET` on this path for agents. The example frontends permit it. |
+| The [read lane](configuration.md#read-lane) has the new reads `guest.config`, `guest.snapshots` and `task.list`. Like the other metadata reads, they need no grant in the policy, only a target that is not denied. | If you use the read lane, read what they show and which PVE privileges they need. |
+| When a poll of the worker and its call without a request are due at the same time, the worker now polls first. | None. |
+| [`doctor`](updater.md#check-the-host) of the updater has a new first line with its version, and some `ok` lines name in parentheses what was checked. | If you read the output with a script, accept these additions. |
+| The updater tries a failed attestation check up to three times. | None. |
+| The `server` extra needs FastAPI 0.169.1. The package also has the offline core of a PVE executor, which no program uses. | None. |
+
+### Return to 0.17.0
+
+The database schema is step 17 in both releases, so 0.17.0 starts with the database of
+0.18.0. You do not need the backup, and there is no setting to undo.
+
+1. Stop the bridge, the worker and the executor. If you upgraded the components, put 0.17.0
+   of them back, for example with [`return`](component-updates.md#return-to-the-other-version),
+   also [on each node](node-installation.md#upgrade-or-go-back-to-an-earlier-version) where
+   you upgraded the dispatcher. Keep the claim database there. If `upgrade 0.18.0`
+   was the first use of `upgrade`, `return` has no 0.17.0 to go to:
+   [give the old directory its name back](component-updates.md#first-use).
+2. If the updater made the upgrade, use the steps in
+   [Return to the earlier version after an update](updater.md#return-to-the-earlier-version-after-an-update)
+   and keep the database. Else stop 0.18.0 of the service, and start 0.17.0 with the same
+   database and settings.
+3. Start the bridge, the worker and the executor. If you use the read lane, restart
+   `privilege-broker-pve-read` with 0.17.0, which does not have the new reads.
+
+The updater can stay at 0.18.0. This return by hand was not run as a test.
 
 ## From 0.16.0 to 0.17.0
 
@@ -121,20 +184,32 @@ Optional, when 0.17.0 of the service runs:
 
 ### Return to 0.16.0
 
-The database schema is step 17 in 0.17.0. Release 0.16.0 does not start, does not change the
-database and reports:
+The database schema is step 17 in 0.17.0 and 0.18.0. Release 0.16.0 does not start, does
+not change the database and reports:
 
 ```text
 the broker database has schema number 17, but this release knows only 16; start the newer release again, or restore the backup from before its upgrade
 ```
 
-You need the backup from before the upgrade. A restored database does not contain what
-happened after the backup: for example, a passkey that you revoked is active again. It also
+You need a backup from before the first start of 0.17.0 or 0.18.0. If the updater made the
+update from 0.17.0 to 0.18.0, `update-backup` is from 0.17.0, and 0.16.0 does not start with
+it: use the copy that you kept. A restored database does not contain what happened after the
+backup: for example, a passkey that you revoked is active again. It also
 does not have the requests and approvals from that time. Their links do not work, the agent
 gets `request_not_found`, and the broker no longer shows if such an operation ran. Read
 [Restore a backup](database.md#restore-a-backup) before you start. If possible, first wait
 until no request is pending or approved, and the worker or the executor has a result for each
 request.
+
+If you went from 0.16.0 to 0.17.0 and then to 0.18.0, `return`, the image tag
+`localhost/privilege-broker:previous` and `update-backup` give 0.17.0, not 0.16.0. Then change
+steps 2 and 3 as follows. This way was not run as a test:
+
+- **Components:** `upgrade 0.16.0` refuses while a newer version is current. Stop the worker,
+  remove the link with `rm /usr/local/lib/privilege-broker`, and run `upgrade 0.16.0`.
+- **Service:** use the [manual recovery](updater.md#manual-recovery) with the ID of the image of
+  0.16.0 as `image`, and your copy of the earlier backup as `backup`. Pull the image by its
+  digest first.
 
 1. If you use the [read lane](configuration.md#read-lane), stop `privilege-broker-pve-read` and
    disable its unit. No earlier release has this command, and a process that runs continues to
@@ -241,12 +316,13 @@ If it names a repeated name, keep one entry. To keep the present grants, keep th
 
 The database schema is step 16 in 0.16.0. Release 0.15.0 reports that it knows only 15
 steps, does not start and does not change the database. You need the backup from before
-the upgrade to 0.16.0. After 0.17.0, `update-backup` can be from 0.16.0, and 0.15.0 does not
-start with it. A restored database does not contain what happened after the backup: for
-example, a passkey that you revoked is active again, and an operation can run two times.
+the upgrade to 0.16.0. After 0.17.0 or later, `update-backup` can be from 0.16.0 or later,
+and 0.15.0 does not start with it. A restored database does not contain what happened after
+the backup: for example, a passkey that you revoked is active again, and an operation can
+run two times.
 Read [Restore a backup](database.md#restore-a-backup) before you start.
 
-1. After 0.17.0, first do [step 1 of Return to 0.16.0](#return-to-0160).
+1. After 0.17.0 or later, first do [step 1 of Return to 0.16.0](#return-to-0160).
    If you use version 3, put the version 2 policy files back, for the service and
    for each node. Release 0.15.0 refuses a version 3 file.
 2. Stop the bridge, the worker and the executor. Put 0.15.0 of the components that you
@@ -833,7 +909,7 @@ older service is [not supported](#supported-versions-of-the-components).
 
 Stop the bridge and the worker first. Then follow
 [Return to an earlier release](database.md#return-to-an-earlier-release). Release
-0.7.0 starts with the database of 0.8.0 to 0.17.0, so you do not need the backup. After
+0.7.0 starts with the database of 0.8.0 to 0.18.0, so you do not need the backup. After
 the return:
 
 - `execution_state` is always `not_executed` again, and the reports are not visible.
