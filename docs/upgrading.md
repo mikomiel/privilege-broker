@@ -20,7 +20,9 @@ For each row, make a backup before the upgrade. From 0.15.0 or earlier, also che
 earlier release made, also if a section below says that you do not need it. A
 [return to 0.17.0](#return-to-0170) needs no backup. For a return to 0.16.0 or earlier,
 first do [step 1 of Return to 0.16.0](#return-to-0160). For a return to 0.15.0 or earlier,
-also do [step 1 of Return to 0.15.0](#return-to-0150).
+also do [step 1 of Return to 0.15.0](#return-to-0150). The sections about a return describe the
+way to the release that you ran before the last update. For an older one, also read
+[Return by more than one update](#return-by-more-than-one-update).
 
 | Upgrade to 0.18.0 from | Read |
 | --- | --- |
@@ -57,6 +59,26 @@ server to the result and its report. "Previous" is relative to the version in th
 so the components of the newest release are tested first in the pull request of the next
 minor release. It does not test each operation or option, and it does not test a UniFi
 executor.
+
+### Return by more than one update
+
+An update keeps only the version that ran before it. After two updates, for example from
+0.16.0 to 0.17.0 and then to 0.18.0, `return`, the image tag
+`localhost/privilege-broker:previous` and `update-backup` give 0.17.0, not 0.16.0. For an
+older release X.Y.Z, use its section for the settings and the policy files, but put the
+programs and the database back as follows. This way was not run as a test.
+
+- **Database:** you need a backup with a schema that X.Y.Z knows. A backup that X.Y.Z or an
+  earlier release made is always correct. Do not use `update-backup` without a check, because
+  the last update replaced it. Only 0.17.0 and 0.7.0 can use the database of 0.18.0. Without
+  such a backup, for example because the installation began with a newer release, you cannot
+  return to X.Y.Z with your data.
+- **Components:** `upgrade X.Y.Z` refuses while a newer version is current. Stop the worker,
+  remove the link with `rm /usr/local/lib/privilege-broker`, and run `upgrade X.Y.Z`. For a
+  release without the files that `upgrade` needs, and if the path is a real directory, install
+  the components by hand with the guide of that release.
+- **Service:** use the [manual recovery](updater.md#manual-recovery). Pull the image of X.Y.Z by
+  its digest and use its ID as `image`, and your copy of the earlier backup as `backup`.
 
 ## From 0.17.0 to 0.18.0
 
@@ -201,15 +223,8 @@ gets `request_not_found`, and the broker no longer shows if such an operation ra
 until no request is pending or approved, and the worker or the executor has a result for each
 request.
 
-If you went from 0.16.0 to 0.17.0 and then to 0.18.0, `return`, the image tag
-`localhost/privilege-broker:previous` and `update-backup` give 0.17.0, not 0.16.0. Then change
-steps 2 and 3 as follows. This way was not run as a test:
-
-- **Components:** `upgrade 0.16.0` refuses while a newer version is current. Stop the worker,
-  remove the link with `rm /usr/local/lib/privilege-broker`, and run `upgrade 0.16.0`.
-- **Service:** use the [manual recovery](updater.md#manual-recovery) with the ID of the image of
-  0.16.0 as `image`, and your copy of the earlier backup as `backup`. Pull the image by its
-  digest first.
+If 0.16.0 is not the release that you ran before the last update, use
+[Return by more than one update](#return-by-more-than-one-update) for steps 2 and 3.
 
 1. If you use the [read lane](configuration.md#read-lane), stop `privilege-broker-pve-read` and
    disable its unit. No earlier release has this command, and a process that runs continues to
@@ -321,6 +336,9 @@ and 0.15.0 does not start with it. A restored database does not contain what hap
 the backup: for example, a passkey that you revoked is active again, and an operation can
 run two times.
 Read [Restore a backup](database.md#restore-a-backup) before you start.
+
+If 0.15.0 is not the release that you ran before the last update, use
+[Return by more than one update](#return-by-more-than-one-update) for steps 2 and 3.
 
 1. After 0.17.0 or later, first do [step 1 of Return to 0.16.0](#return-to-0160).
    If you use version 3, put the version 2 policy files back, for the service and
