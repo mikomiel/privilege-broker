@@ -28,7 +28,7 @@ from uuid import UUID
 from ..core.canonical import unique_names
 from ..core.version import version_headers
 from .client import _refusal_code
-from .executor import _ACTIONS, _CODE_RE, _RESULT_STATES, check_proposal
+from .executor import _ACTIONS, _CODE_RE, _CONFLICTING_REPORTS, _RESULT_STATES, check_proposal
 from .read_client import open_connection, pinned_context, read_body
 
 _HOST = re.compile(r"[A-Za-z0-9._:-]+")
@@ -37,8 +37,6 @@ _CAPABILITY = re.compile(r"[a-z0-9._-]+")
 _CANDIDATE_KEYS = frozenset({"request_id", "action", "target_kind", "target_id", "arguments_digest", "expires_at"})
 #: The broker never lists more.
 _WORK_LIMIT = 20
-# Keep aligned with privilege_broker.pve.results.CONFLICTING_REPORTS; results.py needs the server extra.
-_CONFLICTING_REPORTS = "CONFLICTING_REPORTS"
 _Parsed = TypeVar("_Parsed")
 
 
