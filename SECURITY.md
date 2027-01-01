@@ -2,9 +2,9 @@
 
 ## Status and reporting
 
-This repository publishes early releases of the PVE authorization and approval
-service. This is an early release without an independent security audit. Do not
-make it your only protection for important systems.
+This repository publishes early releases of an approval service for PVE
+operations and UniFi firewall changes. No independent security audit has been
+done. Do not make it your only protection for important systems.
 
 Private vulnerability reporting is enabled. Use the Security tab
 [reporting form](https://github.com/mikomiel/privilege-broker/security/advisories/new);
@@ -24,8 +24,8 @@ No response-time or bounty commitment is made.
 - Keep authorization short-lived and single-use with durable replay state.
   Lost replies and ambiguous dispatches are not safe to repeat. At-most-once
   authorization is not a promise of exactly-once external effects.
-- Preserve existing PVE signature, certificate, origin, user-verification,
-  policy, expiry and replay checks during extraction.
+- No change may weaken the checks of the signature, certificate, origin, user
+  verification, policy, expiry and replay.
 - Deployers own TLS, trust roots, key provisioning, passkey enrollment,
   target policy, service isolation, backups and recovery. The product must
   start without permissive target or identity defaults.

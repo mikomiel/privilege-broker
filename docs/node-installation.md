@@ -34,6 +34,11 @@ database. A second node does not know that the lease was used.
   in the sample.
 - You have the public key of the broker's user CA and the public key that
   verifies leases. No private key belongs on the node.
+  [First installation](first-installation.md#9-connect-the-pve-node) shows how to
+  get them.
+- You prepare the files on a second machine, not on the node. It has `git`, Python 3 and the
+  [GitHub CLI](https://cli.github.com/), signed in with `gh auth login`. A release up to
+  0.13.0 also needs `uv` and has [limits for this machine](#install).
 
 ## Install
 
