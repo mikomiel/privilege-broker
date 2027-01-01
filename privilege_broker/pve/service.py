@@ -963,6 +963,20 @@ class BrokerStore(PasskeyStore):
             )
         return challenge, passkeys
 
+    def has_active_ssh_requests(self, now: int | None = None) -> bool:
+        """Return whether any live pending or unpicked approved SSH request remains."""
+        with self._lock:
+            checked_at = now if now is not None else int(time.time())
+            row = self._connection.execute(
+                "SELECT 1 FROM broker_requests "
+                "WHERE (execution_mode IS NULL OR execution_mode = 'ssh') "
+                "AND status IN ('pending', 'approved') "
+                "AND COALESCE(certificate_fetched, 0) = 0 "
+                "AND expires_at >= ? LIMIT 1",
+                (checked_at,),
+            ).fetchone()
+            return row is not None
+
     def approve(
         self,
         request_id: str,
@@ -972,6 +986,7 @@ class BrokerStore(PasskeyStore):
         now: int | None = None,
         *,
         hold_seconds: int = 0,
+        ssh_signing_available: bool = True,
     ) -> None:
         """Approve a request via WebAuthn, creating a signed capability lease.
 
@@ -990,6 +1005,11 @@ class BrokerStore(PasskeyStore):
                 raise CeremonyError("request is not awaiting approval", Code.REQUEST_STATE_CONFLICT)
             canonical = self._reconstruct_canonical(request)
             is_pull = pve_is_pull(request)
+            if not is_pull and not ssh_signing_available:
+                raise RefusedError(
+                    "SSH certificate signing is not configured; deny this request to drain SSH work",
+                    Code.EXECUTION_MODE_MISMATCH,
+                )
             _, request_digest = _canonical_document(
                 canonical,
                 execution_mode="pull" if is_pull else "ssh",
@@ -1991,7 +2011,12 @@ def create_broker_app(
         require_origin(request)
         try:
             store.approve(
-                request_id, body.credential, verifier, lease_factory, hold_seconds=approval_hold_seconds
+                request_id,
+                body.credential,
+                verifier,
+                lease_factory,
+                hold_seconds=approval_hold_seconds,
+                ssh_signing_available=execution_mode == "ssh" or cert_signer is not None,
             )
         except ValueError as exc:
             raise _http_error(exc) from exc
@@ -2128,11 +2153,13 @@ def _readiness(
     *,
     execution_mode: str = "ssh",
 ) -> monitoring.Readiness:
-    """Check the certificate key only when the execution mode and policy need it."""
-    signs = execution_mode == "ssh" and any(policy.grants.values())
+    """Check the certificate key when the execution mode, policy or active SSH work needs it."""
+
+    def signs() -> bool:
+        return (execution_mode == "ssh" and any(policy.grants.values())) or store.has_active_ssh_requests()
 
     def certificate_authority() -> str:
-        if not signs:
+        if not signs():
             return monitoring.NOT_REQUIRED
         return cert_signer.check_key() if cert_signer is not None else "missing"
 
@@ -2142,7 +2169,7 @@ def _readiness(
             "storage": lambda: monitoring.check_storage(store.directory),
             "certificate_authority": certificate_authority,
             "temporary_directory": lambda: (
-                monitoring.check_temporary_directory() if signs else monitoring.NOT_REQUIRED
+                monitoring.check_temporary_directory() if signs() else monitoring.NOT_REQUIRED
             ),
         }
     )

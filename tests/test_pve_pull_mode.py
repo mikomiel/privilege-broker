@@ -216,3 +216,40 @@ def test_pull_approval_binding_tamper_ssh_refusals_and_status(tmp_path, clock) -
         )
         legacy = client.get(f"/v1/broker/requests/{request_id}", headers=AGENT).json()
         assert legacy["execution_mode"] == "ssh" and legacy["execution_report"]["verified"] is False
+
+
+def test_pull_restart_with_active_ssh_rows_blocks_ready_and_approve(tmp_path, clock) -> None:  # noqa: F811
+    auth = {"Authorization": f"Bearer {TOKEN}"}
+    with closing(BrokerStore(tmp_path / "broker.sqlite3")) as store:
+        _passkey(store)
+        ssh = _client(store, execution_mode="ssh")
+        ssh_id = ssh.post(
+            "/v1/broker/requests", headers=AGENT, json=CREATE_BODY | {"ssh_public_key": KEY}
+        ).json()["request_id"]
+        pull = _client(store, execution_mode="pull", cert_signer=None)
+        ready = pull.get("/ready", headers=auth)
+        assert ready.status_code == 503 and ready.json()["checks"]["certificate_authority"] == "missing"
+        _sign_in(pull)
+        url = f"/v1/broker/requests/{ssh_id}/approval"
+        challenge = pull.get(f"{url}/options").json()["challenge"]
+        cred = {"id": PASSKEY_ID, "challenge": challenge,
+                "response": {"clientDataJSON": b64encode(json.dumps({"challenge": challenge}).encode())}}
+        refused = pull.post(url, json={"credential": cred})
+        assert (refused.status_code, refused.json()["code"]) == (409, "execution_mode_mismatch")
+        row = _row(store, ssh_id)
+        assert (row["status"], row["lease_id"], row["lease_json"]) == ("pending", None, None)
+        assert pull.post(f"/v1/broker/requests/{ssh_id}/denial").status_code == 200
+        drained = _client(store, execution_mode="pull", cert_signer=None).get("/ready", headers=auth)
+        assert drained.status_code == 200 and drained.json()["checks"]["certificate_authority"] == "not_required"
+        assert drained.json()["checks"]["temporary_directory"] == "not_required"
+
+        ssh2 = ssh.post(
+            "/v1/broker/requests", headers=AGENT, json=CREATE_BODY | {"ssh_public_key": KEY}
+        ).json()["request_id"]
+        _sign_in(ssh)
+        _approve(ssh, ssh2)
+        blocked = _client(store, execution_mode="pull", cert_signer=None).get("/ready", headers=auth)
+        assert blocked.status_code == 503 and blocked.json()["checks"]["certificate_authority"] == "missing"
+        clock[0] = _row(store, ssh2)["expires_at"] + 1
+        after = _client(store, execution_mode="pull", cert_signer=None).get("/ready", headers=auth)
+        assert after.status_code == 200 and after.json()["checks"]["certificate_authority"] == "not_required"
