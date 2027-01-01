@@ -26,9 +26,9 @@ DEFAULT_BRANCH = "${{ github.event.repository.default_branch }}"
 DEFAULT_RUNNER = "ubuntu-24.04"
 PINNED_ACTION = re.compile(r"^[^@]+@[0-9a-f]{40}$")
 LOCAL_RELEASE = "./.github/workflows/release-please.yml"
-# ci.yml uses the earlier repository name until the product repository is renamed. Both names are one commit.
+# Only the gate workflows use the new repository name until the product repository is renamed. Both names are one commit.
 SHARED_SCAN = "mikomiel/merge-guard/.github/workflows/reusable-public-content.yml"
-FORK_SCAN = "mikomiel/exactmerge/.github/workflows/fork-scan.yml"
+FORK_SCAN = "mikomiel/merge-guard/.github/workflows/fork-scan.yml"
 EXACTMERGE_WORKFLOWS = ("exactmerge-review.yml", "exactmerge-merge.yml", "exactmerge-advance.yml")
 
 
@@ -297,7 +297,7 @@ def reusable_workflow_is_allowed(uses: str) -> bool:
         f"{SHARED_SCAN}@{'a' * 40}\n",
         SHARED_SCAN,
         f"{FORK_SCAN}@main",
-        f"mikomiel/exactmerge/.github/workflows/other.yml@{'a' * 40}",
+        f"mikomiel/merge-guard/.github/workflows/other.yml@{'a' * 40}",
         f"example/exactmerge/.github/workflows/reusable-public-content.yml@{'a' * 40}",
         "./.github/workflows/other.yml",
     ],
@@ -463,7 +463,7 @@ def test_checks_asserts_the_lockfile_is_current() -> None:
     assert runs.index("uv lock --check") == sync + 1
 
 
-RELEASE_ACTION = "mikomiel/exactmerge/actions/release-"
+RELEASE_ACTION = "mikomiel/merge-guard/actions/release-"
 
 
 def release_step(job: str) -> dict:
@@ -814,7 +814,7 @@ def test_ci_and_the_release_build_the_mcp_server_in_the_same_way() -> None:
     checkout, setup, build, upload = workflow("release.yml")["jobs"]["mcp-server"]["steps"]
     assert checkout["with"] == {"persist-credentials": False, "ref": "${{ github.sha }}"}
     assert setup["with"] == {"go-version-file": "mcp-server/go.mod", "cache": False}
-    assert build["uses"] == trial["uses"].replace("mikomiel/merge-guard/", "mikomiel/exactmerge/")
+    assert build["uses"] == trial["uses"]
     assert trial["with"] == build["with"] | {"version": "0.0.0"}
     assert build["with"]["version"] == "${{ needs.verify.outputs.version }}"
     # The program shows this variable to the MCP client. The tag does not version its module.
