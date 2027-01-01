@@ -80,6 +80,7 @@ def test_an_empty_environment_names_every_required_variable() -> None:
         ("PVE_WORKER_SSH_TARGETS", "ops@node-a:65536"),
         ("PVE_WORKER_SSH_TARGETS", "ops@node-a:"),
         ("PVE_WORKER_SSH_TARGETS", "ops@node-a:+22"),
+        ("PVE_WORKER_SSH_TARGETS", "ops@node\x01a"),
         ("PVE_WORKER_SSH_TARGETS", "ops@node-a:\u0662\u0662"),
         ("PVE_WORKER_SSH_TARGETS", "ops@[2001:db8::10]22"),
         ("PVE_WORKER_SSH_TARGETS", "ops@node-a,ops@"),
