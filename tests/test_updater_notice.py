@@ -6,6 +6,7 @@ import io
 import json
 import os
 import shlex
+import socket
 import stat
 import subprocess
 import threading
@@ -293,3 +294,35 @@ def test_a_refused_token_adds_one_line_and_keeps_the_status(host, tmp_path, caps
     refusal = "GitHub refused the token. Check the file of --github-token-file.\n" if with_token else ""
     assert output.out.split("\n", 1)[1] == FAILED + refusal
     assert output.err == "" and token not in output.out
+
+
+@pytest.mark.parametrize("scheme", ["http://", "https://", ""])
+@pytest.mark.parametrize("call", ["release", "attestation"])
+def test_a_proxy_gets_a_tunnel_request_without_the_token(tmp_path, monkeypatch, scheme, call) -> None:
+    for name in [name for name in os.environ if name.lower().endswith("_proxy")]:
+        monkeypatch.delenv(name)
+    token, received = "ghp_synthProxyToken", bytearray()
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        listener.settimeout(10)
+
+        def serve() -> None:
+            connection, _ = listener.accept()
+            with connection:
+                connection.settimeout(10)
+                while not received.endswith(b"\r\n\r\n"):
+                    received.extend(connection.recv(65536))
+                connection.sendall(b"HTTP/1.1 200 ok\r\n\r\n")
+                received.extend(connection.recv(65536))  # The start of TLS with the server behind the tunnel.
+
+        proxy = threading.Thread(target=serve)
+        proxy.start()
+        monkeypatch.setenv("HTTPS_PROXY", f"{scheme}127.0.0.1:{listener.getsockname()[1]}")
+        with pytest.raises((OSError, updater.UpdaterError)):
+            if call == "release":
+                OPEN(token)
+            else:
+                updater_files._download("https://api.github.com/x", tmp_path / "out", 1024, 5, github_token=token)
+        proxy.join()
+    request, _, tunnel = bytes(received).partition(b"\r\n\r\n")
+    assert request.startswith(b"CONNECT api.github.com:443 ") and tunnel.startswith(b"\x16\x03")
+    assert token.encode() not in received and b"authorization: bearer" not in received.lower()
