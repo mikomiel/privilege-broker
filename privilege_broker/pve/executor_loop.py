@@ -60,7 +60,10 @@ def _recover_one(req_id: str, *, client: ExecutorClient, backend: PveApiBackend,
     if state in _TERMINAL:
         with suppress(ExecutorCallError):
             client.result(req_id, state, row["result_code"])
-    elif state == "DISPATCHED" and proposal is not None:
+    elif state == "DISPATCHED":
+        if proposal is None:
+            _finish(client, store, req_id, "UNCERTAIN", "DIGEST_MISMATCH", int(clock()))
+            return
         action = proposal["action"]
         if action not in TYPED_ACTIONS:
             _finish(client, store, req_id, "UNCERTAIN", "UNSUPPORTED_ACTION", int(clock()))
@@ -92,7 +95,11 @@ def _run_candidate(
         with suppress(ExecutorCallError):
             client.result(request_id, "REFUSED", "GRANT_INVALID")
         return
-    if not store.claim(accepted, int(clock())):
+    claim_now = int(clock())
+    if not store.claim(accepted, claim_now):
+        if claim_now >= accepted.grant.expires_at and store.recover(request_id, claim_now) is None:
+            with suppress(ExecutorCallError):
+                client.result(request_id, "FAILED", "EXPIRED")
         return
     # Re-read clock after local claim and before dispatch (zero tolerance).
     now = int(clock())

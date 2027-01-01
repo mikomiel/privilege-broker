@@ -166,8 +166,16 @@ def test_crash_recovery_and_dispatch_result_passthrough(tmp_path: Path) -> None:
     )
     _run(tmp_path, "sl", csl, bsl, "node-a", lambda: now_box[0])
     assert bsl.dispatched == [] and csl.results == [(REQ, "FAILED", "EXPIRED")] and len(probes) == 2
+    t_gap = iter([NOW, NOW + 90])
+    cg, bg = _Client(Work((_candidate(),), ()), _reply("node-a")), _Backend([True])
+    with ExecutionStore(tmp_path / "gap.db") as sg:
+        run_once(client=cg, backend=bg, store=sg, policy=POLICY, executor_id="node-a",
+                 public_key=PUB, node="node-a", timeout=5.0, clock=lambda: next(t_gap))
+        assert sg.recover(REQ, NOW + 90) is None
+    assert bg.dispatched == [] and cg.results == [(REQ, "FAILED", "EXPIRED")]
     bad_rec = [
         ("dm", BrokerRefusedError(409, "digest_mismatch"), lambda s: s.claim(acc, NOW), "NO_UPID_AFTER_CLAIM"),
+        ("dmd", BrokerRefusedError(409, "digest_mismatch"), prep_d, "DIGEST_MISMATCH"),
         ("vm", PROPOSAL | {"action": "vm.reboot"}, prep_d, "UNSUPPORTED_ACTION"),
     ]
     for name, prop, prep, code in bad_rec:
