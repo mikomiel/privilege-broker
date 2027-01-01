@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import ssl
+import stat
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -144,7 +145,7 @@ def test_is_local_checks_ct_and_raises_on_probe_error(pve_server) -> None:
             backend.is_local(NODE, "ct", 7001)
 
 
-def test_refuses_redirects_bad_token_mode_and_bad_upid(pve_server) -> None:
+def test_refuses_redirects_bad_token_mode_and_bad_upid(pve_server, monkeypatch) -> None:
     backend = _backend(pve_server)
     pve_server.respond = lambda m, p, b: (302, {"Location": "/other"}, b"")
     with pytest.raises(PveApiError):
@@ -155,9 +156,16 @@ def test_refuses_redirects_bad_token_mode_and_bad_upid(pve_server) -> None:
         with pytest.raises(PveApiError):
             backend.dispatch("ct.start", 7001, REQ_ID)
     pve_server.calls.clear()
-    os.chmod(pve_server.token_path, 0o640)
-    with pytest.raises(PveApiError):
-        backend.dispatch("ct.start", 7001, REQ_ID)
+    real_fstat, target_ino = os.fstat, pve_server.token_path.stat().st_ino
+    mode = stat.S_IFREG | stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP
+    def _group_readable(fd: int) -> os.stat_result:
+        st = real_fstat(fd)
+        return os.stat_result((mode, *st[1:])) if st.st_ino == target_ino else st
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "fstat", _group_readable)
+        with pytest.raises(PveApiError):
+            backend.dispatch("ct.start", 7001, REQ_ID)
     assert pve_server.calls == []
 
 
