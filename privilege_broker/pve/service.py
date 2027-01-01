@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import secrets
+import sqlite3
 import time
 import uuid
 from collections.abc import Sequence
@@ -679,7 +680,7 @@ class BrokerStore(PasskeyStore):
         policy or the number of pending requests does not permit a new one.
         """
         if execution_mode not in ("ssh", "pull"):
-            raise ValueError("execution_mode must be 'ssh' or 'pull'")
+            raise RefusedError("execution_mode must be 'ssh' or 'pull'", Code.INVALID_REQUEST)
         refusal = _policy_refusal(action, ct_id, policy)
         if refusal is not None and key is None:
             raise refusal
@@ -963,9 +964,11 @@ class BrokerStore(PasskeyStore):
             )
         return challenge, passkeys
 
-    def has_active_ssh_requests(self, now: int | None = None) -> bool:
-        """Return whether any live pending or unpicked approved SSH request remains."""
-        with self._lock:
+    def ssh_requests_status(self, now: int | None = None) -> str:
+        """Probe for live pending or unpicked approved SSH requests within the readiness lock limit."""
+        if not self._lock.acquire(timeout=monitoring.LOCK_WAIT_SECONDS):
+            return "busy"
+        try:
             checked_at = now if now is not None else int(time.time())
             row = self._connection.execute(
                 "SELECT 1 FROM broker_requests "
@@ -975,7 +978,11 @@ class BrokerStore(PasskeyStore):
                 "AND expires_at >= ? LIMIT 1",
                 (checked_at,),
             ).fetchone()
-            return row is not None
+            return "active" if row is not None else "none"
+        except sqlite3.Error:
+            return "error"
+        finally:
+            self._lock.release()
 
     def approve(
         self,
@@ -2154,23 +2161,38 @@ def _readiness(
     execution_mode: str = "ssh",
 ) -> monitoring.Readiness:
     """Check the certificate key when the execution mode, policy or active SSH work needs it."""
+    always_signs = execution_mode == "ssh" and any(policy.grants.values())
+    state: dict[str, str] = {}
 
-    def signs() -> bool:
-        return (execution_mode == "ssh" and any(policy.grants.values())) or store.has_active_ssh_requests()
+    def database() -> str:
+        state.clear()
+        return monitoring.check_database(store)
+
+    def probe() -> str:
+        if always_signs:
+            return "active"
+        if "ssh" not in state:
+            state["ssh"] = store.ssh_requests_status()
+        return state["ssh"]
 
     def certificate_authority() -> str:
-        if not signs():
+        status = probe()
+        if status == "none":
             return monitoring.NOT_REQUIRED
-        return cert_signer.check_key() if cert_signer is not None else "missing"
+        return (cert_signer.check_key() if cert_signer is not None else "missing") if status == "active" else status
+
+    def temporary_directory() -> str:
+        status = probe()
+        if status == "none":
+            return monitoring.NOT_REQUIRED
+        return monitoring.check_temporary_directory() if status == "active" else status
 
     return monitoring.Readiness(
         {
-            "database": lambda: monitoring.check_database(store),
+            "database": database,
             "storage": lambda: monitoring.check_storage(store.directory),
             "certificate_authority": certificate_authority,
-            "temporary_directory": lambda: (
-                monitoring.check_temporary_directory() if signs() else monitoring.NOT_REQUIRED
-            ),
+            "temporary_directory": temporary_directory,
         }
     )
 

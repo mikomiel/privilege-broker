@@ -5,6 +5,9 @@ from __future__ import annotations
 import html
 import json
 import math
+import sqlite3
+import threading
+import time
 from contextlib import closing
 
 import pytest
@@ -15,6 +18,7 @@ from test_pve_pull_routes import KEY as LEASE_KEY
 from test_pve_refusals import _passkey
 from test_pve_result import NOW, clock  # noqa: F401
 
+from privilege_broker.core import monitoring
 from privilege_broker.core.audit import list_events
 from privilege_broker.core.canonical import b64encode, canonical_json, sha256
 from privilege_broker.core.codes import Code, RefusedError
@@ -221,8 +225,8 @@ def test_pull_approval_binding_tamper_ssh_refusals_and_status(tmp_path, clock) -
 def test_pull_restart_with_active_ssh_rows_blocks_ready_and_approve(tmp_path, clock) -> None:  # noqa: F811
     auth = {"Authorization": f"Bearer {TOKEN}"}
     with closing(BrokerStore(tmp_path / "broker.sqlite3")) as store:
-        _passkey(store)
         ssh = _client(store, execution_mode="ssh")
+        _passkey(store)
         ssh_id = ssh.post(
             "/v1/broker/requests", headers=AGENT, json=CREATE_BODY | {"ssh_public_key": KEY}
         ).json()["request_id"]
@@ -253,3 +257,40 @@ def test_pull_restart_with_active_ssh_rows_blocks_ready_and_approve(tmp_path, cl
         clock[0] = _row(store, ssh2)["expires_at"] + 1
         after = _client(store, execution_mode="pull", cert_signer=None).get("/ready", headers=auth)
         assert after.status_code == 200 and after.json()["checks"]["certificate_authority"] == "not_required"
+
+
+def test_pull_readiness_bounded_under_held_lock_and_sqlite_error(tmp_path, monkeypatch, clock) -> None:  # noqa: F811
+    auth = {"Authorization": f"Bearer {TOKEN}"}
+    monkeypatch.setattr(monitoring, "LOCK_WAIT_SECONDS", 0.05)
+    with closing(BrokerStore(tmp_path / "broker.sqlite3")) as store:
+        pull = _client(store, execution_mode="pull", cert_signer=None)
+        held, release = threading.Event(), threading.Event()
+
+        def hold() -> None:
+            with store.lock:
+                held.set()
+                release.wait(5)
+
+        thread = threading.Thread(target=hold)
+        thread.start()
+        try:
+            assert held.wait(5)
+            started = time.monotonic()
+            busy = pull.get("/ready", headers=auth)
+            assert time.monotonic() - started < 2.0
+        finally:
+            release.set()
+            thread.join(5)
+        checks = busy.json()["checks"]
+        assert busy.status_code == 503
+        assert (checks["database"], checks["certificate_authority"], checks["temporary_directory"]) == (
+            "busy", "busy", "busy"
+        )
+
+        class _BrokenConnection:
+            def execute(self, *_args):
+                raise sqlite3.OperationalError("synthetic")
+
+        with monkeypatch.context() as mp:
+            mp.setattr(store, "_connection", _BrokenConnection())
+            assert store.ssh_requests_status(NOW) == "error"
