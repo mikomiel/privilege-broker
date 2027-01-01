@@ -1773,7 +1773,7 @@ the member `outcome` for programs:
 
 | `outcome` | `pve_mutation_request` | `pve_mutation_status` |
 | --- | --- | --- |
-| `refused` | The broker side refused the call, and no request was created | The broker side refused the call |
+| `refused` | The bridge command or the broker refused the call, and no request was created | The bridge command refused the call |
 | `not_sent` | The call was not sent, and no request was created | The call was not sent |
 | `uncertain` | The request may exist. Do not repeat the call | The state was not read. Ask again later |
 

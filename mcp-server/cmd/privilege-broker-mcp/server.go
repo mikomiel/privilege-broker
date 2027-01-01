@@ -66,7 +66,7 @@ const statusSchema = `{
 type failure struct{ outcome, text string }
 
 const (
-	outcomeRefused   = "refused"   // the broker side refused the call
+	outcomeRefused   = "refused"   // the bridge command or the broker refused the call
 	outcomeNotSent   = "not_sent"  // nothing left this server
 	outcomeUncertain = "uncertain" // the request may exist, or its state was not read
 )

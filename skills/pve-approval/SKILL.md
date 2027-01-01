@@ -51,8 +51,8 @@ again with the same `request_id`.
 A failed call of one of the two tools has an `outcome` field in its structured
 content:
 
-- `refused`: the broker side refused the call. For a request call, no request was
-  created.
+- `refused`: the bridge command or the broker refused the call. For a request call,
+  no request was created.
 - `not_sent`: the call was not sent. For a request call, no request was created.
 - `uncertain`: for a request call, the request may exist. Do not repeat the call.
   For a status call, the state was not read, and you can ask again.

@@ -97,7 +97,7 @@ Each failure that the server reports MUST be an error result (`isError` true) wi
 
 | `outcome` | Create call | Status call |
 |---|---|---|
-| `refused` | The broker side refused the call, and no request was created | The broker side refused the status call |
+| `refused` | The bridge command or the broker refused the call, and no request was created | The bridge command refused the status call |
 | `not_sent` | No request was created: the server did not accept the arguments or could not build the frame, the command did not start, or another call runs | The same causes: the status call was not sent |
 | `uncertain` | The request may exist. The client MUST NOT repeat the call | The state of the request was not read. The client MAY ask again |
 
