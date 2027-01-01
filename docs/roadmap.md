@@ -18,9 +18,12 @@ These items are in work. A part that is on `main` is not always in a release.
   and an MCP server for reads do not
   ([#398](https://github.com/mikomiel/privilege-broker/issues/398),
   [#399](https://github.com/mikomiel/privilege-broker/issues/399)).
-- Let a node check the passkey approval itself. The design is approved and
-  prototypes exist. No released code does this yet
+- Let a node check the passkey approval itself. A design and prototypes exist. No
+  released code does this yet
   ([#141](https://github.com/mikomiel/privilege-broker/issues/141)).
+- Clearer failure outcomes in the MCP server, so that an agent knows when it must
+  not repeat a call
+  ([#102](https://github.com/mikomiel/privilege-broker/issues/102)).
 
 ## Next
 
