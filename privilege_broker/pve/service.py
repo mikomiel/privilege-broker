@@ -19,7 +19,7 @@ from collections.abc import Sequence
 from contextlib import asynccontextmanager, contextmanager, nullcontext, suppress
 from importlib.resources import files
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
 from cryptography.exceptions import UnsupportedAlgorithm
@@ -100,6 +100,7 @@ from ..core.pickup import (
     DEFAULT_APPROVAL_HOLD_SECONDS,
     HELD_TEXT,
     MAX_APPROVAL_HOLD_SECONDS,
+    PVE_EFFECTIVE_STATUS_SQL,
     PVE_NOT_PICKED_UP_SQL,
     agent_pickup_view,
     approval_held,
@@ -249,13 +250,22 @@ _PRUNE_SQL = f"""
 """
 
 #: One page of the requests of one client, newest first, after the cursor. The first page uses the greatest integer.
-#: The index has each term, so a page reads no older row. A row without a creation time is never in a page.
-_LIST_SQL = """
+#: The index has each term, so a page reads no older row. With a status, it reads older rows of the same client until
+#: the page is full. A row without a creation time is never in a page.
+_LIST_TEMPLATE = """
     SELECT created_at, request_id FROM broker_requests
     WHERE mtls_identity = :identity AND observed_source_ip = :source
-      AND (created_at, request_id) < (:created_at, :request_id)
+      AND (created_at, request_id) < (:created_at, :request_id){status}
     ORDER BY created_at DESC, request_id DESC LIMIT :rows
 """
+_LIST_SQL = _LIST_TEMPLATE.format(status="")
+_LIST_EFFECTIVE_SQL = PVE_EFFECTIVE_STATUS_SQL.replace("?", ":now")
+#: By the status that the requester reads: expiry applied, and ``pending`` during a hold.
+_LIST_BY_STATUS_SQL = _LIST_TEMPLATE.format(
+    status=f"""
+      AND CASE WHEN {_LIST_EFFECTIVE_SQL} = 'approved' AND {PVE_NOT_PICKED_UP_SQL} AND :now < hold_until
+          THEN 'pending' ELSE {_LIST_EFFECTIVE_SQL} END = :status"""
+)
 _LIST_START = (2**63 - 1, "")
 
 #: Approval lifecycle states stored in ``broker_requests.status``. The
@@ -297,6 +307,7 @@ class ListQuery(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     limit: int = Field(default=20, ge=1, le=100)
+    status: Literal["pending", "approved", "denied", "expired"] | None = None
     cursor: str | None = Field(
         default=None, pattern=r"^[0-9]{1,15}\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
     )
@@ -756,13 +767,14 @@ class BrokerStore(PasskeyStore):
         return request | pickup_view(request["status"], request["pickup_deadline"], picked_up=picked_up, held=held)
 
     def list_broker_requests(
-        self, client: VerifiedClient, limit: int, cursor: str | None = None
+        self, client: VerifiedClient, limit: int, cursor: str | None = None, status: str | None = None
     ) -> tuple[list[dict[str, Any]], str | None]:
         """Return one page of the requests that *client* can read, and the cursor of the next page.
 
         Each row comes from :meth:`get_broker_request`, so it has the same status
         as in a read of that request, and an expiry that this finds is stored.
         A row that another process deletes after the query is left out.
+        *status* selects by the status that the requester reads, before the limit.
         """
         created_at, request_id = _LIST_START
         if cursor is not None:
@@ -771,13 +783,15 @@ class BrokerStore(PasskeyStore):
         with self._lock:
             now = int(time.time())
             found = self._connection.execute(
-                _LIST_SQL,
+                _LIST_SQL if status is None else _LIST_BY_STATUS_SQL,
                 {
                     "identity": client.identity,
                     "source": client.source_ip,
                     "created_at": created_at,
                     "request_id": request_id,
                     "rows": limit + 1,
+                    "now": now,
+                    "status": status,
                 },
             ).fetchall()
             rows = []
@@ -1233,8 +1247,12 @@ def _agent_list_item(row: dict[str, Any]) -> dict[str, Any]:
         # Only a pull request stores its target kind.
         "target_kind": row["target_kind"] or "ct",
         "target_id": row["ct_id"] if row["target_id"] is None else row["target_id"],
+        # A row from before schema step 16 has no mode and uses SSH.
+        "execution_mode": row["execution_mode"] or "ssh",
         "status": view["status"],
         "execution_state": view["execution_state"],
+        "pickup_state": view["pickup_state"],
+        "pickup_deadline": view["pickup_deadline"],
         "has_result": view["execution_report"] is not None,
         "created_at": row["created_at"],
         "expires_at": view["expires_at"],
@@ -1575,8 +1593,10 @@ def create_broker_app(
         if len(request.query_params.multi_items()) != len(request.query_params):
             raise Refusal(422, Code.INVALID_REQUEST, "a query parameter is repeated")
         try:
-            rows, next_cursor = store.list_broker_requests(client, query.limit, query.cursor)
+            rows, next_cursor = store.list_broker_requests(client, query.limit, query.cursor, query.status)
             items = [_agent_list_item(row) for row in rows]
+            # Another process can change a row between the query and its read.
+            items = [item for item in items if query.status in (None, item["status"])]
         except ValueError as exc:
             raise _http_error(exc) from exc
         note_pve_version(client, request)
