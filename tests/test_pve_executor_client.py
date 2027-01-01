@@ -26,6 +26,7 @@ from privilege_broker.pve.executor_client import (
     OutcomeUnknownError,
     broker_address,
 )
+from privilege_broker.pve.results import CONFLICTING_REPORTS
 
 MARK = "FORBIDDEN-VALUE"
 OK = b"HTTP/1.1 200 OK\r\n"
@@ -108,6 +109,16 @@ def test_an_invalid_capability_is_refused_before_a_call(server, capabilities: tu
         _client(server, capabilities=capabilities)
 
 
+@pytest.mark.parametrize(
+    "timeout",
+    [0, 0.0, -0.0, -1, -0.5, True, False, float("nan"), float("inf"), float("-inf"), "1", None],
+)
+def test_an_invalid_timeout_is_refused_before_a_call(server, timeout: object) -> None:
+    with pytest.raises(ValueError, match="timeout"):
+        _client(server, timeout=timeout)
+    assert server.seen == []
+
+
 def test_the_client_and_the_broker_agree_on_each_call(server, broker, clock) -> None:  # noqa: F811
     store, app = broker
 
@@ -164,6 +175,7 @@ LOST = {
     "large": OK + b"\r\n" + b" " * 1048577,
     "broker-error": _reply(b'{"detail": "%s", "code": "internal_error"}' % MARK.encode(), 500),
     "frontend": _reply(b"<html>%s</html>" % MARK.encode(), 400),
+    "duplicate-code": _reply(b'{"code": "request_state_conflict", "code": "rate_limited"}', 429),
     "unavailable": _reply(b'{"code": "service_closed"}', 503),
 }
 
@@ -246,7 +258,12 @@ def test_a_wrong_argument_sends_nothing(server) -> None:
     for call in (client.claim, client.recovery, lambda value: client.result(value, "FAILED", "X")):
         with pytest.raises(ValueError):
             call("../work")
-    for state, code in (("failed", "X"), ("FAILED", "x y")):
+    for state, code in (
+        ("failed", "X"),
+        ("FAILED", "x y"),
+        ("UNCERTAIN", CONFLICTING_REPORTS),
+        ("FAILED", CONFLICTING_REPORTS),
+    ):
         with pytest.raises(ValueError):
             client.result(REQUEST, state, code)
     assert server.seen == []

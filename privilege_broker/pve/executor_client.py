@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import math
 import re
 import time
 from collections.abc import Callable
@@ -36,6 +37,8 @@ _CAPABILITY = re.compile(r"[a-z0-9._-]+")
 _CANDIDATE_KEYS = frozenset({"request_id", "action", "target_kind", "target_id", "arguments_digest", "expires_at"})
 #: The broker never lists more.
 _WORK_LIMIT = 20
+# Keep aligned with privilege_broker.pve.results.CONFLICTING_REPORTS; results.py needs the server extra.
+_CONFLICTING_REPORTS = "CONFLICTING_REPORTS"
 _Parsed = TypeVar("_Parsed")
 
 
@@ -150,6 +153,13 @@ class ExecutorClient:
     ) -> None:  # fmt: skip
         if not capabilities or not all(map(_CAPABILITY.fullmatch, capabilities)):
             raise ValueError("a capability name is invalid")
+        if (
+            isinstance(timeout, bool)
+            or not isinstance(timeout, (int, float))
+            or (isinstance(timeout, float) and not math.isfinite(timeout))
+            or timeout <= 0
+        ):
+            raise ValueError("the timeout must be a positive finite number")
         self._address, self._timeout = address, timeout
         part, reason = "CA file", None
         try:
@@ -194,7 +204,7 @@ class ExecutorClient:
 
     def result(self, request_id: str, state: str, code: str) -> None:
         """Report the *state* and *code* of ``ExecutionStore``. The same result can be sent again."""
-        if state not in _RESULT_STATES or not _CODE_RE.match(code):
+        if state not in _RESULT_STATES or not _CODE_RE.match(code) or code == _CONFLICTING_REPORTS:
             raise ValueError("the result state or code is invalid")
         report = {"state": state.lower(), "code": code}
 
