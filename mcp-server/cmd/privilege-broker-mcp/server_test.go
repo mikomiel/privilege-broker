@@ -129,8 +129,8 @@ func connect(t *testing.T, mode string, timeout time.Duration) fixture {
 	return f
 }
 
-// serve connects a client session to a server for this bridge.
-func serve(t *testing.T, b *bridge) fixture {
+// serve connects a client session to a server for this caller.
+func serve(t *testing.T, b caller) fixture {
 	t.Helper()
 	server := newServer(b)
 	serverSide, clientSide := mcp.NewInMemoryTransports()

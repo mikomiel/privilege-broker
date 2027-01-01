@@ -27,8 +27,8 @@ const (
 	textNotSent       = "The bridge command could not start, and no request was created. Tell the operator."
 	textBusy          = "Another call still runs. This call was not sent. You can try it again later."
 	textStatusFailed  = "The status could not be read. Nothing changed. Wait at least 5 seconds, then ask again."
-	textRefused       = "The request was refused, and this call created no request. Reason from the broker side: "
-	textStatusRefused = "The status call was refused. Reason from the broker side: "
+	textRefused       = "The request was refused, and this call created no request. Reason from the bridge command or broker: "
+	textStatusRefused = "The status call was refused. Reason from the bridge command or broker: "
 
 	// A bridge command of release 0.12.0 or earlier refuses a frame with
 	// mcp_server_version with this text, before it contacts the broker.
@@ -81,7 +81,7 @@ var (
 // invalidCall is for a frame that this server does not build, so sends nothing.
 func invalidCall(err error) *failure { return &failure{outcomeNotSent, err.Error()} }
 
-// refusedCall adds the reason from the broker side to the text of the operation.
+// refusedCall adds the reason from the bridge command or broker to the text of the operation.
 func refusedCall(operation, reason string) *failure {
 	text := textRefused
 	if operation == "status" {
@@ -111,6 +111,10 @@ type requestInput struct {
 
 type statusInput struct {
 	RequestID string `json:"request_id"`
+}
+
+type caller interface {
+	call(ctx context.Context, operation string, arguments map[string]any) (map[string]any, *failure)
 }
 
 type bridge struct {
@@ -177,8 +181,8 @@ func (b *bridge) call(
 	return nil, &uncertain
 }
 
-// newServer returns the server with its two tools; it starts nothing.
-func newServer(b *bridge) *mcp.Server {
+// newServer returns the server with its tools; it starts nothing.
+func newServer(b caller) *mcp.Server {
 	server := mcp.NewServer(
 		&mcp.Implementation{Name: "privilege-broker", Version: version},
 		// Empty capabilities: the SDK adds the tools, and nothing else is offered.
