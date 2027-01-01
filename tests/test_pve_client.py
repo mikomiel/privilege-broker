@@ -211,6 +211,7 @@ def test_a_refusal_carries_a_known_or_unknown_code(status: int, code: str) -> No
     [
         b'{"detail": "text"}',
         b'{"detail": "text", "code": null}',
+        b'{"detail": "text", "code": "request_expired", "code": "rate_limited"}',
         b'{"detail": "text", "code": 7}',
         b'{"detail": "text", "code": ["request_expired"]}',
         b'{"detail": "text", "code": ""}',

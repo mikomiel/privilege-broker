@@ -124,7 +124,8 @@ def test_the_environment_moves_only_the_port_of_the_image(monkeypatch) -> None:
     for name, value in settings.items():
         monkeypatch.setenv(f"UVICORN_{name}", value)
     command = json.loads(_containerfile("ENTRYPOINT"))
-    options = uvicorn.main.make_context("uvicorn", command[1:]).params
+    assert command[:3] == ["python", "-m", "privilege_broker.pve.server_command"]
+    options = uvicorn.main.make_context("uvicorn", command[3:]).params
     assert [options[name] for name in ("host", "port", "proxy_headers", "http")] == ["127.0.0.1", 9000, False, "h11"]
 
 
