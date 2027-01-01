@@ -2,7 +2,7 @@
 
 The dispatcher on a PVE node trusts only the lease that the broker signs. A broker that an attacker controls can thus authorize an operation that no person approved. [Issue #141](https://github.com/mikomiel/privilege-broker/issues/141) asks that an executor checks the passkey approval itself.
 
-This change contains documents only. It authorizes no code, release or deployment.
+This change contains documents only. It authorizes no code, release or deployment. It is strictly an optional, opt-in enhancement (never required for ordinary operation) and is parked until Wave 1 non-SSH pull execution is verified in runtime.
 
 ## What Changes
 

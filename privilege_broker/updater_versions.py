@@ -42,7 +42,8 @@ class NoVersionDirectories(UpdaterError):
 class Versions:
     """The versions below one base. :func:`open_versions` creates it and holds the lock."""
 
-    def __init__(self, base: str, link: str, directory: int) -> None:
+    def __init__(self, base: str, link: str, directory: int, created: bool = False) -> None:
+        self.created = created  # The base is new.
         self._base = base
         self._link = link
         self._directory = directory
@@ -183,11 +184,13 @@ def open_versions(base: str, link: str) -> Iterator[Versions]:
     _require_public("versions", os.path.dirname(link), stat.S_ISDIR)
     _read_link(link)  # An installation without this layout is refused before any change.
     _require_public("versions", os.path.dirname(base), stat.S_ISDIR)
+    created = False
     with updater_storage._step("versions"), _public_files(), suppress(FileExistsError):
         os.mkdir(base, 0o755)
+        created = True
     _require_public("versions", base, stat.S_ISDIR)
     with locked(base) as directory:
-        yield Versions(base, link, directory)
+        yield Versions(base, link, directory, created)
 
 
 @contextmanager
@@ -200,6 +203,10 @@ def locked(base: str) -> Iterator[int]:
             fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise UpdaterError(f"lock: another run, or a program that it started, uses {base}") from None
+        with updater_storage._step("versions"):
+            # A failed run can have removed its empty directory after it was opened here.
+            if not os.path.samefile(directory, base):
+                raise UpdaterError(f"lock: another run replaced {base}; try again")
         yield directory
     finally:
         os.close(directory)

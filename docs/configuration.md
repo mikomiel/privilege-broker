@@ -1014,6 +1014,8 @@ from that setting. Each other caller gets 403 `access_denied`, which does not sh
 The checks of the [request body](#request-bodies) come before this one, for each caller: a body that is too
 large gets 413, and a body that is not valid JSON gets 422. These replies also do not show if a request exists.
 No released part creates a request for an executor yet, and no executor program is available.
+The package has a client for these routes, `privilege_broker.pve.executor_client`, but no command uses it, and it
+executes nothing.
 
 - `GET /v1/pve/work` gives at most 20 `candidates` that the present policy permits. Each one has only
   `request_id`, `action`, `target_kind`, `target_id`, `arguments_digest` and `expires_at`. It also gives at
@@ -1785,6 +1787,18 @@ The agent must not repeat it before the operator checks the pending requests. Th
 stderr of the command goes only to the stderr of the server, at most 4 KiB for
 each call. Control and invisible characters in replies are shown as code points,
 for example `⟦U+200B⟧`; line feeds and tabs in `stdout` and `stderr` stay.
+
+A failed call is an error result. Its text is for people, and its structured content has
+the member `outcome` for programs:
+
+| `outcome` | `pve_mutation_request` | `pve_mutation_status` |
+| --- | --- | --- |
+| `refused` | The bridge command or the broker refused the call, and no request was created | The bridge command refused the call |
+| `not_sent` | The call was not sent, and no request was created | The call was not sent |
+| `uncertain` | The request may exist. Do not repeat the call | The state was not read. Ask again later |
+
+The MCP library refuses arguments of a wrong type or value itself. That error has no
+`outcome`, and nothing was sent.
 
 An accepted tool call in the MCP client is not an approval. Only the passkey
 decision at the broker approves a request.

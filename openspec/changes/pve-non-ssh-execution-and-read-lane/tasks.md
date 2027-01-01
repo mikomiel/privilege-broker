@@ -25,23 +25,24 @@
 - [x] 1.2.5 Add concurrency, crash/lost-reply, requester-refusal, wrong-executor, conflict-result, and late-result tests (no real PVE calls). ([Issue #395](https://github.com/mikomiel/privilege-broker/issues/395))
 - [x] 1.2.6 Gate: public-content scan, exact-head CI, and independent review with `Reviewed-Head:`. ([Issue #395](https://github.com/mikomiel/privilege-broker/issues/395))
 
-### 1.3 Dual-Backend `privilege-broker-pve-executor` (`#396`, `#133`, `#278`)
+### 1.3 API-Only `privilege-broker-pve-executor` (`#396`, `#133`, `#278`)
 
 - [ ] 1.3.1 Implement base-package-only `privilege-broker-pve-executor` (stdlib + `cryptography`, zero `server` extra) with outbound mTLS poll loop, pinned broker CA, redirect refusal, `--once`, side-effect-free `--check`, and stdlib `sd_notify`. ([Issue #396](https://github.com/mikomiel/privilege-broker/issues/396))
 - [ ] 1.3.2 Implement `pve-grant-v1` verification, local Policy v3 check, pre-claim locality check, durable local `ClaimStore` (`PRAGMA synchronous=FULL`, `upid` column), post-claim locality recheck (`TARGET_MOVED`), and read-only UPID reconciliation via `/recovery`. ([Issue #396](https://github.com/mikomiel/privilege-broker/issues/396))
-- [ ] 1.3.3 Implement primary local PVE HTTPS API backend (`https://127.0.0.1:8006/api2/json`, pinned cert, `0600` token file, typed endpoint allowlist, bounded UPID polling, single-pass read-back) and optional `sudo pct` parity backend. ([Issue #396](https://github.com/mikomiel/privilege-broker/issues/396))
+- [ ] 1.3.3 Implement local PVE HTTPS API backend (`https://127.0.0.1:8006/api2/json`, pinned cert, `0600` token file, typed endpoint allowlist, bounded UPID polling, single-pass read-back). No `sudo pct` parity backend; rollback stays on `PVE_BROKER_EXECUTION_MODE=ssh` with legacy SSH components. ([Issue #396](https://github.com/mikomiel/privilege-broker/issues/396))
 - [ ] 1.3.4 Add unit/mock-HTTPS tests covering lost claim response, moved guest after claim, crash with/without durable UPID, token permission refusal, redirect refusal, `--check` non-mutation, and base-wheel import check without `server` extra. ([Issue #396](https://github.com/mikomiel/privilege-broker/issues/396))
 - [ ] 1.3.5 Gate: public-content scan, exact-head CI, and independent review with `Reviewed-Head:`. ([Issue #396](https://github.com/mikomiel/privilege-broker/issues/396))
 
-### 1.4 Non-SSH Broker Mode, Stateless Bridge, Requester Listing, and Go MCP (`#397`, `#102`, `#411`)
+### 1.4 Non-SSH Broker Mode, Requester Listing, and Direct-mTLS Go MCP (`#397`, `#102`, `#411`)
+
+> Simplified scope: stateless Python bridge `pull` mode is dropped and remote HTTP/mTLS MCP listeners are deferred; Go MCP speaks direct mTLS over stdio in `pull` mode.
 
 - [ ] 1.4.1 Add `PVE_BROKER_EXECUTION_MODE=pull|ssh` (default `ssh`), keyless `POST /v1/broker/requests` in `pull` mode, `409 execution_mode_mismatch` on SSH cert/lease routes for pull rows, optional CA settings in `pull` mode, and `/ready` `certificate_authority: "not_required"`. ([Issue #397](https://github.com/mikomiel/privilege-broker/issues/397))
 - [x] 1.4.2 Implement requester listing `GET /v1/broker/requests` scoped to `(mtls_identity, observed_source_ip)` with bounded limit, effective-status filter, and non-secret summary fields. ([Issue #411](https://github.com/mikomiel/privilege-broker/issues/411))
-- [ ] 1.4.3 Add stateless `pull` mode to `privilege_broker/pve/bridge.py` (`Idempotency-Key`, zero ephemeral keys, zero local `state_dir` files) while preserving forced-command SSH mode. ([Issue #397](https://github.com/mikomiel/privilege-broker/issues/397))
-- [ ] 1.4.4 Update Go `mcp-server/` with direct mTLS broker client mode, opt-in authenticated remote placement (refusing unauthenticated listeners), explicit `ToolAnnotations`, closed failure outcomes (`refused`, `not_sent`, `uncertain`, `#102`), and requester listing tool. ([Issue #397](https://github.com/mikomiel/privilege-broker/issues/397))
+- [ ] 1.4.4 Update Go `mcp-server/` with direct mTLS stdio broker client mode, explicit `ToolAnnotations`, closed failure outcomes (`refused`, `not_sent`, `uncertain`, `#102`), and requester listing tool (retaining legacy stdio command mode for `ssh` backward compatibility until retirement). ([Issue #397](https://github.com/mikomiel/privilege-broker/issues/397))
 - [ ] 1.4.5 Gate: public-content scan, exact-head CI (Python + Go), and independent review with `Reviewed-Head:`. ([Issue #397](https://github.com/mikomiel/privilege-broker/issues/397))
 
-## Wave 2: Standalone Non-SSH Typed Read Lane (`#398`, `#399`)
+## Wave 2: Standalone Non-SSH Typed Read Lane (`#398`, `#399`) (Deferred — parked until Wave 1 pull mode is runtime-verified)
 
 - [x] 2.1 Add multiline-safe sanitization helper beside `visible_text` in `privilege_broker/core/text.py` (preserving `\n`/`\t` only for log payloads while escaping control/zero-width/bidi/marker characters; keeping `visible_text` unchanged). ([Issue #398](https://github.com/mikomiel/privilege-broker/issues/398))
 - [x] 2.2 Implement standalone `privilege-broker-pve-read` (`/v1/pve/reads`), read-only `PVEAuditor` token reader, separate payload-free read audit sink, and separate read-lane Prometheus counter. ([Issue #398](https://github.com/mikomiel/privilege-broker/issues/398))
@@ -50,7 +51,7 @@
 - [ ] 2.5 Implement mode-separated Go Read MCP with zero mutation tools, fail-closed refusal of mutation config, explicit `ToolAnnotations`, untrusted-output instructions, and closed error codes (`PVE_READ_REFUSED`, `PVE_READ_UNAVAILABLE`, `PVE_READ_TRUNCATED`, `PVE_READ_SENSITIVE_BLOCKED`). ([Issue #399](https://github.com/mikomiel/privilege-broker/issues/399))
 - [ ] 2.6 Gate: public-content scan, exact-head CI (Python + Go + import-boundary test), and independent review with `Reviewed-Head:`. ([Issue #398](https://github.com/mikomiel/privilege-broker/issues/398))
 
-## Wave 3: Parameterized `pve-proposal-v1` Operations (`#400`–`#404`, `#141`)
+## Wave 3: Parameterized `pve-proposal-v1` Operations (`#400`–`#404`, `#141`) (Deferred — parked until Wave 1 pull mode is runtime-verified)
 
 - [ ] 3.1 Land canonical `pve-proposal-v1` envelope validation, closed per-action parameter schemas, and `pre_state_digest` verification (executor refusal `PRE_STATE_MISMATCH` on drift). ([Issue #400](https://github.com/mikomiel/privilege-broker/issues/400))
 - [ ] 3.2 Slice `#400`–`#403` into sequential PRs (one cohesive action family per PR) with broker, executor, Policy v3, approval-display diff, and refusal tests. ([Issue #400](https://github.com/mikomiel/privilege-broker/issues/400))
@@ -62,9 +63,9 @@
 - [ ] C.1 Stop the broker service first (`docs/database.md:23-35`), then take and verify a pre-upgrade SQLite backup using `privilege-broker-state backup --database FILE` with the atomic redirection procedure from `docs/database.md:94-99` (`umask 077`, write to `"$backup.part"`, `sync "$backup.part"`, `mv "$backup.part" "$backup"`, `sync .`) and record the backup timestamp and release version. Before cutting over from `ssh` to `pull`, confirm zero `pending` or unpicked `approved` requests via `privilege-broker-state in-progress --database FILE` (which stops counting a PVE row once `certificate_fetched = 1`), and separately drain post-pickup SSH execution: wait at least the maximum SSH lease window (`300s`; certificate TTL `120s`), confirm zero active worker SSH dispatches, and inspect any unreported post-pickup SSH rows (`COALESCE(execution_mode, 'ssh') = 'ssh' AND certificate_fetched = 1 AND result_state IS NULL`) before disabling legacy SSH components. ([Issue #395](https://github.com/mikomiel/privilege-broker/issues/395))
 - [ ] C.2 Compare live Policy v2 against proposed Policy v3 via the offline comparator and verify identical `ct.*` mutation decisions and explicit `denied_targets`/`reads`/`host_units`. ([Issue #412](https://github.com/mikomiel/privilege-broker/issues/412))
 - [ ] C.3 Deploy broker at schema step 16 with `PVE_BROKER_EXECUTION_MODE=ssh`; verify health/readiness and confirm backup-restore rollback is permitted **only** if zero post-backup writes occurred (post-write rollback keeps schema 16 running and toggles `PVE_BROKER_EXECUTION_MODE=ssh`; never restore a pre-upgrade backup after post-backup writes or pull claims, per `docs/database.md:395-408`). ([Issue #395](https://github.com/mikomiel/privilege-broker/issues/395))
-- [ ] C.4 Deploy `privilege-broker-pve-read` + Go Read MCP with read-only `PVEAuditor` tokens; verify payload-free read audit sink isolation. ([Issue #398](https://github.com/mikomiel/privilege-broker/issues/398))
+- [ ] C.4 (Deferred — parked until Wave 1 pull mode is runtime-verified) Deploy `privilege-broker-pve-read` + Go Read MCP with read-only `PVEAuditor` tokens; verify payload-free read audit sink isolation. ([Issue #398](https://github.com/mikomiel/privilege-broker/issues/398))
 - [ ] C.5 Deploy `privilege-broker-pve-executor` with `0600` token file and run `--check` cleanly before enabling `PVE_BROKER_EXECUTION_MODE=pull`. ([Issue #396](https://github.com/mikomiel/privilege-broker/issues/396))
-- [ ] C.6 Switch broker to `PVE_BROKER_EXECUTION_MODE=pull`, bridge to stateless `pull` mode, and Go MCP to direct mTLS mode; keep legacy SSH rollback artifacts offline until runtime acceptance finishes. ([Issue #397](https://github.com/mikomiel/privilege-broker/issues/397))
+- [ ] C.6 Switch broker to `PVE_BROKER_EXECUTION_MODE=pull` and Go MCP to direct mTLS stdio mode; keep legacy SSH rollback artifacts offline until runtime acceptance finishes. ([Issue #397](https://github.com/mikomiel/privilege-broker/issues/397))
 
 ## Runtime Acceptance (Separate from Source & Cutover)
 

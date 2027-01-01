@@ -65,6 +65,8 @@ class Terminal(Host):
             if "--property=ExecMainStatus" in arguments:
                 # systemd unloads a unit that nothing needs after its run, and the status then reads 0.
                 state = str(self.status if self.timer == "active" else 0)
+            if "--property=ExecStart" in arguments:
+                state = f"{{ argv[]=/synthetic apply --pin {self.pin} --container broker ; ignore_errors=no ; }}"
             reply = state
         elif name == UNIT:
             self.starts += 1
@@ -382,6 +384,62 @@ def test_without_the_timer_a_wait_is_no_failure(host, capsys) -> None:
     host.set(in_progress=0, unready=NEW)  # A real failure stays one.
     assert host.approve() == 1
     assert "result: the update failed, and 0.9.0 runs" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("options", [(), ("--later",)])
+@pytest.mark.parametrize(("argument", "status"), [
+    ("--pin {other}", 1), ("--pin={other}", 1), ("--pin {other}; x", 3), ("--pin {pin} --pin {other}", 3),
+    ("--pin {pin}", 3), ("--pin={pin}", 3),
+    ("--pin $PIN", 3), ("", 3),
+])  # fmt: skip
+def test_a_unit_with_another_consent_gets_no_promise(host, monkeypatch, capsys, argument, status, options) -> None:
+    other = host.pin.with_name("other-pin")
+    other.write_text(OLD_LINE)
+    argument = argument.format(pin=host.pin, other=other)
+    command = f"{{ path=/synthetic ; argv[]=/synthetic apply {argument} --container broker ; ignore_errors=no ; }}"
+    fake = updater._tool
+
+    def tool(step, program, arguments, *args, **kwargs):
+        if "--property=ExecStart" in arguments:
+            return subprocess.CompletedProcess(arguments, 0, command.encode(), b"")
+        return fake(step, program, arguments, *args, **kwargs)
+
+    monkeypatch.setattr(updater, "_tool", tool)
+    if status == 1:
+        monkeypatch.setattr(updater, "apply", lambda *_, **__: 0)  # The other consent is installed already.
+    else:
+        host.set(in_progress=3)
+    assert host.approve("0.10.0", *options) == (0 if options and status == 3 else status)
+    output = capsys.readouterr()
+    unknown = "PIN" in argument or ";" in argument or argument.count("--pin") != 1
+    promised = "the timer starts the update" in output.out
+    assert promised == (status == 3 and not unknown)
+    assert ("Work is in progress" in output.out) == (promised and not options)
+    assert ("could not be compared" in output.out) == unknown == (f"the timer starts {UNIT}" in output.out)
+    if status == 1:
+        assert f"{UNIT} does not read {host.pin}" in output.err and "compare --pin with ExecStart" in output.err
+    assert host.pin.read_text() == NEW_LINE
+
+
+def test_a_failed_run_with_another_consent_promises_no_further_try(host, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(updater, "_unit_property", lambda unit, name: (
+        "{ argv[]=/synthetic apply --pin /synthetic/missing ; }" if name == "ExecStart" else "inactive"
+    ))  # fmt: skip
+    monkeypatch.setattr(updater, "apply", lambda *_, **__: 1)
+    assert host.approve() == 1
+    error = capsys.readouterr().err
+    assert "compare --pin with ExecStart" in error and "tries again" not in error
+
+
+def test_a_failed_run_of_an_unknown_command_promises_no_further_try(host, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(updater, "_unit_property", lambda unit, name: (
+        "{ argv[]=/synthetic/wrapper ; }" if name == "ExecStart" else "inactive"
+    ))  # fmt: skip
+    monkeypatch.setattr(updater, "apply", lambda *_, **__: 1)
+    assert host.approve() == 1
+    output = capsys.readouterr()
+    assert "could not be compared" in output.out
+    assert f"a run tries again only if {UNIT} reads {host.pin}" in output.err and "timer" not in output.err
 
 
 def test_a_run_for_another_consent_is_no_wait(host, monkeypatch, capsys) -> None:

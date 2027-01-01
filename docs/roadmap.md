@@ -9,39 +9,49 @@ details.
 
 These items are in work. A part that is on `main` is not always in a release.
 
-- Proxmox VE operations without SSH: an executor on each node asks the broker
-  for approved work. The broker routes and an offline core are on `main`. No
-  released part creates such a request yet
-  ([#396](https://github.com/mikomiel/privilege-broker/issues/396),
-  [#397](https://github.com/mikomiel/privilege-broker/issues/397)).
-- Reads without an approval. The service for metadata exists. Diagnostic reads
-  and an MCP server for reads do not
-  ([#398](https://github.com/mikomiel/privilege-broker/issues/398),
-  [#399](https://github.com/mikomiel/privilege-broker/issues/399)).
-- Let a node check the passkey approval itself. A design and prototypes exist. No
-  released code does this yet
-  ([#141](https://github.com/mikomiel/privilege-broker/issues/141)).
+- Proxmox VE operations without SSH: an API-only executor on each node asks the
+  broker for approved work ([#396](https://github.com/mikomiel/privilege-broker/issues/396)),
+  and broker `pull` mode pairs with a direct-mTLS stdio Go MCP server
+  ([#397](https://github.com/mikomiel/privilege-broker/issues/397)). The broker
+  routes and an offline core are on `main`. No released part creates such a
+  request yet.
 - Clearer failure outcomes in the MCP server, so that an agent knows when it must
   not repeat a call
   ([#102](https://github.com/mikomiel/privilege-broker/issues/102)).
+- Raise the minimum Python to 3.13, the default of Debian 13, drop 3.11 and
+  3.12, and support 3.14. A host with an older Python then stays on an earlier
+  release
+  ([#441](https://github.com/mikomiel/privilege-broker/issues/441)).
+- Fix container-stop exit handling under Debian 13 AppArmor
+  ([#477](https://github.com/mikomiel/privilege-broker/issues/477)).
 
 ## Next
 
 - Complete the node installation guide and samples
   ([#133](https://github.com/mikomiel/privilege-broker/issues/133)).
-- Make updates simpler
-  ([#327](https://github.com/mikomiel/privilege-broker/issues/327)).
-- Raise the minimum Python to 3.13, the default of Debian 13, and support 3.14. A
-  host with an older Python then stays on an earlier release
-  ([#441](https://github.com/mikomiel/privilege-broker/issues/441)).
+
+## Later
+
+These items are parked until Wave 1 pull execution is verified in runtime and
+the legacy SSH execution path is retired.
+
+- Let a node check the passkey approval itself: an **optional, opt-in
+  enhancement** (never required for ordinary operation). A design and prototypes
+  exist. No released code does this yet
+  ([#141](https://github.com/mikomiel/privilege-broker/issues/141)).
+- Diagnostic reads without an approval and a Read MCP server. The service for
+  metadata exists on `main`
+  ([#398](https://github.com/mikomiel/privilege-broker/issues/398),
+  [#399](https://github.com/mikomiel/privilege-broker/issues/399)).
 - More typed operations, including virtual machines
   ([#400](https://github.com/mikomiel/privilege-broker/issues/400),
   [#401](https://github.com/mikomiel/privilege-broker/issues/401),
   [#402](https://github.com/mikomiel/privilege-broker/issues/402),
   [#403](https://github.com/mikomiel/privilege-broker/issues/403)).
-
-## Later
-
+- Make updates simpler; the existing updater is feature-frozen for now
+  ([#327](https://github.com/mikomiel/privilege-broker/issues/327)).
+- Optional TLS proxy design in a sibling container
+  ([#432](https://github.com/mikomiel/privilege-broker/pull/432)).
 - Update the broker through its own approval page
   ([#142](https://github.com/mikomiel/privilege-broker/issues/142)).
 - Change the target policy through a passkey approval

@@ -24,8 +24,8 @@ def _entrypoint() -> list[str]:
     """The command of the image."""
     (line,) = re.findall(r"^ENTRYPOINT (.+)$", (ROOT / "Containerfile").read_text(), re.MULTILINE)
     command = json.loads(line)
-    assert command[0] == "uvicorn"
-    return [sys.executable, "-m", *command]
+    assert command[:3] == ["python", "-m", "privilege_broker.pve.server_command"]
+    return [sys.executable, *command[1:]]
 
 
 def _environment(tmp_path: Path) -> dict[str, str]:
@@ -67,6 +67,7 @@ def test_the_image_entry_point_shows_each_line_once(tmp_path: Path) -> None:
             assert reply.status == 200
         process.terminate()
         out, err = process.communicate(timeout=30)
+        assert process.returncode == 0, "".join(lines) + err + out
     finally:
         timer.cancel()
         if process.poll() is None:

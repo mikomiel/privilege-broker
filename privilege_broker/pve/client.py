@@ -16,6 +16,7 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Any
 
+from ..core.canonical import unique_names
 from ..core.redirects import RejectRedirects
 from ..core.version import COMPONENTS, version_headers
 
@@ -105,7 +106,7 @@ def _truncate(text: str, limit: int = _DETAIL_LIMIT) -> str:
 
 def _refusal_code(raw: bytes) -> str | None:
     try:
-        body = json.loads(raw)
+        body = json.loads(raw, object_pairs_hook=unique_names)
     except (ValueError, RecursionError):
         return None
     code = body.get("code") if isinstance(body, dict) else None
