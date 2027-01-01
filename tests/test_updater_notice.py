@@ -4,11 +4,17 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import shlex
+import socket
+import stat
 import subprocess
 import threading
+import urllib.error
 import urllib.request
+import urllib.response
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 
 import pytest
 
@@ -18,7 +24,7 @@ from test_updater import host  # noqa: E402, F401
 from test_updater_apply import apply, prepare_host  # noqa: E402
 from test_updater_steps import Host  # noqa: E402
 
-from privilege_broker import updater  # noqa: E402
+from privilege_broker import updater, updater_files  # noqa: E402
 
 # Before the fixture of conftest replaces them.
 OPEN, NOTICE = updater._open_release, updater._release_notice
@@ -37,7 +43,7 @@ def notice(_no_release_lookup, monkeypatch) -> None:
 def answer(monkeypatch, body: bytes | Exception) -> list:
     calls = []
 
-    def open_release():
+    def open_release(*, github_token=None):
         calls.append(1)
         if isinstance(body, Exception):
             raise body
@@ -227,3 +233,96 @@ def test_a_redirect_is_not_followed(host, capsys, monkeypatch, server) -> None: 
     monkeypatch.setattr(updater, "_LATEST", f"{url}/moved")
     assert checked(host, capsys, 3) == FAILED
     assert [path for path, _ in requests] == ["/moved"]
+
+
+def test_check_github_token_file_sends_header_only_to_api_github(host, tmp_path, capsys, monkeypatch) -> None:  # noqa: F811
+    token, token_file = "ghp_synthNoticeToken", tmp_path / "github-token"
+    token_file.write_text(f"{token}\n")
+    token_file.chmod(0o600)
+    above = SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_uid=os.getuid())
+    monkeypatch.setattr(updater_files, "_ROOT_UID", os.getuid())
+    monkeypatch.setattr(updater_files, "_status", lambda p: above if p in tmp_path.parents else os.lstat(p))
+    monkeypatch.setattr(urllib.request, "getproxies", dict)
+    monkeypatch.setattr(updater, "_open_release", OPEN)
+    seen = []
+
+    def https_open(_self, req):
+        seen.append(req)
+        body = io.BytesIO(release("v0.9.0"))
+        reply = urllib.response.addinfourl(body, {}, req.full_url, 200)
+        reply.read1, reply.msg = body.read1, "OK"
+        return reply
+
+    monkeypatch.setattr(urllib.request.HTTPSHandler, "https_open", https_open)
+    cmd = ["check", "--pin", str(host.pin), "--container", "broker"]
+    assert updater.main([*cmd, "--github-token-file", str(token_file)]) == 3
+    assert "Newer release: 0.9.0." in capsys.readouterr().out
+    assert seen.pop().get_header("Authorization") == f"Bearer {token}"
+    assert updater.main(cmd) == 3
+    capsys.readouterr()
+    assert not seen.pop().has_header("Authorization")
+    monkeypatch.setattr(updater, "_LATEST", "https://other.example/releases/latest")
+    assert updater.main([*cmd, "--github-token-file", str(token_file)]) == 3
+    capsys.readouterr()
+    assert not seen.pop().has_header("Authorization")
+
+
+def test_check_refuses_token_file_with_no_release_notice_or_bad_file(host, capsys) -> None:  # noqa: F811
+    base = ["check", "--pin", str(host.pin), "--container", "broker"]
+    assert updater.main([*base, "--no-release-notice", "--github-token-file", "/nonexistent"]) == 1
+    assert "--no-release-notice" in capsys.readouterr().err
+    assert updater.main([*base, "--github-token-file", "relative-token"]) == 1
+    assert "github token:" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("with_token", [True, False])
+def test_a_refused_token_adds_one_line_and_keeps_the_status(host, tmp_path, capsys, monkeypatch, with_token) -> None:  # noqa: F811
+    token, token_file = "ghp_synthRefusedToken", tmp_path / "github-token"
+    token_file.write_text(f"{token}\n")
+    token_file.chmod(0o600)
+    above = SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_uid=os.getuid())
+    monkeypatch.setattr(updater_files, "_ROOT_UID", os.getuid())
+    monkeypatch.setattr(updater_files, "_status", lambda p: above if p in tmp_path.parents else os.lstat(p))
+
+    def open_release(*, github_token=None):
+        raise urllib.error.HTTPError(updater._LATEST, 401, f"bad {github_token}", {}, None)
+
+    monkeypatch.setattr(updater, "_open_release", open_release)
+    options = ["--github-token-file", str(token_file)] if with_token else []
+    assert updater.main(["check", "--pin", str(host.pin), "--container", "broker", *options]) == 3
+    output = capsys.readouterr()
+    refusal = "GitHub refused the token. Check the file of --github-token-file.\n" if with_token else ""
+    assert output.out.split("\n", 1)[1] == FAILED + refusal
+    assert output.err == "" and token not in output.out
+
+
+@pytest.mark.parametrize("scheme", ["http://", "https://", ""])
+@pytest.mark.parametrize("call", ["release", "attestation"])
+def test_a_proxy_gets_a_tunnel_request_without_the_token(tmp_path, monkeypatch, scheme, call) -> None:
+    for name in [name for name in os.environ if name.lower().endswith("_proxy")]:
+        monkeypatch.delenv(name)
+    token, received = "ghp_synthProxyToken", bytearray()
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        listener.settimeout(10)
+
+        def serve() -> None:
+            connection, _ = listener.accept()
+            with connection:
+                connection.settimeout(10)
+                while not received.endswith(b"\r\n\r\n"):
+                    received.extend(connection.recv(65536))
+                connection.sendall(b"HTTP/1.1 200 ok\r\n\r\n")
+                received.extend(connection.recv(65536))  # The start of TLS with the server behind the tunnel.
+
+        proxy = threading.Thread(target=serve)
+        proxy.start()
+        monkeypatch.setenv("HTTPS_PROXY", f"{scheme}127.0.0.1:{listener.getsockname()[1]}")
+        with pytest.raises((OSError, updater.UpdaterError)):
+            if call == "release":
+                OPEN(token)
+            else:
+                updater_files._download("https://api.github.com/x", tmp_path / "out", 1024, 5, github_token=token)
+        proxy.join()
+    request, _, tunnel = bytes(received).partition(b"\r\n\r\n")
+    assert request.startswith(b"CONNECT api.github.com:443 ") and tunnel.startswith(b"\x16\x03")
+    assert token.encode() not in received and b"authorization: bearer" not in received.lower()
