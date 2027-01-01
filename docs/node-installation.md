@@ -488,15 +488,23 @@ variable rule, exit code, and state-database check.
 ### Steps
 
 Run as root on the node after copying `wheels` and your prepared configuration
-files into an empty directory. Keep the legacy SSH dispatcher offline or
-unmodified if you want instant rollback (see [Rollback](#rollback-to-ssh-mode)).
+files into an empty directory. This guide installs the node executor into its
+own virtual environment so any existing legacy SSH dispatcher stays untouched.
 
-1. Install the base package in its own virtual environment (no `server` extra):
+1. Install the base package in a dedicated virtual environment (no `server`
+   extra, separate from `/usr/local/lib/privilege-broker` so legacy SSH
+   rollback and updater-managed releases stay intact). Replace `<version>` with
+   the release version you downloaded:
 
    ```sh
-   python3 -m venv /usr/local/lib/privilege-broker
-   /usr/local/lib/privilege-broker/bin/pip install --no-index --find-links wheels privilege-broker
+   python3 -m venv /usr/local/lib/privilege-broker-pve-executor
+   /usr/local/lib/privilege-broker-pve-executor/bin/pip install --no-index \
+       --find-links wheels --force-reinstall privilege-broker==<version>
+   /usr/local/lib/privilege-broker-pve-executor/bin/pip show privilege-broker
    ```
+
+   Without the exact version and `--force-reinstall`, pip can keep old code and
+   still report success.
 
 2. Create a dedicated unprivileged account with no login shell:
 
@@ -543,7 +551,7 @@ unmodified if you want instant rollback (see [Rollback](#rollback-to-ssh-mode)).
    ```sh
    set -a && . /etc/privilege-broker/pve-executor.env && set +a
    setpriv --reuid=pve-pull-executor --regid=pve-pull-executor --clear-groups \
-       /usr/local/lib/privilege-broker/bin/privilege-broker-pve-executor --check
+       /usr/local/lib/privilege-broker-pve-executor/bin/privilege-broker-pve-executor --check
    ```
 
    Wait for the single `check passed` line (exit `0`). Exit `2` reports missing
@@ -559,20 +567,23 @@ unmodified if you want instant rollback (see [Rollback](#rollback-to-ssh-mode)).
    systemctl enable --now privilege-broker-pve-executor.service
    ```
 
-   Do not set `PVE_BROKER_EXECUTION_MODE=pull` on the broker until `--check`
-   passes and the unit is active. Keep `executions.sqlite3` across upgrades and
-   reinstalls; it holds claimed and in-flight execution records.
+   Keep `executions.sqlite3` across upgrades, stops, and reinstalls; it holds
+   claimed and in-flight execution records used for `/recovery` reconciliation.
 
-### Rollback to SSH mode
+### Cutover scope and stopping behavior
 
-Keep the legacy SSH components (the SSH daemon unit, `sshd_config`,
-`pve-typed-dispatcher`, `sudoers`, worker unit, and claim database) intact
-until pull-mode runtime checks finish:
+This section covers standalone node-side executor installation and `--check`
+only. Broker and MCP pull-mode cutover and rollback controls are tracked in
+[Issue #397](https://github.com/mikomiel/privilege-broker/issues/397) and are
+not yet part of this base revision; keep legacy SSH components (the SSH daemon
+unit, `sshd_config`, `pve-typed-dispatcher`, `sudoers`, worker unit, and claim
+database) untouched until `#397` lands and runtime verification completes.
 
-1. Switch the broker back to `PVE_BROKER_EXECUTION_MODE=ssh` and confirm
-   readiness. Do not restore a pre-upgrade SQLite backup after post-backup
-   writes or pull claims.
-2. Stop and disable `privilege-broker-pve-executor.service` (wait for any
-   in-flight operation to finish; `KillMode=mixed` lets it report completion).
-3. Restore or start the legacy SSH dispatcher and worker units and verify
-   their existing claim database before resuming SSH-mode requests.
+On `systemctl stop`, `SIGTERM` only sets a flag checked between items in
+`run_once()`, so an active recovery (`2 * B + P`, `300s` at defaults) or
+candidate (`2 * B + 5 * P`, `1260s` at defaults, where `B` is
+`PVE_EXECUTOR_BROKER_TIMEOUT` and `P` is `PVE_EXECUTOR_PVE_TIMEOUT`) runs to
+completion before `STOPPING=1` is sent; the unit sets `TimeoutStopSec=1320`
+accordingly. Stopping the executor never cancels an already-dispatched PVE
+task: the task continues inside Proxmox VE and is reconciled read-only via
+`/recovery` on restart.

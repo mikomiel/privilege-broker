@@ -18,19 +18,24 @@ EnvironmentFile=/etc/privilege-broker/pve-executor.env
 # Environment=PVE_EXECUTOR_PVE_TOKEN_FILE=%d/pve_token in a drop-in; %d is not
 # expanded inside EnvironmentFile=).
 #LoadCredential=pve_token:/etc/privilege-broker/pve-executor.token
-ExecStart=/usr/local/lib/privilege-broker/bin/privilege-broker-pve-executor
+ExecStart=/usr/local/lib/privilege-broker-pve-executor/bin/privilege-broker-pve-executor
 Restart=on-failure
 RestartSec=5
 # Exit 2 is a configuration error; a restart cannot fix it.
 RestartPreventExitStatus=2
-# Optional: set higher than PVE_EXECUTOR_POLL_INTERVAL plus a full poll cycle
-# (broker timeouts, recovery, and PVE_EXECUTOR_PVE_TIMEOUT per candidate).
-#WatchdogSec=600
-# Only the main process receives SIGTERM; wait for any in-flight operation and
-# the STOPPING=1 notification. Raise above PVE_EXECUTOR_PVE_TIMEOUT plus
-# PVE_EXECUTOR_BROKER_TIMEOUT and a margin.
+# Optional: only enable if set higher than a full poll cycle (one work() call
+# plus up to 20 recoveries and 20 candidates; see TimeoutStopSec math below).
+#WatchdogSec=...
+# SIGTERM only sets a flag checked between items in run_once(), and stopping
+# never cancels an already-dispatched PVE task. Only the main process receives
+# SIGTERM; wait for the active item and STOPPING=1. With B=broker timeout and
+# P=PVE timeout:
+# - _recover_one: recovery (B) + reconcile_task (P) + result (B) = 2B + P (300s)
+# - _run_candidate: is_local (P) + claim (B) + is_local (P) + dispatch (P,
+#   shared deadline) + poll_task (P) + read_back (P) + result (B) = 2B + 5P (1260s)
+# Set strictly above 2B + 5P (add margin for sync/scheduling/DNS); 1320s fits B=30, P=240.
 KillMode=mixed
-TimeoutStopSec=300
+TimeoutStopSec=1320
 # PVE_EXECUTOR_STATE_DB parent directory (/var/lib/privilege-broker-pve-executor).
 StateDirectory=privilege-broker-pve-executor
 StateDirectoryMode=0700
