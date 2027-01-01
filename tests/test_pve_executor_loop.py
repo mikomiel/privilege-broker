@@ -47,8 +47,11 @@ def _candidate() -> Candidate:
 
 
 class _Client:
-    def __init__(self, work: Work | Exception, reply: bytes | Exception, proposal=PROPOSAL) -> None:
-        self.work_item, self.reply, self.proposal, self.claimed, self.results = work, reply, proposal, [], []
+    def __init__(
+        self, work: Work | Exception, reply: bytes | Exception, proposal=PROPOSAL, *, result_errors=()
+    ) -> None:
+        self.work_item, self.reply, self.proposal = work, reply, proposal
+        self.result_errors, self.claimed, self.results = list(result_errors), [], []
 
     def work(self) -> Work:
         if isinstance(self.work_item, Exception):
@@ -67,6 +70,8 @@ class _Client:
         return self.proposal, True
 
     def result(self, request_id: str, state: str, code: str) -> None:
+        if self.result_errors:
+            raise self.result_errors.pop(0)
         self.results.append((request_id, state, code))
 
 
@@ -167,12 +172,31 @@ def test_crash_recovery_and_dispatch_result_passthrough(tmp_path: Path) -> None:
     _run(tmp_path, "sl", csl, bsl, "node-a", lambda: now_box[0])
     assert bsl.dispatched == [] and csl.results == [(REQ, "FAILED", "EXPIRED")] and len(probes) == 2
     t_gap = iter([NOW, NOW + 90])
-    cg, bg = _Client(Work((_candidate(),), ()), _reply("node-a")), _Backend([True])
+    cg, bg = _Client(Work((_candidate(),), ()), _reply("node-a"), result_errors=[NotSentError("x")]), _Backend([True])
+    c_rec = _Client(Work((), (REQ,)), _reply("node-a"))
     with ExecutionStore(tmp_path / "gap.db") as sg:
         run_once(client=cg, backend=bg, store=sg, policy=POLICY, executor_id="node-a",
                  public_key=PUB, node="node-a", timeout=5.0, clock=lambda: next(t_gap))
-        assert sg.recover(REQ, NOW + 90) is None
-    assert bg.dispatched == [] and cg.results == [(REQ, "FAILED", "EXPIRED")]
+        row = sg.recover(REQ, NOW + 90)
+        assert row is not None and (row["state"], row["result_code"]) == ("FAILED", "EXPIRED")
+        run_once(client=c_rec, backend=_Backend([]), store=sg, policy=POLICY, executor_id="node-a",
+                 public_key=PUB, node="node-a", timeout=5.0, clock=lambda: NOW + 90)
+    assert bg.dispatched == cg.results == [] and c_rec.results == [(REQ, "FAILED", "EXPIRED")]
+    c_bad = _Client(Work((_candidate(),), ()), _reply("other-node"), result_errors=[NotSentError("x")])
+    c_bad_rec = _Client(Work((), (REQ,)), _reply("node-a"))
+    with ExecutionStore(tmp_path / "bad.db") as sb:
+        run_once(client=c_bad, backend=_Backend([True]), store=sb, policy=POLICY, executor_id="node-a",
+                 public_key=PUB, node="node-a", timeout=5.0, clock=lambda: NOW)
+        row = sb.recover(REQ, NOW + 90)
+        assert row is not None and (row["state"], row["result_code"]) == ("REFUSED", "GRANT_INVALID")
+        run_once(client=c_bad_rec, backend=_Backend([]), store=sb, policy=POLICY, executor_id="node-a",
+                 public_key=PUB, node="node-a", timeout=5.0, clock=lambda: NOW + 90)
+        dup = _Client(Work((_candidate(),), ()), _reply("other-node"))
+        run_once(client=dup, backend=_Backend([True]), store=sb, policy=POLICY, executor_id="node-a",
+                 public_key=PUB, node="node-a", timeout=5.0, clock=lambda: NOW + 91)
+        row_after = sb.recover(REQ, NOW + 91)
+    assert c_bad.results == dup.results == [] and c_bad_rec.results == [(REQ, "REFUSED", "GRANT_INVALID")]
+    assert row_after is not None and (row_after["state"], row_after["result_code"]) == ("REFUSED", "GRANT_INVALID")
     bad_rec = [
         ("dm", BrokerRefusedError(409, "digest_mismatch"), lambda s: s.claim(acc, NOW), "NO_UPID_AFTER_CLAIM"),
         ("dmd", BrokerRefusedError(409, "digest_mismatch"), prep_d, "DIGEST_MISMATCH"),

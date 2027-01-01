@@ -1048,9 +1048,9 @@ These routes exist only with `PVE_BROKER_EXECUTORS_JSON`. They accept only an id
 from that setting. Each other caller gets 403 `access_denied`, which does not show if a request exists.
 The checks of the [request body](#request-bodies) come before this one, for each caller: a body that is too
 large gets 413, and a body that is not valid JSON gets 422. These replies also do not show if a request exists.
-No released part creates a request for an executor yet, and no executor program is available.
-The package has a client for these routes, `privilege_broker.pve.executor_client`, but no command uses it, and it
-executes nothing.
+No released part creates a request for an executor yet.
+The package includes the opt-in API-only `privilege-broker-pve-executor` command (built on
+`privilege_broker.pve.executor_client`, `executor_backend` and `executor_loop`) for these routes.
 
 - `GET /v1/pve/work` gives at most 20 `candidates` that the present policy permits. Each one has only
   `request_id`, `action`, `target_kind`, `target_id`, `arguments_digest` and `expires_at`. It also gives at

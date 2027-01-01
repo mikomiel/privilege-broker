@@ -92,14 +92,21 @@ def _run_candidate(
             request_id=request_id, policy=policy, now=int(clock()),
         )
     except GrantError:
-        with suppress(ExecutorCallError):
-            client.result(request_id, "REFUSED", "GRANT_INVALID")
+        if store.record_terminal(request_id, "REFUSED", "GRANT_INVALID", int(clock()), executor=executor_id):
+            with suppress(ExecutorCallError):
+                client.result(request_id, "REFUSED", "GRANT_INVALID")
         return
     claim_now = int(clock())
     if not store.claim(accepted, claim_now):
-        if claim_now >= accepted.grant.expires_at and store.recover(request_id, claim_now) is None:
-            with suppress(ExecutorCallError):
-                client.result(request_id, "FAILED", "EXPIRED")
+        if claim_now >= accepted.grant.expires_at:
+            grant = accepted.grant
+            if store.record_terminal(
+                request_id, "FAILED", "EXPIRED", claim_now,
+                arguments_digest=grant.arguments_digest, executor=grant.executor,
+                issued_at=grant.issued_at, expires_at=grant.expires_at,
+            ):
+                with suppress(ExecutorCallError):
+                    client.result(request_id, "FAILED", "EXPIRED")
         return
     # Re-read clock after local claim and before dispatch (zero tolerance).
     now = int(clock())
