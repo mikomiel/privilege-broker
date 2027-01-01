@@ -473,6 +473,13 @@ A proxy needs `Environment=HTTPS_PROXY=...` in the service.
   reason. If the new version does not have the command, or if the container has an
   option that the check cannot repeat, for example `--user`, `--mount` or a volume
   with `Z`, the run says `settings: not checked` and continues.
+- The same occurs for a variable without a value in the options of the container
+  (`-e NAME`), because Podman takes its value from the environment of the unit. The
+  updater then checks no setting before it closes the service, not only this one.
+- The updater does not look for `LoadCredential` in the service unit. It repeats only the
+  volumes, secrets and variables of the running container. So it does not check that
+  systemd can load a credential again at the next start, or a source that changed after
+  the last start.
 - Each digest gets one attempt. After a failed one, each run fails until you
   [approve](#approve-an-update) another version, or a person runs the command of the unit
   with `--retry`.

@@ -8,25 +8,22 @@ from __future__ import annotations
 import contextlib
 import http.client
 import json
-import os
 import re
 import socket
 import ssl
-import stat
 import time
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
 from ..core.canonical import unique_names
+from ..core.private_file import read_private_file
 from .read_policy import _NODE_NAME, ReadCode, ReadError
 
 #: The largest reply that the client reads, before it removes the members that are not permitted.
 _MAX_BODY_BYTES = 1024 * 1024
 #: The largest number of bytes that the client receives on one connection: body, headers and chunk framing.
 _MAX_RECEIVED_BYTES = _MAX_BODY_BYTES + 256 * 1024
-_TOKEN_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
-_MAX_TOKEN_BYTES = 512
 _TOKEN = re.compile(r"[A-Za-z0-9._-]+@[A-Za-z0-9._-]+![A-Za-z0-9._-]+=[A-Za-z0-9-]+")
 _STORAGE_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,99}")
 
@@ -154,15 +151,7 @@ class PveReadClient:
         return context
 
     def token(self) -> str:
-        descriptor = os.open(self.token_path, _TOKEN_FLAGS)
-        try:
-            state = os.fstat(descriptor)
-            private = stat.S_IMODE(state.st_mode) == 0o600 and state.st_uid == os.geteuid()
-            if not private or not stat.S_ISREG(state.st_mode):
-                raise OSError("the token must be in a private regular file with mode 0600")
-            token = os.read(descriptor, _MAX_TOKEN_BYTES).decode("ascii").removesuffix("\n")
-        finally:
-            os.close(descriptor)
+        token = read_private_file(self.token_path)
         if not _TOKEN.fullmatch(token):
             raise ValueError("unusable token file")
         return token
