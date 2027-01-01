@@ -157,17 +157,28 @@ def test_poll_reconcile_and_read_back(pve_server) -> None:
     backend, quoted = _backend(pve_server), quote(UPID, safe="")
     pve_server.respond = lambda m, p, b: _json({"status": "running"})
     assert backend.poll_task(UPID, time.monotonic() + 0.06) == TaskOutcome("UNCERTAIN", "TASK_TIMEOUT")
-    assert backend.reconcile_task(UPID) == TaskOutcome("UNCERTAIN", "TASK_STILL_RUNNING")
+    assert backend.reconcile_task(UPID, action="ct.start") == TaskOutcome("UNCERTAIN", "TASK_STILL_RUNNING")
     assert all(m == "GET" and f"/tasks/{quoted}/status" in p for m, p, _, _ in pve_server.calls)
     pve_server.respond = lambda m, p, b: _json({"status": "stopped", "exitstatus": "OK"})
-    assert backend.reconcile_task(UPID) == TaskOutcome("SUCCEEDED", "TASK_OK")
+    assert backend.reconcile_task(UPID, action="ct.start") == TaskOutcome("SUCCEEDED", "TASK_OK")
+    assert backend.reconcile_task(UPID, action="ct.snapshot_prune") == TaskOutcome(
+        "UNCERTAIN", "PRUNE_RECOVERY_UNKNOWN"
+    )
+    assert backend.reconcile_task(UPID, action="ct.snapshot_prune", remaining_expired=1) == TaskOutcome(
+        "SUCCEEDED", "PRUNED_PARTIAL"
+    )
+    assert backend.reconcile_task(UPID, action="ct.snapshot_prune", remaining_expired=0) == TaskOutcome(
+        "SUCCEEDED", "TASK_OK"
+    )
+    with pytest.raises(ValueError):
+        backend.reconcile_task(UPID, action="ct.exec")
     assert backend.poll_task(UPID, time.monotonic() + 1.0, remaining_expired=1) == TaskOutcome(
         "SUCCEEDED", "PRUNED_PARTIAL"
     )
     pve_server.respond = lambda m, p, b: _json({"status": "stopped", "exitstatus": "command failed"})
-    assert backend.reconcile_task(UPID) == TaskOutcome("FAILED", "TASK_FAILED")
+    assert backend.reconcile_task(UPID, action="ct.start") == TaskOutcome("FAILED", "TASK_FAILED")
     pve_server.respond = lambda m, p, b: _json({"status": "stopped", "exitstatus": None})
-    assert backend.reconcile_task(UPID) == TaskOutcome("UNCERTAIN", "TASK_STATUS_UNKNOWN")
+    assert backend.reconcile_task(UPID, action="ct.start") == TaskOutcome("UNCERTAIN", "TASK_STATUS_UNKNOWN")
     pve_server.respond = lambda m, p, b: _json({"status": "running"})
     assert backend.read_back("ct.start", 7001) is True and backend.read_back("ct.stop", 7001) is False
     pve_server.respond = lambda m, p, b: _json([{"name": SNAP}])
@@ -183,7 +194,11 @@ def test_execution_store_rejects_conflicting_reports_and_url_validation(tmp_path
     with ExecutionStore(tmp_path / "state" / "exec.sqlite3") as store:
         with pytest.raises(ValueError, match="result state or code"):
             store.finish(REQ_ID, "UNCERTAIN", CONFLICTING_REPORTS, NOW)
-    for bad in ("http://127.0.0.1:8006/api2/json", "https://localhost:8006/api2/json", "https://192.0.2.1:8006/api2/json"):
+    for bad in (
+        "http://127.0.0.1:8006/api2/json",
+        "https://localhost:8006/api2/json",
+        "https://192.0.2.1:8006/api2/json",
+    ):
         with pytest.raises(ValueError):
             PveApiBackend(bad, node=NODE, ca_path="a", token_path="b")
     with pytest.raises(ValueError):

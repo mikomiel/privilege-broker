@@ -204,12 +204,22 @@ class PveApiBackend:
             time.sleep(wait)
         return TaskOutcome("UNCERTAIN", "TASK_TIMEOUT")
 
-    def reconcile_task(self, upid: str) -> TaskOutcome:
+    def reconcile_task(
+        self, upid: str, *, action: str, remaining_expired: int | None = None
+    ) -> TaskOutcome:
         """Perform one read-only task status lookup for recovery; never dispatches."""
+        if action not in TYPED_ACTIONS:
+            raise ValueError("unsupported action")
+        if remaining_expired is not None and (type(remaining_expired) is not int or remaining_expired < 0):
+            raise ValueError("remaining_expired must be a non-negative integer")
         try:
             status, exitstatus = self._task_status(upid, time.monotonic() + self._timeout)
         except PveApiError:
             return TaskOutcome("UNCERTAIN", "TASK_STATUS_UNKNOWN")
+        if action == "ct.snapshot_prune" and status == "stopped" and exitstatus == "OK":
+            if remaining_expired is None:
+                return TaskOutcome("UNCERTAIN", "PRUNE_RECOVERY_UNKNOWN")
+            return TaskOutcome("SUCCEEDED", "PRUNED_PARTIAL" if remaining_expired > 0 else "TASK_OK")
         return self._outcome(status, exitstatus, running_code="TASK_STILL_RUNNING")
 
     def read_back(self, action: str, target_id: int, *, snapshot_name: str | None = None) -> bool:
