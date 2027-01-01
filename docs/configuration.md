@@ -2205,7 +2205,10 @@ executor account with no group or other access (mode `0700`) and writable and
 searchable by it; an absent parent must be creatable. When present, the database
 and any `-wal` or `-shm` sidecar must be regular non-symlink files owned by the
 executor account with no group or other access (mode `0600`) and readable and
-writable by it. An existing database is inspected in an in-memory copy and must
+writable by it. An existing database is inspected in an in-memory copy
+(for an existing WAL-mode database or `-wal` sidecar,
+`DurableStore.copy_in_memory()` writes a private temporary copy before loading
+it into memory, without modifying the original) and must
 expose the expected `executions` columns with `request_id` as a single-column
 `PRIMARY KEY` or non-partial single-column `UNIQUE` index.
 
@@ -2220,8 +2223,9 @@ The command accepts:
 - `--check`: mutually exclusive with `--once`. Run offline, side-effect-free
   validation of all settings, policy, broker trust material, lease public key,
   PVE CA, PVE token file permissions and read-only state database schema. It sends
-  no network request and creates or writes nothing, then prints one line and
-  exits `0`.
+  no network request and creates or modifies nothing in the original state
+  database (see the `DurableStore.copy_in_memory()` note above for WAL copies),
+  then prints one line and exits `0`.
 - `--once`: validate configuration, run one recovery and poll cycle, and exit
   `0` (or `1` if the broker poll fails).
 - No mode flag: validate configuration and run the sequential daemon loop until
