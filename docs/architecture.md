@@ -1,4 +1,4 @@
-# Architecture and extraction status
+# Architecture
 
 The intended flow is authenticated agent → approval broker → operator passkey
 → bounded authorization → trusted executor → observable operation outcome.
@@ -9,11 +9,12 @@ Notification delivery is separate and never an authorization decision.
 This list is the module map. The PVE service, the UniFi provider and the operator
 console import their shared parts from `privilege_broker.core`.
 
-- `privilege_broker.core`: the parts that do not depend on a provider. `ceremony` controls every approval and sign-in with a passkey: it binds a challenge to one purpose, one subject and one document, and uses it once. The other modules are the SQLite store and the openings of a host command (`store`), its numbered schema steps (`migrations`), active passkeys (`passkeys`), the algorithms of new passkeys (`algorithms`), the check of authenticator data (`authenticator_data`), changes of the admins, each confirmed with a passkey (`admins`), registrations that keep a new passkey as a candidate without authority (`registrations`, used by the bootstrap enrollment, the Security page, the page for a registration link, the recovery on the host and the maintenance task), text with visible hidden characters (`text`), the audit log (`audit`), the verified identity of an agent (`identity`), the refusal of redirects for outbound calls (`redirects`), request limits (`limits`) and body rules (`request_body`), refusal codes (`codes`) and their HTTP format (`refusals`), the deadlines of a request, its pickup and its grant (`pickup`), canonical encoding (`canonical`), the signing key (`signing`), the readiness report (`monitoring`), the closed state (`closed`), the metrics (`metrics`) and their counter of HTTP replies (`replies`), the regular work on the database (`maintenance`), the unknown outcomes of both providers (`outcomes`), the command `privilege-broker-audit` (`audit_command`), and the parts of `privilege-broker-state` that read the database or call the service (`state_command`).
+- `privilege_broker.core`: the parts that do not depend on a provider. `ceremony` controls every approval and sign-in with a passkey: it binds a challenge to one purpose, one subject and one document, and uses it once. The other modules are the SQLite store and the openings of a host command (`store`), its numbered schema steps (`migrations`), active passkeys (`passkeys`), the algorithms of new passkeys (`algorithms`), the check of authenticator data (`authenticator_data`), changes of the admins, each confirmed with a passkey (`admins`), registrations that keep a new passkey as a candidate without authority (`registrations`, used by the bootstrap enrollment, the Security page, the page for a registration link, the recovery on the host and the maintenance task), text with visible hidden characters (`text`), the `Idempotency-Key` of create calls (`idempotency`), the audit log (`audit`), the verified identity of an agent (`identity`), the refusal of redirects for outbound calls (`redirects`), request limits (`limits`) and body rules (`request_body`), refusal codes (`codes`) and their HTTP format (`refusals`), the deadlines of a request, its pickup and its grant (`pickup`), canonical encoding (`canonical`), the signing key (`signing`), the readiness report (`monitoring`), the closed state (`closed`), the metrics (`metrics`) and their counter of HTTP replies (`replies`), the regular work on the database (`maintenance`), the unknown outcomes of both providers (`outcomes`), the command `privilege-broker-audit` (`audit_command`), and the parts of `privilege-broker-state` that read the database or call the service (`state_command`).
 - `privilege_broker.pve.common`: versioned target policy and the digest of the execution arguments.
 - `privilege_broker.pve.authorization`: immutable requests, signed leases and restricted certificate argv.
 - `privilege_broker.pve.service`: the application factory, PVE approval state in SQLite, one-time certificate fetch, and the WebAuthn verifiers, which the factory also gives to the UniFi provider and the operator console.
 - `privilege_broker.pve.pull`: the routes with which a PVE executor finds approved work, claims it once for a signed grant, reads its proposal again after the end of the grant, and reports the result. They exist only when the deployment configures executors. No released part creates such a request yet.
+- `privilege_broker.pve.grant`: signs and verifies the `pve-grant-v1` grant of a claim. It needs only the base package.
 - `privilege_broker.pve.results`: the body of a result report, and the one function that stores the result of an SSH worker or of an executor with its event and its case.
 - `privilege_broker.ui`: optional deployer-owned display labels (`labels`), pure semantic diff and history view models (`view_models`), passkey-gated operator console at `/` (`operator`), the Security page and its routes for changes of the admins, off by default (`admin`), the session, cookie, origin check and passkey options that both use (`session`), page rendering with browser security headers (`pages`), and HTML templates that load nothing else (`templates/approval.html`, `templates/index.html`, `templates/security.html`). `pages` puts the style of `templates/console.css` into the Security, enrollment and registration pages.
 - `privilege_broker.notifications`: server-owned Discord, ntfy or Apprise API delivery with credential-safe errors and inert agent text.
@@ -35,6 +36,7 @@ console import their shared parts from `privilege_broker.core`.
 - `privilege_broker.pve.read_command` and `read_service`: the `privilege-broker-pve-read` command, a separate process with its own loopback listener, credential, limits, audit file and counter. It serves the metadata reads. It uses only the standard library, so the packages of the `server` extra, which include WebAuthn, are not necessary. Not there yet: the diagnostic reads (tier R1), a sample unit and an MCP server for reads ([#399](https://github.com/mikomiel/privilege-broker/issues/399)).
 - `privilege_broker.unifi`: optional UniFi firewall provider with its models, policy, SQLite state, HTTP routes and execution grants. It has no executor.
 - `privilege_broker.updater`: the `privilege-broker-updater` command; `check` reads the approved image, compares it with the running release and verifies the attestation of a newer one. Unless `--no-release-notice` is given, `check` also asks GitHub for the newest release and only prints a notice. `apply` does the same checks, and then replaces the image: it closes the service, makes a backup of the database and tries the new version while the service is closed. It accepts the version, or returns to the earlier image and database. A later run completes an interrupted one. It imports only the standard library.
+- `privilege_broker.updater_doctor`: the command `doctor`; it checks a host for an update and changes nothing. It imports only the standard library.
 - `privilege_broker.updater_storage`: the files of an update: the state, the lock, `closed-by-updater` and the backup. The steps in `updater` use it, and `self-upgrade` only its lock and phase. It imports only the standard library.
 - `privilege_broker.updater_files`: gets the files of a release from GitHub or from a copied directory, verifies them with `cosign` and unpacks them, for an update of the components or of the updater. It imports only the standard library.
 - `privilege_broker.updater_versions`: builds one complete Python environment for each version from those files at its final path, lists the installed versions, names the current one from the link and removes the others. It does not change the link. It imports only the standard library.
@@ -56,9 +58,8 @@ and service isolation are owned by deployment, not by request bodies.
 Browser approval signs a short-lived PVE lease but returns only approval
 status. The bound agent can fetch that lease and a restricted SSH certificate.
 The signer runs only local `ssh-keygen`, not an SSH connection or PVE command.
-The bridge, client, worker and dispatcher exist. The generic execution-outcome
-API does not (OpenSpec task 5.1). An `approved` request is not an executed
-operation.
+The bridge, client, worker and dispatcher exist. A generic execution-outcome
+API does not. An `approved` request is not an executed operation.
 
 The bridge, client and worker take explicit configuration only: they read no
 environment variable and carry no built-in address, path or identity, so a
@@ -244,7 +245,7 @@ the client, the read lane, the policy command and the other `privilege-broker-st
 | Interface | Entry point | Purpose |
 | --- | --- | --- |
 | Approval service | `privilege_broker.pve.service.create_broker_app(...)` | FastAPI app over an explicit `BrokerStore`, `LeaseSigner`, identity extractor, policy and optional certificate signer |
-| Approval HTTP API | `GET /` (passkey-gated operator console); `POST /v1/operator/session/options`; `POST /v1/operator/session`; `POST /v1/operator/logout`; `GET /v1/operator/requests`; `POST /v1/operator/requests/{request_id}/checked`; `POST /v1/operator/requests/{request_id}/withdrawal`; with the Security page also `GET /security`, `GET /v1/operator/security`, `POST /v1/operator/passkeys/options`, `POST /v1/operator/passkeys/complete`, `POST /v1/operator/changes` and `POST /v1/operator/changes/{change_id}/apply`; `POST /v1/broker/requests`; `GET /v1/broker/requests`; `GET /v1/broker/requests/{request_id}`; `GET /v1/broker/requests/{request_id}/approval` (browser page); `POST /v1/broker/requests/{request_id}/approval` (assertion); `GET /v1/broker/requests/{request_id}/approval/options`; `POST /v1/broker/requests/{request_id}/denial`; `POST /v1/broker/requests/{request_id}/cancel`; `GET /v1/broker/requests/{request_id}/lease`; `POST /v1/broker/requests/{request_id}/certificate`; `GET /v1/broker/requests/{request_id}/status`; `POST /v1/broker/enrollments`; `GET /v1/broker/enrollments/{enrollment_id}/options`; `POST /v1/broker/enrollments/{enrollment_id}/complete`; `GET /v1/broker/enroll/{enrollment_id}`; `GET /v1/broker/register` (browser page); `POST /v1/broker/registrations/options`; `POST /v1/broker/registrations/complete`; `GET /v1/broker/lease-public-key`; `GET /health` | Typed request, passkey approval, enrollment, registration for a recovery or an invitation, operator history console that can mark an unknown outcome as checked and withdraw an approval, one-time lease and certificate, lifecycle status. The agent reads `GET /v1/broker/requests/{request_id}` and lists its own requests with `GET /v1/broker/requests`; the browser polls `/status`. `create_broker_app_from_env` is the deployment factory described in [configuration](configuration.md) |
+| Approval HTTP API | `GET /` (passkey-gated operator console); `POST /v1/operator/session/options`; `POST /v1/operator/session`; `POST /v1/operator/logout`; `GET /v1/operator/requests`; `POST /v1/operator/requests/{request_id}/checked`; `POST /v1/operator/requests/{request_id}/withdrawal`; with the Security page also `GET /security`, `GET /v1/operator/security`, `POST /v1/operator/passkeys/options`, `POST /v1/operator/passkeys/complete`, `POST /v1/operator/changes` and `POST /v1/operator/changes/{change_id}/apply`; `POST /v1/broker/requests`; `GET /v1/broker/requests`; `GET /v1/broker/requests/{request_id}`; `GET /v1/broker/requests/{request_id}/approval` (browser page); `POST /v1/broker/requests/{request_id}/approval` (assertion); `GET /v1/broker/requests/{request_id}/approval/options`; `POST /v1/broker/requests/{request_id}/denial`; `POST /v1/broker/requests/{request_id}/cancel`; `GET /v1/broker/requests/{request_id}/lease`; `POST /v1/broker/requests/{request_id}/certificate`; `POST /v1/broker/requests/{request_id}/result`; `GET /v1/broker/requests/{request_id}/status`; `POST /v1/broker/enrollments`; `GET /v1/broker/enrollments/{enrollment_id}/options`; `POST /v1/broker/enrollments/{enrollment_id}/complete`; `GET /v1/broker/enroll/{enrollment_id}`; `GET /v1/broker/register` (browser page); `POST /v1/broker/registrations/options`; `POST /v1/broker/registrations/complete`; `GET /v1/broker/lease-public-key`; `GET /health`; `GET /ready` and `GET /metrics` (with a monitoring token); the [PVE executor routes](configuration.md#pve-executor-routes) (with configured executors) | Typed request, passkey approval, enrollment, registration for a recovery or an invitation, operator history console that can mark an unknown outcome as checked and withdraw an approval, one-time lease and certificate, lifecycle status. The agent reads `GET /v1/broker/requests/{request_id}` and lists its own requests with `GET /v1/broker/requests`; the browser polls `/status`. `create_broker_app_from_env` is the deployment factory described in [configuration](configuration.md) |
 | Operator UI | `privilege_broker.ui.labels`, `privilege_broker.ui.view_models`, `privilege_broker.ui.operator`, `privilege_broker.ui.admin` | Deployer-owned display labels, semantic diffs and history rows, passkey-gated console routes, the routes of the [Security page](configuration.md#security-page-security) (off by default) and packaged HTML templates |
 | Agent bridge | `privilege_broker.pve.bridge.ApprovalBridge` with `BridgeConfig` | Create a typed request, publish pending input atomically, read the worker status |
 | Broker client | `privilege_broker.pve.client.BrokerClient` with `BrokerClientConfig` | mTLS HTTPS calls with explicit trust material; redirects refused |
@@ -261,6 +262,7 @@ the client, the read lane, the policy command and the other `privilege-broker-st
 | Policy and lease helpers | `privilege_broker.pve.common`, `privilege_broker.pve.authorization` | Version 2 and 3 policy, canonical payloads, lease signing and verification, certificate argv |
 | Notifications | `privilege_broker.notifications` | Server-owned Discord, ntfy or Apprise API delivery with credential-safe errors |
 | Updater command | `privilege-broker-updater check` or `apply` | Report an approved and attested newer release (`check` also names a newer public release) and change nothing, or install it with a backup, a closed trial and a return; `apply` runs as root |
+| Host check for updates | `privilege-broker-updater doctor` | [Check a host for an update](updater.md#check-the-host) and change nothing |
 | Component update | `privilege-broker-updater upgrade X.Y.Z` | Install a release of the bridge, the worker and the MCP server on their host after a question, with a trial of the worker and a return; runs as root in a terminal |
 | Update of the updater | `privilege-broker-updater self-upgrade X.Y.Z` or `--return` | Install a verified release of the updater after a question, or go to the other installed one; runs as root in a terminal |
 
@@ -288,8 +290,7 @@ library call whose configuration is explicit constructor input.
 
 ### Known limits
 
-- Follow-up: the generic execution-outcome API (task 5.1's follow-on) is not
-  designed yet.
+- A generic execution-outcome API is not designed yet.
 - At-most-once dispatch is bound to one host and one claim database; a
   migration-capable target needs broker-side executor binding first.
 - The default dispatcher capture adapter requires POSIX pipes, and `pct`,
@@ -323,7 +324,7 @@ deletes unreconciled claims without a stored result. PVE requests have an option
 [audit retention](configuration.md#audit-retention) deletes audit rows. See the deployment
 requirements in [configuration](configuration.md#unifi-firewall-approvals).
 
-## Compatibility and extraction adaptations
+## Compatibility
 
 The wire versions remain `pve-operate-v1`, `pve-approval-v1` and
 `pve-execution-v1`. Existing approval tables and PVE canonical payloads are
@@ -332,9 +333,8 @@ retained. The service changes the schema at startup in numbered steps;
 release and the restore. See [configuration](configuration.md) for the exact
 service requirements.
 
-Standalone adaptations remove the implicit shared temporary database,
-ephemeral default signer, import-time autostart and private certificate-source
-default. The factory closes its store through ASGI lifespan, after the
+There is no implicit shared temporary database, ephemeral default signer,
+import-time autostart or default source of certificates. The factory closes its store through ASGI lifespan, after the
 maintenance task has stopped. FastAPI owns
 notification tasks instead of untracked daemon threads. The sender uses
 standard-library HTTP, English labels and UTC expiry, not a private HTTP
