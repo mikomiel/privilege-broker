@@ -61,6 +61,48 @@ const statusSchema = `{
 	"additionalProperties": false
 }`
 
+// failure is a failed call: a fixed text for people and an outcome for programs.
+// The values below are the only pairs. See the outcome table in the spec.
+type failure struct{ outcome, text string }
+
+const (
+	outcomeRefused   = "refused"   // the broker side refused the call
+	outcomeNotSent   = "not_sent"  // nothing left this server
+	outcomeUncertain = "uncertain" // the request may exist, or its state was not read
+)
+
+var (
+	failedUnknown = failure{outcomeUncertain, textUnknown}
+	failedStatus  = failure{outcomeUncertain, textStatusFailed}
+	failedNotSent = failure{outcomeNotSent, textNotSent}
+	failedBusy    = failure{outcomeNotSent, textBusy}
+)
+
+// invalidCall is for a frame that this server does not build, so sends nothing.
+func invalidCall(err error) *failure { return &failure{outcomeNotSent, err.Error()} }
+
+// refusedCall adds the reason from the broker side to the text of the operation.
+func refusedCall(operation, reason string) *failure {
+	text := textRefused
+	if operation == "status" {
+		text = textStatusRefused
+	}
+	return &failure{outcomeRefused, text + visibleText(reason, "")}
+}
+
+// toolResult returns a success as structured output. A failure is an error
+// result that we build here: the SDK keeps no structured content for an error.
+func toolResult(result map[string]any, failed *failure) (*mcp.CallToolResult, any, error) {
+	if failed == nil {
+		return nil, result, nil
+	}
+	return &mcp.CallToolResult{
+		IsError:           true,
+		Content:           []mcp.Content{&mcp.TextContent{Text: failed.text}},
+		StructuredContent: map[string]string{"outcome": failed.outcome},
+	}, nil, nil
+}
+
 type requestInput struct {
 	Action string `json:"action"`
 	CtID   int64  `json:"ct_id"`
@@ -78,21 +120,21 @@ type bridge struct {
 	oldBridge atomic.Bool
 }
 
-// call runs one operation. Each error text is fixed, except for the labelled
+// call runs one operation. Each failure text is fixed, except for the labelled
 // reason of a refusal. Details go only to the log.
 func (b *bridge) call(
 	ctx context.Context, operation string, arguments map[string]any,
-) (result map[string]any, err error) {
-	uncertain, refused := textUnknown, textRefused
+) (result map[string]any, failed *failure) {
+	uncertain := failedUnknown
 	if operation == "status" {
-		uncertain, refused = textStatusFailed, textStatusRefused
+		uncertain = failedStatus
 	}
 	// The SDK does not recover a panic in a tool handler. The log gets a fixed
 	// line: the panic value and the stack can hold data of the call.
 	defer func() {
 		if recover() != nil {
 			log.Printf("%s: internal panic recovered", operation)
-			result, err = nil, errors.New(uncertain)
+			result, failed = nil, &uncertain
 		}
 	}()
 	// Only a create call contacts the broker, which shows the version.
@@ -102,18 +144,18 @@ func (b *bridge) call(
 	}
 	frame, id, err := newFrameFrom(reported, operation, arguments)
 	if err != nil {
-		return nil, err
+		return nil, invalidCall(err)
 	}
 	output, started, err := b.command.call(ctx, frame)
 	if err != nil {
 		log.Printf("%s: %v", operation, err)
 		switch {
 		case started:
-			return nil, errors.New(uncertain)
+			return nil, &uncertain
 		case errors.Is(err, errBusy):
-			return nil, errors.New(textBusy)
+			return nil, &failedBusy
 		}
-		return nil, errors.New(textNotSent)
+		return nil, &failedNotSent
 	}
 	answer, err := parseReply(output, operation, id)
 	if err == nil && answer.outcome == "ok" {
@@ -130,9 +172,9 @@ func (b *bridge) call(
 		b.oldBridge.Store(true)
 		return b.call(ctx, operation, arguments)
 	case answer.outcome == "refused":
-		return nil, errors.New(refused + visibleText(answer.message, ""))
+		return nil, refusedCall(operation, answer.message)
 	}
-	return nil, errors.New(uncertain)
+	return nil, &uncertain
 }
 
 // newServer returns the server with its two tools; it starts nothing.
@@ -142,26 +184,27 @@ func newServer(b *bridge) *mcp.Server {
 		// Empty capabilities: the SDK adds the tools, and nothing else is offered.
 		&mcp.ServerOptions{Instructions: instructions, Capabilities: &mcp.ServerCapabilities{}},
 	)
-	closed := false
+	closed, destructive, harmless := false, true, false
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "pve_mutation_request",
 		Description: requestDescription,
 		InputSchema: json.RawMessage(requestSchema),
-		Annotations: &mcp.ToolAnnotations{OpenWorldHint: &closed},
+		// Destructive: an approved operation can stop a container.
+		Annotations: &mcp.ToolAnnotations{DestructiveHint: &destructive, OpenWorldHint: &closed},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in requestInput) (*mcp.CallToolResult, any, error) {
-		result, err := b.call(ctx, "request", map[string]any{
+		return toolResult(b.call(ctx, "request", map[string]any{
 			"action": in.Action, "ct_id": json.Number(strconv.FormatInt(in.CtID, 10)), "reason": in.Reason,
-		})
-		return nil, result, err
+		}))
 	})
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "pve_mutation_status",
 		Description: statusDescription,
 		InputSchema: json.RawMessage(statusSchema),
-		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+		Annotations: &mcp.ToolAnnotations{
+			ReadOnlyHint: true, IdempotentHint: true, DestructiveHint: &harmless, OpenWorldHint: &closed,
+		},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in statusInput) (*mcp.CallToolResult, any, error) {
-		result, err := b.call(ctx, "status", map[string]any{"request_id": in.RequestID})
-		return nil, result, err
+		return toolResult(b.call(ctx, "status", map[string]any{"request_id": in.RequestID}))
 	})
 	return server
 }
