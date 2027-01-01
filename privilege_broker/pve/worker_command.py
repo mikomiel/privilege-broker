@@ -96,9 +96,6 @@ def _check_state(state_dir: Path) -> None:
 
 def _targets(value: str) -> tuple[str, ...]:
     targets = tuple(part.strip() for part in value.split(","))
-    # ssh reads a leading dash as an option, never as a destination.
-    if any(not target or target.startswith("-") or len(target.split()) != 1 for target in targets):
-        raise ValueError
     for target in targets:
         split_target(target, 1)  # only the check; WorkerConfig has the default port
     return targets

@@ -11,6 +11,13 @@ The MCP server MUST offer exactly the tools `pve_mutation_request` and `pve_muta
 - **WHEN** a client reports a name or adds an identity argument
 - **THEN** the broker request does not contain that value
 
+### Requirement: The tools describe their effect
+Both tools MUST set `readOnlyHint`, `destructiveHint` and `idempotentHint`. `pve_mutation_request` is not read-only, not idempotent and destructive, because an approved operation can stop a container. `pve_mutation_status` is read-only, idempotent and not destructive.
+
+#### Scenario: Client lists the tools
+- **WHEN** a client calls `tools/list`
+- **THEN** each tool shows these hints
+
 ### Requirement: Client consent is not approval
 Only a passkey assertion at the broker MUST approve a request. The server MUST NOT ask the client for approval, and it MUST NOT treat a client dialog, an accepted tool call or a chat reply as approval.
 
@@ -85,6 +92,24 @@ The server MUST limit the run time and the output of the command. It MUST NOT re
 
 ### Requirement: Failures do not invite a blind retry
 A broker refusal MUST be reported with its reason. After the command starts for a create call, every result other than a valid success or refusal MUST be reported as unknown, never as failed. The text MUST say that the request may exist and that the call must not be repeated before the operator checks the pending requests. The server and the bridge command MUST NOT repeat a create call. Any other failure MUST give a general message without local paths, key material or upstream details.
+
+Each failure that the server reports MUST be an error result (`isError` true) with the text for people and, in `structuredContent`, the member `outcome`. The text and the outcome of a failure MUST be defined together.
+
+| `outcome` | Create call | Status call |
+|---|---|---|
+| `refused` | The bridge command or the broker refused the call, and no request was created | The bridge command refused the status call |
+| `not_sent` | No request was created: the server did not accept the arguments or could not build the frame, the command did not start, or another call runs | The same causes: the status call was not sent |
+| `uncertain` | The request may exist. The client MUST NOT repeat the call | The state of the request was not read. The client MAY ask again |
+
+A status call changes nothing at the broker, and no outcome of it says whether the request exists. A recovered panic MUST be `uncertain`. Arguments that the MCP library refuses, against the input schema or when it decodes them, do not reach the server code: the library returns an error result with its own text and no `outcome`, and nothing is sent. A successful result has no `outcome` member.
+
+#### Scenario: Agent reads the outcome
+- **WHEN** a create call fails after the command started, without a valid refusal
+- **THEN** the error result has `outcome` with the value `uncertain`
+
+#### Scenario: Command does not start
+- **WHEN** the configured command cannot start, or another call runs
+- **THEN** the error result has `outcome` with the value `not_sent`
 
 #### Scenario: Broker does not answer a create call
 - **WHEN** the connection fails after the bridge command sent a create request

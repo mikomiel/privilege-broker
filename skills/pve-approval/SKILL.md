@@ -48,6 +48,19 @@ is on hold for some seconds, or that the operation runs now. Stop when the statu
 If the tool says that the status could not be read, nothing changed. Wait and ask
 again with the same `request_id`.
 
+A failed call of one of the two tools has an `outcome` field in its structured
+content:
+
+- `refused`: the bridge command or the broker refused the call. For a request call,
+  no request was created.
+- `not_sent`: the call was not sent. For a request call, no request was created.
+- `uncertain`: for a request call, the request may exist. Do not repeat the call.
+  For a status call, the state was not read, and you can ask again.
+
+For a status call, no value says if the request exists. A request call that gives
+no result counts as `uncertain`. An error without `outcome` that says that the
+arguments are not valid comes from the input check: nothing was sent.
+
 ## 4. Act on the result
 
 | Status | Meaning | What to do |

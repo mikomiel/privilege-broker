@@ -1824,6 +1824,18 @@ stderr of the command goes only to the stderr of the server, at most 4 KiB for
 each call. Control and invisible characters in replies are shown as code points,
 for example `⟦U+200B⟧`; line feeds and tabs in `stdout` and `stderr` stay.
 
+A failed call is an error result. Its text is for people, and its structured content has
+the member `outcome` for programs:
+
+| `outcome` | `pve_mutation_request` | `pve_mutation_status` |
+| --- | --- | --- |
+| `refused` | The bridge command or the broker refused the call, and no request was created | The bridge command refused the call |
+| `not_sent` | The call was not sent, and no request was created | The call was not sent |
+| `uncertain` | The request may exist. Do not repeat the call | The state was not read. Ask again later |
+
+The MCP library refuses arguments of a wrong type or value itself. That error has no
+`outcome`, and nothing was sent.
+
 An accepted tool call in the MCP client is not an approval. Only the passkey
 decision at the broker approves a request.
 
@@ -1870,7 +1882,7 @@ and ephemeral keys are readable only by their owner.
 #### SSH port of a target
 
 A target can end with its own SSH port, from 1 to 65535. An IPv6 address then needs
-brackets:
+brackets. A target cannot start with `-` or hold a space or a control character.
 
 | Target | Port |
 | --- | --- |
@@ -1881,13 +1893,14 @@ brackets:
 | `ops@[2001:db8::10]` or `ops@2001:db8::10` | `PVE_WORKER_SSH_PORT` |
 
 An IPv6 address without brackets never names a port. The worker command does not start
-with a bad entry, but it does not check an `ssh://` target. In an `ssh://` target the
-port of the address has no effect, because the worker gives `ssh` the option `-p` with
+with a bad entry, but it does not check the host and port of an `ssh://` target. There,
+the port has no effect, because the worker gives `ssh` the option `-p` with
 `PVE_WORKER_SSH_PORT`. Logs and results name a target as you wrote it.
 
-In the known-hosts file, OpenSSH finds the key of a node on a port other than 22 only
-under `[host]:port`, for example `[2001:db8::10]:2222`. For port 22, write the host
-alone, an IPv6 address without brackets.
+In the known-hosts file, write the key of a node on a port other than 22 under
+`[host]:port`, for example `[2001:db8::10]:2222`. For port 22, write the host alone, an
+IPv6 address without brackets. If the file has no key under `[host]:port`, OpenSSH also
+accepts a matching key under the host alone.
 
 #### A node that is offline
 

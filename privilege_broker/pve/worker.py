@@ -162,8 +162,12 @@ def split_target(target: str, default_port: int) -> tuple[str, int]:
 
     The host after the last "@" can end with ":port". An IPv6 address then needs
     brackets, which ``ssh`` does not remove itself. A host with two or more colons
-    must be a bare IPv6 address and names no port. An "ssh://" address is not checked.
+    must be a bare IPv6 address and names no port. No target can start with "-" or
+    hold a space or a control character. An "ssh://" address is not checked further.
     """
+    # ssh reads a leading dash as an option, never as a destination.
+    if target.startswith("-") or " " in target or not target.isprintable():
+        raise ValueError("a target cannot start with '-' or hold a space or a control character")
     if target.startswith("ssh://"):
         return target, default_port
     user, at, host = target.rpartition("@")
