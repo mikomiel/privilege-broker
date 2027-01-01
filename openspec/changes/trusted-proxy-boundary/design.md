@@ -95,7 +95,7 @@ A setting lists the addresses that can send trusted headers. An address alone is
 | Part | Option 1 | Option 2 | Option 3 |
 | --- | --- | --- | --- |
 | uvicorn | Same flags | `--uds` | Non-loopback host, TLS flags |
-| Image health check | Same | New socket probe | Same TCP probe |
+| Health check | Same probe. The unit must set it, see [Arrangement](#arrangement) | New socket probe | Same TCP probe |
 | `privilege-broker-state ready`, `facts` | Same, with `podman exec` | Socket client | TLS client with certificate |
 | Updater | Same calls; restart of the pod needs a test | Volume and account options need a test | Settings check needs the new files |
 | Metrics scrape from the host | Port not reachable. Out of scope | No port | TLS client with certificate |
@@ -103,9 +103,9 @@ A setting lists the addresses that can send trusted headers. An address alone is
 
 ## Decision: option 1, shared network namespace in a pod
 
-This is a recommendation on the condition that the test below passes. The default stays host networking and loopback only.
+This is a recommendation on the condition that the test below passes. The [first run](#result-of-the-first-run) is not complete: it has no passkey enrollment, sign-in or approval. The default stays host networking and loopback only.
 
-It adds no trust rule and no setting. The health check, `ready`, `facts` and uvicorn stay as they are. A deployer can return to host networking without a data change.
+It adds no trust rule and no setting. The probe of the health check, `ready`, `facts` and uvicorn stay as they are. A deployer can return to host networking without a data change.
 
 Option 2 has the finer control, by account instead of by namespace. It costs a new listener mode and changes to each local caller, and it gives the same source address result. Option 3 adds network exposure and key management.
 
@@ -122,6 +122,8 @@ The decision depends on the test below. If the test fails, no option is implemen
 - The pod has its own bridge network, which no other container uses. It publishes only the proxy ports 443 and 8443, and never the broker port.
 - The arrangement is IPv4 only, as the sample proxies are.
 - The broker image, its entry point and `--host 127.0.0.1` stay the same.
+- The sample unit of the broker sets `HealthCmd=privilege-broker-state ready`. Podman does not read the health check of the released OCI image, with or without a pod.
+- The network has a fixed bridge name and a fixed subnet. Without them, Podman selects both, and a network that is made again can get other values. The forward rule then has no effect and gives no message.
 - The reverse form also works on paper: the broker joins the namespace of a shared proxy. It gives each other member of that namespace the right to assert. It is not part of the supported sample.
 
 ### Not supported in the pod arrangement
@@ -131,14 +133,34 @@ A deployer who needs one of these stays with host networking.
 - **Read lane:** it listens only on loopback of its own network namespace, so a proxy in the pod cannot reach it on the host. The pod has no third application container.
 - **`/metrics` from the host:** the port is not published. The sample alerts and the counter of failed notifications are thus not available.
 - **A notification URL on the host loopback:** in the pod, `127.0.0.1` is the pod. The URL must be `https://` to a server that the pod can reach. A loopback URL or a wrong destination does not stop the start.
-- **Agents on the broker host:** also in containers on another Podman network. The proxy can see a translated address.
+- **Agents on the broker host:** also in containers on another Podman network. The proxy sees the gateway address of the bridge for calls over the host loopback and, without the forward rule, for containers on other networks. Never list the gateway address or an address of the broker host in `PVE_BROKER_MTLS_CLIENTS_JSON`, because many local callers share it.
 - **IPv6.**
 
 ### Firewall
 
-The present guide permits port 8443 only from the agent host. With host networking, rules for traffic that enters the host (INPUT) can do this. With a published port, the kernel translates the destination and forwards the packet, so INPUT rules do not filter it. This is known kernel behaviour. Nobody tested it for this design. An operator who keeps the old rules loses the limit without a message.
+The present guide permits port 8443 only from the agent host. With host networking, rules for traffic that enters the host (INPUT) can do this. With a published port, the kernel translates the destination and forwards the packet, so INPUT rules do not filter it. The test confirmed this: with only an INPUT rule, the third machine still reached port 8443. An operator who keeps the old rules loses the limit without a message.
 
-The control is a persistent rule in the forward path, which is back after a reboot and a firewall reload. It drops traffic to port 8443 of the pod that does not come from the agent host. The rule matches the bridge or the subnet of the dedicated network, not the address of the pod, because the pod has no fixed address. If port 443 has a limit today, it needs the same type of rule. A publish address, such as `--publish 192.0.2.10:8443:8443`, selects only the host address. It does not limit the callers. The rule also does not limit processes on the broker host, which do not pass the forward path. Without the rule, the client certificate and the source address binding still protect the agent routes.
+The control is a persistent rule in the forward path, which is back after a reboot and a firewall reload. It drops traffic to port 8443 of the pod that does not come from the agent host. The rule matches the bridge or the subnet of the dedicated network, not the address of the pod, because the pod has no fixed address. If port 443 has a limit today, it needs the same type of rule. A publish address, such as `--publish 192.0.2.10:8443:8443`, selects only the host address. It does not limit the callers. The rule also does not limit processes on the broker host or a container on the network of the pod, because their traffic does not pass the forward path. Without the rule, the client certificate and the source address binding still protect the agent routes.
+
+This example for nftables passed a reload and a reboot in the test, with the bridge name that Podman selected. `192.0.2.88` is the agent host:
+
+```text
+table inet broker_pod
+delete table inet broker_pod
+table inet broker_pod {
+    chain forward {
+        type filter hook forward priority filter - 10; policy accept;
+        oifname "broker0" tcp dport 8443 ip saddr 192.0.2.88 accept
+        oifname "broker0" tcp dport 8443 drop
+    }
+}
+```
+
+- Put the rule in its own table in `/etc/nftables.conf` and enable `nftables.service`.
+- Do not use only `ip saddr != 192.0.2.88 drop`. In an `inet` table it does not match IPv6.
+- The file must not contain `flush ruleset`, which the default file of Debian has. A reload then also deletes the rules of Podman, and the published ports stop for all callers.
+- Use `systemctl reload nftables`, not `restart`, because the stop also deletes all rules. To repair, run `podman network reload --all` or restart the pod.
+- After each change of the network or the rule, repeat the call from a third machine.
 
 The firewalld setting `StrictForwardPorts=yes` is not supported. The [netavark documentation](https://github.com/containers/netavark/blob/main/docs/netavark-firewalld.7.md) says that the publishing of rootful Podman then does not work, and that its separate firewalld driver bypasses the setting.
 
@@ -167,7 +189,7 @@ service.request("GET", "/v1/broker/lease-public-key")
 print(json.load(service.getresponse())["public_key"])'
 ```
 
-Both Python programs gave the expected replies from a broker process of this source on loopback, without a container. The test below must prove them with `podman exec`.
+Both Python programs gave the expected replies from a broker process of this source on loopback, without a container. They also worked with `podman exec` in the test.
 
 `podman exec ... privilege-broker-state ready` stays the check for operators and the updater.
 
@@ -179,35 +201,38 @@ This change adds no monitoring listener, and the sample proxies stay as they are
 
 ## How to test option 1
 
-Run this on a disposable host with rootful Podman 5.0 or later and netavark, a test state directory, test keys and a test policy. Never use the state of a live broker. Use a second machine as the agent and a third machine as another caller. Set `PVE_BROKER_MTLS_CLIENTS_JSON` to the name of the test certificate and the IPv4 address of the agent machine. Set the enrollment settings as in the guide. Let `broker.example.test` point to the test host on both machines and trust the test CA in the browser. Set a notification URL with `https://` to a test server that the pod can reach (a test CA needs `SSL_CERT_FILE`, not tried). Do not start a worker. All values here are synthetic.
+Run this on a disposable host with rootful Podman 5.0 or later and netavark, a test state directory, test keys and a test policy. Never use the state of a live broker. Use a second machine as the agent and a third machine as another caller. Set `PVE_BROKER_MTLS_CLIENTS_JSON` to the name of the test certificate and the IPv4 address of the agent machine. Set the enrollment settings as in the guide. Let `broker.example.test` point to the test host on both machines and trust the test CA in the browser. Set a notification URL with `https://` to a test server that the pod can reach (a test CA needs `SSL_CERT_FILE` in `broker.env`, with a file in `/config`; use a separate CA, because the CA of the guide can sign only the name of the broker). Do not start a worker. All values here are synthetic.
 
 ```sh
-podman network create broker-test
+podman network create --interface-name broker0 --subnet <a free private subnet> broker-test
 podman pod create --name broker-test --share net --network broker-test \
   --publish 443:443 --publish 8443:8443
 podman run --detach --pod broker-test --name broker-under-test \
+  --health-cmd 'privilege-broker-state ready' \
   --read-only --cap-drop=all --security-opt=no-new-privileges \
   --env-file ./broker.env --env PVE_BROKER_DATABASE=/state/broker.sqlite3 \
   --volume ./state:/state --volume ./service:/config:ro localhost/privilege-broker:current
 podman run --detach --pod broker-test --name proxy-under-test \
   --read-only --tmpfs /run --tmpfs /var/cache/nginx \
   --volume ./proxy:/etc/nginx/broker:ro \
-  --volume ./proxy/nginx.conf:/etc/nginx/nginx.conf:ro <the pinned nginx image of the guide>
+  --volume ./proxy/nginx.conf:/etc/nginx/nginx.conf:ro <the nginx image that tests/test_frontend_containers.py pins>
 ```
 
 Call used below, from the agent machine:
 
 ```sh
-curl --cacert broker-ca.pem --cert agent-cert.pem --key agent-key.pem -s -o /dev/null \
+curl --max-time 10 --cacert broker-ca.pem --cert agent-cert.pem --key agent-key.pem -s -o /dev/null \
   -w '%{http_code}\n' https://broker.example.test:8443/v1/broker/requests/00000000-0000-4000-8000-000000000000
 ```
+
+"No connection" in the table means: curl exits with 28 (timeout), the proxy log has no new line, and the third machine still gets an answer on port 443. Exit status 7 (refused) means that the pod or the published port is down. It is not a pass.
 
 | Step | Action | Pass |
 | --- | --- | --- |
 | 1 | Make the call | `409` (identity accepted, request unknown). `403` is a failure |
 | 2 | `podman logs proxy-under-test` | The first field is the address of the agent machine, not an address of the bridge |
 | 3 | Call from the third machine with the same certificate | `403`, and the log shows the address of the third machine |
-| 4 | From a container on the same test network, outside the pod, make the call to the pod address without a certificate, then with the test certificate | `400`, then `403` |
+| 4 | From a container on the same test network, outside the pod, make the call to the pod address without a certificate, then with the test certificate. Run `curl` from the nginx image, with `--connect-to broker.example.test:8443:<pod address>:8443`, so that the name in the certificate matches | `400`, then `403` |
 | 5 | Add the persistent forward rule for port 8443, then call from the agent machine and from the third machine | `409` for the agent. No connection for the third machine |
 | 6 | `podman run --rm --network broker-test --entrypoint python localhost/privilege-broker:current -c "import socket; socket.create_connection(('<pod address>', 8940), 3)"` | Connection refused |
 | 7 | On the host, connect to port 8940 on `127.0.0.1` and on the pod address | Both refused |
@@ -216,12 +241,23 @@ curl --cacert broker-ca.pem --cert agent-cert.pem --key agent-key.pem -s -o /dev
 | 10 | Create a request from the agent machine as in the guide and approve it in the browser. Read it with the agent certificate | `Approval recorded`, then the status `approved` |
 | 11 | Run the command for the public lease key | The key that belongs to the test lease key |
 | 12 | `podman exec broker-under-test privilege-broker-state ready` and `podman healthcheck run broker-under-test` | Exit status 0 |
-| 13 | Restart each container, then the pod. Repeat step 1 and the calls of step 5 after each restart, without a change of the rule | `409` for the agent each time. No connection for the third machine |
+| 13 | Restart each container, then the pod. Repeat step 1 and the calls of step 5 after each restart, without a change of the rule. First wait until `privilege-broker-state ready` exits with 0. The pod address can change | `409` for the agent each time. No connection for the third machine |
 | 14 | Reload the firewall, if the host has a service for this. Reboot the host and start the pod. Repeat the calls of step 5 without a command for the rule | As in step 13 |
 | 15 | With the certificate, send forged `X-Pve-Broker-Mtls-Identity` and `X-Pve-Broker-Mtls-Source-Ip` headers: from the agent machine with other values, from the third machine (rule removed for this step only) with the values of the agent | `409` for the agent. `403` for the third machine |
 | 16 | Read the test notification server after the request of step 10 | One approval notification |
 | 17 | Observe: connect to port 8443 from the broker host and from a container on another network, and over IPv6 (host address and `::1`) | No pass condition. Record the address in the proxy log, or if the connection is refused or hangs |
 | 18 | Stop the broker and make the call | A proxy error, no other answer |
+
+### Result of the first run
+
+Task 1.1 is not complete. The run used three virtual machines with Debian 13.8, rootful Podman 5.4.2, netavark 1.14.0 with nftables and no firewalld, the released image 0.17.0 and nginx 1.30.9. A second tester repeated 15 of the 18 steps, and read only the logs for steps 9, 10 and 16.
+
+- **Passed:** steps 1 to 8, 11, 13 to 16 and 18. Packet captures showed that the published port keeps the source address.
+- **Partly run:** in step 9 the three refusals and the `enrollment_id`, in step 10 the request, its status and the approval page. The passkey enrollment, the sign-in and the approval were **not run**. A safety check of the test machine refused the command for them.
+- **Failed as it was written:** in step 12, `podman healthcheck run` reported that the image has no health check. `ready` passed. The health command above corrects this; it passed in the pod.
+- **Observed in step 17:** the host loopback and the pod address show the gateway address of the bridge, and the address of the host shows itself. A container on another network gets no connection. A container on the network of the pod connects with its own address, also with the rule. IPv6 is refused.
+
+The fixed bridge name and subnet were tested only for the creation of a network, not in the full test. The released bridge, other Podman versions, the iptables driver and a router or switch in front of the host were not tested. The next run must use the commands of this page and all steps.
 
 The updater is not part of this test, because it needs the unit files of the sample. The acceptance with those files (task 3.1) starts from an installed older release: install the pod as systemd units, run `privilege-broker-updater doctor` and `check`, approve and `apply` a newer release, then repeat steps 1, 8 and the calls of step 5.
 
@@ -244,6 +280,7 @@ These run in CI without containers.
 - A deployer lists the bridge address after an address translation. The documentation forbids this and step 2 detects it. The broker cannot detect it.
 - A move to the pod keeps a notification URL on the host loopback. Delivery then fails while the service starts. The documentation says to change the URL and to check one delivery.
 - A later Podman or network change starts to translate addresses. Agents then get `403`.
+- On Debian 13 with AppArmor and no new privileges, the broker exits with status 1 at a normal stop, and systemd then shows the unit as `failed`. The same occurs with host networking, so the pod is not the cause. It needs its own issue.
 - Rollback: stop the pod, restore the earlier firewall rules, start the host network unit of the earlier sample and start the proxy with host networking. The database, keys and settings do not change. The only source change (no peer is not loopback) needs no rollback step.
 
 ## Maintainer decisions
@@ -264,7 +301,7 @@ These run in CI without containers.
 
 ## Open Questions
 
-- Does a published port of a rootful bridge pod keep the IPv4 source address on the supported Podman versions? Steps 1 to 3 answer it for the tested version.
-- Can the Quadlet pod unit of Podman 5.0 or later set `--share net`, for example with `PodmanArgs=`? Nobody tried this.
+- Does a published port of a rootful bridge pod keep the IPv4 source address on the supported Podman versions? Yes for Podman 5.4.2 with netavark 1.14.0 and nftables. Other versions and the iptables driver are not tested.
+- Can the Quadlet pod unit of Podman 5.0 or later set `--share net`? Yes with `PodmanArgs=--share net` on Podman 5.4.2: the pod shared only the network namespace. Task 2.2 must check it with both containers.
 - Does the updater work with a container that is a member of a pod? The source ignores the pod option in the settings check. The acceptance with the unit files answers the rest.
 - Which proxy does the reporter of Issue 289 use, and can it join a dedicated pod? Option 1 does not serve Traefik or a shared proxy that cannot.
