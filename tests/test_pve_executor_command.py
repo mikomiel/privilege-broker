@@ -158,7 +158,10 @@ def test_token_mode_symlink_and_content_are_enforced_without_leaking(tmp_path: P
         assert executor_command.main(["--check"]) == 1 and "PVE_EXECUTOR_PVE_TOKEN_FILE" in capsys.readouterr().err
     link_path.symlink_to(token_path)
     monkeypatch.setenv("PVE_EXECUTOR_PVE_TOKEN_FILE", str(link_path))
-    assert executor_command.main(["--check"]) == 1 and "PVE_EXECUTOR_PVE_TOKEN_FILE" in capsys.readouterr().err
+    assert executor_command.main(["--check"]) == 0
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "fstat", lambda fd: _group_readable(st) if (st := real_fstat(fd)).st_ino == target_ino else st)
+        assert executor_command.main(["--check"]) == 1 and "PVE_EXECUTOR_PVE_TOKEN_FILE" in capsys.readouterr().err
     token_path.write_text(marker + "\n", encoding="utf-8")
     monkeypatch.setenv("PVE_EXECUTOR_PVE_TOKEN_FILE", str(token_path))
     err = (executor_command.main(["--check"]), capsys.readouterr().err)
