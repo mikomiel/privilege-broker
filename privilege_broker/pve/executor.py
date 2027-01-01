@@ -147,7 +147,9 @@ class ExecutionStore(DurableStore):
     def claim(self, accepted: AcceptedGrant, now: int) -> bool:
         """Return true for at most one call for each request ID, and only while the grant is valid at *now*.
 
-        Only that caller may dispatch. Outside the validity of the grant, this stores nothing.
+        Only that caller may dispatch. Outside the validity of the grant, this stores nothing. The call can wait for
+        the database, so the caller must read its clock again before the dispatch. If the grant ended in the meantime,
+        it must not dispatch, and stores ``REFUSED`` with ``finish``.
         """
         grant = accepted.grant
         if not grant.issued_at <= now < grant.expires_at:
