@@ -1889,6 +1889,19 @@ def build_pve_approval_view(
     except (TypeError, ValueError):
         canonical_pretty = _pretty_json(raw_canonical_str)
 
+    is_pull = pve_is_pull(req)
+    arguments_digest = req.get("arguments_digest") if is_pull else None
+    proposal_params: dict[str, Any] = {}
+    if is_pull:
+        try:
+            proposal = json.loads(req.get("proposal_json") or "{}")
+            if isinstance(proposal, dict) and isinstance(proposal.get("params"), dict):
+                proposal_params = proposal["params"]
+        except (TypeError, ValueError):
+            proposal_params = {}
+        ordered_details["arguments_digest"] = arguments_digest
+        ordered_details["parameters"] = proposal_params
+
     view: dict[str, Any] = {
         "kind": "pve_operation",
         "provider": "pve",
@@ -1907,7 +1920,7 @@ def build_pve_approval_view(
         "pickup_deadline": req["pickup_deadline"],
         "pickup_texts": _PVE_PULL_PICKUP_TEXTS if pve_is_pull(req) else _PVE_PICKUP_TEXTS,
         "approved_by": req["approved_by"],
-        "execution_mode": "pull" if pve_is_pull(req) else "ssh",
+        "execution_mode": "pull" if is_pull else "ssh",
         "certificate_fetched": bool(req["certificate_fetched"]),
         "created_at": created_at,
         "expires_at": int(req["expires_at"]),
@@ -1932,6 +1945,10 @@ def build_pve_approval_view(
         "raw_sections": [{"title": "Canonical request", "content": canonical_pretty}],
         "now": now,
     }
+    if is_pull:
+        view["arguments_digest"] = arguments_digest
+        view["proposal_params"] = proposal_params
+        view["verification"]["arguments_digest"] = arguments_digest
     return _visible_page(view, ordered_details, view["requester_context"])
 
 

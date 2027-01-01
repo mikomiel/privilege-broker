@@ -63,7 +63,7 @@ from ..core.algorithms import ADDED_PASSKEY_ALGORITHMS, LEGACY_ALGORITHMS, PASSK
 from ..core.audit import MINIMUM_RETENTION_SECONDS, append_event, list_events
 from ..core.audit import retention_job as audit_retention_job
 from ..core.authenticator_data import check_assertion, check_registration
-from ..core.canonical import b64decode, b64encode
+from ..core.canonical import b64decode, b64encode, sha256
 from ..core.ceremony import AssertionVerifier, CeremonyError, Purpose, begin, decision
 from ..core.closed import ClosedLayer
 from ..core.codes import Code, RefusedError
@@ -102,6 +102,7 @@ from ..core.pickup import (
     MAX_APPROVAL_HOLD_SECONDS,
     PVE_EFFECTIVE_STATUS_SQL,
     PVE_NOT_PICKED_UP_SQL,
+    PVE_PULL_PICKUP_WINDOW_SECONDS,
     agent_pickup_view,
     approval_held,
     hold_end,
@@ -127,7 +128,7 @@ from ..core.registrations import (
     open_bootstrap,
 )
 from ..core.replies import HttpReplies, ReplyCounterLayer
-from ..core.request_body import JsonObject, install_request_body_rules
+from ..core.request_body import JsonObject, _check_json, install_request_body_rules
 from ..core.version import COMPONENTS, ComponentVersions
 from ..identity_notices import IdentityNotices
 from ..notifications import (
@@ -183,6 +184,7 @@ from .authorization import (
 from .authorization import create_request as broker_create_request
 from .common import is_excluded_action
 from .environment import https_origin
+from .executor import PROPOSAL_SCHEMA
 from .pull import claim_counter, install_pull_routes, result_counter
 from .results import CONFLICT_TEXT, ExecutionReport, record_result
 
@@ -299,7 +301,7 @@ class CreateBrokerRequest(BaseModel):
     ct_id: int = Field(strict=True)
     reason: str = Field(max_length=500)
     requester: str = Field(min_length=1, max_length=100)
-    ssh_public_key: str
+    ssh_public_key: str | None = None
     self_reported_hostname: str = Field(default="", max_length=255)
 
 
@@ -556,6 +558,15 @@ def _request_key(public_key: str) -> str:
         raise RefusedError(str(exc), Code.INVALID_REQUEST) from exc
 
 
+def _strict_proposal_json(value: dict[str, Any], detail: str) -> str:
+    """Serialize *value* strictly so NaN, Infinity and lone surrogates fail closed."""
+    try:
+        _check_json(value)
+        return json.dumps(value, separators=(",", ":"), sort_keys=True, ensure_ascii=True, allow_nan=False)
+    except (ValueError, TypeError, RecursionError) as exc:
+        raise RefusedError(detail, Code.INVALID_REQUEST) from exc
+
+
 #: The input of a create call that must be the same when a client repeats it.
 _CREATE_INPUT = (
     "action",
@@ -643,9 +654,10 @@ class BrokerStore(PasskeyStore):
         requester: str,
         self_reported_hostname: str,
         client: VerifiedClient,
-        ssh_public_key: str,
+        ssh_public_key: str | None = None,
         *,
         policy: Policy,
+        execution_mode: str = "ssh",
         key: str | None = None,
         now: int | None = None,
     ) -> tuple[dict[str, Any], bool]:
@@ -655,6 +667,8 @@ class BrokerStore(PasskeyStore):
         A request that was found keeps its deadline. It is also found when the
         policy or the number of pending requests does not permit a new one.
         """
+        if execution_mode not in ("ssh", "pull"):
+            raise ValueError("execution_mode must be 'ssh' or 'pull'")
         refusal = _policy_refusal(action, ct_id, policy)
         if refusal is not None and key is None:
             raise refusal
@@ -666,18 +680,50 @@ class BrokerStore(PasskeyStore):
         if not 1 <= len(normalized_requester) <= 100:
             raise RefusedError("requester must contain 1 to 100 characters", Code.INVALID_REQUEST)
 
-        ssh_public_key = _request_key(ssh_public_key)
         now = now or int(time.time())
-        canonical = broker_create_request(
-            action=action,
-            ct_id=ct_id,
-            reason=normalized_reason,
-            requester=normalized_requester,
-            observed_source_ip=client.source_ip,
-            mtls_identity=client.identity,
-            ssh_public_key=ssh_public_key,
-            self_reported_hostname=self_reported_hostname.strip(),
-        )
+        proposal_json: str | None = None
+        arguments_digest: str | None = None
+        if execution_mode == "pull":
+            if ssh_public_key is not None:
+                raise RefusedError("ssh_public_key is not accepted in pull mode", Code.INVALID_REQUEST)
+            proposal = {
+                "schema": PROPOSAL_SCHEMA,
+                "action": action,
+                "target_kind": "ct",
+                "target_id": ct_id,
+                "params": {},
+            }
+            proposal_json = _strict_proposal_json(proposal, "proposal cannot be represented as strict JSON")
+            arguments_digest = sha256(proposal_json.encode("ascii"))
+            canonical = CanonicalRequest(
+                action=action,
+                ct_id=ct_id,
+                reason=normalized_reason,
+                requester=normalized_requester,
+                observed_source_ip=client.source_ip,
+                mtls_identity=client.identity,
+                request_nonce=str(uuid.uuid4()),
+                ssh_public_key="",
+                ssh_fingerprint="",
+                self_reported_hostname=self_reported_hostname.strip(),
+                execution_mode="pull",
+                arguments_digest=arguments_digest,
+            )
+            _strict_proposal_json(canonical.to_payload(), "request cannot be represented as strict JSON")
+        else:
+            if ssh_public_key is None:
+                raise RefusedError("ssh_public_key is required", Code.INVALID_REQUEST)
+            ssh_public_key = _request_key(ssh_public_key)
+            canonical = broker_create_request(
+                action=action,
+                ct_id=ct_id,
+                reason=normalized_reason,
+                requester=normalized_requester,
+                observed_source_ip=client.source_ip,
+                mtls_identity=client.identity,
+                ssh_public_key=ssh_public_key,
+                self_reported_hostname=self_reported_hostname.strip(),
+            )
         request_id = str(uuid.uuid4())
         expires_at = now + BROKER_GRANT_TTL_SECONDS
 
@@ -688,7 +734,12 @@ class BrokerStore(PasskeyStore):
                     (client.identity, key),
                 ).fetchone()
                 if first is not None:
-                    if any(first[name] != getattr(canonical, name) for name in _CREATE_INPUT):
+                    mode_diff = (first["execution_mode"] or "ssh") != execution_mode
+                    if (
+                        mode_diff
+                        or first["arguments_digest"] != arguments_digest
+                        or any(first[name] != getattr(canonical, name) for name in _CREATE_INPUT)
+                    ):
                         raise RefusedError(IDEMPOTENCY_CONFLICT, Code.IDEMPOTENCY_CONFLICT)
                     return self.get_broker_request(first["request_id"], now), False
                 if refusal is not None:
@@ -707,8 +758,10 @@ class BrokerStore(PasskeyStore):
                     ssh_public_key, ssh_fingerprint, request_nonce,
                     canonical, digest, status, expires_at,
                     approved_by, lease_id, lease_json, certificate_fetched, created_at,
-                    idempotency_key
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, NULL, NULL, NULL, 0, ?, ?)""",
+                    idempotency_key, execution_mode, target_kind, target_id,
+                    proposal_json, arguments_digest
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, NULL, NULL, NULL, 0, ?, ?,
+                    ?, ?, ?, ?, ?)""",
                 (
                     request_id,
                     canonical.action,
@@ -726,13 +779,23 @@ class BrokerStore(PasskeyStore):
                     expires_at,
                     now,
                     key,
+                    execution_mode,
+                    "ct" if execution_mode == "pull" else None,
+                    ct_id if execution_mode == "pull" else None,
+                    proposal_json,
+                    arguments_digest,
                 ),
+            )
+            binding = (
+                f"arguments digest {arguments_digest}"
+                if execution_mode == "pull"
+                else f"fingerprint {canonical.ssh_fingerprint}"
             )
             append_event(
                 self,
                 request_id,
                 "request_created",
-                f"{action} on CT{ct_id} by {client.identity} fingerprint {canonical.ssh_fingerprint}",
+                f"{action} on CT{ct_id} by {client.identity} {binding}",
                 now,
             )
             return self.get_broker_request(request_id, now), True
@@ -910,34 +973,40 @@ class BrokerStore(PasskeyStore):
                 raise CeremonyError("request is not awaiting approval", Code.REQUEST_STATE_CONFLICT)
             canonical = self._reconstruct_canonical(request)
             passkey = ceremony.verify(self, credential, canonical.digest(), verifier)
-            try:
-                lease = lease_factory.create_lease(
-                    request=canonical,
-                    profile=CapabilityProfile.OPERATE,
-                    action_classes=[request["action"]],
-                    target_cts=[request["ct_id"]],
-                    approval_id=request_id,
-                    now=checked_at,
+            is_pull = pve_is_pull(request)
+            lease = None
+            lease_id: str | None = None
+            lease_json: str | None = None
+            if not is_pull:
+                try:
+                    lease = lease_factory.create_lease(
+                        request=canonical,
+                        profile=CapabilityProfile.OPERATE,
+                        action_classes=[request["action"]],
+                        target_cts=[request["ct_id"]],
+                        approval_id=request_id,
+                        now=checked_at,
+                    )
+                except ValueError as exc:
+                    raise RefusedError(str(exc), Code.POLICY_REFUSED) from exc
+                lease_id = lease.lease_id
+                lease_json = json.dumps(
+                    {
+                        "lease_id": lease.lease_id,
+                        "profile": lease.profile.value,
+                        "action_classes": list(lease.action_classes),
+                        "target_cts": list(lease.target_cts),
+                        "approval_id": lease.approval_id,
+                        "approval_binding": lease.approval_binding,
+                        "execution_binding": lease.execution_binding,
+                        "audience": lease.audience,
+                        "policy_version": lease.policy_version,
+                        "issued_at": lease.issued_at,
+                        "expires_at": lease.expires_at,
+                        "max_dispatches": lease.max_dispatches,
+                        "signature": b64encode(lease.signature),
+                    }
                 )
-            except ValueError as exc:
-                raise RefusedError(str(exc), Code.POLICY_REFUSED) from exc
-            lease_json = json.dumps(
-                {
-                    "lease_id": lease.lease_id,
-                    "profile": lease.profile.value,
-                    "action_classes": list(lease.action_classes),
-                    "target_cts": list(lease.target_cts),
-                    "approval_id": lease.approval_id,
-                    "approval_binding": lease.approval_binding,
-                    "execution_binding": lease.execution_binding,
-                    "audience": lease.audience,
-                    "policy_version": lease.policy_version,
-                    "issued_at": lease.issued_at,
-                    "expires_at": lease.expires_at,
-                    "max_dispatches": lease.max_dispatches,
-                    "signature": b64encode(lease.signature),
-                }
-            )
 
             # Verification and lease signing can outlast each deadline. Decide
             # immediately before the authority writes. The ceremony checks its
@@ -945,10 +1014,22 @@ class BrokerStore(PasskeyStore):
             now = now if now is not None else int(time.time())
             if self.get_broker_request(request_id, now)["status"] != "pending":
                 raise CeremonyError("request is not awaiting approval", Code.REQUEST_STATE_CONFLICT)
-            if lease.expires_at < now:
-                raise CeremonyError("lease has expired", Code.REQUEST_EXPIRED)
             hold_until = hold_end(pve_severity(request["action"]), hold_seconds, now)
-            pickup_deadline = pve_pickup_deadline(request["expires_at"], now, lease.expires_at, hold_until)
+            if is_pull:
+                pickup_deadline = (hold_until or now) + PVE_PULL_PICKUP_WINDOW_SECONDS
+                summary = (
+                    f"approved by {passkey.operator}, arguments digest {request['arguments_digest']}"
+                    + hold_summary(hold_until)
+                )
+            else:
+                assert lease is not None
+                if lease.expires_at < now:
+                    raise CeremonyError("lease has expired", Code.REQUEST_EXPIRED)
+                pickup_deadline = pve_pickup_deadline(request["expires_at"], now, lease.expires_at, hold_until)
+                summary = (
+                    f"approved by {passkey.operator}, lease {lease.lease_id}, fingerprint {canonical.ssh_fingerprint}"
+                    + hold_summary(hold_until)
+                )
             self._connection.execute(
                 """UPDATE broker_requests SET
                     status = 'approved', approved_by = ?,
@@ -960,7 +1041,7 @@ class BrokerStore(PasskeyStore):
                     passkey.operator,
                     passkey.admin_id,
                     passkey.reference,
-                    lease.lease_id,
+                    lease_id,
                     lease_json,
                     pickup_deadline,
                     pickup_deadline,
@@ -968,14 +1049,7 @@ class BrokerStore(PasskeyStore):
                     request_id,
                 ),
             )
-            append_event(
-                self,
-                request_id,
-                "request_approved",
-                f"approved by {passkey.operator}, lease {lease.lease_id}, fingerprint {canonical.ssh_fingerprint}"
-                + hold_summary(hold_until),
-                now,
-            )
+            append_event(self, request_id, "request_approved", summary, now)
 
     def deny_no_auth(self, request_id: str, now: int | None = None) -> None:
         """Deny a pending request without requiring WebAuthn verification."""
@@ -1159,6 +1233,7 @@ class BrokerStore(PasskeyStore):
 
     def _reconstruct_canonical(self, request: dict[str, Any]) -> CanonicalRequest:
         """Rebuild a ``CanonicalRequest`` from stored field values."""
+        is_pull = pve_is_pull(request)
         return CanonicalRequest(
             action=request["action"],
             ct_id=request["ct_id"],
@@ -1170,6 +1245,8 @@ class BrokerStore(PasskeyStore):
             ssh_public_key=request["ssh_public_key"],
             ssh_fingerprint=request["ssh_fingerprint"],
             self_reported_hostname=request["self_reported_hostname"],
+            execution_mode="pull" if is_pull else "ssh",
+            arguments_digest=request.get("arguments_digest") if is_pull else None,
         )
 
     def audit_events(self, request_id: str) -> list[dict[str, Any]]:
@@ -1226,6 +1303,7 @@ def _agent_status_view(row: dict[str, Any]) -> dict[str, Any]:
         "action": row["action"],
         "ct_id": row["ct_id"],
         "reason": row["reason"],
+        "execution_mode": row["execution_mode"] or "ssh",
         "execution_state": execution_state,
         "execution_report": report,
         "expires_at": row["expires_at"],
@@ -1342,6 +1420,7 @@ def create_broker_app(
     cert_signer: CaCertificateSigner | None = None,
     *,
     policy: Policy,
+    execution_mode: str = "ssh",
     executor_extractor: MtlsIdentityExtractor | None = None,
     notifier: Notifier | None = None,
     lifespan: Any = None,
@@ -1427,6 +1506,8 @@ def create_broker_app(
     """
     if store is None or signer is None:
         raise ValueError("an explicit store and lease signer are required")
+    if execution_mode not in ("ssh", "pull"):
+        raise ValueError("execution_mode must be 'ssh' or 'pull'")
     for name, seconds in (("request", pve_request_retention_seconds), ("audit", audit_retention_seconds)):
         if seconds is not None and seconds < _RETENTION_MINIMUMS[name]:
             raise ValueError(_retention_too_short(name))
@@ -1541,6 +1622,10 @@ def create_broker_app(
         background_tasks: BackgroundTasks,
         client: VerifiedClient = mtls_client,
     ) -> dict[str, Any]:
+        if execution_mode == "pull" and "ssh_public_key" in body.model_fields_set:
+            raise Refusal(422, Code.INVALID_REQUEST, "ssh_public_key is not accepted in pull mode")
+        if execution_mode == "ssh" and body.ssh_public_key is None:
+            raise Refusal(422, Code.INVALID_REQUEST, "ssh_public_key is required")
         key = idempotency_key(request)
         try:
             row, created = store.submit_broker_request(
@@ -1552,6 +1637,7 @@ def create_broker_app(
                 client=client,
                 ssh_public_key=body.ssh_public_key,
                 policy=policy,
+                execution_mode=execution_mode,
                 key=key,
             )
             view = _agent_status_view(row)
@@ -1573,7 +1659,7 @@ def create_broker_app(
             )
             background_tasks.add_task(_notify, notifier, store, request_id, content)
         note_pve_version(client, request)
-        return {
+        reply = {
             "request_id": request_id,
             "status": view["status"],
             "expires_at": view["expires_at"],
@@ -1582,6 +1668,9 @@ def create_broker_app(
             "approval_url": approval_url,
             "poll_after_seconds": view["poll_after_seconds"],
         }
+        if view["execution_mode"] == "pull":
+            reply["execution_mode"] = "pull"
+        return reply
 
     @app.get("/v1/broker/requests")
     @agent_limit(limiter, "60/minute")
@@ -1649,6 +1738,19 @@ def create_broker_app(
         client: VerifiedClient = mtls_client,
     ) -> dict[str, Any]:
         if not body.ssh_public_key:
+            try:
+                row = store.get_broker_request(request_id)
+            except ValueError:
+                row = None
+            if (
+                row is not None
+                and row["mtls_identity"] == client.identity
+                and row["observed_source_ip"] == client.source_ip
+            ):
+                try:
+                    store._require_ssh(row)
+                except ValueError as exc:
+                    raise _http_error(exc) from exc
             raise Refusal(400, Code.INVALID_REQUEST, "ssh_public_key is required")
         try:
             certificate = store.fetch_certificate_gate(
@@ -1981,7 +2083,7 @@ def create_broker_app(
     # Added before the monitoring layer, so its pages also answer while the service is closed.
     app.add_middleware(ClosedLayer, directory=store.directory)
     if monitoring_token:
-        readiness = _readiness(store, cert_signer, policy)
+        readiness = _readiness(store, cert_signer, policy, execution_mode=execution_mode)
         replies = HttpReplies(app.routes)
         # The last layer that is added runs first, before the limits and the identity checks.
         app.add_middleware(
@@ -2000,9 +2102,15 @@ def create_broker_app(
     return app
 
 
-def _readiness(store: BrokerStore, cert_signer: CaCertificateSigner | None, policy: Policy) -> monitoring.Readiness:
-    """Check the certificate key only when the policy permits an operation that needs it."""
-    signs = any(policy.grants.values())
+def _readiness(
+    store: BrokerStore,
+    cert_signer: CaCertificateSigner | None,
+    policy: Policy,
+    *,
+    execution_mode: str = "ssh",
+) -> monitoring.Readiness:
+    """Check the certificate key only when the execution mode and policy need it."""
+    signs = execution_mode == "ssh" and any(policy.grants.values())
 
     def certificate_authority() -> str:
         if not signs:
@@ -2108,6 +2216,9 @@ def read_settings() -> tuple[Path, dict[str, Any]]:
     _, enrollment_key = _secret_setting("PVE_BROKER_ENROLLMENT_KEY")
     enrollment_enabled = _boolean_setting("PVE_BROKER_ENROLLMENT_ENABLED")
     policy_path = os.environ.get("PVE_BROKER_POLICY_FILE", "")
+    execution_mode = os.environ.get("PVE_BROKER_EXECUTION_MODE", "").strip() or "ssh"
+    if execution_mode not in ("ssh", "pull"):
+        raise RuntimeError("PVE_BROKER_EXECUTION_MODE is invalid: it must be ssh or pull")
     cert_source = os.environ.get("PVE_BROKER_CERT_SOURCE", "")
     ca_key_path = os.environ.get("PVE_BROKER_CA_KEY_PATH", "")
     unifi_policy_path = os.environ.get("UNIFI_BROKER_POLICY_FILE", "")
@@ -2121,7 +2232,7 @@ def read_settings() -> tuple[Path, dict[str, Any]]:
     }
     if enrollment_enabled:
         required["PVE_BROKER_ENROLLMENT_KEY"] = enrollment_key.strip()
-    if ca_key_path:
+    if execution_mode == "ssh" and ca_key_path:
         required["PVE_BROKER_CERT_SOURCE"] = cert_source
     if unifi_policy_path:
         required["UNIFI_BROKER_OPERATOR_PROXY_TOKEN"] = unifi_operator_token
@@ -2169,7 +2280,7 @@ def read_settings() -> tuple[Path, dict[str, Any]]:
         )
 
     cert_signer: CaCertificateSigner | None = None
-    if ca_key_path:
+    if execution_mode == "ssh" and ca_key_path:
         cert_signer = CaCertificateSigner(
             ca_key_path,
             CertificateCommandBuilder(CertificatePolicy(source=cert_source)),
@@ -2260,6 +2371,7 @@ def read_settings() -> tuple[Path, dict[str, Any]]:
         "enrollment_key": enrollment_key,
         "enrollment_enabled": enrollment_enabled,
         "policy": policy,
+        "execution_mode": execution_mode,
         "notifier": notifier,
         "unifi_policy": unifi_policy,
         "unifi_operator_token": unifi_operator_token,

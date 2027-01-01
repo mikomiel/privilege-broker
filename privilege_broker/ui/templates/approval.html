@@ -612,6 +612,9 @@ if (view.kind === 'unifi_policy') {
   } else if (report) {
     addKvRow(dl, reportLabel, report.note);
   }
+  if (view.execution_mode === 'pull') {
+    addKvRow(dl, 'Parameters', el('span', 'mono', JSON.stringify(view.proposal_params || {})));
+  }
   if (view.status === 'approved' && view.execution_mode === 'ssh') {
     addKvRow(dl, 'Certificate', view.certificate_fetched ? 'Issued (fetched by worker)' : 'Not yet fetched');
   }
@@ -636,6 +639,7 @@ if (ver.policy_id) addKvRow(auditDl, 'Policy ID', copyable(ver.policy_id));
 if (ver.list_id) addKvRow(auditDl, 'Traffic list ID', copyable(ver.list_id));
 addKvRow(auditDl, 'Request ID', copyable(view.request_id));
 addKvRow(auditDl, 'Request digest', copyable(view.digest));
+if (ver.arguments_digest) addKvRow(auditDl, 'Arguments digest', copyable(ver.arguments_digest));
 addKvRow(auditDl, 'Created', formatTs(view.created_at));
 addKvRow(auditDl, 'Expires', formatTs(view.expires_at));
 if (view.hold_until) addKvRow(auditDl, 'On hold until', formatTs(view.hold_until));
