@@ -37,7 +37,8 @@ database. A second node does not know that the lease was used.
   [First installation](first-installation.md#9-connect-the-pve-node) shows how to
   get them.
 - You prepare the files on a second machine, not on the node. It has `git`, Python 3 and the
-  [GitHub CLI](https://cli.github.com/), signed in with `gh auth login`.
+  [GitHub CLI](https://cli.github.com/), signed in with `gh auth login`. A release up to
+  0.13.0 also needs `uv` and has [limits for this machine](#install).
 
 ## Install
 
