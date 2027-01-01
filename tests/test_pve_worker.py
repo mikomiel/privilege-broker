@@ -1110,6 +1110,15 @@ def test_ssh_gets_the_port_and_destination_of_the_target(config, target, port, d
         "ops@node-a: 22",
         "ops@node-a:ssh",
         "ops@node-a:\u0662\u0662",  # digits of another script, which int() accepts
+        "-oProxyCommand=synthetic",
+        "-l@node-a",
+        "ops@node a",
+        " ops@node-a",
+        "ops@node-a\n",
+        "ops@node\x00a",
+        "ops@node\x7f",
+        "ops@[fe80::1%\x1b]:22",
+        "ssh://ops@node\x01a",
         "ops@:22",
         "ops@[2001:db8::10]:",
         "ops@[2001:db8::10]:0",
@@ -1127,6 +1136,34 @@ def test_ssh_gets_the_port_and_destination_of_the_target(config, target, port, d
 def test_config_refuses_a_bad_target(tmp_path: Path, target: str) -> None:
     with pytest.raises(ValueError):
         WorkerConfig(state_dir=tmp_path, targets=("ops@node-b", target), ssh_port=22, known_hosts_path="kh")
+
+
+def test_mixed_targets_differ_only_in_port_and_destination(config) -> None:
+    targets = ("ops@node-a", "ops@node-b:2222", "ops@[2001:db8::10]:22", "ops@2001:db8::11")
+    _write_input(config)
+    ssh = ScriptedSsh([(3, _NOT_HERE)] * len(targets))
+    process_pending_once(FakeBroker("approved"), replace(config, targets=targets), now=NOW, ssh_runner=ssh)
+
+    keys = config.state_dir / "keys"
+    options = [
+        "BatchMode=yes",
+        "IdentitiesOnly=yes",
+        "RequestTTY=no",
+        "ConnectTimeout=10",
+        f"UserKnownHostsFile={config.known_hosts_path}",
+        "GlobalKnownHostsFile=/dev/null",
+        "StrictHostKeyChecking=yes",
+    ]
+    common = ["ssh", "-F", "/dev/null", "-i", str(keys / f"{KEY_ID}.key")]
+    common += ["-o", f"CertificateFile={keys / f'{KEY_ID}-cert.pub'}"]
+    common += [part for option in options for part in ("-o", option)]
+    default = str(config.ssh_port)
+    assert [argv for argv, _ in ssh.calls] == [
+        [*common, "-p", default, "ops@node-a"],
+        [*common, "-p", "2222", "ops@node-b"],
+        [*common, "-p", "22", "ops@2001:db8::10"],
+        [*common, "-p", default, "ops@2001:db8::11"],
+    ]
 
 
 def test_each_target_is_tested_and_reached_on_its_own_port(config, tmp_path, monkeypatch, caplog) -> None:

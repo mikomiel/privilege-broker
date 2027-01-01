@@ -151,18 +151,25 @@ read one by one: the same mTLS identity and the same observed source address. An
 executor gets HTTP 403. The order is the creation time, newest first, and then the
 request ID, also from high to low. The reply is
 `{"requests": [...], "next_cursor": ...}`. Each item has `request_id`, `action`,
-`target_kind`, `target_id`, `status`, `execution_state`, `has_result`, `created_at`
-and `expires_at`. The states have the same meaning and deadlines as in the read of one
-request, and the list also stores an expiry that it finds. `has_result` says that a
+`target_kind`, `target_id`, `execution_mode`, `status`, `execution_state`,
+`pickup_state`, `pickup_deadline`, `has_result`, `created_at` and `expires_at`.
+`execution_mode` is `ssh` or `pull`; a request from before this field existed is `ssh`.
+The states have the same meaning and deadlines as in the read of one
+request, so a request on [hold](configuration.md#hold-after-an-approval) is `pending`
+without a pickup state, and the list also stores an expiry that it finds. `has_result` says that a
 report or a result is stored, not that the operation succeeded.
 
-The query accepts `limit` (`1` to `100`, default `20`) and `cursor`, the `next_cursor`
-of the page before. `next_cursor` is `null` on the last page. A client must not make or
+The query accepts `status` (`pending`, `approved`, `denied` or `expired`), `limit`
+(`1` to `100`, default `20`) and `cursor`, the `next_cursor` of the page before.
+`status` selects by the status that the reply shows, before the limit applies. A
+cancelled request is only in the list without `status`. Use the same `status` for the
+next pages. `next_cursor` is `null` on the last page. A client must not make or
 change a cursor. The broker refuses an unknown, a repeated or an invalid parameter with
 HTTP 422. No request is in two pages, and a new request does not push another one out of
 the next pages. A request that is created in the same second as the last one of a page can
 appear in the next page. A page can have fewer requests than `limit`, also none, when
-retention deletes some during the call; continue until `next_cursor` is `null`. The list
+retention deletes some during the call, or when the status of one changes during a call
+with `status`; continue until `next_cursor` is `null`. The list
 does not have a request without a stored creation time, which only release 0.4.0 or
 earlier creates. The index `idx_broker_requests_requester_created` of schema step 16
 serves each page.
