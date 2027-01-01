@@ -16,7 +16,7 @@ All examples below use synthetic documentation values (`*.example.test`, `192.0.
 
 ```text
 Mutation path (pull mode):
-  Agent -> Go MCP (stdio or auth'd remote) -> [optional stateless bridge]
+  Agent -> Go MCP (direct-mTLS stdio)
         -> mTLS (requester identity) -> Broker (/v1/broker/requests)
                                             |
                                       Operator passkey (WebAuthn)
@@ -26,7 +26,7 @@ Mutation path (pull mode):
              ClaimStore + post-claim locality -> local PVE HTTPS API :8006 ->
              durable UPID -> bounded poll / read-back -> POST /result)
 
-Read lane (completely separate process, credentials, and audit sink):
+Read lane (deferred beyond merged R0 metadata; completely separate process, credentials, and audit sink):
   Agent -> Go Read MCP (--mode=read, zero mutation tools)
         -> mTLS (read requester identity) -> privilege-broker-pve-read (/v1/pve/reads)
         -> PVEAuditor API token / bounded local non-SSH diagnostic collector
@@ -89,7 +89,7 @@ This protocol directly reuses the claim/grant/recovery structure of `privilege_b
 
 Two-phase locality protocol (solving the non-hosting claim-burn and migration race):
 
-1. **Pre-claim locality check:** For each candidate in `candidates`, the executor checks whether `(target_kind, target_id)` currently resides on this local node (via local PVE HTTPS API cluster/node resource check or configured local config directory in `pct` parity mode). If the guest is absent, the executor skips calling `/claim` without consuming authority, letting the hosting node claim it.
+1. **Pre-claim locality check:** For each candidate in `candidates`, the executor checks whether `(target_kind, target_id)` currently resides on this local node (via local PVE HTTPS API cluster/node resource check). If the guest is absent, the executor skips calling `/claim` without consuming authority, letting the hosting node claim it.
 2. **Atomic claim:** Only after pre-claim locality passes (and local Policy v3 allows `(action, target_kind, target_id)`), the executor calls `POST /v1/pve/requests/{request_id}/claim`.
 3. **Durable local claim & post-claim locality recheck:** The executor verifies the grant, writes the durable local claim in `ClaimStore` (`PRAGMA synchronous=FULL`), and **immediately rechecks** local hosting of `(target_kind, target_id)` before invoking the backend (and again if resuming before dispatch):
    - If the target moved off this node after claim (`#133`), the executor **must not** dispatch, **must not** ask another node to execute, and **must** report `{"state": "refused", "code": "TARGET_MOVED"}`. A fresh approval is required after migration settles.
@@ -229,7 +229,7 @@ Bounded-cardinality Prometheus metrics (fixed label values only; zero `request_i
 - `privilege_broker_component_last_call_timestamp_seconds{component="pve-executor"}` (broker, via `ComponentVersions` fixed label)
 - `privilege_broker_pve_read_requests_total{action="...",outcome="ok|refused|truncated|sensitive_blocked|unavailable|limited|unverified"}` (standalone read lane metrics endpoint only; never shares broker signing keys or DB). `action` is from the closed list of `R0` and `R1` actions, or `other`, and gives the tier; `limited` is a call above the request limit, and `unverified` is a call without a verified identity
 
-## 2. Dual Execution Backend (`privilege-broker-pve-executor`)
+## 2. API-Only Execution Backend (`privilege-broker-pve-executor`)
 
 - Console entry point `privilege-broker-pve-executor` packaged in the base `privilege-broker` wheel (**zero `server` extra dependencies**: stdlib + `cryptography` only).
 - **Zero inbound listening ports, zero SSH.** Outbound mTLS poll loop reuses `BrokerClient` semantics (`ProxyHandler({})`, `RejectRedirects()`, pinned broker CA, client cert/key, bounded body reads).
@@ -238,10 +238,9 @@ Bounded-cardinality Prometheus metrics (fixed label values only; zero `request_i
   - `--once`: executes at most one poll/recovery/result cycle and exits.
   - `--check`: side-effect-free validation of configuration, Policy v3, `0600` regular-file token permissions, broker mTLS/CA files, pinned broker lease public key, local `ClaimStore` opened via read-only copy-in-memory pattern (never creates or mutates DB), and local PVE API connectivity check (read-only node identity probe; never claims, executes, or writes).
 - Local `ClaimStore`: SQLite WAL with `PRAGMA synchronous=FULL`, local non-NFS path only (`0700` dir, `0600` file), keyed by `request_id`, storing `arguments_digest`, `executor`, `issued_at`, `expires_at`, `state` (`CLAIMED`, `DISPATCHING`, `SUCCEEDED`, `FAILED`, `REFUSED`, `UNCERTAIN`), `upid`, `result_code`, and `report_delivered`.
-- **Primary backend (`api`):** connects exclusively to `https://127.0.0.1:8006/api2/json` (loopback HTTPS only, pinned local node CA/cert, redirects refused, `ProxyHandler({})`) using a deployer-provided least-privilege PVE API token read from a regular `0600` file (never passed in argv, env value, or logs). Calls fixed typed endpoints per action, persists the returned UPID to `ClaimStore` immediately before polling, performs bounded polling of `/nodes/{node}/tasks/{upid}/status`, and runs a single-pass read-back check where safe (e.g. confirming guest power status or snapshot existence after exit `OK`).
-- **Optional migration parity backend (`pct`):** delegates container actions to the existing fixed non-shell `sudo pct` dispatcher logic in `privilege_broker/pve/dispatcher.py`, gated by the same `pve-grant-v1` verification, `ClaimStore`, and Policy v3 checks. Intended strictly for migration parity and rollback; cannot execute `vm.*` or API-only Wave 3 actions.
+- **Single backend (`api`):** connects exclusively to `https://127.0.0.1:8006/api2/json` (loopback HTTPS only, pinned local node CA/cert, redirects refused, `ProxyHandler({})`) using a deployer-provided least-privilege PVE API token read from a regular `0600` file (never passed in argv, env value, or logs). Calls fixed typed endpoints per action, persists the returned UPID to `ClaimStore` immediately before polling, performs bounded polling of `/nodes/{node}/tasks/{upid}/status`, and runs a single-pass read-back check where safe (e.g. confirming guest power status or snapshot existence after exit `OK`). No `sudo pct` parity backend is implemented in the pull executor; migration rollback uses `PVE_BROKER_EXECUTION_MODE=ssh` on the existing SSH worker and dispatcher until they are retired.
 
-## 3. Non-SSH Broker Mode, Stateless Bridge, and Go MCP (`#397`, `#102`, `#411`)
+## 3. Non-SSH Broker Mode and Direct-mTLS Go MCP (`#397`, `#102`, `#411`)
 
 - Environment switch: `PVE_BROKER_EXECUTION_MODE=pull|ssh` (default `ssh` to preserve existing deployments). Any other value fails closed at startup (`read_settings()`).
 - Behavior in `pull` mode:
@@ -251,10 +250,10 @@ Bounded-cardinality Prometheus metrics (fixed label values only; zero `request_i
   - `/ready` reports `"certificate_authority": "not_required"` and `"temporary_directory": "not_required"` (unless another active check needs temp writes).
   - Existing rows retain their persisted `execution_mode` (`NULL` -> `'ssh'`). Upgrade/rollback never reinterprets a row's execution mode. Before toggling from `ssh` to `pull`, operators confirm zero pending/unpicked approvals via `privilege-broker-state in-progress --database FILE` (which stops counting a PVE row once `certificate_fetched = 1`, per `privilege_broker/core/state_command.py:68-72` and `docs/database.md:88`), then separately wait out the maximum SSH lease/certificate window (`<= 300s` lease, `<= 120s` certificate) and verify no active worker dispatches or unexamined unreported post-pickup SSH rows (`certificate_fetched = 1 AND result_state IS NULL`) remain.
 - **Requester listing (`#411`):** `GET /v1/broker/requests` mirrors `GET /v1/unifi/requests`: mTLS requester-only, scoped strictly to `(mtls_identity, observed_source_ip)`, optional effective-status filter, bounded `limit` (default 20, max 100), newest-first using `idx_broker_requests_requester_created`, non-secret summary fields only (`request_id`, `action`, `target_kind`, `target_id`, `execution_mode`, `status`, `execution_state`, `pickup_state`, `created_at`, `expires_at`, `pickup_deadline`).
-- **Stateless bridge (`pull` mode):** creates requests over mTLS with `Idempotency-Key` and reads status directly from `GET /v1/broker/requests/{request_id}` (and lists via `GET /v1/broker/requests`). Generates no ephemeral Ed25519 SSH keys and creates zero local `state_dir` files (`input/`, `results/`, `keys/`). Existing forced-command SSH bridge mode remains unchanged when configured for `ssh`.
+- **Legacy Python bridge (`ssh` mode only):** `privilege-broker-bridge` receives no stateless `pull` mode and remains forced-command SSH mode only until retirement. In `pull` mode, the Go MCP server calls the broker directly over mTLS instead of shelling out through a stateless Python bridge.
 - **Go MCP server (`mcp-server/`):**
-  - Retains stdio command mode for backward compatibility and adds a **direct mTLS broker client mode** (explicit `broker_url`, `cert_path`, `key_path`, `ca_path`, `ProxyURL: nil`, `CheckRedirect` returning error).
-  - Remote network placement is **off by default** (stdio only). When explicitly enabled, startup refuses unless TLS + verified client authentication (e.g. mTLS) are configured; an unauthenticated remote mutation listener can never start.
+  - Retains stdio command mode for legacy `ssh` backward compatibility and adds a **direct mTLS stdio broker client mode** (explicit `broker_url`, `cert_path`, `key_path`, `ca_path`, `ProxyURL: nil`, `CheckRedirect` returning error).
+  - Remote HTTP/mTLS network placement is deferred (stdio only in Wave 1). Any future remote network listener MUST remain off by default and refuse startup unless TLS + verified client authentication (e.g. mTLS) are configured; an unauthenticated remote mutation listener can never start.
   - Every tool declares explicit MCP `ToolAnnotations` (`ReadOnlyHint`, `DestructiveHint`, `IdempotentHint`, `OpenWorldHint`).
   - Closed machine-readable failure outcomes (`refused`, `not_sent`, `uncertain`, `#102`) accompany sanitized single-line messages (using `visible_text` rules).
   - Never exposes approve, deny, cancel-other, claim, grant, certificate, key, or executor-result tools.
@@ -331,7 +330,9 @@ Hard-coded in `privilege_broker/pve/authorization.py`, enforced by `load_policy(
 - `security.revoke`, `security.reconfigure`
 - IAM, ACL, and token mutations: `iam.create`, `iam.update`, `iam.delete`, `acl.modify`, `token.create`, `token.revoke`, and any action name prefixed `iam.`, `acl.`, `token.`, or `access.`
 
-### 4.3 `pve-proposal-v1` Parameterized Mutation Envelope (Wave 3, `#400`–`#404`)
+### 4.3 `pve-proposal-v1` Parameterized Mutation Envelope (Wave 3, `#400`–`#404` — deferred)
+
+> Deferred until Wave 1 pull execution is runtime-verified and legacy SSH execution is retired.
 
 Parameterized actions (beyond simple lifecycle ops) use a closed versioned union:
 
@@ -351,7 +352,9 @@ Parameterized actions (beyond simple lifecycle ops) use a closed versioned union
 - `pre_state_digest` binds the canonical pre-mutation structural state digest observed before operator approval. When present, the executor recomputes the pre-state digest locally before invoking the backend and refuses with `refused` / `PRE_STATE_MISMATCH` if drift occurred (preventing stale-approval overwrite).
 - Canonical `arguments_digest` for `pull` requests is `sha256(canonical_json(proposal))`, persisted in `broker_requests.arguments_digest` — distinct from `broker_requests.digest` (the canonical request/approval display digest). Legacy `ssh` requests keep `pve-operate-v1` `execution_arguments_digest(action, ct_id, version)` unchanged.
 
-## 5. Standalone Non-SSH Typed Read Lane (`#398`, `#399`)
+## 5. Standalone Non-SSH Typed Read Lane (`#398`, `#399` — Wave 2 deferred beyond R0 metadata)
+
+> Diagnostic R1 reads and the Go Read MCP (`#399`) are deferred until Wave 1 pull execution is runtime-verified and legacy SSH execution is retired; the R0 metadata service remains on `main`.
 
 ### 5.1 Structural Non-Mutation Isolation
 
@@ -421,7 +424,7 @@ Database migrations remain strictly forward-only (`docs/database.md`).
 1. **Schema step 16 (additive, nullable):** stop the broker service first (`docs/database.md:23-35`), then take and verify a pre-upgrade backup using `privilege-broker-state backup --database "$PVE_BROKER_DATABASE" > "$backup.part" && sync "$backup.part" && mv "$backup.part" "$backup" && sync .` (under `umask 077`, per `docs/database.md:82-83,94-99`). Record the backup timestamp and release version, then start the broker release containing step 16 with default `PVE_BROKER_EXECUTION_MODE=ssh`. All existing rows have `execution_mode = NULL` (interpreted as `'ssh'`). Earlier step-15 releases refuse a schema-16 database at startup per `operation-authorization`.
 2. **Policy v3 & Read Lane (independent):** validate Policy v3 via canonical loader and offline comparator (`#412`) confirming identical `ct.*` mutation decisions against v2 and zero unintended grants. Deploy `privilege-broker-pve-read` and Go Read MCP independently with read-only PVE tokens.
 3. **Drain & pull cutover:** run `privilege-broker-state in-progress --database FILE` until zero `pending` or unpicked `approved` requests remain. Because `in-progress` stops counting a PVE row once `certificate_fetched = 1` (`privilege_broker/core/state_command.py:68-72`, `docs/database.md:88`), it does **not** prove post-pickup SSH execution has finished; separately wait at least the maximum SSH lease window (`300s`; certificate TTL is `120s`), confirm no active worker SSH dispatches remain on the worker host (no in-flight `input/` files or running dispatch), and inspect any unreported post-pickup SSH rows (`COALESCE(execution_mode, 'ssh') = 'ssh' AND certificate_fetched = 1 AND result_state IS NULL`) before disabling legacy SSH components. Deploy `privilege-broker-pve-executor` on target node(s), pass `--check`, switch broker to `PVE_BROKER_EXECUTION_MODE=pull` (without requiring `PVE_BROKER_CA_KEY_PATH` / `PVE_BROKER_CERT_SOURCE` / `ssh-keygen`), confirm `/ready` reports `certificate_authority: "not_required"`. Existing historical `ssh` rows remain readable and auditable with `verified: false`.
-4. **Bridge & Go MCP cutover:** switch bridge to stateless `pull` mode and Go MCP to direct mTLS mode (stdio or auth'd remote). Retire node SSH forced-command wrappers, `sudoers`, and CA key material only after separate runtime acceptance evidence passes.
+4. **Go MCP cutover:** switch Go MCP directly to mTLS stdio mode. Retire the Python bridge, worker, node SSH forced-command wrappers, `sudoers`, and CA key material only after separate runtime acceptance evidence passes.
 5. **Rollback — two strictly separate procedures:**
    - **(a) Pre-write binary rollback (zero post-backup writes only):** permitted **only** if the upgraded schema-16 service has not processed traffic since the step-1 backup (zero post-backup writes, including decisions, approvals, certificates, pull claims, passkey/admin changes, and ended sessions). Stop the service, move the database plus `-wal` and `-shm` aside as evidence, restore the pre-upgrade backup (`docs/database.md:395-428`), run `privilege-broker-audit verify` if audit export is enabled, and wait at least 5 minutes past the backup timestamp before starting the step-15 release. Never manually downgrade `user_version`.
    - **(b) Post-canary / post-cutover operational rollback:** **never** restore a pre-upgrade backup after any post-backup writes or pull claims have occurred — restoring deletes post-backup rows, audit records, and revocations, and can resurrect previously picked-up authority (`docs/database.md:395-408`). Instead, keep the schema-16 binary running, stop accepting new `pull` requests (let in-flight claims finish or pass `grant_expires_at` and record operator checks for any `uncertain` cases), switch `PVE_BROKER_EXECUTION_MODE=ssh`, restore `PVE_BROKER_CA_KEY_PATH` and `PVE_BROKER_CERT_SOURCE` (kept offline during canary), stop `privilege-broker-pve-executor`, and re-enable the legacy worker/bridge SSH config. Historical `pull` rows remain `execution_mode = 'pull'` and are **never** reinterpreted as `ssh` or eligible for SSH certificates. Any disaster recovery follows `docs/database.md:395-428`.
