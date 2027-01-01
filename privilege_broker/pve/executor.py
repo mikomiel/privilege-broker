@@ -4,7 +4,8 @@
 of a caller is: ``accept_grant``, ``claim``, call PVE only if ``claim`` returned true, ``dispatched`` with the task
 ID before any wait, ``finish``. After a crash, ``recover`` returns what is known, and nothing permits a second call.
 
-Nothing here opens a connection or calls PVE, and no program uses this module yet.
+Nothing here opens a connection or calls PVE. ``executor_client`` makes the calls to the broker.
+No program uses them yet.
 """
 
 from __future__ import annotations
@@ -46,13 +47,8 @@ class AcceptedGrant:
     target_id: int
 
 
-def _parse_reply(reply: bytes) -> tuple[PveGrant, dict[str, Any]]:
-    data = json.loads(reply.decode("utf-8"), object_pairs_hook=unique_names)
-    if not isinstance(data, dict) or data.keys() != _REPLY_KEYS:
-        raise ValueError("claim reply keys are not exact")
-    if not isinstance(data["signature"], str):
-        raise ValueError("claim reply signature must be a string")
-    proposal = data["proposal"]
+def check_proposal(proposal: Any) -> dict[str, Any]:
+    """Return a proposal of the one supported form, or raise ``ValueError``. This gives no authority."""
     if not isinstance(proposal, dict) or proposal.keys() != _PROPOSAL_KEYS:
         raise ValueError("proposal keys are not exact")
     if proposal["schema"] != PROPOSAL_SCHEMA or proposal["params"] != {}:
@@ -61,6 +57,16 @@ def _parse_reply(reply: bytes) -> tuple[PveGrant, dict[str, Any]]:
         raise ValueError("proposal action and target_kind must be strings")
     if type(proposal["target_id"]) is not int or proposal["target_id"] < 1:
         raise ValueError("proposal target_id must be a positive integer")
+    return proposal
+
+
+def _parse_reply(reply: bytes) -> tuple[PveGrant, dict[str, Any]]:
+    data = json.loads(reply.decode("utf-8"), object_pairs_hook=unique_names)
+    if not isinstance(data, dict) or data.keys() != _REPLY_KEYS:
+        raise ValueError("claim reply keys are not exact")
+    if not isinstance(data["signature"], str):
+        raise ValueError("claim reply signature must be a string")
+    proposal = check_proposal(data["proposal"])
     return PveGrant.from_claims(data["grant"], data["signature"]), proposal
 
 
