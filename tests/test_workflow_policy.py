@@ -26,8 +26,9 @@ DEFAULT_BRANCH = "${{ github.event.repository.default_branch }}"
 DEFAULT_RUNNER = "ubuntu-24.04"
 PINNED_ACTION = re.compile(r"^[^@]+@[0-9a-f]{40}$")
 LOCAL_RELEASE = "./.github/workflows/release-please.yml"
-# GitHub does not redirect `uses:` after a repository rename. The gate workflows already use the new name, so the gate
-# works directly after the rename and can merge the change of the other names. Both names are one commit.
+# GitHub does not redirect `uses:` after a repository rename, but it redirects a checkout. So the gate checks out the
+# engine, and it works before and after the rename. The other workflows change directly after the rename.
+LOCAL_ENGINE = "./.exactmerge"
 SHARED_SCAN = "mikomiel/merge-guard/.github/workflows/reusable-public-content.yml"
 FORK_SCAN = "mikomiel/merge-guard/.github/workflows/fork-scan.yml"
 EXACTMERGE_WORKFLOWS = ("exactmerge-review.yml", "exactmerge-merge.yml", "exactmerge-advance.yml")
@@ -55,6 +56,17 @@ def test_the_exactmerge_kill_switch_guards_every_workflow() -> None:
         "vars.EXACTMERGE_ACTIVE == 'true' && "
         "(github.event_name != 'workflow_run' || github.event.workflow_run.conclusion != 'skipped')"
     )
+
+
+def engine_commit(checkout: dict, execute: dict) -> str:
+    """Return the commit of the ExactMerge checkout that the next step runs."""
+    assert checkout["uses"].startswith("actions/checkout@") and PINNED_ACTION.match(checkout["uses"])
+    settings = dict(checkout["with"])
+    commit = settings.pop("ref")
+    assert re.fullmatch(r"[0-9a-f]{40}", commit)
+    assert settings == {"repository": "mikomiel/merge-guard", "path": ".exactmerge", "persist-credentials": False}
+    assert execute["uses"] == LOCAL_ENGINE
+    return commit
 
 
 @pytest.mark.parametrize(
@@ -101,10 +113,10 @@ def test_exactmerge_runs_only_from_the_default_branch_and_a_full_pin(
     assert set(job) == {"if", "runs-on", "timeout-minutes", "steps"} | ({"outputs"} if mode == "merge" else set())
     assert job["runs-on"] == DEFAULT_RUNNER
     assert job["timeout-minutes"] <= 10
-    checkout, execute = job["steps"]
+    checkout, engine, execute = job["steps"]
     assert PINNED_ACTION.match(checkout["uses"])
     assert checkout["with"] == {"ref": DEFAULT_BRANCH, "persist-credentials": False}
-    assert re.fullmatch(r"mikomiel/exactmerge@[0-9a-f]{40}", execute["uses"])
+    assert engine_commit(engine, execute)
     assert execute["with"] == {"mode": mode, "token": "${{ github.token }}"}
 
 
@@ -120,7 +132,8 @@ def test_the_advance_workflow_keeps_the_app_key_away_from_pull_requests() -> Non
     assert set(job) == {"if", "runs-on", "timeout-minutes", "environment", "steps"}
     # Only the default branch can use this environment, which holds the key.
     assert job["environment"] == {"name": "exactmerge-advance", "deployment": False}
-    checkout, token, execute = job["steps"]
+    checkout, token, engine, execute = job["steps"]
+    assert engine_commit(engine, execute)
     assert checkout["with"] == {"ref": DEFAULT_BRANCH, "persist-credentials": False}
     assert PINNED_ACTION.match(token["uses"])
     assert token["with"] == {
@@ -137,10 +150,9 @@ def test_the_advance_workflow_keeps_the_app_key_away_from_pull_requests() -> Non
 
 
 def test_the_exactmerge_workflows_run_one_commit() -> None:
-    text = "".join((WORKFLOWS / name).read_text(encoding="utf-8") for name in EXACTMERGE_WORKFLOWS)
-    pins = re.findall(r"mikomiel/exactmerge@(\S+)", text)
-    assert len(pins) == len(EXACTMERGE_WORKFLOWS)
-    assert len(set(pins)) == 1
+    """They must apply the same rules. The commit itself is not written here."""
+    jobs = [next(iter(workflow(name)["jobs"].values())) for name in EXACTMERGE_WORKFLOWS]
+    assert len({engine_commit(*job["steps"][-2:]) for job in jobs}) == 1
 
 
 def test_every_workflow_that_wakes_exactmerge_exists() -> None:
@@ -316,7 +328,9 @@ def test_every_action_reference_is_sha_pinned() -> None:
             if "uses" in job:
                 assert reusable_workflow_is_allowed(job["uses"]), f"{path.name}: {job['uses']}"
             for step in job.get("steps", ()):
-                if "uses" in step:
+                if step.get("uses") == LOCAL_ENGINE:
+                    assert path.name in EXACTMERGE_WORKFLOWS
+                elif "uses" in step:
                     assert PINNED_ACTION.match(step["uses"]), f"{path.name}: unpinned {step['uses']}"
 
 
