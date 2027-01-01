@@ -1,6 +1,7 @@
 // Command privilege-broker-mcp lets an MCP client request a typed operation and
-// read its status. It holds no credential: for each call it starts one fixed
-// command, privilege-broker-bridge, and exchanges one JSON frame with it.
+// read its status over stdio. In default command mode it holds no credential and
+// runs privilege-broker-bridge. In PVE_MCP_MODE=direct it reads explicit mTLS
+// client key, certificate and CA files and calls the broker over HTTPS directly.
 package main
 
 import (

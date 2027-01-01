@@ -80,7 +80,10 @@ func newMTLSPaths(t *testing.T) (certPath, keyPath, caPath string, srvTLS *tls.C
 func TestDirectMTLSRequestStatusAndOutcomes(t *testing.T) {
 	certPath, keyPath, caPath, srvTLS := newMTLSPaths(t)
 	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
+	const testDigest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	var posts atomic.Int32
+	var statusBody atomic.Value
+	statusBody.Store(fmt.Sprintf(`{"request_id":%q,"status":"pending","execution_state":"not_executed","execution_mode":"pull"}`, testRequestID))
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/broker/requests", func(w http.ResponseWriter, r *http.Request) {
 		posts.Add(1)
@@ -97,14 +100,22 @@ func TestDirectMTLSRequestStatusAndOutcomes(t *testing.T) {
 			time.Sleep(300 * time.Millisecond)
 		case strings.Contains(string(body), "redir-me"):
 			http.Redirect(w, r, "https://other.example.test/", http.StatusFound)
+		case strings.Contains(string(body), "ssh-mode"):
+			w.WriteHeader(http.StatusCreated)
+			fmt.Fprintf(w, `{"request_id":%q,"status":"pending","expires_at":1800000000,"digest":%q,"poll_after_seconds":5,"execution_mode":"ssh","approval_url":"%s/v1/broker/requests/%s/approval"}`, testRequestID, testDigest, testURL, testRequestID)
+		case strings.Contains(string(body), "no-mode"):
+			w.WriteHeader(http.StatusCreated)
+			fmt.Fprintf(w, `{"request_id":%q,"status":"pending","expires_at":1800000000,"digest":%q,"poll_after_seconds":5,"approval_url":"%s/v1/broker/requests/%s/approval"}`, testRequestID, testDigest, testURL, testRequestID)
+		case strings.Contains(string(body), "bad-types"):
+			w.WriteHeader(http.StatusCreated)
+			fmt.Fprintf(w, `{"request_id":%q,"status":"pending","expires_at":"soon","digest":"short","poll_after_seconds":"5","execution_mode":"pull","approval_url":"%s/v1/broker/requests/%s/approval"}`, testRequestID, testURL, testRequestID)
 		default:
 			w.WriteHeader(http.StatusCreated)
-			fmt.Fprintf(w, `{"request_id":%q,"status":"pending","expires_at":1800000000,"execution_mode":"pull",`+
-				`"approval_url":"%s/v1/broker/requests/%s/approval"}`, testRequestID, testURL, testRequestID)
+			fmt.Fprintf(w, `{"request_id":%q,"status":"pending","expires_at":1800000000,"digest":%q,"poll_after_seconds":5,"execution_mode":"pull","approval_url":"%s/v1/broker/requests/%s/approval"}`, testRequestID, testDigest, testURL, testRequestID)
 		}
 	})
 	mux.HandleFunc("GET /v1/broker/requests/{id}", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `{"status":"succeeded","execution_mode":"pull","stdout":"ok\nline\u001b"}`)
+		fmt.Fprint(w, statusBody.Load().(string))
 	})
 	srv := httptest.NewUnstartedServer(mux)
 	srv.TLS = srvTLS
@@ -118,7 +129,7 @@ func TestDirectMTLSRequestStatusAndOutcomes(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := serve(t, client)
-	if text, failed := f.call(t.Context(), t, "pve_mutation_request", createArguments); failed || !strings.Contains(text, `"execution_mode":"pull"`) {
+	if text, failed := f.call(t.Context(), t, "pve_mutation_request", createArguments); failed || !strings.Contains(text, `"execution_mode":"pull"`) || !strings.Contains(text, `"digest":"`+testDigest+`"`) {
 		t.Fatalf("create failed=%v text=%s", failed, text)
 	}
 	refuseArgs := map[string]any{"action": "ct.start", "ct_id": 7001, "reason": "refuse-me"}
@@ -126,14 +137,33 @@ func TestDirectMTLSRequestStatusAndOutcomes(t *testing.T) {
 		t.Errorf("refused: %q %s", text, s)
 	}
 	posts.Store(0)
-	if _, s := f.failedCall(t, "pve_mutation_request", map[string]any{"action": "ct.start", "ct_id": 7001, "reason": "slow-drop"}); s != outcomeContent("uncertain") || posts.Load() != 1 {
-		t.Errorf("timeout: %s posts=%d", s, posts.Load())
+	for _, reason := range []string{"slow-drop", "redir-me", "ssh-mode", "no-mode", "bad-types"} {
+		if _, s := f.failedCall(t, "pve_mutation_request", map[string]any{"action": "ct.start", "ct_id": 7001, "reason": reason}); s != outcomeContent("uncertain") {
+			t.Errorf("%s: got %s, want uncertain", reason, s)
+		}
 	}
-	if _, s := f.failedCall(t, "pve_mutation_request", map[string]any{"action": "ct.start", "ct_id": 7001, "reason": "redir-me"}); s != outcomeContent("uncertain") {
-		t.Errorf("redirect: %s", s)
+	if posts.Load() != 5 {
+		t.Errorf("expected 5 POSTs (no retries), got %d", posts.Load())
 	}
-	if text, failed := f.call(t.Context(), t, "pve_mutation_status", statusArguments); failed || !strings.Contains(text, `ok\nline⟦U+001B⟧`) {
-		t.Errorf("status: %v %s", failed, text)
+	for _, tc := range []struct {
+		name, body string
+		wantErr    bool
+	}{
+		{"pending", fmt.Sprintf(`{"request_id":%q,"status":"pending","execution_state":"not_executed","execution_mode":"pull"}`, testRequestID), false},
+		{"approved-claimed", fmt.Sprintf(`{"request_id":%q,"status":"approved","execution_state":"claimed","execution_mode":"pull","poll_after_seconds":15}`, testRequestID), false},
+		{"succeeded", fmt.Sprintf(`{"request_id":%q,"status":"approved","execution_state":"succeeded","execution_mode":"pull","stdout":"ok\nline\u001b"}`, testRequestID), false},
+		{"failed", fmt.Sprintf(`{"request_id":%q,"status":"approved","execution_state":"failed","execution_mode":"pull"}`, testRequestID), false},
+		{"wrong-id", `{"request_id":"00000000-0000-4000-8000-000000000000","status":"pending","execution_state":"not_executed","execution_mode":"pull"}`, true},
+		{"missing-id", `{"status":"pending","execution_state":"not_executed","execution_mode":"pull"}`, true},
+	} {
+		statusBody.Store(tc.body)
+		if tc.wantErr {
+			if _, s := f.failedCall(t, "pve_mutation_status", statusArguments); s != outcomeContent("uncertain") {
+				t.Errorf("%s: got %s, want uncertain", tc.name, s)
+			}
+		} else if text, failed := f.call(t.Context(), t, "pve_mutation_status", statusArguments); failed || (tc.name == "succeeded" && !strings.Contains(text, `ok\nline⟦U+001B⟧`)) {
+			t.Errorf("%s: failed=%v text=%s", tc.name, failed, text)
+		}
 	}
 	if _, s := f.failedCall(t, "pve_mutation_status", map[string]any{"request_id": "../x"}); s != outcomeContent("not_sent") {
 		t.Errorf("bad id: %s", s)

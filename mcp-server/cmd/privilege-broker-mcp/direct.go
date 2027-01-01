@@ -14,11 +14,20 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
 
-var errRedirect = errors.New("broker redirect refused")
+var (
+	errRedirect     = errors.New("broker redirect refused")
+	sha256Hex       = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	approvalStates  = []string{"pending", "approved", "denied", "expired", "cancelled"}
+	executionStates = []string{
+		"not_executed", "claimed", "awaiting_report", "executing", "succeeded", "failed", "refused", "uncertain",
+	}
+)
 
 type directConfig struct {
 	brokerURL, publicURL, certPath, keyPath, caPath, requester string
@@ -151,26 +160,52 @@ func (d *directClient) call(ctx context.Context, op string, args map[string]any)
 			return nil, &uncertain
 		}
 		if op == "status" {
-			if checkResult("status", obj, d.publicURL) != nil {
+			if !validDirectStatus(args["request_id"].(string), obj) {
 				return nil, &uncertain
 			}
 			return visibleResult(obj), nil
 		}
-		id, _ := obj["request_id"].(string)
-		state, _ := obj["status"].(string)
-		expires, _ := obj["expires_at"].(json.Number)
-		if !requestID.MatchString(id) || state != "pending" || !positiveInt.MatchString(expires.String()) ||
-			obj["approval_url"] != d.publicURL+"/v1/broker/requests/"+id+"/approval" {
+		out, ok := validDirectCreate(resp.StatusCode, obj, d.publicURL)
+		if !ok {
 			return nil, &uncertain
-		}
-		out := map[string]any{"request_id": id, "status": state, "expires_at": expires, "approval_url": obj["approval_url"]}
-		for _, k := range []string{"execution_mode", "digest", "poll_after_seconds"} {
-			if v, ok := obj[k]; ok {
-				out[k] = v
-			}
 		}
 		return visibleResult(out), nil
 	}
 	log.Printf("%s: unexpected broker status %d", op, resp.StatusCode)
 	return nil, &uncertain
+}
+
+func validDirectStatus(requestedID string, obj map[string]any) bool {
+	id, _ := obj["request_id"].(string)
+	status, _ := obj["status"].(string)
+	execState, _ := obj["execution_state"].(string)
+	mode, _ := obj["execution_mode"].(string)
+	return id == requestedID && slices.Contains(approvalStates, status) &&
+		slices.Contains(executionStates, execState) && (mode == "pull" || mode == "ssh")
+}
+
+func validDirectCreate(statusCode int, obj map[string]any, publicURL string) (map[string]any, bool) {
+	id, _ := obj["request_id"].(string)
+	status, _ := obj["status"].(string)
+	expires, _ := obj["expires_at"].(json.Number)
+	digest, _ := obj["digest"].(string)
+	mode, _ := obj["execution_mode"].(string)
+	poll, pollIsNum := obj["poll_after_seconds"].(json.Number)
+	pollOK := pollIsNum && positiveInt.MatchString(poll.String())
+	if !pollOK && statusCode == http.StatusOK && status != "pending" && obj["poll_after_seconds"] == nil {
+		if _, present := obj["poll_after_seconds"]; present {
+			pollOK = true
+		}
+	}
+	statusOK := status == "pending" || (statusCode == http.StatusOK && slices.Contains(approvalStates, status))
+	if !requestID.MatchString(id) || !statusOK || mode != "pull" || !sha256Hex.MatchString(digest) ||
+		!positiveInt.MatchString(expires.String()) || !pollOK ||
+		obj["approval_url"] != publicURL+"/v1/broker/requests/"+id+"/approval" {
+		return nil, false
+	}
+	return map[string]any{
+		"request_id": id, "status": status, "expires_at": expires, "digest": digest,
+		"approval_url": obj["approval_url"], "poll_after_seconds": obj["poll_after_seconds"],
+		"execution_mode": mode,
+	}, true
 }
