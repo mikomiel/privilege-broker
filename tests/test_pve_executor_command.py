@@ -137,18 +137,20 @@ def test_invalid_configuration_is_rejected(tmp_path: Path, monkeypatch, capsys, 
 
 def test_token_mode_symlink_and_content_are_enforced_without_leaking(tmp_path: Path, monkeypatch, capsys) -> None:
     values = _env(tmp_path)
-    token_path, link_path, secret = Path(values["PVE_EXECUTOR_PVE_TOKEN_FILE"]), tmp_path / "tok", "SECRET-TOK"
-    os.chmod(token_path, 0o644)
+    token_path, link_path, marker = (
+        Path(values["PVE_EXECUTOR_PVE_TOKEN_FILE"]), tmp_path / "tok", "INVALID-FORMAT-MARKER"
+    )
+    os.chmod(token_path, 0o640)
     _set_env(monkeypatch, values)
     assert executor_command.main(["--check"]) == 1 and "PVE_EXECUTOR_PVE_TOKEN_FILE" in capsys.readouterr().err
     os.chmod(token_path, 0o600)
     link_path.symlink_to(token_path)
     monkeypatch.setenv("PVE_EXECUTOR_PVE_TOKEN_FILE", str(link_path))
     assert executor_command.main(["--check"]) == 1 and "PVE_EXECUTOR_PVE_TOKEN_FILE" in capsys.readouterr().err
-    token_path.write_text(secret + "\n", encoding="utf-8")
+    token_path.write_text(marker + "\n", encoding="utf-8")
     monkeypatch.setenv("PVE_EXECUTOR_PVE_TOKEN_FILE", str(token_path))
     err = (executor_command.main(["--check"]), capsys.readouterr().err)
-    assert err[0] == 1 and "PVE_EXECUTOR_PVE_TOKEN_FILE" in err[1] and secret not in err[1]
+    assert err[0] == 1 and "PVE_EXECUTOR_PVE_TOKEN_FILE" in err[1] and marker not in err[1]
 
 
 @pytest.mark.parametrize(
@@ -175,7 +177,7 @@ def test_non_ed25519_key_and_bad_state_db_are_rejected(tmp_path: Path, monkeypat
     db_path = Path(values["PVE_EXECUTOR_STATE_DB"])
     ExecutionStore(db_path).close()
     _set_env(monkeypatch, values)
-    os.chmod(db_path, 0o644)
+    os.chmod(db_path, 0o640)
     assert executor_command.main(["--check"]) == 1 and "PVE_EXECUTOR_STATE_DB" in capsys.readouterr().err
     os.chmod(db_path, 0o600)
     db_path.write_bytes(b"not a sqlite database")

@@ -155,7 +155,7 @@ def test_refuses_redirects_bad_token_mode_and_bad_upid(pve_server) -> None:
         with pytest.raises(PveApiError):
             backend.dispatch("ct.start", 7001, REQ_ID)
     pve_server.calls.clear()
-    os.chmod(pve_server.token_path, 0o644)
+    os.chmod(pve_server.token_path, 0o640)
     with pytest.raises(PveApiError):
         backend.dispatch("ct.start", 7001, REQ_ID)
     assert pve_server.calls == []
