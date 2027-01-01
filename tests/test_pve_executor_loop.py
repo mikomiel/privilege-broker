@@ -71,11 +71,14 @@ class _Client:
 
 
 class _Backend:
-    def __init__(self, locality: list[bool | Exception], *, res: object = OK_RESULT) -> None:
-        self.locality, self.res, self.dispatched, self.reconciled = list(locality), res, [], []
+    def __init__(self, locality: list[bool | Exception], *, res: object = OK_RESULT, on_local=None) -> None:
+        self.locality, self.res, self.on_local = list(locality), res, on_local
+        self.dispatched, self.reconciled = [], []
         self.poll_args = self.read_back_args = None
 
     def is_local(self, node: str, target_kind: str, target_id: int) -> bool:
+        if self.on_local:
+            self.on_local()
         item = self.locality.pop(0) if self.locality else False
         if isinstance(item, Exception):
             raise item
@@ -157,6 +160,12 @@ def test_crash_recovery_and_dispatch_result_passthrough(tmp_path: Path) -> None:
     _run(tmp_path, "d", cd, bd, "node-a")
     assert be.dispatched == bl.dispatched == cl.results == []
     assert ce.results == [(REQ, "FAILED", "EXPIRED")] and cd.results == [(REQ, "UNCERTAIN", "DISPATCH_UNKNOWN")]
+    now_box, probes = [NOW], []
+    csl, bsl = _Client(Work((_candidate(),), ()), _reply("node-a")), _Backend(
+        [True, True], on_local=lambda: (probes.append(1), now_box.__setitem__(0, NOW + 90) if len(probes) == 2 else 0)
+    )
+    _run(tmp_path, "sl", csl, bsl, "node-a", lambda: now_box[0])
+    assert bsl.dispatched == [] and csl.results == [(REQ, "FAILED", "EXPIRED")] and len(probes) == 2
     bad_rec = [
         ("dm", BrokerRefusedError(409, "digest_mismatch"), lambda s: s.claim(acc, NOW), "NO_UPID_AFTER_CLAIM"),
         ("vm", PROPOSAL | {"action": "vm.reboot"}, prep_d, "UNSUPPORTED_ACTION"),

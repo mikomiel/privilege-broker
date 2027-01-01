@@ -107,6 +107,10 @@ def _run_candidate(
     if not local_now:
         _finish(client, store, request_id, "REFUSED", "TARGET_MOVED", int(clock()))
         return
+    now = int(clock())
+    if now >= accepted.grant.expires_at:
+        _finish(client, store, request_id, "FAILED", "EXPIRED", now)
+        return
     try:
         result = backend.dispatch(accepted.action, accepted.target_id, request_id, policy.snapshot_retention_days)
     except PveApiError:
