@@ -27,15 +27,15 @@ enforcement, conversation resolution and force-push/deletion protection.
 The native approval count is zero: the required `review` status enforces
 exact-head independent approval instead of requesting a second native approval.
 The configured independent reviewer is the Gandalf App. Trusted
-`merge-guard review` and `merge-guard merge` workflows read their policy from
+`exactmerge review` and `exactmerge merge` workflows read their policy from
 the default branch and re-read immutable refs, complete CI, reviews and changed
 paths. They never execute PR-head code with a write token. Review events are
 only a signal to re-read metadata, not proof of approval.
 
-The repository variable `MERGE_GUARD_ACTIVE` acts as the emergency kill-switch:
-it stays `true` while `merge-guard review`, `merge-guard merge` and
-`merge-guard advance` are active. Setting it to any other value pauses all three.
-Only the maintainer changes the variable. `.github/merge-guard.toml` owns the merge policy. Every
+The repository variable `EXACTMERGE_ACTIVE` acts as the emergency kill-switch:
+it stays `true` while `exactmerge review`, `exactmerge merge` and
+`exactmerge advance` are active. Setting it to any other value pauses all three.
+Only the maintainer changes the variable. `.github/exactmerge.toml` owns the merge policy. Every
 approval, also one from a maintainer, must end with the line
 `Reviewed-Head: <full head SHA>` and must not be edited later. A new head needs
 a new approval, and so does a change of the base branch, with one exception. A person
@@ -52,10 +52,10 @@ valid for the new head when Git proves both of these:
 The required checks run again on the new head in each case. An approval of a maintainer
 is always only for the head that it names.
 
-After each merge run, `merge-guard advance` updates one approved pull request of
+After each merge run, `exactmerge advance` updates one approved pull request of
 this repository that is behind `main`, so that its checks run again. It never
 merges. It uses the token of a separate GitHub App from the environment
-`merge-guard-advance`, which only `main` can use.
+`exactmerge-advance`, which only `main` can use.
 
 An automated merge writes the squash commit from the title and the description
 of the pull request. Messages of the branch commits do not go into it, and
@@ -88,7 +88,7 @@ or `--admin` and does not change branch protection.
 These always stay with a person:
 
 - release pull requests;
-- `.github/` and the rules of merge, review and CI (`.github/merge-guard.toml`);
+- `.github/` and the rules of merge, review and CI (`.github/exactmerge.toml`);
 - the packaging and release rules;
 - the scanner policy (`.gitleaks.toml`, `scripts/check_estate_identifiers.py`);
 - the agent instructions (`AGENTS.md` and each file that loads it);
@@ -137,7 +137,7 @@ high-severity vulnerability that has a fix. CodeQL uses
 GitHub's repository-managed default setup, not a private self-hosted runner.
 Gitleaks and the private-identifier scanner inspect trees, history and commit
 messages before public push and in CI. CI uses the reusable scan workflow of
-[merge-guard](https://github.com/mikomiel/merge-guard), pinned by commit. The
+[ExactMerge](https://github.com/mikomiel/exactmerge), pinned by commit. The
 required check `public-content` fails when that scan has any result other than
 success. [CONTRIBUTING.md](../../CONTRIBUTING.md#public-content-check-before-every-push)
 has the local commands.
