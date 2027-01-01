@@ -179,7 +179,7 @@ def test_run_forever_sd_notify_and_error_handling(tmp_path: Path) -> None:
         run_once(client=cs, backend=bs, store=store, policy=POLICY, executor_id="node-a",
                  public_key=PUB, node="node-a", timeout=5.0, stopping=lambda: True)
     assert cs.claimed == bs.dispatched == []
-    sock_path, events, calls, waits = tmp_path / "notify.sock", [], [False, True], []
+    sock_path, events, calls, waits = tmp_path / "notify.sock", [], [False, False, True], []
     with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as receiver:
         receiver.bind(str(sock_path))
         receiver.settimeout(1.0)
