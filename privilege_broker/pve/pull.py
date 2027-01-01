@@ -120,6 +120,10 @@ def _operation(row: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _reject_constant(_value: str) -> NoReturn:
+    raise ValueError("non-finite JSON constant")
+
+
 def _stored_proposal(row: Mapping[str, Any], operation: Mapping[str, Any]) -> dict[str, Any]:
     """Return the proposal if it has its stored digest and is for the *operation* that the policy check used."""
     try:
@@ -133,6 +137,23 @@ def _stored_proposal(row: Mapping[str, Any], operation: Mapping[str, Any]) -> di
     ):
         raise Refusal(409, Code.DIGEST_MISMATCH, "stored proposal does not match its digest or its request")
     return proposal
+
+
+def _check_approval_binding(row: Mapping[str, Any]) -> None:
+    """Verify the approved canonical document commits to ``execution_mode='pull'`` and ``arguments_digest``."""
+    try:
+        document = json.loads(
+            row["canonical"] or "", object_pairs_hook=unique_names, parse_constant=_reject_constant
+        )
+    except (ValueError, RecursionError):
+        document = None
+    if (
+        not isinstance(document, dict)
+        or sha256(canonical_json(document).encode("ascii")) != row["digest"]
+        or document.get("execution_mode") != "pull"
+        or document.get("arguments_digest") != row["arguments_digest"]
+    ):
+        raise Refusal(409, Code.DIGEST_MISMATCH, "stored proposal is not bound to the approved request")
 
 
 def _proposal_reply(content: dict[str, Any]) -> JSONResponse:
@@ -166,6 +187,7 @@ def _claim(
             if operation["action"] not in actions:
                 raise Refusal(409, Code.CAPABILITY_MISSING, "executor does not advertise required capability")
             proposal = _stored_proposal(row, operation)
+            _check_approval_binding(row)
             deadline = pve_pull_grant_deadline(row["expires_at"], now, pickup_deadline=row["pickup_deadline"])
             claimed = store.connection.execute(
                 _CLAIM_SQL,
