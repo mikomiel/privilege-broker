@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.18.0](https://github.com/mikomiel/privilege-broker/compare/v0.17.0...v0.18.0) (2027-01-01)
+
+
+### Features
+
+* **pve:** add the offline core of the pull executor ([#475](https://github.com/mikomiel/privilege-broker/issues/475)) ([fc4c4be](https://github.com/mikomiel/privilege-broker/commit/fc4c4beabcb7b7f997e4ad270da46a16c59e1ac6))
+* **pve:** list the caller's own requests ([#474](https://github.com/mikomiel/privilege-broker/issues/474)) ([b07300b](https://github.com/mikomiel/privilege-broker/commit/b07300b1ad88f0175000612414fe80a94aca5661))
+* **pve:** read guest configuration, snapshots and tasks ([#472](https://github.com/mikomiel/privilege-broker/issues/472)) ([2eec992](https://github.com/mikomiel/privilege-broker/commit/2eec9926e01cb7958df8de5d74b1cb450d06e14f))
+* **updater:** show the checked versions in doctor ([#465](https://github.com/mikomiel/privilege-broker/issues/465)) ([00fca22](https://github.com/mikomiel/privilege-broker/commit/00fca22415796ade04264d416d111c5d76e3c572))
+
+
+### Bug Fixes
+
+* **updater:** repeat a failed attestation check up to three times ([#464](https://github.com/mikomiel/privilege-broker/issues/464)) ([e5911b2](https://github.com/mikomiel/privilege-broker/commit/e5911b2d224880a97cad8c27a83fda5ec187fa5b))
+* **worker:** poll before a contact that is due at the same time ([#471](https://github.com/mikomiel/privilege-broker/issues/471)) ([e3f99a7](https://github.com/mikomiel/privilege-broker/commit/e3f99a7bb4a30297eea894ccb252e8b598eb858e))
+
 ## [0.17.0](https://github.com/mikomiel/privilege-broker/compare/v0.16.0...v0.17.0) (2026-12-31)
 
 
