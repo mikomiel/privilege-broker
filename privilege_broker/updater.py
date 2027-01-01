@@ -1119,10 +1119,27 @@ def _is_active(unit: str) -> bool:
     return _unit_property(unit, "ActiveState") == "active"
 
 
-def _leave_to_timer(updater: str) -> None:
+def _reads(pin: str, updater: str, running: str) -> bool:
+    """Return if the unit reads *pin*, or False if that is not known. Fail if it reads another file.
+
+    No run of the unit installs a consent that it does not read.
+    """
+    found = []
+    with suppress(UpdaterError):  # systemd shows the arguments with a space between them, and without quotes.
+        found = re.findall(r"(?<= )--pin[= ](.+?)(?= --| ;)", _unit_property(updater, "ExecStart"))
+    if not found or any(re.fullmatch(r"/[^\s$%;&|\"'\\]*", path) is None for path in found):
+        print(f"--pin could not be compared with ExecStart of {updater}. If they differ, no run uses this consent.")
+        return False
+    if os.path.realpath(pin) not in map(os.path.realpath, found):
+        reason = f"{updater} does not read {pin}, so it does not install this consent, and {running} runs"
+        raise UpdaterError(f"consent: {reason}; compare --pin with ExecStart in systemctl cat {updater}")
+    return True
+
+
+def _leave_to_timer(updater: str, *, reads: bool) -> None:
     timer = _timer(updater)
     if _is_active(timer):
-        print("The consent stays, and the timer starts the update.")
+        print(f"The consent stays, and the timer starts {'the update' if reads else updater}.")
     else:
         again = f"systemctl enable --now {timer}, or later: systemctl start {updater}"
         print(f"The consent stays, but the timer is not active, so no timer starts the update. Run: {again}")
@@ -1228,6 +1245,7 @@ def _start_update(pin: str, service: Service, updater: str, release: Release) ->
         print(f"Updated: {version} runs.")
         _check_after(service, version, before)
         return 0
+    reads = _reads(pin, updater, version)
     # A start without a failure ended with status 0 or 3, and 0 means that the consent of the run is installed.
     # Do not ask systemd for the status: it unloads a unit that nothing needs, and the status then reads 0.
     if failure is None and approved_release(pin) != release:
@@ -1237,8 +1255,8 @@ def _start_update(pin: str, service: Service, updater: str, release: Release) ->
         if state.failed == release.digest:
             following = "no run tries this digest again without --retry; or approve another version"
         raise UpdaterError(f"result: the update failed, and {version} runs; {following}; {journal}")
-    print(f"Work is in progress, so {version} still runs.")
-    _leave_to_timer(updater)
+    print(f"Work is in progress, so {version} still runs." if reads else f"{version} still runs.")
+    _leave_to_timer(updater, reads=reads)
     return 3
 
 
@@ -1341,7 +1359,7 @@ def approve(pin: str, service: Service, updater: str, version: str, digest: str 
             raise UpdaterError(f"consent: {pin} does not have the approved release")
     print(f"The consent for {version} is in {pin}.")
     if later:
-        _leave_to_timer(updater)
+        _leave_to_timer(updater, reads=_reads(pin, updater, running))
         return 0
     return _start_update(pin, service, updater, release)
 

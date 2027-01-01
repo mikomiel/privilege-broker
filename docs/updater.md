@@ -31,7 +31,8 @@ If the running version, the consent or the last attempt changed during the quest
 if a run of the updater is active, it writes nothing, and you run it again.
 Status 0 means that the version runs and is ready, status 3 that work is in progress, and
 status 1 a refusal, no consent, a failed update, or a consent that changed during the run
-so that another version runs.
+so that another version runs. Status 1 also means that the updater unit reads another consent file,
+so it does not install this consent: compare `--pin` with `ExecStart` of the unit.
 An update can also fail after the new version started; the message names the version that runs.
 After a successful update, it also [checks the lease key and the worker](#the-check-after-the-update).
 After status 3 the timer tries again. If the timer is not active, nothing does: the message
