@@ -8,6 +8,7 @@ only from before the first change until the result, so a run that finds it calls
 
 ``upgrade`` and ``self-upgrade`` each have one more record, a :class:`Change`. It exists from
 before the build until the older versions are removed, and :func:`reconcile` completes that.
+For a first version, it exists only from after the build.
 
 The caller holds the lock of ``open_versions`` for all of this, and ``systemctl`` inherits it.
 An update of the service needs no exclusion: it uses other files, a worker keeps its reports
@@ -63,14 +64,22 @@ class Record:
 
 @dataclass(frozen=True)
 class Change:
-    """The record of a new version. The next run can be of another version, so its form must not change."""
+    """The record of a new version. The next run can be of another version, so its form must not change.
 
-    earlier: str
+    An updater up to 0.18.0 refuses a record without an earlier version, and changes nothing. It finds one only
+    after an interrupted run: if the new version is current, the next ``upgrade`` or ``return`` removes the record.
+    """
+
+    earlier: str | None  # The version that was current. None for a first version: then no other one was accepted.
     new: str
     installed: bool  # The new version was installed before this run.
 
     def __post_init__(self) -> None:
-        Record(self.earlier, self.new, None, False)  # It checks the versions.
+        if self.earlier is None:
+            if not isinstance(self.new, str) or re.fullmatch(updater._VERSION, self.new) is None:
+                raise ValueError("not a record of a new version")
+        else:
+            Record(self.earlier, self.new, None, False)  # It checks the versions.
         if type(self.installed) is not bool:
             raise ValueError("not a record of a new version")
 
@@ -88,7 +97,7 @@ def exchange(
     with _names_current(versions, "nothing was stopped"):
         _require_ready(versions, new, unit, current, ran)
         if current is None:
-            # The first version: one atomic change without a way back, so there is no record and no trial.
+            # The first version: one atomic change without a way back, so no exchange.json and no trial.
             if ran:
                 raise UpdaterError(f"worker: {unit} runs, but there is no earlier version to go back to; stop it")
             if unsynced := _set_link(versions, new):
@@ -159,11 +168,11 @@ def reconcile(versions: Versions, name: str) -> bool:
     if record is None or current is None:
         return False
     keep = installed = versions.installed()
-    if current == record.new and record.earlier in installed:
+    if current == record.new and (record.earlier is None or record.earlier in installed):
         # After a crash, an old link would look like a change that did not happen.
         if unsynced := _set_link(versions, current):
             raise UpdaterError(unsynced)
-        keep = [record.earlier, record.new]
+        keep = [record.new] if record.earlier is None else [record.earlier, record.new]
     elif current == record.earlier and not record.installed:
         keep = [version for version in installed if version != record.new]
     try:
