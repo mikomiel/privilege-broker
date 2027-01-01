@@ -58,12 +58,13 @@ git diff --check
 - Do not rewrite published history. Branch protection refuses a force-push.
 - Required checks and the independent approval must identify the exact
   current head. A comment, an approval of an earlier head or a green local
-  test is not approval.
+  test is not approval. The one exception is an update that only merges `main`;
+  see `docs/maintenance/repository-standards.md` "Review and merge".
 - An authoring agent does not merge manually, does not run `gh pr merge`,
   does not enable `--auto`, does not use `--admin` and does not weaken branch
   protection. When no permitted merge path exists, report the pull request
   and the tested head to the maintainer.
-- `.github/merge-guard.toml` owns the merge policy (`MERGE_GUARD_ACTIVE` stays
+- `.github/exactmerge.toml` owns the merge policy (`EXACTMERGE_ACTIVE` stays
   `true` as the emergency kill-switch), and an approval must end with the line
   `Reviewed-Head: <full head SHA>`; see
   `docs/maintenance/repository-standards.md` "Review and merge". Ordinary paths

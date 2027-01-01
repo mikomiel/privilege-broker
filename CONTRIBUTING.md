@@ -44,9 +44,11 @@ messages. A check reads the whole history; see
   `public-content`, `dependency-review`, `go` and `review` are required. Your
   branch must be up to date with `main`.
 - `review` stays pending until the exact head commit is approved. A requested
-  change blocks it. After each push, a new approval is necessary.
+  change blocks it. After each push, a new approval is necessary. The one
+  exception is an update that
+  [only merges `main`](docs/maintenance/repository-standards.md#review-and-merge).
 - The automation merges a pull request only when every changed file is a
-  non-executable ordinary path on the allowlist in `.github/merge-guard.toml`,
+  non-executable ordinary path on the allowlist in `.github/exactmerge.toml`,
   the branch is not from a fork and the configured reviewer approved it. A
   person merges every other change, so also
   every pull request from a fork. For code and tests, the maintainer can
@@ -138,7 +140,7 @@ test claims to prove.
 
 Install Gitleaks 8.30.1 from its official release and verify the archive
 checksum. CI runs the shared scan of
-[merge-guard](https://github.com/mikomiel/merge-guard), pinned by commit in
+[ExactMerge](https://github.com/mikomiel/exactmerge), pinned by commit in
 `.github/workflows/ci.yml`. The shared scan pins the same Gitleaks version.
 Run from this repository with a clean, committed task branch. The parentheses
 start a subshell, so a failure does not close your terminal:
@@ -179,6 +181,9 @@ Push a task branch and open a PR to `main`. Required CI and independent
 approval must identify the exact current head. The configured reviewer is
 the Gandalf GitHub App; missing coverage blocks merge. Correct findings in
 the same PR, then obtain fresh checks and review after every head change.
+After an update that
+[only merges `main`](docs/maintenance/repository-standards.md#review-and-merge), the
+approval stays valid and only the checks run again.
 
 [Repository tooling and governance](docs/maintenance/repository-standards.md) owns the
 sensitive-path policy, trusted automation and protected-main bootstrap
