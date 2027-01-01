@@ -2,9 +2,9 @@
 
 This page describes the settings and the behaviour of these parts: the approval
 service, the UniFi provider, the bridge, the worker, the read lane, the target
-dispatcher and notifications. A generic execution-outcome API is not included
-yet. Deployment, credentials and TLS remain decisions of the operator. No
-example grants access to a real target.
+dispatcher, the pull executor and notifications. A generic execution-outcome API
+is not included yet. Deployment, credentials and TLS remain decisions of the
+operator. No example grants access to a real target.
 
 New here? Start with [first installation](first-installation.md). The
 [updater](updater.md) has its own page.
@@ -21,6 +21,7 @@ New here? Start with [first installation](first-installation.md). The
 | Understand a refused call | [Refusal codes](#refusal-codes), [request limits](#request-limits) |
 | Connect an agent | [Bridge command](#bridge-command), [MCP server](#mcp-server) |
 | Run approved operations | [Worker command](#worker-command), [target dispatcher](#target-dispatcher) |
+| Run approved operations without SSH | [Pull executor command](#pull-executor-command) |
 | Let an agent read PVE metadata | [Read lane](#read-lane) |
 | Get told about new requests | [Operator notifications](#operator-notifications) |
 | Use UniFi firewall approvals | [UniFi firewall approvals](#unifi-firewall-approvals) |
@@ -2177,6 +2178,60 @@ one `command_timeout` budget. The report carries `deleted`, `kept`, `failed` and
 `kept_over_limit`; a failed delete makes the exit code non-zero, and a delete
 that times out may still complete, so it is reported as an unknown outcome. The
 approval page states the retention the policy will apply.
+
+## Pull executor command
+
+`privilege-broker-pve-executor` runs the API-only pull executor against the
+broker's [PVE executor routes](#pve-executor-routes) and the local PVE HTTPS API.
+The base package is enough (no `server` extra). It reads all settings from the
+environment, opens no listening port and uses no SSH.
+
+| Environment variable | Requirement |
+| --- | --- |
+| `PVE_EXECUTOR_BROKER_URL` | Required `https://` URL of the broker without path, query, fragment or userinfo; port must be non-zero (defaults to `443`) |
+| `PVE_EXECUTOR_ID` | Required executor and PVE node name: 1-253 `[A-Za-z0-9.-]` characters, starting with an ASCII letter or digit |
+| `PVE_EXECUTOR_CAPABILITIES` | Optional comma-separated capability names; default `ct.lifecycle`. Supported values: `ct.lifecycle` and opt-in `ct.snapshot` |
+| `PVE_EXECUTOR_BROKER_CA_FILE`, `PVE_EXECUTOR_BROKER_CERT_FILE`, `PVE_EXECUTOR_BROKER_KEY_FILE` | Required absolute paths of the pinned broker CA and mTLS client certificate and key |
+| `PVE_EXECUTOR_LEASE_PUBLIC_KEY_FILE` | Required absolute path of the Ed25519 lease-verification public key |
+| `PVE_EXECUTOR_POLICY_FILE` | Required absolute path of the [target policy](#target-policy) (version 2 or 3) |
+| `PVE_EXECUTOR_STATE_DB` | Required absolute path of the local execution SQLite database (see rules below) |
+| `PVE_EXECUTOR_PVE_URL` | Required explicit loopback URL: `https://127.0.0.1:<port>/api2/json` or `https://[::1]:<port>/api2/json` with a numeric non-zero port, no query, fragment or userinfo |
+| `PVE_EXECUTOR_PVE_CA_FILE` | Required absolute path of the PEM file with the only authorities trusted for the local PVE API |
+| `PVE_EXECUTOR_PVE_TOKEN_FILE` | Required absolute path of the PVE API token file (`USER@REALM!TOKENID=SECRET`); must satisfy the descriptor-checked [private file](#private-secret-files) rules |
+| `PVE_EXECUTOR_POLL_INTERVAL`, `PVE_EXECUTOR_BROKER_TIMEOUT`, `PVE_EXECUTOR_PVE_TIMEOUT` | Required positive finite number of seconds |
+
+State database checks require an existing parent directory to be owned by the
+executor account with no group or other access (mode `0700`) and writable and
+searchable by it; an absent parent must be creatable. When present, the database
+and any `-wal` or `-shm` sidecar must be regular non-symlink files owned by the
+executor account with no group or other access (mode `0600`) and readable and
+writable by it. An existing database is inspected in an in-memory copy and must
+expose the expected `executions` columns with `request_id` as a single-column
+`PRIMARY KEY` or non-partial single-column `UNIQUE` index.
+
+`PVE_EXECUTOR_PVE_TOKEN_FILE` is opened with `O_NONBLOCK | O_NOCTTY` (symlinks
+followed) and checked on the open file descriptor: regular file up to 4096 bytes,
+single-line ASCII text, owner-owned `0400`/`0600`, root-owned `0400`, or
+root-owned `0440` with the exact systemd `LoadCredential` POSIX ACL.
+
+The command accepts:
+
+- `--version`: print the package version and exit `0`.
+- `--check`: mutually exclusive with `--once`. Run offline, side-effect-free
+  validation of all settings, policy, broker trust material, lease public key,
+  PVE CA, PVE token file permissions and read-only state database schema. It sends
+  no network request and creates or writes nothing, then prints one line and
+  exits `0`.
+- `--once`: validate configuration, run one recovery and poll cycle, and exit
+  `0` (or `1` if the broker poll fails).
+- No mode flag: validate configuration and run the sequential daemon loop until
+  `SIGTERM` (handled through a non-blocking pipe). When `NOTIFY_SOCKET` starts
+  with `/` or `@`, it sends systemd `sd_notify` datagrams: `READY=1`,
+  `WATCHDOG=1` after each cycle, and `STOPPING=1` on exit.
+
+It exits with status `2` for missing or invalid environment settings (all
+problems reported together without echoing values), `1` for an unusable file,
+token, state database or failed `--once` poll, and `130` on `KeyboardInterrupt`.
 
 ## Certificate source restriction
 

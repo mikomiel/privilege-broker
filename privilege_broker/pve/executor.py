@@ -5,7 +5,7 @@ of a caller is: ``accept_grant``, ``claim``, call PVE only if ``claim`` returned
 ID before any wait, ``finish``. After a crash, ``recover`` returns what is known, and nothing permits a second call.
 
 Nothing here opens a connection or calls PVE. ``executor_client`` makes the calls to the broker.
-No program uses them yet.
+``executor_command`` runs ``privilege-broker-pve-executor`` on top of this core.
 """
 
 from __future__ import annotations

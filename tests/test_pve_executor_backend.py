@@ -170,9 +170,9 @@ def test_refuses_redirects_bad_token_mode_and_bad_upid(pve_server, monkeypatch) 
 
 
 def test_poll_reconcile_and_read_back(pve_server) -> None:
-    backend, quoted = _backend(pve_server), quote(UPID, safe="")
+    backend, quoted = _backend(pve_server, poll_interval=0.05), quote(UPID, safe="")
     pve_server.respond = lambda m, p, b: _json({"status": "running"})
-    assert backend.poll_task(UPID, time.monotonic() + 0.06) == TaskOutcome("UNCERTAIN", "TASK_TIMEOUT")
+    assert backend.poll_task(UPID, time.monotonic() + 0.3) == TaskOutcome("UNCERTAIN", "TASK_TIMEOUT")
     assert backend.reconcile_task(UPID, action="ct.start") == TaskOutcome("UNCERTAIN", "TASK_STILL_RUNNING")
     assert all(m == "GET" and f"/tasks/{quoted}/status" in p for m, p, _, _ in pve_server.calls)
     pve_server.respond = lambda m, p, b: _json({"status": "stopped", "exitstatus": "OK"})
