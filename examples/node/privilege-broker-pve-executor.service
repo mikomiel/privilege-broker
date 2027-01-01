@@ -1,0 +1,60 @@
+# Sample unit for the API-only PVE pull executor. Review every value before use.
+# Base package only (no server extra), no SSH, no sudo, and no listening ports.
+# Install as /etc/systemd/system/privilege-broker-pve-executor.service.
+[Unit]
+Description=privilege-broker API-only PVE pull executor
+After=network-online.target pvedaemon.service pveproxy.service
+Wants=network-online.target
+
+[Service]
+Type=notify
+NotifyAccess=main
+User=pve-pull-executor
+Group=pve-pull-executor
+EnvironmentFile=/etc/privilege-broker/pve-executor.env
+# Optional: keep the PVE token file root-owned (0400) via systemd credentials,
+# and point PVE_EXECUTOR_PVE_TOKEN_FILE at
+# /run/credentials/privilege-broker-pve-executor.service/pve_token (or set
+# Environment=PVE_EXECUTOR_PVE_TOKEN_FILE=%d/pve_token in a drop-in; %d is not
+# expanded inside EnvironmentFile=).
+#LoadCredential=pve_token:/etc/privilege-broker/pve-executor.token
+ExecStart=/usr/local/lib/privilege-broker/bin/privilege-broker-pve-executor
+Restart=on-failure
+RestartSec=5
+# Exit 2 is a configuration error; a restart cannot fix it.
+RestartPreventExitStatus=2
+# Optional: set higher than PVE_EXECUTOR_POLL_INTERVAL plus a full poll cycle
+# (broker timeouts, recovery, and PVE_EXECUTOR_PVE_TIMEOUT per candidate).
+#WatchdogSec=600
+# Only the main process receives SIGTERM; wait for any in-flight operation and
+# the STOPPING=1 notification. Raise above PVE_EXECUTOR_PVE_TIMEOUT plus
+# PVE_EXECUTOR_BROKER_TIMEOUT and a margin.
+KillMode=mixed
+TimeoutStopSec=300
+# PVE_EXECUTOR_STATE_DB parent directory (/var/lib/privilege-broker-pve-executor).
+StateDirectory=privilege-broker-pve-executor
+StateDirectoryMode=0700
+UMask=0077
+CapabilityBoundingSet=
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHome=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectSystem=strict
+# AF_INET/AF_INET6 for broker mTLS and loopback PVE API; AF_UNIX for NOTIFY_SOCKET.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target
