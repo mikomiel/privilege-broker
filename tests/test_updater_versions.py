@@ -387,3 +387,22 @@ def test_a_real_environment_is_built_without_a_network(host, monkeypatch, only_p
     assert result.stdout == "1.2.0\n"
     (path / "complete").unlink()  # Only for the updater.
     assert {part.lstat().st_mode & 0o027 for part in path.rglob("*") if not part.is_symlink()} == {0o004, 0o005}
+
+
+@pytest.mark.parametrize("replaced", [False, True])
+def test_a_lock_of_a_removed_directory_is_refused(tmp_path, monkeypatch, replaced: bool) -> None:
+    """A failed first installation removes its empty directory, and another run can have opened it before."""
+    base = tmp_path / "versions"
+    base.mkdir()
+    lock = updater_versions.fcntl.flock
+
+    def late(directory: int, operation: int) -> None:
+        base.rename(tmp_path / "removed")
+        if replaced:
+            base.mkdir()
+        lock(directory, operation)
+
+    monkeypatch.setattr(updater_versions.fcntl, "flock", late)
+    with pytest.raises(UpdaterError, match="another run replaced" if replaced else "versions: "):
+        with updater_versions.locked(str(base)):
+            pytest.fail("the lock has no effect on the present directory")
