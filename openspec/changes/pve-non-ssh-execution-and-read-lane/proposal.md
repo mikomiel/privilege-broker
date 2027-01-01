@@ -41,8 +41,8 @@ This change freezes the architecture and specifications for Wave 1–3 implement
 
 ## Impact
 
-- **This PR (Wave 0):** documentation only under `openspec/changes/pve-non-ssh-execution-and-read-lane/` (ordinary paths per `.github/merge-guard.toml`). Zero executable code or runtime state changes.
-- **Follow-on implementation PRs (Waves 1–3):** touch `privilege_broker/core/` (`migrations.py` step 16, `audit.py`, `codes.py`, `metrics.py`, `pickup.py`, `text.py`, `version.py`), `privilege_broker/pve/` (`common.py`, `authorization.py`, `service.py`, `bridge.py`, `dispatcher.py`, new executor and read-lane modules), `mcp-server/`, `tests/schemas/step-16.sql`, and docs. Each executable PR is sensitive under `.github/merge-guard.toml`.
+- **This PR (Wave 0):** documentation only under `openspec/changes/pve-non-ssh-execution-and-read-lane/` (ordinary paths per `.github/exactmerge.toml`). Zero executable code or runtime state changes.
+- **Follow-on implementation PRs (Waves 1–3):** touch `privilege_broker/core/` (`migrations.py` step 16, `audit.py`, `codes.py`, `metrics.py`, `pickup.py`, `text.py`, `version.py`), `privilege_broker/pve/` (`common.py`, `authorization.py`, `service.py`, `bridge.py`, `dispatcher.py`, new executor and read-lane modules), `mcp-server/`, `tests/schemas/step-16.sql`, and docs. Each executable PR is sensitive under `.github/exactmerge.toml`.
 - **Product vs. deployment split:** the product ships policy loaders, protocol handlers, daemons, CLI checks, and static import-boundary tests; deployers own TLS termination, CA/mTLS trust roots, certificate issuance, `0600` PVE API token files, Policy v3 contents, `denied_targets`, `host_units`, executor placement, SQLite storage, backups, and cutover timing.
 
 ## References
