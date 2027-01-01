@@ -65,6 +65,8 @@ class Terminal(Host):
             if "--property=ExecMainStatus" in arguments:
                 # systemd unloads a unit that nothing needs after its run, and the status then reads 0.
                 state = str(self.status if self.timer == "active" else 0)
+            if "--property=ExecStart" in arguments:
+                state = f"{{ argv[]=/synthetic apply --pin {self.pin} --container broker ; ignore_errors=no ; }}"
             reply = state
         elif name == UNIT:
             self.starts += 1
@@ -427,6 +429,17 @@ def test_a_failed_run_with_another_consent_promises_no_further_try(host, monkeyp
     assert host.approve() == 1
     error = capsys.readouterr().err
     assert "compare --pin with ExecStart" in error and "tries again" not in error
+
+
+def test_a_failed_run_of_an_unknown_command_promises_no_further_try(host, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(updater, "_unit_property", lambda unit, name: (
+        "{ argv[]=/synthetic/wrapper ; }" if name == "ExecStart" else "inactive"
+    ))  # fmt: skip
+    monkeypatch.setattr(updater, "apply", lambda *_, **__: 1)
+    assert host.approve() == 1
+    output = capsys.readouterr()
+    assert "could not be compared" in output.out
+    assert f"a run tries again only if {UNIT} reads {host.pin}" in output.err and "timer" not in output.err
 
 
 def test_a_run_for_another_consent_is_no_wait(host, monkeypatch, capsys) -> None:

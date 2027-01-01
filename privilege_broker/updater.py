@@ -1252,6 +1252,8 @@ def _start_update(pin: str, service: Service, updater: str, release: Release) ->
         raise UpdaterError(f"result: the consent changed during the run, and {version} runs; {journal}")
     if failure is not None:
         following = "the consent stays, and the next run, for example of the timer, tries again"
+        if not reads:
+            following = f"the consent stays, and a run tries again only if {updater} reads {pin}"
         if state.failed == release.digest:
             following = "no run tries this digest again without --retry; or approve another version"
         raise UpdaterError(f"result: the update failed, and {version} runs; {following}; {journal}")

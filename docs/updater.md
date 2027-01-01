@@ -37,8 +37,10 @@ An update can also fail after the new version started; the message names the ver
 After a successful update, it also [checks the lease key and the worker](#the-check-after-the-update).
 After status 3 the timer tries again. If the timer is not active, nothing does: the message
 says to start the timer, or to start `privilege-broker-updater.service` again later.
+If the command says that it could not compare `--pin` with `ExecStart`, compare them yourself:
+a run uses this consent only if the unit reads the same file.
 
-- `--later` only writes the consent, and the timer starts the update.
+- `--later` only writes the consent, and the timer starts the update if the unit reads that file.
 - `--digest sha256:...` compares with a second source, for example the job summary of
   the [release workflow](releases.md). The command asks for it if the signed statements
   do not name exactly one digest.
