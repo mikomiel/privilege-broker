@@ -21,8 +21,8 @@ earlier release made, also if a section below says that you do not need it. A
 [return to 0.17.0](#return-to-0170) needs no backup. For a return to 0.16.0 or earlier,
 first do [step 1 of Return to 0.16.0](#return-to-0160). For a return to 0.15.0 or earlier,
 also do [step 1 of Return to 0.15.0](#return-to-0150). The sections about a return describe the
-way to the release that you ran before the last update. For an older one, also read
-[Return by more than one update](#return-by-more-than-one-update).
+way to the release that you ran before the last update. For an older one from 0.10.0 to
+0.16.0, also read [Return by more than one update](#return-by-more-than-one-update).
 
 | Upgrade to 0.18.0 from | Read |
 | --- | --- |
@@ -62,6 +62,10 @@ executor.
 
 ### Return by more than one update
 
+This section is only for a return to a release from 0.10.0 to 0.16.0. For 0.7.0, 0.8.0 or 0.9.0,
+use only the section of that release: 0.7.0 keeps the present database, and 0.8.0 and 0.9.0 do
+not know the closed state that the manual recovery needs.
+
 An update keeps only the version that ran before it. After two updates, for example from
 0.16.0 to 0.17.0 and then to 0.18.0, `return`, the image tag
 `localhost/privilege-broker:previous` and `update-backup` give 0.17.0, not 0.16.0. For an
@@ -70,7 +74,7 @@ programs and the database back as follows. This way was not run as a test.
 
 - **Database:** you need a backup with a schema that X.Y.Z knows. A backup that X.Y.Z or an
   earlier release made is always correct. Do not use `update-backup` without a check, because
-  the last update replaced it. Only 0.17.0 and 0.7.0 can use the database of 0.18.0. Without
+  the last update replaced it. None of these releases can use the database of 0.18.0. Without
   such a backup, for example because the installation began with a newer release, you cannot
   return to X.Y.Z with your data.
 - **Components:** `upgrade X.Y.Z` refuses while a newer version is current. Stop the worker,
