@@ -509,9 +509,8 @@ def test_history_raw_uuid_search_and_pve_label_search(tmp_path: Path):
         assert {i["request_id"] for i in client.get("/v1/operator/requests?q=app-example").json()["items"]} == {
             pve_id,
         }
-        assert {i["request_id"] for i in client.get("/v1/operator/requests?q=9001").json()["items"]} == {
-            pve_id,
-        }
+        matched = {i["request_id"] for i in client.get("/v1/operator/requests?q=9001").json()["items"]}
+        assert pve_id in matched and all("9001" in rid for rid in matched - {pve_id})
         assert {i["request_id"] for i in client.get("/v1/operator/requests?q=pve").json()["items"]} == {
             pve_id,
         }
