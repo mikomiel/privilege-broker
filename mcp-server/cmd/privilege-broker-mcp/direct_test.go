@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"io"
@@ -146,23 +147,42 @@ func TestDirectMTLSRequestStatusAndOutcomes(t *testing.T) {
 		t.Errorf("expected 5 POSTs (no retries), got %d", posts.Load())
 	}
 	for _, tc := range []struct {
-		name, body string
-		wantErr    bool
+		name, body, wantStatus, wantApproval, wantExec string
+		wantErr                                        bool
 	}{
-		{"pending", fmt.Sprintf(`{"request_id":%q,"status":"pending","execution_state":"not_executed","execution_mode":"pull"}`, testRequestID), false},
-		{"approved-claimed", fmt.Sprintf(`{"request_id":%q,"status":"approved","execution_state":"claimed","execution_mode":"pull","poll_after_seconds":15}`, testRequestID), false},
-		{"succeeded", fmt.Sprintf(`{"request_id":%q,"status":"approved","execution_state":"succeeded","execution_mode":"pull","stdout":"ok\nline\u001b"}`, testRequestID), false},
-		{"failed", fmt.Sprintf(`{"request_id":%q,"status":"approved","execution_state":"failed","execution_mode":"pull"}`, testRequestID), false},
-		{"wrong-id", `{"request_id":"00000000-0000-4000-8000-000000000000","status":"pending","execution_state":"not_executed","execution_mode":"pull"}`, true},
-		{"missing-id", `{"status":"pending","execution_state":"not_executed","execution_mode":"pull"}`, true},
+		{"pending", fmt.Sprintf(`{"request_id":%q,"status":"pending","execution_state":"not_executed","execution_mode":"pull"}`, testRequestID), "pending", "pending", "not_executed", false},
+		{"approved-claimed", fmt.Sprintf(`{"request_id":%q,"status":"approved","execution_state":"claimed","execution_mode":"pull","poll_after_seconds":15}`, testRequestID), "pending", "approved", "claimed", false},
+		{"approved-executing", fmt.Sprintf(`{"request_id":%q,"status":"approved","execution_state":"executing","execution_mode":"pull","poll_after_seconds":15}`, testRequestID), "pending", "approved", "executing", false},
+		{"succeeded", fmt.Sprintf(`{"request_id":%q,"status":"approved","execution_state":"succeeded","execution_mode":"pull","execution_report":{"verified":true,"code":"OK"},"stdout":"ok\nline\u001b"}`, testRequestID), "succeeded", "approved", "succeeded", false},
+		{"failed", fmt.Sprintf(`{"request_id":%q,"status":"approved","execution_state":"failed","execution_mode":"pull","execution_report":{"verified":true,"code":"ERR"}}`, testRequestID), "failed", "approved", "failed", false},
+		{"refused", fmt.Sprintf(`{"request_id":%q,"status":"approved","execution_state":"refused","execution_mode":"pull","execution_report":{"verified":true,"code":"TARGET_MOVED"}}`, testRequestID), "failed", "approved", "refused", false},
+		{"uncertain", fmt.Sprintf(`{"request_id":%q,"status":"approved","execution_state":"uncertain","execution_mode":"pull","execution_report":{"verified":true,"code":"NO_UPID"}}`, testRequestID), "unknown", "approved", "uncertain", false},
+		{"denied", fmt.Sprintf(`{"request_id":%q,"status":"denied","execution_state":"not_executed","execution_mode":"pull"}`, testRequestID), "denied", "denied", "not_executed", false},
+		{"expired", fmt.Sprintf(`{"request_id":%q,"status":"expired","execution_state":"not_executed","execution_mode":"pull"}`, testRequestID), "expired", "expired", "not_executed", false},
+		{"wrong-id", `{"request_id":"00000000-0000-4000-8000-000000000000","status":"pending","execution_state":"not_executed","execution_mode":"pull"}`, "", "", "", true},
+		{"missing-id", `{"status":"pending","execution_state":"not_executed","execution_mode":"pull"}`, "", "", "", true},
 	} {
 		statusBody.Store(tc.body)
 		if tc.wantErr {
 			if _, s := f.failedCall(t, "pve_mutation_status", statusArguments); s != outcomeContent("uncertain") {
 				t.Errorf("%s: got %s, want uncertain", tc.name, s)
 			}
-		} else if text, failed := f.call(t.Context(), t, "pve_mutation_status", statusArguments); failed || (tc.name == "succeeded" && !strings.Contains(text, `ok\nline⟦U+001B⟧`)) {
-			t.Errorf("%s: failed=%v text=%s", tc.name, failed, text)
+			continue
+		}
+		text, failed := f.call(t.Context(), t, "pve_mutation_status", statusArguments)
+		var got map[string]any
+		if err := json.Unmarshal([]byte(text), &got); failed || err != nil {
+			t.Errorf("%s: failed=%v err=%v text=%s", tc.name, failed, err, text)
+			continue
+		}
+		if got["status"] != tc.wantStatus || got["approval_status"] != tc.wantApproval || got["execution_state"] != tc.wantExec {
+			t.Errorf("%s: got status=%v approval_status=%v execution_state=%v", tc.name, got["status"], got["approval_status"], got["execution_state"])
+		}
+		if tc.name == "succeeded" {
+			rep, _ := got["execution_report"].(map[string]any)
+			if rep["verified"] != true || rep["code"] != "OK" || !strings.Contains(text, `ok\nline⟦U+001B⟧`) {
+				t.Errorf("succeeded report/stdout: %s", text)
+			}
 		}
 	}
 	if _, s := f.failedCall(t, "pve_mutation_status", map[string]any{"request_id": "../x"}); s != outcomeContent("not_sent") {

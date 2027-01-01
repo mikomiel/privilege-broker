@@ -163,7 +163,7 @@ func (d *directClient) call(ctx context.Context, op string, args map[string]any)
 			if !validDirectStatus(args["request_id"].(string), obj) {
 				return nil, &uncertain
 			}
-			return visibleResult(obj), nil
+			return visibleResult(mapDirectStatus(obj)), nil
 		}
 		out, ok := validDirectCreate(resp.StatusCode, obj, d.publicURL)
 		if !ok {
@@ -182,6 +182,29 @@ func validDirectStatus(requestedID string, obj map[string]any) bool {
 	mode, _ := obj["execution_mode"].(string)
 	return id == requestedID && slices.Contains(approvalStates, status) &&
 		slices.Contains(executionStates, execState) && (mode == "pull" || mode == "ssh")
+}
+
+func mapDirectStatus(obj map[string]any) map[string]any {
+	out := make(map[string]any, len(obj)+1)
+	for k, v := range obj {
+		out[k] = v
+	}
+	approvalStatus := obj["status"].(string)
+	execState := obj["execution_state"].(string)
+	out["approval_status"] = approvalStatus
+	if approvalStatus == "approved" {
+		switch execState {
+		case "not_executed", "claimed", "awaiting_report", "executing":
+			out["status"] = "pending"
+		case "succeeded", "failed":
+			out["status"] = execState
+		case "refused":
+			out["status"] = "failed"
+		case "uncertain":
+			out["status"] = "unknown"
+		}
+	}
+	return out
 }
 
 func validDirectCreate(statusCode int, obj map[string]any, publicURL string) (map[string]any, bool) {
