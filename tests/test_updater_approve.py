@@ -386,7 +386,8 @@ def test_without_the_timer_a_wait_is_no_failure(host, capsys) -> None:
 
 @pytest.mark.parametrize("options", [(), ("--later",)])
 @pytest.mark.parametrize(("argument", "status"), [
-    ("--pin {other}", 1), ("--pin={other}", 1), ("--pin {other}; x", 3), ("--pin {pin}", 3), ("--pin={pin}", 3),
+    ("--pin {other}", 1), ("--pin={other}", 1), ("--pin {other}; x", 3), ("--pin {pin} --pin {other}", 3),
+    ("--pin {pin}", 3), ("--pin={pin}", 3),
     ("--pin $PIN", 3), ("", 3),
 ])  # fmt: skip
 def test_a_unit_with_another_consent_gets_no_promise(host, monkeypatch, capsys, argument, status, options) -> None:
@@ -408,7 +409,7 @@ def test_a_unit_with_another_consent_gets_no_promise(host, monkeypatch, capsys, 
         host.set(in_progress=3)
     assert host.approve("0.10.0", *options) == (0 if options and status == 3 else status)
     output = capsys.readouterr()
-    unknown = "PIN" in argument or ";" in argument or not argument
+    unknown = "PIN" in argument or ";" in argument or argument.count("--pin") != 1
     promised = "the timer starts the update" in output.out
     assert promised == (status == 3 and not unknown)
     assert ("Work is in progress" in output.out) == (promised and not options)

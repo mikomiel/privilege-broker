@@ -1127,10 +1127,10 @@ def _reads(pin: str, updater: str, running: str) -> bool:
     found = []
     with suppress(UpdaterError):  # systemd shows the arguments with a space between them, and without quotes.
         found = re.findall(r"(?<= )--pin[= ](.+?)(?= --| ;)", _unit_property(updater, "ExecStart"))
-    if not found or any(re.fullmatch(r"/[^\s$%;&|\"'\\]*", path) is None for path in found):
+    if len(found) != 1 or re.fullmatch(r"/[^\s$%;&|\"'\\]*", found[0]) is None:
         print(f"--pin could not be compared with ExecStart of {updater}. If they differ, no run uses this consent.")
         return False
-    if os.path.realpath(pin) not in map(os.path.realpath, found):
+    if os.path.realpath(pin) != os.path.realpath(found[0]):
         reason = f"{updater} does not read {pin}, so it does not install this consent, and {running} runs"
         raise UpdaterError(f"consent: {reason}; compare --pin with ExecStart in systemctl cat {updater}")
     return True
