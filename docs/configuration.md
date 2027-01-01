@@ -674,7 +674,7 @@ worker, which asks for the status of each request every 5 seconds:
 | Route | PVE | UniFi |
 | --- | --- | --- |
 | Create a request | 10 | 60 |
-| List requests | - | 60 |
+| List requests | 60 | 60 |
 | Read the status of a request | 300 | 300 |
 | Lease | 120 | - |
 | Certificate, cancel and lease public key, each | 60 | - |

@@ -19,7 +19,7 @@ from collections.abc import Sequence
 from contextlib import asynccontextmanager, contextmanager, nullcontext, suppress
 from importlib.resources import files
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 from urllib.parse import urlsplit
 
 from cryptography.exceptions import UnsupportedAlgorithm
@@ -31,9 +31,9 @@ from cryptography.hazmat.primitives.serialization import (
 )
 
 try:
-    from fastapi import BackgroundTasks, Depends, FastAPI, Header, Request
+    from fastapi import BackgroundTasks, Depends, FastAPI, Header, Query, Request
     from fastapi.responses import HTMLResponse, Response
-    from pydantic import BaseModel, Field
+    from pydantic import BaseModel, ConfigDict, Field
     from slowapi import Limiter
     from slowapi.middleware import SlowAPIASGIMiddleware
     from webauthn import (
@@ -248,6 +248,16 @@ _PRUNE_SQL = f"""
     LIMIT :batch
 """
 
+#: One page of the requests of one client, newest first, after the cursor. The first page uses the greatest integer.
+#: The index has each term, so a page reads no older row. A row without a creation time is never in a page.
+_LIST_SQL = """
+    SELECT created_at, request_id FROM broker_requests
+    WHERE mtls_identity = :identity AND observed_source_ip = :source
+      AND (created_at, request_id) < (:created_at, :request_id)
+    ORDER BY created_at DESC, request_id DESC LIMIT :rows
+"""
+_LIST_START = (2**63 - 1, "")
+
 #: Approval lifecycle states stored in ``broker_requests.status``. The
 #: agent-facing status view passes these through unchanged so existing
 #: pollers keep their wire values; any other stored value fails closed.
@@ -280,6 +290,16 @@ class CreateBrokerRequest(BaseModel):
     requester: str = Field(min_length=1, max_length=100)
     ssh_public_key: str
     self_reported_hostname: str = Field(default="", max_length=255)
+
+
+class ListQuery(BaseModel):
+    """The query of the request list. The cursor is the creation time and the ID of the last request of a page."""
+
+    model_config = ConfigDict(extra="forbid")
+    limit: int = Field(default=20, ge=1, le=100)
+    cursor: str | None = Field(
+        default=None, pattern=r"^[0-9]{1,15}\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    )
 
 
 class CertificateRequest(BaseModel):
@@ -735,6 +755,43 @@ class BrokerStore(PasskeyStore):
         held = approval_held(request["status"], request["hold_until"], now, picked_up=picked_up)
         return request | pickup_view(request["status"], request["pickup_deadline"], picked_up=picked_up, held=held)
 
+    def list_broker_requests(
+        self, client: VerifiedClient, limit: int, cursor: str | None = None
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        """Return one page of the requests that *client* can read, and the cursor of the next page.
+
+        Each row comes from :meth:`get_broker_request`, so it has the same status
+        as in a read of that request, and an expiry that this finds is stored.
+        A row that another process deletes after the query is left out.
+        """
+        created_at, request_id = _LIST_START
+        if cursor is not None:
+            time_part, request_id = cursor.split(".")
+            created_at = int(time_part)
+        with self._lock:
+            now = int(time.time())
+            found = self._connection.execute(
+                _LIST_SQL,
+                {
+                    "identity": client.identity,
+                    "source": client.source_ip,
+                    "created_at": created_at,
+                    "request_id": request_id,
+                    "rows": limit + 1,
+                },
+            ).fetchall()
+            rows = []
+            for row in found[:limit]:
+                try:
+                    rows.append(self.get_broker_request(row["request_id"], now))
+                except RefusedError as exc:
+                    if exc.code != Code.REQUEST_NOT_FOUND:
+                        raise
+        if len(found) <= limit:
+            return rows, None
+        last = found[limit - 1]
+        return rows, f"{last['created_at']}.{last['request_id']}"
+
     def _expire(self, request_id: str, status: str, expires_at: int, now: int) -> bool:
         """Store the expiry and its event, unless the request changed. The caller has a transaction."""
         expired = self._connection.execute(
@@ -1167,6 +1224,23 @@ def _agent_status_view(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _agent_list_item(row: dict[str, Any]) -> dict[str, Any]:
+    """Return what an agent needs to find its request again, in the words of the status view."""
+    view = _agent_status_view(row)
+    return {
+        "request_id": view["request_id"],
+        "action": view["action"],
+        # Only a pull request stores its target kind.
+        "target_kind": row["target_kind"] or "ct",
+        "target_id": row["ct_id"] if row["target_id"] is None else row["target_id"],
+        "status": view["status"],
+        "execution_state": view["execution_state"],
+        "has_result": view["execution_report"] is not None,
+        "created_at": row["created_at"],
+        "expires_at": view["expires_at"],
+    }
+
+
 def _browser_status(row: dict[str, Any]) -> dict[str, Any]:
     """Return what the approval page compares to find a change, and when to ask again."""
     return {
@@ -1489,6 +1563,24 @@ def create_broker_app(
             "approval_url": approval_url,
             "poll_after_seconds": view["poll_after_seconds"],
         }
+
+    @app.get("/v1/broker/requests")
+    @agent_limit(limiter, "60/minute")
+    def list_broker_requests(
+        query: Annotated[ListQuery, Query()],
+        request: Request,
+        response: Response,
+        client: VerifiedClient = mtls_client,
+    ) -> dict[str, Any]:
+        if len(request.query_params.multi_items()) != len(request.query_params):
+            raise Refusal(422, Code.INVALID_REQUEST, "a query parameter is repeated")
+        try:
+            rows, next_cursor = store.list_broker_requests(client, query.limit, query.cursor)
+            items = [_agent_list_item(row) for row in rows]
+        except ValueError as exc:
+            raise _http_error(exc) from exc
+        note_pve_version(client, request)
+        return {"requests": items, "next_cursor": next_cursor}
 
     @app.get("/v1/broker/requests/{request_id}")
     @agent_limit(limiter, "300/minute")
