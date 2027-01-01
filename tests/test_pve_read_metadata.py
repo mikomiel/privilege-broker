@@ -71,15 +71,17 @@ REPLIES = {
     ],
     f"{BASE}/qemu/8001/snapshot": [{"name": "with-ram", "snaptime": 10, "vmstate": 1, **FREE}, {"name": "current"}],
     f"{BASE}/tasks?source=all&limit=500": [
-        {**TASK, "type": "vzdump", "id": "", "starttime": 30},
+        {**TASK, "type": "vzdump", "id": "7001", "starttime": 30},
         {**TASK, "type": "vzstart", "id": "7001", "starttime": 10, "endtime": 11, "status": "OK"},
         {**TASK, "type": "qmstart", "id": "8001", "starttime": 40, "endtime": 41, "status": f"'{MARK}' failed"},
         {**TASK, "type": "vzdump", "id": "8001", "starttime": 20, "endtime": 21, "status": "WARNINGS: 2"},
-        {**TASK, "type": "aptupdate", "id": "", "starttime": 5, "endtime": 6},
+        {**TASK, "type": "vzstop", "id": "7001", "starttime": 5, "endtime": 6},
         # Denied, also when the type does not show the kind or another member is wrong.
         {**TASK, "type": "vzstart", "id": "7099", "starttime": 50},
         {**TASK, "type": "vzdump", "id": "8099", "starttime": 50},
         {"id": "7099", "starttime": MARK},
+        # No target: a backup of more than one guest can include a denied one.
+        *({**TASK, "type": "vzdump", **target, "starttime": 50} for target in ({"id": ""}, {"id": None}, {})),
         # The target is not proved to be a permitted guest.
         *({**TASK, "type": "imgdel", "id": name, "starttime": 50} for name in ("7099@store-a", "07099", "ct:7099")),
     ],
@@ -202,10 +204,10 @@ SHOWN_BACKUP = {
         ("guest.snapshots", "vm", 8001, {"snapshots": [{"name": "with-ram", "snaptime": 10}]}),
         ("task.list", "node", NODE, {"tasks": [
             {"vmid": 8001, "type": "qmstart", "starttime": 40, "endtime": 41, "status": "failed"},
-            {"type": "vzdump", "starttime": 30, "status": "running"},
+            {"vmid": 7001, "type": "vzdump", "starttime": 30, "status": "running"},
             {"vmid": 8001, "type": "vzdump", "starttime": 20, "endtime": 21, "status": "warnings"},
             {"vmid": 7001, "type": "vzstart", "starttime": 10, "endtime": 11, "status": "ok"},
-            {"type": "aptupdate", "starttime": 5, "endtime": 6, "status": "unknown"},
+            {"vmid": 7001, "type": "vzstop", "starttime": 5, "endtime": 6, "status": "unknown"},
         ]}),
         ("storage.list", "node", NODE, {"storages": [
             {"storage": "store-a", **SHOWN_STORE},
@@ -249,7 +251,7 @@ def test_each_action_gives_only_the_named_members(server, action, kind, target, 
         (SNAPSHOTS, "/lxc/7001/snapshot", [{"snaptime": 1}]),
         (SNAPSHOTS, "/lxc/7001/snapshot", [{"name": "a", "snaptime": MARK}]),
         (TASKS, "/tasks?source=all&limit=500", {}),
-        (TASKS, "/tasks?source=all&limit=500", [{"type": "vzstart", "starttime": 1}]),
+        (TASKS, "/tasks?source=all&limit=500", [{"type": "vzstart", "id": 7001, "starttime": 1}]),
         (TASKS, "/tasks?source=all&limit=500", [{"type": "vzstart", "id": "7001"}]),
         (TASKS, "/tasks?source=all&limit=500", [
             {"type": "vzstart", "id": "7001", "starttime": 1, "endtime": 2, "status": [MARK]},

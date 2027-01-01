@@ -265,17 +265,16 @@ def _task_list(policy: Policy, request: ReadRequest, get: _Get) -> tuple[str, di
     node = str(request.target_id)
     tasks = []
     for row in _rows(get(ReadPath.TASKS, node=node)):
-        target = _text(row.get("id"))
-        shown = {}
-        if target:
-            # Another target, such as a volume, can belong to a denied guest, so its task is left out also.
-            if not _GUEST_ID.fullmatch(target):
-                continue
-            # The type does not always show the kind. A guest ID is unique in the cluster, so check both.
-            if any(policy.is_denied(kind, int(target)) for kind in _KINDS.values()):
-                continue
-            shown["vmid"] = int(target)
-        tasks.append({**shown, **_members(_TASK, row, ("type", "starttime")), "status": _task_status(row)})
+        # A task without one proved guest can include a denied one, so it is left out also. Examples are a
+        # backup of more than one guest, which has no target, and a task for a volume.
+        target = row.get("id")
+        if target is None or not _GUEST_ID.fullmatch(_text(target)):
+            continue
+        # The type does not always show the kind. A guest ID is unique in the cluster, so check both.
+        if any(policy.is_denied(kind, int(target)) for kind in _KINDS.values()):
+            continue
+        shown = _members(_TASK, row, ("type", "starttime"))
+        tasks.append({"vmid": int(target), **shown, "status": _task_status(row)})
     tasks.sort(key=lambda task: task["starttime"], reverse=True)
     return node, {"tasks": tasks[:_MAX_TASKS]}
 

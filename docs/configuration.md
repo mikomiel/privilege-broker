@@ -1958,10 +1958,10 @@ Each of these reads has tier R0: it needs no grant in the policy, only a target 
 - `task.list` gives the latest 100 tasks from the last 500 that PVE returns: `type`, `starttime`,
   `endtime`, `vmid` and `status`, which is `running`, `ok`, `warnings`, `failed` or `unknown`.
   It gives no error text, which can contain a command or an address. It also gives no user and
-  no UPID, because the UPID contains the user. It leaves out each task of a denied guest, and
-  each task with a target that is not a guest ID, because a volume can belong to a denied guest.
-  A task without a target, such as a backup of more than one guest, has no `vmid`. It stays in the
-  list also if it included a denied guest, and names no guest.
+  no UPID, because the UPID contains the user. It shows only tasks of one permitted guest. It
+  leaves out each task of a denied guest and each task that does not name one guest, such as a
+  backup of more than one guest, a task for a volume or a task of the node. Such a task can
+  include a denied guest.
 
 These reads need these PVE privileges. The table comes from knowledge of the PVE API and **was
 not tested with a real PVE API**. The API viewer of your PVE version shows the privileges for each path:
