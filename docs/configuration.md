@@ -1,11 +1,29 @@
 # PVE configuration
 
-The PVE release supplies authorization, approval, certificate signing,
-the agent-side bridge and worker, and the target-side dispatcher with its
-durable claim store and policy-bounded snapshot pruning. The generic
-execution-outcome API is not included yet. Deployment, credentials, TLS and
-consumer cutover remain separate operator decisions. No example grants access
-to a real target.
+This page describes the settings and the behaviour of these parts: the approval
+service, the UniFi provider, the bridge, the worker, the read lane, the target
+dispatcher and notifications. A generic execution-outcome API is not included
+yet. Deployment, credentials and TLS remain decisions of the operator. No
+example grants access to a real target.
+
+New here? Start with [first installation](first-installation.md). The
+[updater](updater.md) has its own page.
+
+| You want to | Read |
+| --- | --- |
+| Say what an agent can request | [Target policy](#target-policy) |
+| Set up the approval service and its proxy | [Approval service](#approval-service), [frontend trust boundary](#frontend-trust-boundary) |
+| Enroll and manage passkeys and admins | [Enrollment and approval](#enrollment-and-approval), [Security page](#security-page-security) |
+| Stop a wrong approval before it is used | [Hold](#hold-after-an-approval), [withdraw an approval](#withdraw-an-approval), [closed state](#closed-state) |
+| Monitor the service | [Readiness](#readiness), [metrics](#metrics), [alerts](#alerts) |
+| Handle an operation with an unknown outcome | [Unknown outcomes](#unknown-outcomes) |
+| Keep the database small or export the audit log | [Retention](#retention-of-pve-requests), [audit retention](#audit-retention), [audit export](#audit-export) |
+| Understand a refused call | [Refusal codes](#refusal-codes), [request limits](#request-limits) |
+| Connect an agent | [Bridge command](#bridge-command), [MCP server](#mcp-server) |
+| Run approved operations | [Worker command](#worker-command), [target dispatcher](#target-dispatcher) |
+| Let an agent read PVE metadata | [Read lane](#read-lane) |
+| Get told about new requests | [Operator notifications](#operator-notifications) |
+| Use UniFi firewall approvals | [UniFi firewall approvals](#unifi-firewall-approvals) |
 
 ## Target policy
 
@@ -1639,7 +1657,7 @@ therefore see a pending request or complete terminal JSON during publication,
 not a partially written result. A failed result write leaves input and keys
 intact and removes its temporary file; it does not publish partial JSON.
 The target dispatcher and its claim store are included. Policy-bounded snapshot
-pruning is included with the dispatcher; the generic outcome API remains OpenSpec task 5.1.
+pruning is included with the dispatcher. A generic outcome API does not exist yet.
 
 #### Leftover keys and temporary files
 
