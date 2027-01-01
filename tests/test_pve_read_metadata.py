@@ -39,6 +39,7 @@ STORE = {"type": "dir", "content": "iso,backup", "total": 9, "used": 4, "avail":
 VOLUME = "store-a:backup/vzdump-lxc-7001-2026_01_01-00_00_00.tar.zst"
 DENIED_VOLUME = VOLUME.replace("7001", "7099")
 PBS_VOLUME = "store-a:backup/vm/8001/2026-01-01T00:00:00Z"
+TASK = {"upid": f"UPID:{NODE}:{MARK}:", "user": f"{MARK}@pve!{MARK}", "node": NODE, "pid": 5, "pstart": 6}
 REPLIES = {
     f"{BASE}/status": {
         "uptime": 60, "cpu": 0, "loadavg": ["0.10", "0.20", "1.00"], "memory": {**SIZES, **FREE}, "swap": SIZES,
@@ -53,6 +54,37 @@ REPLIES = {
     ],
     f"{BASE}/lxc/7001/status/current": {"vmid": 7001, **CT, **FREE},
     f"{BASE}/qemu/8001/status/current": {"vmid": 8001, **VM, "running-qemu": MARK, **FREE},
+    f"{BASE}/lxc/7001/config?current=1": {
+        "digest": MARK, "arch": "amd64", "cores": 2, "cpulimit": "1.5", "memory": "512", "swap": 0, "onboot": 1,
+        "ostype": "debian", "unprivileged": 1, "protection": 0, "tags": "a;b", "hostname": "web",
+        "lxc": [["lxc.environment", MARK]], "net0": MARK, "rootfs": MARK, "mp0": MARK, "features": MARK, **FREE,
+    },
+    f"{BASE}/qemu/8001/config?current=1": {
+        "digest": MARK, "name": "db", "sockets": 1, "cores": 4, "memory": "current=2048", "balloon": 0, "numa": 0,
+        "ostype": "l26", "bios": "ovmf",
+        **dict.fromkeys(["args", "ciuser", "cicustom", "ipconfig0", "smbios1", "vmgenid", "scsi0", "net0"], MARK),
+        **FREE,
+    },
+    f"{BASE}/lxc/7001/snapshot": [
+        {"name": "first", "snaptime": 10, **FREE}, {"name": "second", "snaptime": "20", "parent": "first", **FREE},
+        {"name": "current", "parent": "second", "digest": MARK, "running": 1, **FREE},
+    ],
+    f"{BASE}/qemu/8001/snapshot": [{"name": "with-ram", "snaptime": 10, "vmstate": 1, **FREE}, {"name": "current"}],
+    f"{BASE}/tasks?source=all&limit=500": [
+        {**TASK, "type": "vzdump", "id": "7001", "starttime": 30},
+        {**TASK, "type": "vzstart", "id": "7001", "starttime": 10, "endtime": 11, "status": "OK"},
+        {**TASK, "type": "qmstart", "id": "8001", "starttime": 40, "endtime": 41, "status": f"'{MARK}' failed"},
+        {**TASK, "type": "vzdump", "id": "8001", "starttime": 20, "endtime": 21, "status": "WARNINGS: 2"},
+        {**TASK, "type": "vzstop", "id": "7001", "starttime": 5, "endtime": 6},
+        # Denied, also when the type does not show the kind or another member is wrong.
+        {**TASK, "type": "vzstart", "id": "7099", "starttime": 50},
+        {**TASK, "type": "vzdump", "id": "8099", "starttime": 50},
+        {"id": "7099", "starttime": MARK},
+        # No target: a backup of more than one guest can include a denied one.
+        *({**TASK, "type": "vzdump", **target, "starttime": 50} for target in ({"id": ""}, {"id": None}, {})),
+        # The target is not proved to be a permitted guest.
+        *({**TASK, "type": "imgdel", "id": name, "starttime": 50} for name in ("7099@store-a", "07099", "ct:7099")),
+    ],
     f"{BASE}/storage": [
         {"storage": "store-a", **STORE, "active": 1, "enabled": 1, "shared": 0, **FREE},
         {"storage": "store-b", **STORE, "active": 0, "enabled": 1, "shared": 1},
@@ -81,6 +113,9 @@ REPLIES = {
 }  # fmt: skip
 NODE_STATUS = ReadRequest("node.status", "node", NODE)
 GUESTS = ReadRequest("guest.list", "node", NODE)
+CONFIG = ReadRequest("guest.config", "ct", 7001)
+SNAPSHOTS = ReadRequest("guest.snapshots", "ct", 7001)
+TASKS = ReadRequest("task.list", "node", NODE)
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -155,6 +190,25 @@ SHOWN_BACKUP = {
         }),
         ("guest.status", "ct", 7001, CT),
         ("guest.status", "vm", 8001, VM),
+        ("guest.config", "ct", 7001, {
+            "arch": "amd64", "cores": 2, "cpulimit": 1.5, "memory": 512, "swap": 0, "onboot": True,
+            "ostype": "debian", "unprivileged": True, "protection": False, "tags": "a;b", "hostname": "web",
+        }),
+        ("guest.config", "vm", 8001, {
+            "name": "db", "sockets": 1, "cores": 4, "memory": 2048, "balloon": 0, "numa": False, "ostype": "l26",
+            "bios": "ovmf",
+        }),
+        ("guest.snapshots", "ct", 7001, {"snapshots": [
+            {"name": "first", "snaptime": 10}, {"name": "second", "snaptime": 20, "parent": "first"},
+        ]}),
+        ("guest.snapshots", "vm", 8001, {"snapshots": [{"name": "with-ram", "snaptime": 10}]}),
+        ("task.list", "node", NODE, {"tasks": [
+            {"vmid": 8001, "type": "qmstart", "starttime": 40, "endtime": 41, "status": "failed"},
+            {"vmid": 7001, "type": "vzdump", "starttime": 30, "status": "running"},
+            {"vmid": 8001, "type": "vzdump", "starttime": 20, "endtime": 21, "status": "warnings"},
+            {"vmid": 7001, "type": "vzstart", "starttime": 10, "endtime": 11, "status": "ok"},
+            {"vmid": 7001, "type": "vzstop", "starttime": 5, "endtime": 6, "status": "unknown"},
+        ]}),
         ("storage.list", "node", NODE, {"storages": [
             {"storage": "store-a", **SHOWN_STORE},
             {"storage": "store-b", **SHOWN_STORE, "active": False, "shared": True},
@@ -189,6 +243,22 @@ def test_each_action_gives_only_the_named_members(server, action, kind, target, 
         (GUESTS, "/lxc", [{"status": "running"}]),
         (GUESTS, "/lxc", [{"vmid": "07099", "status": "running"}]),
         (GUESTS, "/lxc", [{"vmid": 7001, "status": "running", "name": {"x": MARK}}]),
+        (CONFIG, "/lxc/7001/config?current=1", []),
+        (CONFIG, "/lxc/7001/config?current=1", {"cores": 1}),
+        (CONFIG, "/lxc/7001/config?current=1", {"digest": "x", "cores": MARK}),
+        (CONFIG, "/lxc/7001/config?current=1", {"digest": "x", "onboot": 2}),
+        (SNAPSHOTS, "/lxc/7001/snapshot", {}),
+        (SNAPSHOTS, "/lxc/7001/snapshot", [{"snaptime": 1}]),
+        (SNAPSHOTS, "/lxc/7001/snapshot", [{"name": "a", "snaptime": MARK}]),
+        (TASKS, "/tasks?source=all&limit=500", {}),
+        (TASKS, "/tasks?source=all&limit=500", [{"type": "vzstart", "id": 7001, "starttime": 1}]),
+        (TASKS, "/tasks?source=all&limit=500", [{"type": "vzstart", "id": "7001"}]),
+        (TASKS, "/tasks?source=all&limit=500", [
+            {"type": "vzstart", "id": "7001", "starttime": 1, "endtime": 2, "status": [MARK]},
+        ]),
+        (TASKS, "/tasks?source=all&limit=500", [
+            {"type": "vzstart", "id": "7001", "starttime": 1, "endtime": 2, "status": None},
+        ]),
         (ReadRequest("storage.list", "node", NODE), "/storage", [{"storage": "a", "content": "", "active": 2}]),
         (ReadRequest("backup.list", "node", NODE), "/storage", [
             {"storage": "../../lxc", "content": "backup", "active": 1, "enabled": 1},
@@ -202,6 +272,7 @@ def test_a_wrong_type_makes_the_read_unavailable(server, request_, path, data) -
 
 def test_a_refused_read_sends_nothing(server) -> None:
     targets = [("guest.status", "ct", 0), ("guest.status", "node", NODE)]
+    targets += [("guest.config", "ct", 0), ("guest.snapshots", "node", NODE), ("task.list", "ct", 7001)]
     targets += [("ct.logs", "ct", 7001), ("ct.logs", "ct", 7099)]
     targets += [("guest.list", "node", name) for name in ("..", "a/b", "a%2fb", "a\nb", "a\n", "")]
     for target in targets:
@@ -221,14 +292,15 @@ def test_the_client_refuses_other_paths_and_parameters(server) -> None:
     assert server.seen == []
 
 
-def test_a_denied_guest_and_an_unknown_guest_give_the_same_result(server) -> None:
+@pytest.mark.parametrize("action", ["guest.status", "guest.config", "guest.snapshots"])
+def test_a_denied_guest_and_an_unknown_guest_give_the_same_result(server, action) -> None:
     def results() -> list:
         found = []
         # Denied, denied, not in the cluster, and in the cluster but of the other kind.
         for kind, guest in (("ct", 7099), ("vm", 8099), ("ct", 7500), ("vm", 7001)):
             server.seen.clear()
             with pytest.raises(ReadError) as caught:
-                read_metadata(POLICY, ReadRequest("guest.status", kind, guest), server.client)
+                read_metadata(POLICY, ReadRequest(action, kind, guest), server.client)
             error = caught.value
             found.append((type(error), error.args, vars(error), error.__cause__, error.__context__, list(server.seen)))
         return found
@@ -261,6 +333,14 @@ def test_a_backup_list_above_its_cap_stops_the_collection(server, member) -> Non
     with pytest.raises(ReadError, match="^PVE_READ_TRUNCATED$"):
         read_metadata(policy, ReadRequest("backup.list", "node", NODE), server.client)
     assert len(server.seen) == 3  # The storages, and only the first two of them.
+
+
+def test_the_task_list_has_a_fixed_length_and_denied_tasks_take_no_place_in_it(server) -> None:
+    rows = [{"type": "vzstart", "id": "7001", "starttime": number} for number in range(150)]
+    denied = [{"type": "vzstart", "id": "7099", "starttime": 1000}] * 200
+    server.replies[f"{BASE}/tasks?source=all&limit=500"] = denied + rows
+    tasks = read_metadata(POLICY, TASKS, server.client)["data"]["tasks"]
+    assert [task["starttime"] for task in tasks] == list(range(149, 49, -1))
 
 
 @pytest.mark.parametrize("wrong", [{"vmid": 7099}, {}], ids=["other", "missing"])
