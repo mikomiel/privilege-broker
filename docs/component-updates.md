@@ -36,6 +36,10 @@ Run this as root in a terminal. The first time, do the steps of [First use](#fir
 - `--with-mcp-server` also installs `bin/privilege-broker-mcp`. An update keeps it if an installed
   version has it.
 - `--from DIRECTORY` uses [copied files](#a-host-without-internet-access) and no network.
+- `--github-token-file FILE` reads an optional read-only GitHub API token from a root-owned regular file with
+  mode `0600` or `0400` and no symlink in its path. The updater sends it only to `https://api.github.com`
+  (default port, no redirects to other hosts) for attestation lookups; release downloads and child tools do
+  not receive it. It cannot be used with `--from`. Without this option, requests are anonymous.
 
 The command shows both versions and asks. After your `y`, it does these steps:
 
@@ -177,7 +181,8 @@ The guides made a real directory at the path of the link. First make sure that
 status 0.
 
 Add the same options to `upgrade` below as for an [update](#update): `--from DIRECTORY` for a host
-without internet access, and `--with-mcp-server` to add the MCP server at the first use, because no
+without internet access, `--github-token-file FILE` for authenticated `api.github.com` attestation
+lookups, and `--with-mcp-server` to add the MCP server at the first use, because no
 installed version has it yet.
 
 Before you start, note the output of `systemctl is-active privilege-broker-worker.service`.
