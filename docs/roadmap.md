@@ -9,7 +9,7 @@ details.
 
 - Finish the MCP server work
   ([#102](https://github.com/mikomiel/privilege-broker/issues/102)).
-- Finish the move of the review and merge automation to merge-guard
+- Finish the move of the review and merge automation to ExactMerge
   ([#87](https://github.com/mikomiel/privilege-broker/issues/87)).
 
 ## Next

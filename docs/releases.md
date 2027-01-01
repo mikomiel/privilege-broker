@@ -48,7 +48,7 @@ changelog section. It then changes the pull request label from
 
 The version tag starts the [release workflow](../.github/workflows/release.yml).
 It uses the shared release actions of
-[merge-guard](https://github.com/mikomiel/merge-guard), pinned to one commit.
+[ExactMerge](https://github.com/mikomiel/exactmerge), pinned to one commit.
 
 - The tag must be exactly `vMAJOR.MINOR.PATCH`. Its commit must be on `main`,
   and its version must match `.release-please-manifest.json` and
