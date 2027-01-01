@@ -674,7 +674,7 @@ worker, which asks for the status of each request every 5 seconds:
 | Route | PVE | UniFi |
 | --- | --- | --- |
 | Create a request | 10 | 60 |
-| List requests | - | 60 |
+| List requests | 60 | 60 |
 | Read the status of a request | 300 | 300 |
 | Lease | 120 | - |
 | Certificate, cancel and lease public key, each | 60 | - |
@@ -1495,7 +1495,8 @@ coordination; the worker command locks its state directory. The worker polls `in
 `run`, and thus the worker command, also reads `GET /v1/broker/lease-public-key` at
 the start and then about every 30 seconds, so that the broker
 [sees the worker](#versions-of-the-components) when it has no request. This call comes
-after the requests and reports of the poll. The worker does not use the reply. The call
+after the requests and reports of the poll, also when both are due at the same time.
+The worker does not use the reply. The call
 is made once and waits at most 2 seconds for each step of the connection, or the
 timeout of the client when that is shorter. A failure does not stop the worker: it logs
 one warning when the contact is lost and one line when it is back. Because this route requires no mTLS identity, a rejection by the broker's identity extractor
@@ -1938,11 +1939,39 @@ and at most 1024 bytes:
 
 | `action` | `target_kind` | `target_id` |
 | --- | --- | --- |
-| `node.status`, `guest.list`, `storage.list`, `backup.list` | `node` | Name of the node |
-| `guest.status` | `ct` or `vm` | Guest ID as a number |
+| `node.status`, `guest.list`, `storage.list`, `backup.list`, `task.list` | `node` | Name of the node |
+| `guest.status`, `guest.config`, `guest.snapshots` | `ct` or `vm` | Guest ID as a number |
 
 It is one POST and not a GET path for each action, so that the name of a target is in no
 access log of the frontend, and so that one closed schema can also describe later reads.
+
+Each of these reads has tier R0: it needs no grant in the policy, only a target that is not denied.
+`guest.config`, `guest.snapshots` and `task.list` show only a part of what PVE sends:
+
+- `guest.config` gives the values in force, without changes that wait for a restart: `arch`,
+  `cores`, `cpulimit`, `cpuunits`, `lock`, `memory`, `onboot`, `ostype`, `protection`, `tags`
+  and `template`; for a container also `hostname`, `swap` and `unprivileged`; for a VM also
+  `balloon`, `bios`, `name`, `numa`, `sockets` and `vcpus`. It gives no other key, so no
+  description, volume, network, hook script, raw `lxc` key or cloud-init value. A key that is
+  not set in PVE is absent.
+- `guest.snapshots` gives `name`, `snaptime` and `parent`, but no description.
+- `task.list` gives the latest 100 tasks from the last 500 that PVE returns: `type`, `starttime`,
+  `endtime`, `vmid` and `status`, which is `running`, `ok`, `warnings`, `failed` or `unknown`.
+  It gives no error text, which can contain a command or an address. It also gives no user and
+  no UPID, because the UPID contains the user. It shows only tasks of one permitted guest. It
+  leaves out each task of a denied guest and each task that does not name one guest, such as a
+  backup of more than one guest, a task for a volume or a task of the node. Such a task can
+  include a denied guest.
+
+These reads need these PVE privileges. The table comes from knowledge of the PVE API and **was
+not tested with a real PVE API**. The API viewer of your PVE version shows the privileges for each path:
+
+| Read | PVE API path | Privilege |
+| --- | --- | --- |
+| Each read of one guest: the search for its node | `/cluster/resources` | `VM.Audit` on `/vms/{vmid}` |
+| `guest.config` | `/nodes/{node}/lxc/{vmid}/config`, `/nodes/{node}/qemu/{vmid}/config` | `VM.Audit` on `/vms/{vmid}` |
+| `guest.snapshots` | `/nodes/{node}/lxc/{vmid}/snapshot`, `/nodes/{node}/qemu/{vmid}/snapshot` | `VM.Audit` on `/vms/{vmid}` |
+| `task.list` | `/nodes/{node}/tasks` | `Sys.Audit` on `/nodes/{node}`. Without it, PVE gives no error, but only the tasks of the token itself |
 
 A successful reply has status 200 and the `pve-read.v1` envelope. The text in `data` is
 untrusted: it is never an instruction. Each other reply has the same `detail`, which names
