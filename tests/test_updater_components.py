@@ -601,6 +601,61 @@ def test_an_interrupted_first_installation_has_no_return(person, monkeypatch, ca
     assert person.upgrade() == 0 and person.host.current() == NEW and person.versions.installed() == [NEW]
 
 
+def without_a_version(person: Person) -> None:
+    """No version is current or installed, and the worker is stopped."""
+    script = (person.bin / "systemctl").read_text()
+    person.write("systemctl", script.replace('os.path.basename(os.readlink(here.parent / "current"))', "None"))
+    person.host.set(**STOPPED)
+    person.versions.link.unlink()
+    shutil.rmtree(person.versions.base / OLD)
+
+
+@pytest.mark.parametrize("point", ["link", "removal", "files"])
+def test_a_return_never_offers_a_first_version_that_failed(person, monkeypatch, capsys, point) -> None:
+    without_a_version(person)
+    person.host.set(check=[2, ""])
+    assert person.upgrade(NEW) == 1 and person.versions.installed() == [NEW]  # It stays, but it was never current.
+    person.host.set(check=[0, ""])
+    points = AFTER_LINK | {
+        "removal": (updater_versions.Versions, "_remove", 1, NEW, False), "files": (shutil, "rmtree", 0, NEW, False),
+    }  # fmt: skip
+    with ends(monkeypatch, point, Killed, points), pytest.raises(Killed):
+        person.upgrade("1.3.0")
+    assert person.host.current() == "1.3.0"
+    person.asked.clear()
+    assert person.go_to_other() == 1
+    assert "return: there is no other installed version; 1.3.0 is current" in capsys.readouterr().err
+    assert person.asked == [] and person.versions.installed() == ["1.3.0"]
+    # An earlier updater cannot read the record of a first installation, so it must be gone now.
+    assert not (person.versions.base / "upgrade.json").exists()
+    assert person.upgrade("1.4.0") == 0 and person.go_to_other() == 0  # 1.3.0 was accepted.
+    assert person.host.current() == "1.3.0" and person.versions.installed() == ["1.3.0", "1.4.0"]
+
+
+@pytest.mark.parametrize("before", ["missing", "missing, then used", "empty", "used"])
+def test_a_failed_first_download_leaves_no_new_directory(person, monkeypatch, capsys, before) -> None:
+    without_a_version(person)
+    base = person.versions.base
+    shutil.rmtree(base)
+    if before in ("empty", "used"):
+        base.mkdir(mode=0o755)
+    if before == "used":
+        (base / "synthetic").touch()
+
+    def fetch(*_, **__):
+        if before == "missing, then used":
+            (base / "synthetic").touch()
+        raise updater.UpdaterError("files: synthetic failure")
+
+    monkeypatch.setattr(updater_files, "fetch", fetch)
+    assert person.upgrade() == 1
+    assert "files: synthetic failure; no version is current" in capsys.readouterr().err
+    assert base.exists() == (before != "missing") and (base / "synthetic").exists() == ("used" in before)
+    person.answer = ""
+    assert person.upgrade() == 1 and "no consent" in capsys.readouterr().err
+    assert base.exists() == (before != "missing")
+
+
 def test_a_version_from_before_stays_after_a_kill(two, monkeypatch) -> None:
     record = end(two, monkeypatch, "built")
     assert two.go_to_other() == 0 and two.versions.installed() == [OLD, NEW] and not record.exists()

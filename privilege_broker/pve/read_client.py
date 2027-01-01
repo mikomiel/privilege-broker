@@ -14,6 +14,7 @@ import socket
 import ssl
 import stat
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
@@ -84,6 +85,49 @@ class _DeadlineSocket(ssl.SSLSocket):
         return count
 
 
+def pinned_context(ca_path: str) -> ssl.SSLContext:
+    """Trust only the authorities in *ca_path*, for :func:`open_connection`."""
+    # Not create_default_context: without a CA file that function trusts the certificates of the system.
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.load_verify_locations(cafile=ca_path)
+    context.sslsocket_class = _DeadlineSocket
+    return context
+
+
+def _connect(host: str, port: int, deadline: float) -> socket.socket:
+    for *_, address in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM):
+        with contextlib.suppress(OSError):
+            return socket.create_connection(address[:2], _remaining(deadline))
+    raise OSError("no address accepts a connection")
+
+
+@contextlib.contextmanager
+def open_connection(
+    host: str, port: int, context: ssl.SSLContext, deadline: float
+) -> Iterator[http.client.HTTPSConnection]:
+    """Connect and verify the server. The limits of ``_DeadlineSocket`` then apply to the reply."""
+    connection = http.client.HTTPSConnection(host, port, context=context)
+    with contextlib.closing(connection), _connect(host, port, deadline) as raw:
+        # Python uses this timeout for the complete handshake, and does not start it again with each byte.
+        raw.settimeout(_remaining(deadline))
+        connection.sock = context.wrap_socket(raw, server_hostname=host)
+        connection.sock.deadline = deadline
+        connection.sock.settimeout(_remaining(deadline))
+        yield connection
+
+
+def read_body(response: http.client.HTTPResponse) -> bytes:
+    """Return the complete body, or raise ``ValueError`` if it is too large or a part is missing."""
+    if (response.length or 0) > _MAX_BODY_BYTES:
+        raise ValueError("oversized reply")
+    body = response.read(_MAX_BODY_BYTES + 1)
+    # After the read, length is the number of declared bytes that did not arrive.
+    if response.length or len(body) > _MAX_BODY_BYTES:
+        raise ValueError("incomplete or oversized reply")
+    return body
+
+
 @dataclass(frozen=True)
 class PveReadClient:
     """The endpoint and the files of the read-only credential. The object does not contain the token.
@@ -110,13 +154,7 @@ class PveReadClient:
         segments = {name: _segment(name, value) for name, value in parameters.items()}
         target = "/api2/json" + ReadPath(path).value.format(**segments)
         headers = {"Authorization": f"PVEAPIToken={self.token()}", "Accept": "application/json"}
-        context = self.tls_context()
-        connection = http.client.HTTPSConnection(self.host, self.port, context=context)
-        with contextlib.closing(connection), self._connect(deadline) as raw:
-            raw.settimeout(_remaining(deadline))
-            connection.sock = context.wrap_socket(raw, server_hostname=self.host)
-            connection.sock.deadline = deadline
-            connection.sock.settimeout(_remaining(deadline))
+        with open_connection(self.host, self.port, self.tls_context(), deadline) as connection:
             connection.request("GET", target, headers=headers)
             # From here the server controls the input, and http.client and json have no closed list of errors:
             # a chunk size can cause OverflowError, and deep JSON RecursionError.
@@ -128,30 +166,16 @@ class PveReadClient:
     @staticmethod
     def _receive(connection: http.client.HTTPSConnection) -> Any:
         with connection.getresponse() as response:
-            if response.status != 200 or (response.length or 0) > _MAX_BODY_BYTES:
+            if response.status != 200:
                 raise ValueError("unusable reply")
-            body = response.read(_MAX_BODY_BYTES + 1)
-            # After the read, length is the number of declared bytes that did not arrive.
-            if response.length or len(body) > _MAX_BODY_BYTES:
-                raise ValueError("incomplete or oversized reply")
+            body = read_body(response)
         document = json.loads(body.decode("utf-8"), object_pairs_hook=unique_names)
         if not isinstance(document, dict) or "data" not in document:
             raise ValueError("reply without data")
         return document["data"]
 
-    def _connect(self, deadline: float) -> socket.socket:
-        for *_, address in socket.getaddrinfo(self.host, self.port, type=socket.SOCK_STREAM):
-            with contextlib.suppress(OSError):
-                return socket.create_connection(address[:2], _remaining(deadline))
-        raise OSError("no address accepts a connection")
-
     def tls_context(self) -> ssl.SSLContext:
-        # Not create_default_context: without a CA file that function trusts the certificates of the system.
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        context.minimum_version = ssl.TLSVersion.TLSv1_2
-        context.load_verify_locations(cafile=self.ca_path)
-        context.sslsocket_class = _DeadlineSocket
-        return context
+        return pinned_context(self.ca_path)
 
     def token(self) -> str:
         descriptor = os.open(self.token_path, _TOKEN_FLAGS)

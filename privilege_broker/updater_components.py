@@ -5,9 +5,10 @@ and builds the new version. ``return`` uses the other one that is installed. Tha
 checks the settings of the worker and of the dispatcher, and only then ``updater_exchange``
 stops something. The dispatcher starts for each SSH session, so it needs no stop. A run
 that finds an exchange that is not complete goes back, does nothing else and fails, so the
-person decides again. The record ``upgrade.json`` exists from before the build until the older
-versions are removed. A run that finds it, and no open exchange, first puts the versions in order,
-so ``return`` finds the version that was the way back, and never one that was not current.
+person decides again. The record ``upgrade.json`` exists from before the build (of a first version:
+from after it) until the older versions are removed. A run that finds it, and no open exchange,
+first puts the versions in order, so ``return`` finds the version that was the way back, and never
+one that was not current.
 
 It imports only the standard library.
 """
@@ -21,7 +22,7 @@ import shlex
 import shutil
 import stat
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 
 from . import updater, updater_exchange, updater_files, updater_storage
@@ -138,6 +139,9 @@ def upgrade(
             _build(versions, version, wanted, source, github_token=token)
             _check(versions, version, name, host)
             _check_dispatcher(versions, version, host)
+            if current is None:  # Another installed version was never accepted, so no return may find it.
+                change = updater_exchange.Change(None, version, version in host.others)
+                updater_exchange._write_record(versions, change, _RECORD)
         try:
             result = updater_exchange.exchange(
                 versions, version, name, current=current, ran=host.ran, before_stop=lambda: _announce_stop(name)
@@ -213,12 +217,20 @@ def _done(result: str, version: str, mcp_server: bool, host: _Host) -> int:
 
 @contextmanager
 def _open(unit: str | None, again: str = "X.Y.Z") -> Iterator[Versions]:
-    """Open the versions. For a first use, show the steps with *again*, the words after ``upgrade``."""
+    """Open the versions. For a first use, show the steps with *again*, the words after ``upgrade``.
+
+    A base that this call created is removed again if it is still empty at the end.
+    """
     if unit is not None and re.fullmatch(updater._UNIT, unit) is None:
         raise UpdaterError("worker: the name of the unit is not valid")
     try:
         with open_versions(_BASE, _LINK) as versions:
-            yield versions
+            try:
+                yield versions
+            finally:
+                if versions.created:
+                    with suppress(OSError):  # It is not empty, or it stays. This must not hide a failure.
+                        os.rmdir(_BASE)
     except NoVersionDirectories as exc:
         name, option = unit or _UNIT, "" if unit is None else f" --worker-unit {shlex.quote(unit)}"
         condition = f'only if "systemctl is-active {name}" says "active" or "activating" before them'

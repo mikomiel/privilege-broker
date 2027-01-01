@@ -875,11 +875,15 @@ def dispatch(
     now: int,
     store: ClaimStore | None = None,
     runner: Runner = _bounded_runner,
+    clock: Callable[[], float] | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """Verify, claim and execute one request; return (exit code, JSON output).
 
     The lease is claimed before the command starts and the terminal state is
     stored, so a replay returns the stored result instead of executing again.
+
+    The claim can wait for the database. With *clock*, the time is read again
+    after the claim, and a lease that expired in the meantime executes nothing.
     """
     try:
         claims = verify_lease(request.lease, public_key, now=now)
@@ -976,6 +980,10 @@ def dispatch(
                 if isinstance(parsed_unknown, dict):
                     unknown = parsed_unknown
             return _uncertain("previous dispatch outcome is unknown; it is never retried", **unknown)
+
+        if clock is not None and claims["expires_at"] < int(clock()):
+            record("FAILED", 1, "", "lease expired before the start")
+            return _refusal("lease expired before the operation could start; nothing was executed")
 
         if request.action == PRUNE_ACTION:
             prune_state, prune_exit, report, errors = prune_snapshots(
@@ -1231,7 +1239,7 @@ def main(
         out.write(json.dumps(output) + "\n")
         out.flush()
         return exit_code
-    exit_code, output = dispatch(request, config, public_key=public_key, now=int(clock()), runner=runner)
+    exit_code, output = dispatch(request, config, public_key=public_key, now=int(clock()), runner=runner, clock=clock)
     out.write(json.dumps(output) + "\n")
     out.flush()
     return exit_code
