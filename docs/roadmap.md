@@ -7,17 +7,38 @@ details.
 
 ## Now
 
-- Finish the MCP server work
+These items are in work. A part that is on `main` is not always in a release.
+
+- Proxmox VE operations without SSH: an executor on each node asks the broker
+  for approved work. The broker routes and an offline core are on `main`. No
+  released part creates such a request yet
+  ([#396](https://github.com/mikomiel/privilege-broker/issues/396),
+  [#397](https://github.com/mikomiel/privilege-broker/issues/397)).
+- Reads without an approval. The service for metadata exists. Diagnostic reads
+  and an MCP server for reads do not
+  ([#398](https://github.com/mikomiel/privilege-broker/issues/398),
+  [#399](https://github.com/mikomiel/privilege-broker/issues/399)).
+- Let a node check the passkey approval itself. A design and prototypes exist. No
+  released code does this yet
+  ([#141](https://github.com/mikomiel/privilege-broker/issues/141)).
+- Clearer failure outcomes in the MCP server, so that an agent knows when it must
+  not repeat a call
   ([#102](https://github.com/mikomiel/privilege-broker/issues/102)).
-- Finish the move of the review and merge automation to merge-guard
-  ([#87](https://github.com/mikomiel/privilege-broker/issues/87)).
 
 ## Next
 
 - Complete the node installation guide and samples
   ([#133](https://github.com/mikomiel/privilege-broker/issues/133)).
-- Let an executor check the passkey approval itself
-  ([#141](https://github.com/mikomiel/privilege-broker/issues/141)).
+- Make updates simpler
+  ([#327](https://github.com/mikomiel/privilege-broker/issues/327)).
+- Raise the minimum Python to 3.13, the default of Debian 13, and support 3.14. A
+  host with an older Python then stays on an earlier release
+  ([#441](https://github.com/mikomiel/privilege-broker/issues/441)).
+- More typed operations, including virtual machines
+  ([#400](https://github.com/mikomiel/privilege-broker/issues/400),
+  [#401](https://github.com/mikomiel/privilege-broker/issues/401),
+  [#402](https://github.com/mikomiel/privilege-broker/issues/402),
+  [#403](https://github.com/mikomiel/privilege-broker/issues/403)).
 
 ## Later
 
@@ -25,10 +46,10 @@ details.
   ([#142](https://github.com/mikomiel/privilege-broker/issues/142)).
 - Change the target policy through a passkey approval
   ([#143](https://github.com/mikomiel/privilege-broker/issues/143)).
+- Approve high-impact operations on a Proxmox VE node
+  ([#404](https://github.com/mikomiel/privilege-broker/issues/404)).
 - Run one registered Ansible operation through an isolated runner
   ([#144](https://github.com/mikomiel/privilege-broker/issues/144)).
-- Delete the backup archives of a removed container
-  ([#145](https://github.com/mikomiel/privilege-broker/issues/145)).
 - Create and rotate generated secrets
   ([#157](https://github.com/mikomiel/privilege-broker/issues/157)).
 - Plan the move to new signature algorithms
