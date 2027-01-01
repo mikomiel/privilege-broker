@@ -163,6 +163,10 @@ decisions always stay with a person
 The project has one maintainer, and support is best effort. The licence lets
 others continue the project.
 
+Ask a question or share an idea in
+[Discussions](https://github.com/mikomiel/privilege-broker/discussions). Report a
+vulnerability only through the private route in [SECURITY.md](SECURITY.md).
+
 See also [contributing](CONTRIBUTING.md), the [code of conduct](CODE_OF_CONDUCT.md)
 and the [roadmap](docs/roadmap.md). Licence: [AGPL-3.0-only](LICENSE). In short,
 if you change the broker and let others use it over a network, you must offer

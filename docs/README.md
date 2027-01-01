@@ -10,6 +10,7 @@ Choose a page by what you want to do.
 | Back up or restore | [Broker database](database.md) |
 | Upgrade it | [Upgrade](upgrading.md), [updater](updater.md), [component updates](component-updates.md) |
 | Understand the security | [Security policy](../SECURITY.md), [architecture](architecture.md), [known limits](architecture.md#known-limits) |
+| Ask a question | [Discussions](https://github.com/mikomiel/privilege-broker/discussions), never for a vulnerability: see the [security policy](../SECURITY.md) |
 | See what comes next | [Roadmap](roadmap.md), [changelog](../CHANGELOG.md) |
 | Contribute | [Contributing](../CONTRIBUTING.md), [code of conduct](../CODE_OF_CONDUCT.md), [releases](releases.md) |
 
