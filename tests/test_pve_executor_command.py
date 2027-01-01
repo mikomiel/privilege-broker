@@ -92,9 +92,13 @@ def test_check_passes_without_creating_db_or_using_network(tmp_path: Path, monke
     assert executor_command.main(["--check"]) == 0
     assert capsys.readouterr() == ("privilege-broker-pve-executor: check passed\n", "")
     assert not (tmp_path / "state").exists()
-    modes: list[bool] = []
+    modes, real_run = [], executor_command._run
     monkeypatch.setattr(executor_command, "_run", lambda config, *, once: modes.append(once))
     assert executor_command.main(["--once"]) == 0 and executor_command.main([]) == 0 and modes == [True, False]
+    from privilege_broker.pve.executor_client import NotSentError
+    monkeypatch.setattr(executor_command, "_run", real_run)
+    monkeypatch.setattr(executor_command, "run_once", lambda **kw: (_ for _ in ()).throw(NotSentError("down")))
+    assert executor_command.main(["--once"]) == 1 and "could not be polled" in capsys.readouterr().err
 
 
 def test_check_accepts_ipv6_loopback_and_existing_wal_db_read_only(tmp_path: Path, monkeypatch) -> None:
@@ -124,6 +128,7 @@ def test_check_accepts_ipv6_loopback_and_existing_wal_db_read_only(tmp_path: Pat
         ("PVE_EXECUTOR_BROKER_URL", "http://broker.example.test:8443"),
         ("PVE_EXECUTOR_BROKER_URL", "https://broker.example.test/path"),
         ("PVE_EXECUTOR_ID", "bad id"),
+        ("PVE_EXECUTOR_ID", "pve_node_a"),
         ("PVE_EXECUTOR_CAPABILITIES", "ct.lifecycle\r\nX: 1"),
         ("PVE_EXECUTOR_CAPABILITIES", "ct.typo"),
         ("PVE_EXECUTOR_CAPABILITIES", "vm.lifecycle"),

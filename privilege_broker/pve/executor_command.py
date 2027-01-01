@@ -8,13 +8,13 @@ from __future__ import annotations
 
 import argparse
 import os
-import re
+import select
 import signal
 import sqlite3
 import ssl
 import sys
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -26,12 +26,12 @@ from .dispatcher import _require_regular_owner, load_lease_public_key
 from .environment import ConfigurationError, Environment, absolute_path, positive_seconds
 from .executor import ExecutionStore, _require_private
 from .executor_backend import PveApiBackend
-from .executor_client import ExecutorClient, broker_address
+from .executor_client import ExecutorCallError, ExecutorClient, broker_address
 from .executor_loop import run_forever, run_once
 from .read_client import PveReadClient, pinned_context
+from .read_policy import _NODE_NAME
 
 _PROGRAM = "privilege-broker-pve-executor"
-_EXECUTOR_ID = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
 # Base-package-safe closed set matching pull.py for the six ct.* actions.
 _SUPPORTED_CAPABILITIES = frozenset({"ct.lifecycle", "ct.snapshot"})
 _STATE_COLUMNS = (
@@ -79,7 +79,7 @@ def _usable(name: str) -> Iterator[None]:
 
 
 def _executor_id(value: str) -> str:
-    if not _EXECUTOR_ID.fullmatch(value):
+    if not _NODE_NAME.fullmatch(value):
         raise ValueError
     return value
 
@@ -109,7 +109,7 @@ def load_configuration(environ: Mapping[str, str]) -> ExecutorConfig:
     seconds = (positive_seconds, "a positive finite number of seconds")
     settings = {
         "broker_address": env.read("PVE_EXECUTOR_BROKER_URL", broker_address, "an https:// URL without a path"),
-        "executor_id": env.read("PVE_EXECUTOR_ID", _executor_id, "1-128 [A-Za-z0-9._-] characters"),
+        "executor_id": env.read("PVE_EXECUTOR_ID", _executor_id, "1-253 [A-Za-z0-9.-] characters"),
         "capabilities": env.read(
             "PVE_EXECUTOR_CAPABILITIES", _capabilities, "comma-separated capability names", default=("ct.lifecycle",)
         ),
@@ -195,13 +195,23 @@ def check_configuration(config: ExecutorConfig) -> None:
 
 
 @contextmanager
-def _stop_on_sigterm() -> Iterator[Callable[[], bool]]:
-    received: list[int] = []
-    previous = signal.signal(signal.SIGTERM, lambda number, frame: received.append(number))
+def _stop_on_sigterm() -> Iterator[tuple[Callable[[], bool], Callable[[float], bool]]]:
+    received, (read_fd, write_fd) = [], os.pipe()
+    os.set_blocking(read_fd, False)
+    os.set_blocking(write_fd, False)
+
+    def _on_signal(number: int, frame: object) -> None:
+        received.append(number)
+        with suppress(OSError):
+            os.write(write_fd, b"\0")
+
+    previous = signal.signal(signal.SIGTERM, _on_signal)
     try:
-        yield lambda: bool(received)
+        yield (lambda: bool(received)), lambda s: bool(received) or bool(select.select([read_fd], [], [], s)[0])
     finally:
         signal.signal(signal.SIGTERM, previous)
+        os.close(read_fd)
+        os.close(write_fd)
 
 
 def _run(config: ExecutorConfig, *, once: bool) -> None:
@@ -227,10 +237,13 @@ def _run(config: ExecutorConfig, *, once: bool) -> None:
             timeout=config.pve_timeout,
         )
         if once:
-            run_once(**cycle)
+            try:
+                run_once(**cycle, raise_on_error=True)
+            except ExecutorCallError:
+                raise StartupError("the broker could not be polled") from None
         else:
-            with _stop_on_sigterm() as stopping:
-                run_forever(poll_interval=config.poll_interval, stopping=stopping, **cycle)
+            with _stop_on_sigterm() as (stopping, wait_stop):
+                run_forever(poll_interval=config.poll_interval, stopping=stopping, wait_stop=wait_stop, **cycle)
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -7,12 +7,20 @@ import socket
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from privilege_broker.core.canonical import canonical_json, sha256
 from privilege_broker.core.signing import SigningKey
 from privilege_broker.pve.common import Policy
 from privilege_broker.pve.executor import ExecutionStore, accept_grant
 from privilege_broker.pve.executor_backend import PveApiError, TaskOutcome
-from privilege_broker.pve.executor_client import Candidate, ClaimOutcomeUnknownError, Work
+from privilege_broker.pve.executor_client import (
+    BrokerRefusedError,
+    Candidate,
+    ClaimOutcomeUnknownError,
+    NotSentError,
+    Work,
+)
 from privilege_broker.pve.executor_loop import run_forever, run_once, sd_notify
 from privilege_broker.pve.grant import PveGrant, sign_grant
 
@@ -39,10 +47,12 @@ def _candidate() -> Candidate:
 
 
 class _Client:
-    def __init__(self, work: Work, reply: bytes | Exception, proposal: dict = PROPOSAL) -> None:
+    def __init__(self, work: Work | Exception, reply: bytes | Exception, proposal=PROPOSAL) -> None:
         self.work_item, self.reply, self.proposal, self.claimed, self.results = work, reply, proposal, [], []
 
     def work(self) -> Work:
+        if isinstance(self.work_item, Exception):
+            raise self.work_item
         return self.work_item
 
     def claim(self, request_id: str) -> bytes:
@@ -52,6 +62,8 @@ class _Client:
         return self.reply
 
     def recovery(self, request_id: str) -> tuple[dict, bool]:
+        if isinstance(self.proposal, Exception):
+            raise self.proposal
         return self.proposal, True
 
     def result(self, request_id: str, state: str, code: str) -> None:
@@ -61,8 +73,7 @@ class _Client:
 class _Backend:
     def __init__(self, locality: list[bool | Exception], *, res: object = OK_RESULT) -> None:
         self.locality, self.res, self.dispatched, self.reconciled = list(locality), res, [], []
-        self.poll_args: tuple[str, int] | None = None
-        self.read_back_args: tuple[str, int, str | None] | None = None
+        self.poll_args = self.read_back_args = None
 
     def is_local(self, node: str, target_kind: str, target_id: int) -> bool:
         item = self.locality.pop(0) if self.locality else False
@@ -146,22 +157,40 @@ def test_crash_recovery_and_dispatch_result_passthrough(tmp_path: Path) -> None:
     _run(tmp_path, "d", cd, bd, "node-a")
     assert be.dispatched == bl.dispatched == cl.results == []
     assert ce.results == [(REQ, "FAILED", "EXPIRED")] and cd.results == [(REQ, "UNCERTAIN", "DISPATCH_UNKNOWN")]
+    bad_rec = [
+        ("dm", BrokerRefusedError(409, "digest_mismatch"), lambda s: s.claim(acc, NOW), "NO_UPID_AFTER_CLAIM"),
+        ("vm", PROPOSAL | {"action": "vm.reboot"}, prep_d, "UNSUPPORTED_ACTION"),
+    ]
+    for name, prop, prep, code in bad_rec:
+        cr, br = _Client(Work((), (REQ,)), _reply("node-a"), prop), _Backend([])
+        _run(tmp_path, name, cr, br, "node-a", later, prep)
+        assert cr.results == [(REQ, "UNCERTAIN", code)] and br.reconciled == []
 
 
-def test_run_forever_and_sd_notify(tmp_path: Path) -> None:
-    sock_path = tmp_path / "notify.sock"
+def test_run_forever_sd_notify_and_error_handling(tmp_path: Path) -> None:
+    with ExecutionStore(tmp_path / "err.db") as store:
+        kw = dict(client=_Client(NotSentError("x"), b""), backend=_Backend([]), store=store,
+                  policy=POLICY, executor_id="node-a", public_key=PUB, node="node-a", timeout=5.0)
+        assert run_once(**kw) is False
+        with pytest.raises(NotSentError):
+            run_once(**kw, raise_on_error=True)
+    cs, bs = _Client(Work((_candidate(), _candidate()), ()), _reply("node-a")), _Backend([True, True])
+    with ExecutionStore(tmp_path / "stop.db") as store:
+        run_once(client=cs, backend=bs, store=store, policy=POLICY, executor_id="node-a",
+                 public_key=PUB, node="node-a", timeout=5.0, stopping=lambda: True)
+    assert cs.claimed == bs.dispatched == []
+    sock_path, events, calls, waits = tmp_path / "notify.sock", [], [False, True], []
     with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as receiver:
         receiver.bind(str(sock_path))
         receiver.settimeout(1.0)
         assert sd_notify("READY=1", environ={"NOTIFY_SOCKET": str(sock_path)}) is True
         assert receiver.recv(64) == b"READY=1"
-    events, calls = [], [False, True]
     assert sd_notify("READY=1", environ={}) is False
     with ExecutionStore(tmp_path / "loop.db") as store:
         run_forever(
-            poll_interval=0.01, stopping=lambda: calls.pop(0) if calls else True, sleep=lambda _: None,
-            notify=lambda m: events.append(m) or True, client=_Client(Work((), ()), _reply("node-a")),
-            backend=_Backend([]), store=store, policy=POLICY, executor_id="node-a",
-            public_key=PUB, node="node-a", timeout=5.0,
+            poll_interval=0.01, stopping=lambda: calls.pop(0) if calls else True,
+            notify=lambda m: events.append(m) or True, wait_stop=lambda s: waits.append(s) or True,
+            client=_Client(Work((), ()), _reply("node-a")), backend=_Backend([]),
+            store=store, policy=POLICY, executor_id="node-a", public_key=PUB, node="node-a", timeout=5.0,
         )
-    assert events == ["READY=1", "WATCHDOG=1", "STOPPING=1"]
+    assert events == ["READY=1", "WATCHDOG=1", "STOPPING=1"] and waits == [0.01]

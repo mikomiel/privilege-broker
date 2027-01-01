@@ -14,10 +14,10 @@ from collections.abc import Callable, Mapping
 from contextlib import suppress
 from typing import Any
 
-from .common import Policy
+from .common import TYPED_ACTIONS, Policy
 from .executor import ExecutionStore, accept_grant
 from .executor_backend import PveApiBackend, PveApiError, TaskOutcome
-from .executor_client import Candidate, ExecutorCallError, ExecutorClient
+from .executor_client import BrokerRefusedError, Candidate, ExecutorCallError, ExecutorClient
 from .grant import GrantError
 
 _TERMINAL = frozenset({"SUCCEEDED", "FAILED", "REFUSED", "UNCERTAIN"})
@@ -43,8 +43,12 @@ def _finish(client: ExecutorClient, store: ExecutionStore, req_id: str, state: s
 
 
 def _recover_one(req_id: str, *, client: ExecutorClient, backend: PveApiBackend, store: ExecutionStore, clock) -> None:
+    proposal: dict[str, Any] | None = None
     try:
         proposal, _ = client.recovery(req_id)
+    except BrokerRefusedError as err:
+        if (err.status, err.code) != (409, "digest_mismatch"):
+            return
     except ExecutorCallError:
         return
     row = store.recover(req_id, int(clock()))
@@ -56,8 +60,12 @@ def _recover_one(req_id: str, *, client: ExecutorClient, backend: PveApiBackend,
     if state in _TERMINAL:
         with suppress(ExecutorCallError):
             client.result(req_id, state, row["result_code"])
-    elif state == "DISPATCHED":
-        outcome = backend.reconcile_task(row["upid"], action=proposal["action"])
+    elif state == "DISPATCHED" and proposal is not None:
+        action = proposal["action"]
+        if action not in TYPED_ACTIONS:
+            _finish(client, store, req_id, "UNCERTAIN", "UNSUPPORTED_ACTION", int(clock()))
+            return
+        outcome = backend.reconcile_task(row["upid"], action=action)
         if outcome.code != "TASK_STILL_RUNNING":
             _finish(client, store, req_id, outcome.state, outcome.code, int(clock()))
 
@@ -121,30 +129,40 @@ def _run_candidate(
 def run_once(
     *, client: ExecutorClient, backend: PveApiBackend, store: ExecutionStore, policy: Policy,
     executor_id: str, public_key: Any, node: str, timeout: float, clock: Callable[[], float] = time.time,
-) -> None:
-    """Run one recovery and candidate poll cycle; network errors skip safely."""
+    stopping: Callable[[], bool] = lambda: False, raise_on_error: bool = False,
+) -> bool:
+    """Run one recovery and candidate poll cycle; return whether ``work()`` succeeded."""
     try:
         work = client.work()
     except ExecutorCallError:
-        return
+        if raise_on_error:
+            raise
+        return False
     for request_id in work.recover_ids:
+        if stopping():
+            return True
         _recover_one(request_id, client=client, backend=backend, store=store, clock=clock)
     for candidate in work.candidates:
+        if stopping():
+            return True
         _run_candidate(
             candidate, client=client, backend=backend, store=store, policy=policy,
             executor_id=executor_id, public_key=public_key, node=node, timeout=timeout, clock=clock,
         )
+    return True
 
 
-def run_forever(*, poll_interval: float, stopping: Callable[[], bool],
-                notify: Callable[[str], bool] = sd_notify, sleep=time.sleep, **cycle_kwargs: Any) -> None:
+def run_forever(
+    *, poll_interval: float, stopping: Callable[[], bool], notify: Callable[[str], bool] = sd_notify,
+    sleep=time.sleep, wait_stop: Callable[[float], bool] | None = None, **cycle_kwargs: Any,
+) -> None:
     """Poll sequentially until *stopping()* is true, sending systemd notifications."""
     notify("READY=1")
     try:
         while not stopping():
-            run_once(**cycle_kwargs)
+            run_once(**cycle_kwargs, stopping=stopping)
             notify("WATCHDOG=1")
             if not stopping():
-                sleep(poll_interval)
+                wait_stop(poll_interval) if wait_stop is not None else sleep(poll_interval)
     finally:
         notify("STOPPING=1")
