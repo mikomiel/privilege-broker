@@ -5,9 +5,11 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -76,10 +78,10 @@ class Person:
         self.on_question()
         return self.answer
 
-    def fetch(self, version, architecture, wanted, parent, source) -> Path:
+    def fetch(self, version, architecture, wanted, parent, source, *, github_token=None) -> Path:
         assert not list(self.versions.base.glob("files-*")) and os.environ["HOME"] == parent
         self.wanted.append((version, architecture, wanted))
-        self.source = source
+        self.source, self.github_token = source, github_token
         self.on_fetch()
         return Path(shutil.copytree(self.versions.files, f"{parent}/files-new"))
 
@@ -241,7 +243,7 @@ def test_a_failed_check_of_a_return_names_the_way_by_hand(two, capsys, reply, re
 
 
 def test_an_interrupted_download_stops_nothing(person, capsys, monkeypatch) -> None:
-    def fetch(*_):
+    def fetch(*_, **__):
         raise KeyboardInterrupt
 
     monkeypatch.setattr(updater_files, "fetch", fetch)
@@ -258,6 +260,30 @@ def test_a_check_that_cannot_run_is_not_a_passed_check(person, capsys, change, r
     output = capsys.readouterr().out
     assert f"does NOT run, because it cannot repeat these settings of {UNIT}: {reason}\n" in output
     assert SECRET not in output and not (person.bin / "check").exists()
+
+
+def test_upgrade_with_github_token_file(person, tmp_path, capsys, monkeypatch) -> None:
+    token, token_file = "ghp_synthUpgradeToken", tmp_path / "github-token"
+    token_file.write_text(f"{token}\n")
+    token_file.chmod(0o600)
+    above = SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_uid=os.getuid())
+    monkeypatch.setattr(updater_files, "_ROOT_UID", os.getuid())
+    monkeypatch.setattr(updater_files, "_status", lambda p: above if p in tmp_path.parents else os.lstat(p))
+    assert person.upgrade(NEW, "--github-token-file", str(token_file)) == 0
+    output = capsys.readouterr()
+    assert person.github_token == token and token not in output.out + output.err
+    assert all(token not in value for value in os.environ.values())
+
+
+def test_upgrade_refuses_token_file_with_from_or_bad_mode(person, tmp_path, capsys, monkeypatch) -> None:
+    token_file = tmp_path / "github-token"
+    token_file.write_text("ghp_synthUpgradeToken\n")
+    token_file.chmod(0o644)
+    above = SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_uid=os.getuid())
+    monkeypatch.setattr(updater_files, "_ROOT_UID", os.getuid())
+    monkeypatch.setattr(updater_files, "_status", lambda p: above if p in tmp_path.parents else os.lstat(p))
+    refused(person, capsys, "--from", NEW, "--from", str(tmp_path), "--github-token-file", str(token_file))
+    refused(person, capsys, "github token:", NEW, "--github-token-file", str(token_file))
 
 
 def test_an_account_with_the_name_no_is_repeated(person) -> None:
@@ -372,6 +398,9 @@ def test_a_first_version_needs_the_link_path_and_a_stopped_worker(person, capsys
     assert person.upgrade(NEW, *options) == 1
     words = f"{NEW} --from '{tmp_path}/my files' --with-mcp-server --worker-unit my-worker.service"
     assert f"  run upgrade {words}\n" in capsys.readouterr().err
+    monkeypatch.setattr(updater_files, "_read_github_token", lambda path: "ghp_synthValue")
+    assert person.upgrade(NEW, "--github-token-file", "/etc/token") == 1
+    assert f"  run upgrade {NEW} --github-token-file /etc/token" in capsys.readouterr().err
     assert person.upgrade(NEW, "--from", "files\x1b[2J") == 1  # No quoting makes it safe on a terminal.
     error = capsys.readouterr().err
     assert "upgrade: the path of --from has a character that a terminal cannot show" in error and "\x1b" not in error

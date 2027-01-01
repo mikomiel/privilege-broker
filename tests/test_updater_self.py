@@ -199,6 +199,28 @@ def test_a_wrong_attestation_is_refused_before_the_build(person, capsys) -> None
     assert os.listdir(person.host.base) == [OLD]  # Also no log of the fake Python.
 
 
+def test_self_upgrade_with_github_token_file(person, tmp_path, capsys) -> None:
+    token, token_file = "ghp_synthSelfToken", tmp_path / "github-token"
+    token_file.write_text(f"{token}\n")
+    token_file.chmod(0o600)
+    assert person.run(NEW, "--github-token-file", str(token_file)) == 0
+    output = capsys.readouterr()
+    assert token not in output.out + output.err
+    api = [req for req in person.release.requests if "/attestations/" in req.full_url]
+    files = [req for req in person.release.requests if req.full_url.endswith(WHEEL)]
+    assert api and all(req.get_header("Authorization") == f"Bearer {token}" for req in api)
+    assert files and not any(req.has_header("Authorization") for req in files)
+
+
+def test_self_upgrade_refuses_token_file_with_return_or_from(person, tmp_path, capsys) -> None:
+    token_file = tmp_path / "github-token"
+    token_file.write_text("ghp_synthSelfToken\n")
+    token_file.chmod(0o600)
+    person.refused(capsys, "--github-token-file", "--return", "--github-token-file", str(token_file))
+    src = str(person.release.source)
+    person.refused(capsys, "--github-token-file", NEW, "--from", src, "--github-token-file", str(token_file))
+
+
 @pytest.mark.parametrize(("program", "reason"), [
     ("import sys; sys.exit('broken')", "status 1: broken"), ("print('1.3.0')", "does not answer --version"),
 ])  # fmt: skip

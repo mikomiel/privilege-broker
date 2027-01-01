@@ -113,7 +113,7 @@ def test_the_guide_uses_the_cosign_of_the_tests() -> None:
 
 def test_the_guide_checks_with_the_values_of_the_unit(monkeypatch) -> None:
     calls = []
-    monkeypatch.setattr(updater, "check", lambda pin, container, notice: calls.append((pin, container)) or 0)
+    monkeypatch.setattr(updater, "check", lambda pin, container, notice, **_: calls.append((pin, container)) or 0)
     (command,) = re.findall(r"^\S*/bin/privilege-broker-updater (check (?:.*\\\n)*.*)$", GUIDE, re.MULTILINE)
     assert updater.main(shlex.split(command.replace("\\\n", ""))) == 0
     arguments = _arguments()
