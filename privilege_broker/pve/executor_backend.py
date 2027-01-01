@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import time
 from contextlib import suppress
 from dataclasses import dataclass
@@ -27,6 +28,8 @@ _STATUS_VERBS = {
     "ct.reboot": ("reboot", "running"), "ct.shutdown": ("shutdown", "stopped"),
 }
 _SECONDS_PER_DAY = 86400
+_INT_RE = re.compile(r"0|[1-9][0-9]{0,18}")
+_NUM_RE = re.compile(r"[0-9]{1,18}(?:\.[0-9]{1,18})?")
 
 
 class PveApiError(RuntimeError):
@@ -73,6 +76,22 @@ def snapshot_name_for(lease_or_request_id: str) -> str:
     return f"broker-{lease_or_request_id.replace('-', '')[:12]}"
 
 
+def _pve_int(value: Any) -> int:
+    if isinstance(value, str) and _INT_RE.fullmatch(value):
+        value = int(value)
+    if type(value) is not int or not 0 <= value < 2**63:
+        raise PveApiError("the local PVE API returned an invalid integer")
+    return value
+
+
+def _pve_number(value: Any) -> int | float:
+    if isinstance(value, str) and _NUM_RE.fullmatch(value):
+        value = float(value)
+    if type(value) is float and math.isfinite(value) and value >= 0:
+        return value
+    return _pve_int(value)
+
+
 def _require_upid(value: object) -> str:
     if not isinstance(value, str) or not _UPID_RE.match(value):
         raise PveApiError("the PVE API returned no valid task ID")
@@ -113,7 +132,10 @@ class PveApiBackend:
 
     def _snapshots(self, target_id: int, deadline: float) -> list[dict[str, Any]]:
         data = self._request("GET", f"/nodes/{self._node}/lxc/{target_id}/snapshot", deadline=deadline)
-        if not isinstance(data, list) or not all(isinstance(row, dict) for row in data):
+        valid = isinstance(data, list) and all(
+            isinstance(row, dict) and isinstance(row.get("name"), str) and bool(row["name"]) for row in data
+        )
+        if not valid:
             raise PveApiError("the local PVE API returned an invalid snapshot list")
         return data
 
@@ -122,9 +144,15 @@ class PveApiBackend:
         if target_kind != "ct" or type(target_id) is not int or target_id < 1 or node != self._node:
             return False
         data = self._request("GET", f"/nodes/{node}/lxc", deadline=time.monotonic() + self._timeout)
-        if not isinstance(data, list) or not all(isinstance(r, dict) and type(r.get("vmid")) is int for r in data):
+        if not isinstance(data, list) or not all(isinstance(r, dict) for r in data):
             raise PveApiError("the local PVE API returned an invalid guest list")
-        return any(r["vmid"] == target_id for r in data)
+        vmids: set[int] = set()
+        for row in data:
+            vmid = _pve_int(row.get("vmid"))
+            if vmid < 1:
+                raise PveApiError("the local PVE API returned an invalid guest ID")
+            vmids.add(vmid)
+        return target_id in vmids
 
     def dispatch(
         self, action: str, target_id: int, lease_or_request_id: str, retention_days: int = 7,
@@ -152,13 +180,14 @@ class PveApiBackend:
         if type(retention_days) is not int or retention_days < 1:
             raise ValueError("retention_days must be a positive integer")
         cutoff = (time.time() if now is None else now) - retention_days * _SECONDS_PER_DAY
-        expired = [
-            (stamp, name) for row in self._snapshots(target_id, deadline)
-            if isinstance(name := row.get("name"), str) and _SNAPSHOT_NAME_RE.fullmatch(name)
-            and not isinstance(stamp := row.get("snaptime"), bool)
-            and (isinstance(stamp, int) or (isinstance(stamp, float) and math.isfinite(stamp)))
-            and stamp < cutoff
-        ]
+        expired: list[tuple[int | float, str]] = []
+        for row in self._snapshots(target_id, deadline):
+            name = row["name"]
+            if not _SNAPSHOT_NAME_RE.fullmatch(name):
+                continue
+            stamp = _pve_number(row.get("snaptime"))
+            if stamp < cutoff:
+                expired.append((stamp, name))
         if not expired:
             return None
         oldest = min(expired)[1]

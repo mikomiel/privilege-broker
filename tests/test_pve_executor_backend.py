@@ -103,7 +103,7 @@ def test_snapshot_prune_deletes_only_oldest_expired_broker_snapshot(pve_server) 
     rows = [
         {"name": "current"}, {"name": "manual-old", "snaptime": NOW - 99 * 86400},
         {"name": "broker-bbbbbbbbbbbb", "snaptime": NOW - 10 * 86400},
-        {"name": "broker-aaaaaaaaaaaa", "snaptime": NOW - 12 * 86400},
+        {"name": "broker-aaaaaaaaaaaa", "snaptime": str(NOW - 12 * 86400)},
         {"name": "broker-cccccccccccc", "snaptime": NOW - 2 * 86400},
     ]
     pve_server.respond = lambda m, p, b: _json(rows) if m == "GET" else _json(UPID)
@@ -118,16 +118,24 @@ def test_snapshot_prune_deletes_only_oldest_expired_broker_snapshot(pve_server) 
     pve_server.respond = lambda m, p, b: _json([{"name": "manual-old", "snaptime": NOW - 99 * 86400}])
     assert backend.dispatch("ct.snapshot_prune", 7001, REQ_ID, retention_days=7, now=NOW) is None
     assert len(pve_server.calls) == 1
+    for bad_stamp in ("bad", None):
+        bad_rows = [{"name": "broker-aaaaaaaaaaaa", "snaptime": bad_stamp}]
+        pve_server.respond = lambda m, p, b, r=bad_rows: _json(r)
+        with pytest.raises(PveApiError):
+            backend.dispatch("ct.snapshot_prune", 7001, REQ_ID, retention_days=7, now=NOW)
 
 
 def test_is_local_checks_ct_and_raises_on_probe_error(pve_server) -> None:
     backend = _backend(pve_server)
-    pve_server.respond = lambda m, p, b: _json([{"vmid": 7001}])
-    assert backend.is_local(NODE, "ct", 7001) is True
-    assert not backend.is_local(NODE, "ct", 7002) and not backend.is_local(NODE, "vm", 7001)
-    assert not backend.is_local("other-node", "ct", 7001)
+    for good in ([{"vmid": 7001}], [{"vmid": "7001"}]):
+        pve_server.respond = lambda m, p, b, g=good: _json(g)
+        assert backend.is_local(NODE, "ct", 7001) is True
+        assert not backend.is_local(NODE, "ct", 7002) and not backend.is_local(NODE, "vm", 7001)
+        assert not backend.is_local("other-node", "ct", 7001)
     for reply in (
         (200, {}, b'{"data":[{"vmid":7001}],"data":[]}'),
+        _json([{"vmid": "abc"}]),
+        _json([{"vmid": 0}]),
         _json([{"vmid": True}]),
         _json({"error": "nope"}, 500),
     ):
@@ -187,6 +195,9 @@ def test_poll_reconcile_and_read_back(pve_server) -> None:
     assert backend.read_back("ct.snapshot_prune", 7001, snapshot_name=SNAP) is False
     other = snapshot_name_for("11111111-1111-4000-8000-000000000002")
     assert backend.read_back("ct.snapshot_prune", 7001, snapshot_name=other) is True
+    for bad_rows in ([{}], [{"name": None}], [{"name": ""}]):
+        pve_server.respond = lambda m, p, b, r=bad_rows: _json(r)
+        assert backend.read_back("ct.snapshot_prune", 7001, snapshot_name=other) is False
 
 
 def test_execution_store_rejects_conflicting_reports_and_url_validation(tmp_path: Path) -> None:
