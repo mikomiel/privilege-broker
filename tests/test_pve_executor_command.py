@@ -78,7 +78,7 @@ def test_version_and_argument_errors(capsys: pytest.CaptureFixture[str]) -> None
     with pytest.raises(SystemExit) as caught:
         executor_command.main(["--version"])
     assert caught.value.code == 0 and capsys.readouterr().out.strip() == package_version()
-    for bad_args in ([], ["--unknown"], ["--once"]):
+    for bad_args in (["--unknown"], ["--check", "--once"]):
         with pytest.raises(SystemExit) as caught:
             executor_command.main(bad_args)
         assert caught.value.code == 2
@@ -92,6 +92,13 @@ def test_check_passes_without_creating_db_or_using_network(tmp_path: Path, monke
     assert executor_command.main(["--check"]) == 0
     assert capsys.readouterr() == ("privilege-broker-pve-executor: check passed\n", "")
     assert not (tmp_path / "state").exists()
+    modes, real_run = [], executor_command._run
+    monkeypatch.setattr(executor_command, "_run", lambda config, *, once: modes.append(once))
+    assert executor_command.main(["--once"]) == 0 and executor_command.main([]) == 0 and modes == [True, False]
+    from privilege_broker.pve.executor_client import NotSentError
+    monkeypatch.setattr(executor_command, "_run", real_run)
+    monkeypatch.setattr(executor_command, "run_once", lambda **kw: (_ for _ in ()).throw(NotSentError("down")))
+    assert executor_command.main(["--once"]) == 1 and "could not be polled" in capsys.readouterr().err
 
 
 def test_check_accepts_ipv6_loopback_and_existing_wal_db_read_only(tmp_path: Path, monkeypatch) -> None:
@@ -121,6 +128,7 @@ def test_check_accepts_ipv6_loopback_and_existing_wal_db_read_only(tmp_path: Pat
         ("PVE_EXECUTOR_BROKER_URL", "http://broker.example.test:8443"),
         ("PVE_EXECUTOR_BROKER_URL", "https://broker.example.test/path"),
         ("PVE_EXECUTOR_ID", "bad id"),
+        ("PVE_EXECUTOR_ID", "pve_node_a"),
         ("PVE_EXECUTOR_CAPABILITIES", "ct.lifecycle\r\nX: 1"),
         ("PVE_EXECUTOR_CAPABILITIES", "ct.typo"),
         ("PVE_EXECUTOR_CAPABILITIES", "vm.lifecycle"),
@@ -219,6 +227,17 @@ def test_non_ed25519_key_and_bad_state_db_are_rejected(tmp_path: Path, monkeypat
     monkeypatch.setenv("PVE_EXECUTOR_STATE_DB", str(link_db))
     assert executor_command.main(["--check"]) == 1 and "PVE_EXECUTOR_STATE_DB" in capsys.readouterr().err
 
+    import sqlite3
+    for fname, pk in (("no-pk.sqlite3", ""), ("comp-pk.sqlite3", ", PRIMARY KEY (request_id, executor)")):
+        bad_db = db_path.with_name(fname)
+        with sqlite3.connect(bad_db) as conn:
+            conn.execute(
+                "CREATE TABLE executions (request_id TEXT, arguments_digest TEXT, executor TEXT, "
+                f"issued_at INT, expires_at INT, state TEXT, upid TEXT, result_code TEXT, updated_at INT{pk})"
+            )
+        os.chmod(bad_db, 0o600)
+        monkeypatch.setenv("PVE_EXECUTOR_STATE_DB", str(bad_db))
+        assert executor_command.main(["--check"]) == 1 and "PVE_EXECUTOR_STATE_DB" in capsys.readouterr().err
 
 def test_executor_command_needs_no_server_package() -> None:
     server = ("fastapi", "pydantic", "slowapi", "starlette", "uvicorn", "webauthn")

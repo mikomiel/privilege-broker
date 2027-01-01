@@ -1,19 +1,20 @@
-"""Command that validates configuration of the API-only PVE pull executor.
+"""Command that validates and runs the API-only PVE pull executor.
 
-Only ``--version`` and side-effect-free ``--check`` are implemented in this release.
-Configuration comes from the environment only; nothing listens or connects over the network.
+Supports ``--version``, side-effect-free ``--check``, ``--once`` and the daemon loop.
+Configuration comes from the environment only; nothing listens on a network port.
 """
 
 from __future__ import annotations
 
 import argparse
 import os
-import re
+import select
+import signal
 import sqlite3
 import ssl
 import sys
-from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -24,11 +25,13 @@ from .common import load_policy
 from .dispatcher import _require_regular_owner, load_lease_public_key
 from .environment import ConfigurationError, Environment, absolute_path, positive_seconds
 from .executor import ExecutionStore, _require_private
-from .executor_client import ExecutorClient, broker_address
+from .executor_backend import PveApiBackend
+from .executor_client import ExecutorCallError, ExecutorClient, broker_address
+from .executor_loop import run_forever, run_once
 from .read_client import PveReadClient, pinned_context
+from .read_policy import _NODE_NAME
 
 _PROGRAM = "privilege-broker-pve-executor"
-_EXECUTOR_ID = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
 # Base-package-safe closed set matching pull.py for the six ct.* actions.
 _SUPPORTED_CAPABILITIES = frozenset({"ct.lifecycle", "ct.snapshot"})
 _STATE_COLUMNS = (
@@ -76,7 +79,7 @@ def _usable(name: str) -> Iterator[None]:
 
 
 def _executor_id(value: str) -> str:
-    if not _EXECUTOR_ID.fullmatch(value):
+    if not _NODE_NAME.fullmatch(value):
         raise ValueError
     return value
 
@@ -106,7 +109,7 @@ def load_configuration(environ: Mapping[str, str]) -> ExecutorConfig:
     seconds = (positive_seconds, "a positive finite number of seconds")
     settings = {
         "broker_address": env.read("PVE_EXECUTOR_BROKER_URL", broker_address, "an https:// URL without a path"),
-        "executor_id": env.read("PVE_EXECUTOR_ID", _executor_id, "1-128 [A-Za-z0-9._-] characters"),
+        "executor_id": env.read("PVE_EXECUTOR_ID", _executor_id, "1-253 [A-Za-z0-9.-] characters"),
         "capabilities": env.read(
             "PVE_EXECUTOR_CAPABILITIES", _capabilities, "comma-separated capability names", default=("ct.lifecycle",)
         ),
@@ -159,7 +162,17 @@ def _check_state_db(path: Path) -> None:
     except FileNotFoundError:
         return
     with ExecutionStore.copy_in_memory(path) as store:
-        store._connection.execute(f"SELECT {_STATE_COLUMNS} FROM executions LIMIT 0")
+        conn = store._connection
+        conn.execute(f"SELECT {_STATE_COLUMNS} FROM executions LIMIT 0")
+        has_pk = [r[1] for r in conn.execute("PRAGMA table_info(executions)") if r[5]] == ["request_id"]
+        has_unique = any(
+            row[2] and not row[4]
+            and [c[2] for c in conn.execute(f'PRAGMA index_info("{row[1].replace(chr(34), chr(34) * 2)}")')]
+            == ["request_id"]
+            for row in conn.execute("PRAGMA index_list(executions)").fetchall()
+        )
+        if not (has_pk or has_unique):
+            raise sqlite3.DatabaseError("executions.request_id must be PRIMARY KEY or UNIQUE")
 
 
 def check_configuration(config: ExecutorConfig) -> None:
@@ -181,24 +194,83 @@ def check_configuration(config: ExecutorConfig) -> None:
         _check_state_db(Path(config.state_db))
 
 
+@contextmanager
+def _stop_on_sigterm() -> Iterator[tuple[Callable[[], bool], Callable[[float], bool]]]:
+    received, (read_fd, write_fd) = [], os.pipe()
+    os.set_blocking(read_fd, False)
+    os.set_blocking(write_fd, False)
+
+    def _on_signal(number: int, frame: object) -> None:
+        received.append(number)
+        with suppress(OSError):
+            os.write(write_fd, b"\0")
+
+    previous = signal.signal(signal.SIGTERM, _on_signal)
+    try:
+        yield (lambda: bool(received)), lambda s: bool(received) or bool(select.select([read_fd], [], [], s)[0])
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+        os.close(read_fd)
+        os.close(write_fd)
+
+
+def _run(config: ExecutorConfig, *, once: bool) -> None:
+    check_configuration(config)
+    policy = load_policy(Path(config.policy_file))
+    public_key = load_lease_public_key(Path(config.lease_public_key_file))
+    client = ExecutorClient(
+        config.broker_address, ca_path=config.broker_ca_file, cert_path=config.broker_cert_file,
+        key_path=config.broker_key_file, capabilities=config.capabilities, timeout=config.broker_timeout,
+    )
+    host, port = config.pve_address
+    pve_url = f"https://[{host}]:{port}/api2/json" if ":" in host else f"https://{host}:{port}/api2/json"
+    backend = PveApiBackend(
+        pve_url, node=config.executor_id, ca_path=config.pve_ca_file,
+        token_path=config.pve_token_file, timeout=config.pve_timeout,
+    )
+    with _usable("PVE_EXECUTOR_STATE_DB"):
+        store = ExecutionStore(Path(config.state_db))
+    with store:
+        cycle = dict(
+            client=client, backend=backend, store=store, policy=policy,
+            executor_id=config.executor_id, public_key=public_key, node=config.executor_id,
+            timeout=config.pve_timeout,
+        )
+        if once:
+            try:
+                run_once(**cycle, raise_on_error=True)
+            except ExecutorCallError:
+                raise StartupError("the broker could not be polled") from None
+        else:
+            with _stop_on_sigterm() as (stopping, wait_stop):
+                run_forever(poll_interval=config.poll_interval, stopping=stopping, wait_stop=wait_stop, **cycle)
+
+
 def main(argv: list[str] | None = None) -> int:
-    """Handle ``--version`` and ``--check``; return 2 for bad arguments/config, 1 for unusable files."""
+    """Handle ``--version``, ``--check``, ``--once`` and the daemon loop."""
     parser = argparse.ArgumentParser(
         prog=_PROGRAM,
-        description="Validate configuration of the API-only PVE pull executor. Configuration comes from env only.",
+        description="Run or validate the API-only PVE pull executor. Configuration comes from env only.",
     )
     parser.add_argument("--version", action="version", version=package_version())
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--check", action="store_true", help="validate config, files, policy, token and read-only DB, then exit"
     )
-    if not parser.parse_args(argv).check:
-        parser.error("only --check and --version are supported in this release")
+    mode.add_argument("--once", action="store_true", help="run one recovery and poll cycle, then exit")
+    arguments = parser.parse_args(argv)
     try:
-        check_configuration(load_configuration(os.environ))
+        config = load_configuration(os.environ)
+        if arguments.check:
+            check_configuration(config)
+            print(f"{_PROGRAM}: check passed")
+            return 0
+        _run(config, once=arguments.once)
     except (ConfigurationError, StartupError) as error:
         print(f"{_PROGRAM}: {error}", file=sys.stderr)
         return 2 if isinstance(error, ConfigurationError) else 1
-    print(f"{_PROGRAM}: check passed")
+    except KeyboardInterrupt:
+        return 130
     return 0
 
 
