@@ -1814,7 +1814,7 @@ and ephemeral keys are readable only by their owner.
 #### SSH port of a target
 
 A target can end with its own SSH port, from 1 to 65535. An IPv6 address then needs
-brackets:
+brackets. A target cannot start with `-` or hold a space or a control character.
 
 | Target | Port |
 | --- | --- |
@@ -1825,13 +1825,14 @@ brackets:
 | `ops@[2001:db8::10]` or `ops@2001:db8::10` | `PVE_WORKER_SSH_PORT` |
 
 An IPv6 address without brackets never names a port. The worker command does not start
-with a bad entry, but it does not check an `ssh://` target. In an `ssh://` target the
-port of the address has no effect, because the worker gives `ssh` the option `-p` with
+with a bad entry, but it does not check the host and port of an `ssh://` target. There,
+the port has no effect, because the worker gives `ssh` the option `-p` with
 `PVE_WORKER_SSH_PORT`. Logs and results name a target as you wrote it.
 
-In the known-hosts file, OpenSSH finds the key of a node on a port other than 22 only
-under `[host]:port`, for example `[2001:db8::10]:2222`. For port 22, write the host
-alone, an IPv6 address without brackets.
+In the known-hosts file, write the key of a node on a port other than 22 under
+`[host]:port`, for example `[2001:db8::10]:2222`. For port 22, write the host alone, an
+IPv6 address without brackets. If the file has no key under `[host]:port`, OpenSSH also
+accepts a matching key under the host alone.
 
 #### A node that is offline
 
