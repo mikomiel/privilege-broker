@@ -40,6 +40,12 @@ that runs the broker.
   the OpenSSH client.
 - A name for the broker that your computer and the agent host can resolve. A passkey
   needs a name and does not work with an address.
+- A Proxmox VE node for step 9. The [node guide](node-installation.md#requirements) lists
+  what it needs.
+- For step 9, a machine with `git`, Python 3 and the
+  [GitHub CLI](https://cli.github.com/), signed in with `gh auth login`. It gets the files
+  for the node. For a release up to 0.13.0, read the
+  [node guide](node-installation.md#requirements) first.
 - The correct time on all hosts.
 - An authenticator: a security key, a password manager or the one of your device.
 - A version number from
