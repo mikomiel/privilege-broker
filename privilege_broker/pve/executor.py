@@ -4,7 +4,8 @@
 of a caller is: ``accept_grant``, ``claim``, call PVE only if ``claim`` returned true, ``dispatched`` with the task
 ID before any wait, ``finish``. After a crash, ``recover`` returns what is known, and nothing permits a second call.
 
-Nothing here opens a connection or calls PVE, and no program uses this module yet.
+Nothing here opens a connection or calls PVE. ``executor_client`` makes the calls to the broker.
+No program uses them yet.
 """
 
 from __future__ import annotations
@@ -33,6 +34,8 @@ _PROPOSAL_KEYS = frozenset({"schema", "action", "target_kind", "target_id", "par
 _RESULT_STATES = frozenset({"SUCCEEDED", "FAILED", "REFUSED", "UNCERTAIN"})
 # The broker accepts only this form of a code.
 _CODE_RE = re.compile(r"\A[A-Z][A-Z0-9_]{0,63}\Z")
+# Keep aligned with privilege_broker.pve.results.CONFLICTING_REPORTS; results.py needs the server extra.
+_CONFLICTING_REPORTS = "CONFLICTING_REPORTS"
 _UPID_RE = re.compile(r"\AUPID:[\x21-\x7e]{1,250}\Z")
 
 
@@ -46,13 +49,8 @@ class AcceptedGrant:
     target_id: int
 
 
-def _parse_reply(reply: bytes) -> tuple[PveGrant, dict[str, Any]]:
-    data = json.loads(reply.decode("utf-8"), object_pairs_hook=unique_names)
-    if not isinstance(data, dict) or data.keys() != _REPLY_KEYS:
-        raise ValueError("claim reply keys are not exact")
-    if not isinstance(data["signature"], str):
-        raise ValueError("claim reply signature must be a string")
-    proposal = data["proposal"]
+def check_proposal(proposal: Any) -> dict[str, Any]:
+    """Return a proposal of the one supported form, or raise ``ValueError``. This gives no authority."""
     if not isinstance(proposal, dict) or proposal.keys() != _PROPOSAL_KEYS:
         raise ValueError("proposal keys are not exact")
     if proposal["schema"] != PROPOSAL_SCHEMA or proposal["params"] != {}:
@@ -61,6 +59,16 @@ def _parse_reply(reply: bytes) -> tuple[PveGrant, dict[str, Any]]:
         raise ValueError("proposal action and target_kind must be strings")
     if type(proposal["target_id"]) is not int or proposal["target_id"] < 1:
         raise ValueError("proposal target_id must be a positive integer")
+    return proposal
+
+
+def _parse_reply(reply: bytes) -> tuple[PveGrant, dict[str, Any]]:
+    data = json.loads(reply.decode("utf-8"), object_pairs_hook=unique_names)
+    if not isinstance(data, dict) or data.keys() != _REPLY_KEYS:
+        raise ValueError("claim reply keys are not exact")
+    if not isinstance(data["signature"], str):
+        raise ValueError("claim reply signature must be a string")
+    proposal = check_proposal(data["proposal"])
     return PveGrant.from_claims(data["grant"], data["signature"]), proposal
 
 
@@ -171,7 +179,7 @@ class ExecutionStore(DurableStore):
 
     def finish(self, request_id: str, state: str, code: str, now: int) -> None:
         """Store the only result: ``SUCCEEDED``, ``FAILED``, ``REFUSED`` or ``UNCERTAIN``, with a short code."""
-        if state not in _RESULT_STATES or not _CODE_RE.match(code):
+        if state not in _RESULT_STATES or not _CODE_RE.match(code) or code == _CONFLICTING_REPORTS:
             raise ValueError("the result state or code is invalid")
         change = "state = ?, result_code = ?, updated_at = ?"
         self._step(request_id, change, (state, code, now), "'CLAIMED', 'DISPATCHED'")
