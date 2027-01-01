@@ -41,7 +41,7 @@ approval, also one from a maintainer, must end with the line
 a new approval, and so does a change of the base branch, with one exception. A person
 merges every pull request from a fork, whatever it changes.
 
-The exception (`allow_clean_refresh` in `.github/merge-guard.toml`) is a pull request
+The exception (`allow_clean_refresh` in `.github/exactmerge.toml`) is a pull request
 that only got the newer `main`. An earlier approval of the configured reviewer stays
 valid for the new head when Git proves both of these:
 
