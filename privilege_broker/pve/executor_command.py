@@ -1,7 +1,7 @@
-"""Command that validates configuration of the API-only PVE pull executor.
+"""Command that validates and runs the API-only PVE pull executor.
 
-Only ``--version`` and side-effect-free ``--check`` are implemented in this release.
-Configuration comes from the environment only; nothing listens or connects over the network.
+Supports ``--version``, side-effect-free ``--check``, ``--once`` and the daemon loop.
+Configuration comes from the environment only; nothing listens on a network port.
 """
 
 from __future__ import annotations
@@ -9,10 +9,11 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import signal
 import sqlite3
 import ssl
 import sys
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,11 +25,15 @@ from .common import load_policy
 from .dispatcher import _require_regular_owner, load_lease_public_key
 from .environment import ConfigurationError, Environment, absolute_path, positive_seconds
 from .executor import ExecutionStore, _require_private
-from .executor_client import _CAPABILITY, ExecutorClient, broker_address
+from .executor_backend import PveApiBackend
+from .executor_client import ExecutorClient, broker_address
+from .executor_loop import run_forever, run_once
 from .read_client import PveReadClient, pinned_context
 
 _PROGRAM = "privilege-broker-pve-executor"
 _EXECUTOR_ID = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
+# Base-package-safe closed set matching the API-only ct.* backend (no server-extra pull.py import).
+_ALLOWED_CAPABILITIES = frozenset({"ct.lifecycle"})
 _STATE_COLUMNS = (
     "request_id, arguments_digest, executor, issued_at, expires_at, state, upid, result_code, updated_at"
 )
@@ -81,7 +86,7 @@ def _executor_id(value: str) -> str:
 
 def _capabilities(value: str) -> tuple[str, ...]:
     items = tuple(part.strip() for part in value.split(","))
-    if not items or not all(map(_CAPABILITY.fullmatch, items)):
+    if not items or any(item not in _ALLOWED_CAPABILITIES for item in items):
         raise ValueError
     return items
 
@@ -147,7 +152,17 @@ def _check_state_db(path: Path) -> None:
     except FileNotFoundError:
         return
     with ExecutionStore.copy_in_memory(path) as store:
-        store._connection.execute(f"SELECT {_STATE_COLUMNS} FROM executions LIMIT 0")
+        conn = store._connection
+        conn.execute(f"SELECT {_STATE_COLUMNS} FROM executions LIMIT 0")
+        has_pk = [r[1] for r in conn.execute("PRAGMA table_info(executions)") if r[5]] == ["request_id"]
+        has_unique = any(
+            row[2] and not row[4]
+            and [c[2] for c in conn.execute(f'PRAGMA index_info("{row[1].replace(chr(34), chr(34) * 2)}")')]
+            == ["request_id"]
+            for row in conn.execute("PRAGMA index_list(executions)").fetchall()
+        )
+        if not (has_pk or has_unique):
+            raise sqlite3.DatabaseError("executions.request_id must be PRIMARY KEY or UNIQUE")
 
 
 def check_configuration(config: ExecutorConfig) -> None:
@@ -169,24 +184,70 @@ def check_configuration(config: ExecutorConfig) -> None:
         _check_state_db(Path(config.state_db))
 
 
+@contextmanager
+def _stop_on_sigterm() -> Iterator[Callable[[], bool]]:
+    received: list[int] = []
+    previous = signal.signal(signal.SIGTERM, lambda number, frame: received.append(number))
+    try:
+        yield lambda: bool(received)
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+def _run(config: ExecutorConfig, *, once: bool) -> None:
+    check_configuration(config)
+    policy = load_policy(Path(config.policy_file))
+    public_key = load_lease_public_key(Path(config.lease_public_key_file))
+    client = ExecutorClient(
+        config.broker_address, ca_path=config.broker_ca_file, cert_path=config.broker_cert_file,
+        key_path=config.broker_key_file, capabilities=config.capabilities, timeout=config.broker_timeout,
+    )
+    host, port = config.pve_address
+    pve_url = f"https://[{host}]:{port}/api2/json" if ":" in host else f"https://{host}:{port}/api2/json"
+    backend = PveApiBackend(
+        pve_url, node=config.executor_id, ca_path=config.pve_ca_file,
+        token_path=config.pve_token_file, timeout=config.pve_timeout,
+    )
+    with _usable("PVE_EXECUTOR_STATE_DB"):
+        store = ExecutionStore(Path(config.state_db))
+    with store:
+        cycle = dict(
+            client=client, backend=backend, store=store, policy=policy,
+            executor_id=config.executor_id, public_key=public_key, node=config.executor_id,
+            timeout=config.pve_timeout,
+        )
+        if once:
+            run_once(**cycle)
+        else:
+            with _stop_on_sigterm() as stopping:
+                run_forever(poll_interval=config.poll_interval, stopping=stopping, **cycle)
+
+
 def main(argv: list[str] | None = None) -> int:
-    """Handle ``--version`` and ``--check``; return 2 for bad arguments/config, 1 for unusable files."""
+    """Handle ``--version``, ``--check``, ``--once`` and the daemon loop."""
     parser = argparse.ArgumentParser(
         prog=_PROGRAM,
-        description="Validate configuration of the API-only PVE pull executor. Configuration comes from env only.",
+        description="Run or validate the API-only PVE pull executor. Configuration comes from env only.",
     )
     parser.add_argument("--version", action="version", version=package_version())
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--check", action="store_true", help="validate config, files, policy, token and read-only DB, then exit"
     )
-    if not parser.parse_args(argv).check:
-        parser.error("only --check and --version are supported in this release")
+    mode.add_argument("--once", action="store_true", help="run one recovery and poll cycle, then exit")
+    arguments = parser.parse_args(argv)
     try:
-        check_configuration(load_configuration(os.environ))
+        config = load_configuration(os.environ)
+        if arguments.check:
+            check_configuration(config)
+            print(f"{_PROGRAM}: check passed")
+            return 0
+        _run(config, once=arguments.once)
     except (ConfigurationError, StartupError) as error:
         print(f"{_PROGRAM}: {error}", file=sys.stderr)
         return 2 if isinstance(error, ConfigurationError) else 1
-    print(f"{_PROGRAM}: check passed")
+    except KeyboardInterrupt:
+        return 130
     return 0
 
 
