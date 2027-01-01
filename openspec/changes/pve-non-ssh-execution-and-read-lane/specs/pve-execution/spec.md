@@ -66,8 +66,8 @@ The broker MUST emit `pve_execution_claimed`, `pve_execution_result`, and `pve_e
 - **WHEN** requests execute across additional targets or request IDs
 - **THEN** Prometheus label cardinality remains constant
 
-### Requirement: `privilege-broker-pve-executor` runs outbound-only with dual backends and zero server dependencies
-`privilege-broker-pve-executor` MUST require only base-package dependencies (no `server` extra), open zero inbound listening ports, require no SSH, reject redirects on broker and local PVE connections, and support `--once`, side-effect-free `--check`, and `sd_notify`. Its primary `api` backend MUST connect only to `https://127.0.0.1:8006/api2/json` with a pinned local certificate and a deployer-supplied regular `0600` API token file (never read from argv or logged). Its optional `pct` parity backend MUST reuse the fixed non-shell `sudo pct` dispatcher logic under the same grant, `ClaimStore`, and Policy v3 checks.
+### Requirement: `privilege-broker-pve-executor` runs outbound-only with an API-only backend and zero server dependencies
+`privilege-broker-pve-executor` MUST require only base-package dependencies (no `server` extra), open zero inbound listening ports, require no SSH, reject redirects on broker and local PVE connections, and support `--once`, side-effect-free `--check`, and `sd_notify`. Its `api` backend MUST connect only to `https://127.0.0.1:8006/api2/json` with a pinned local certificate and a deployer-supplied regular `0600` API token file (never read from argv or logged). No `sudo pct` parity backend is implemented inside the pull executor; rollback uses `PVE_BROKER_EXECUTION_MODE=ssh` with the legacy SSH components until retirement.
 
 #### Scenario: Check mode runs on a node
 - **WHEN** `privilege-broker-pve-executor --check` executes
@@ -88,8 +88,8 @@ The single canonical loader in `privilege_broker/pve/common.py` MUST support clo
 - **WHEN** the executor computes a local pre-state digest that differs from the approved `pve-proposal-v1` `pre_state_digest`
 - **THEN** the executor refuses dispatch and reports `refused` with code `PRE_STATE_MISMATCH`
 
-### Requirement: Pull execution mode, stateless bridge, and Go MCP preserve least privilege
-The broker MUST support `PVE_BROKER_EXECUTION_MODE=pull|ssh` (default `ssh`), persist `execution_mode` per request so upgrades and rollbacks never reinterpret legacy `ssh` rows, and run in `pull` mode without `PVE_BROKER_CA_KEY_PATH`, `PVE_BROKER_CERT_SOURCE`, or `ssh-keygen`, reporting `certificate_authority: "not_required"` on `/ready`. In `pull` mode, the bridge MUST operate statelessly (`Idempotency-Key`, no ephemeral SSH keys, zero local `state_dir` files) while retaining forced-command SSH mode for `ssh`. The Go MCP server MUST support direct mTLS broker access, explicit `ToolAnnotations`, closed failure outcomes (`refused`, `not_sent`, `uncertain`), and MUST refuse any remote network bind without explicit client authentication.
+### Requirement: Pull execution mode and direct-mTLS Go MCP preserve least privilege
+The broker MUST support `PVE_BROKER_EXECUTION_MODE=pull|ssh` (default `ssh`), persist `execution_mode` per request so upgrades and rollbacks never reinterpret legacy `ssh` rows, and run in `pull` mode without `PVE_BROKER_CA_KEY_PATH`, `PVE_BROKER_CERT_SOURCE`, or `ssh-keygen`, reporting `certificate_authority: "not_required"` on `/ready`. `privilege-broker-bridge` remains legacy `ssh`-mode only until retirement. The Go MCP server MUST support direct mTLS stdio broker access, explicit `ToolAnnotations`, closed failure outcomes (`refused`, `not_sent`, `uncertain`), and any future remote network listener MUST remain deferred/off by default and refuse startup without explicit client authentication.
 
 #### Scenario: Remote MCP listener lacks client authentication
 - **WHEN** the Go MCP server is configured to bind a remote network listener without explicit TLS client authentication
