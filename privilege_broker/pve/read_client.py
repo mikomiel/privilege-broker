@@ -109,6 +109,7 @@ def open_connection(
     """Connect and verify the server. The limits of ``_DeadlineSocket`` then apply to the reply."""
     connection = http.client.HTTPSConnection(host, port, context=context)
     with contextlib.closing(connection), _connect(host, port, deadline) as raw:
+        # Python uses this timeout for the complete handshake, and does not start it again with each byte.
         raw.settimeout(_remaining(deadline))
         connection.sock = context.wrap_socket(raw, server_hostname=host)
         connection.sock.deadline = deadline

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import socket
 import ssl
 import threading
 import time
 import traceback
+from contextlib import suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -191,6 +193,24 @@ def test_the_time_limit_is_for_the_complete_reply(server) -> None:
     start = time.monotonic()
     _fails(ClaimOutcomeUnknownError, _client(server, timeout=0.5).claim, REQUEST)
     assert time.monotonic() - start < 2
+
+
+def test_the_time_limit_is_for_the_complete_handshake(server) -> None:
+    def slow(listener: socket.socket) -> None:
+        with suppress(OSError), listener.accept()[0] as peer:
+            peer.sendall(b"\x16\x03\x03\x40\x00")  # The start of a TLS record with 16384 bytes.
+            for _ in range(90):
+                time.sleep(0.05)
+                peer.sendall(b"\x02")
+
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        thread = threading.Thread(target=slow, args=(listener,))
+        thread.start()
+        server.server_port = listener.getsockname()[1]
+        start = time.monotonic()
+        _fails(NotSentError, _client(server, timeout=0.5).claim, REQUEST)
+        assert 0.4 < time.monotonic() - start < 2
+        thread.join()
 
 
 def test_a_reply_of_another_form_is_refused(server) -> None:
