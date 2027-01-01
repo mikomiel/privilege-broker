@@ -99,6 +99,9 @@ def _total(lane, action, outcome):
         ("guest.status", "vm", 8001, "status"),
         ("storage.list", "node", NODE, "storages"),
         ("backup.list", "node", NODE, "backups"),
+        ("guest.config", "ct", 7001, "cores"),
+        ("guest.snapshots", "vm", 8001, "snapshots"),
+        ("task.list", "node", NODE, "tasks"),
     ],
 )
 def test_each_action_returns_the_envelope_and_writes_one_record(lane, action, kind, target, member) -> None:
@@ -389,7 +392,7 @@ def test_the_metrics_need_the_token(pve, lane, tmp_path) -> None:
     correct = [("Authorization", f"Bearer {MONITORING}")]
     status, text = _call(lane.port, headers=correct, path="/metrics", method="GET")
     assert status == 200 and "# TYPE privilege_broker_pve_read_requests_total counter" in text
-    assert text.count("\n") == 2 + 12 * 7 and IDENTITY not in text
+    assert text.count("\n") == 2 + 15 * 7 and IDENTITY not in text
     for headers in ([("Authorization", "Bearer " + "1" * 40)], correct * 2):
         assert _call(lane.port, headers=headers, path="/metrics", method="GET")[0] == 404
     with _lane(pve, tmp_path, token="") as closed:

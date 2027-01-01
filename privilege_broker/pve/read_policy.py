@@ -13,14 +13,17 @@ from enum import StrEnum
 from .common import CT_READ_ACTIONS, VM_READ_ACTIONS, Policy, is_excluded_action
 
 #: Each R0 action and the kinds of target that it reads. Node actions name the node as the target.
-#: For the status of one guest, the decision alone would show which guests are denied. So its reader first
+#: For a read of one guest, the decision alone would show which guests are denied. So its reader first
 #: looks for the guest, and gives the same refusal for a guest that does not exist.
 METADATA_ACTIONS: dict[str, frozenset[str]] = {
     "node.status": frozenset({"node"}),
     "guest.list": frozenset({"node"}),
     "guest.status": frozenset({"ct", "vm"}),
+    "guest.config": frozenset({"ct", "vm"}),
+    "guest.snapshots": frozenset({"ct", "vm"}),
     "storage.list": frozenset({"node"}),
     "backup.list": frozenset({"node"}),
+    "task.list": frozenset({"node"}),
 }
 #: Reads the journal of one unit. The target kind is ``host_unit`` and the target is the unit name.
 HOST_LOG_ACTION = "host.logs"
@@ -108,7 +111,7 @@ def _is_permitted(policy: Policy, request: ReadRequest) -> bool:
 def authorize_read(policy: Policy, request: ReadRequest) -> None:
     """Raise the same ``PVE_READ_REFUSED`` for each reason.
 
-    Do not send the result for ``guest.status`` to a caller before the search for the guest: it would show
+    Do not send the result for an R0 read of one guest to a caller before the search for the guest: it would show
     that the guest is denied. ``read_metadata`` has the correct order.
     """
     if not _is_permitted(policy, request):
