@@ -837,6 +837,7 @@ class TestAgentStatusContract:
             "action",
             "ct_id",
             "reason",
+            "execution_mode",
             "status",
             "execution_state",
             "execution_report",

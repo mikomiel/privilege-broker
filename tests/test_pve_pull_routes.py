@@ -65,11 +65,14 @@ def _add(store, action: str = "ct.reboot", target: int = 7001, **changes) -> str
     operation = {"action": action, "target_kind": action[:2], "target_id": target}
     proposal = canonical_json({"schema": "pve-proposal-v1", **operation, "params": {}})
     empty = dict.fromkeys(("self_reported_hostname", "ssh_public_key", "ssh_fingerprint", "request_nonce"), "")
+    args_digest = changes.get("arguments_digest", sha256(proposal.encode()))
+    canonical_str = canonical_json({"execution_mode": "pull", "arguments_digest": args_digest})
     row = empty | operation | {
         "request_id": str(uuid4()), "ct_id": target, "reason": "private reason", "requester": "demo",
-        "mtls_identity": "agent-demo", "observed_source_ip": "192.0.2.10", "canonical": "{}", "digest": "d" * 64,
+        "mtls_identity": "agent-demo", "observed_source_ip": "192.0.2.10",
+        "canonical": canonical_str, "digest": sha256(canonical_str.encode("ascii")),
         "status": "approved", "created_at": NOW, "expires_at": END, "pickup_deadline": END,
-        "execution_mode": "pull", "proposal_json": proposal, "arguments_digest": sha256(proposal.encode()),
+        "execution_mode": "pull", "proposal_json": proposal, "arguments_digest": args_digest,
     } | changes
     names, marks = ", ".join(row), ", ".join("?" * len(row))
     store.connection.execute(f"INSERT INTO broker_requests ({names}) VALUES ({marks})", tuple(row.values()))
@@ -120,7 +123,7 @@ def test_a_claim_gives_one_grant_for_this_executor(broker, clock) -> None:  # no
         expected_policy_version=3, now=END - 1, expected_request_id=request_id,
         expected_arguments_digest=sha256(canonical_json(proposal).encode()),
     ) == {
-        "schema": "pve-grant-v1", "request_id": request_id, "approval_id": request_id, "request_digest": "d" * 64,
+        "schema": "pve-grant-v1", "request_id": request_id, "approval_id": request_id, "request_digest": row["digest"],
         "arguments_digest": row["arguments_digest"], "executor": "pve-node-a", "policy_version": 3,
         "policy_revision": None, "issued_at": END - 1, "expires_at": END + 89,
     }
@@ -241,9 +244,12 @@ def test_a_claim_is_stored_only_with_a_reply_that_has_the_signed_proposal(broker
     store, client = broker
     request_id = _add(store)
     text = _row(store, request_id)["proposal_json"].replace('"params":{}', f'"params":{{"n":{value}}}')
-    changes = (text, sha256(text.encode()), request_id)
+    args_digest = sha256(text.encode())
+    doc_text = canonical_json({"execution_mode": "pull", "arguments_digest": args_digest})
+    changes = (text, args_digest, doc_text, sha256(doc_text.encode("ascii")), request_id)
     store.connection.execute(
-        "UPDATE broker_requests SET proposal_json = ?, arguments_digest = ? WHERE request_id = ?", changes
+        "UPDATE broker_requests SET proposal_json = ?, arguments_digest = ?, canonical = ?, digest = ? "
+        "WHERE request_id = ?", changes,
     )
     before = _row(store, request_id)
     reply = _claim(client, request_id)

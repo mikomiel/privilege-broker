@@ -448,3 +448,143 @@ that:
 
 It does not test each directive in `sshd_config`, a real PVE node or the systemd
 unit.
+
+## Install the pull executor (without SSH)
+
+`privilege-broker-pve-executor` is the API-only alternative to the SSH
+dispatcher above. It polls the broker outbound over mTLS, calls only the local
+PVE loopback HTTPS API (`https://127.0.0.1:8006/api2/json` or `[::1]`), opens
+no listening port, and needs no SSH daemon or `sudo` rules. There is no
+`sudo pct` parity backend. The base package is enough (no `server` extra).
+
+| Sample file | Purpose |
+|---|---|
+| [`privilege-broker-pve-executor.service`](../examples/node/privilege-broker-pve-executor.service) | Hardened `Type=notify` systemd unit with no new privileges |
+| [`pve-executor.env`](../examples/node/pve-executor.env) | All 15 `PVE_EXECUTOR_*` variables (paths and timeouts, no secrets) |
+| [`pve-policy-v3.json`](../examples/pve-policy-v3.json) | Sample version 3 [target policy](configuration.md#target-policy) (version 2 also loads; [`policy.json`](../examples/node/policy.json)) |
+
+See [Pull executor command](configuration.md#pull-executor-command) for every
+variable rule, exit code, and state-database check.
+
+### Requirements
+
+- Python 3.11 or newer with `python3-venv`, and the verified release wheels
+  prepared as in [Install](#install).
+- Outbound HTTPS reachability from the node to the broker, plus local loopback
+  access to the PVE HTTPS API.
+- Trust and credential material for this node (no SSH CA key belongs here):
+  - broker TLS CA certificate (`broker-ca.pem`)
+  - mTLS client certificate and private key for this executor identity
+    (`executor-cert.pem`, `executor-key.pem`)
+  - Ed25519 lease-verification public key (`lease.pub`)
+  - local PVE API CA certificate (`pve-ca.pem`)
+  - node-local `--privsep=1` PVE API token file containing one ASCII line
+    `USER@REALM!TOKENID=SECRET`, scoped to the granted targets with no
+    administrative or cluster-modification role
+  - the same [target policy](configuration.md#target-policy) file used by the
+    broker (check parity with
+    [compare two policy files](configuration.md#compare-two-policy-files))
+
+### Steps
+
+Run as root on the node after copying `wheels` and your prepared configuration
+files into an empty directory. This guide installs the node executor into its
+own virtual environment so any existing legacy SSH dispatcher stays untouched.
+
+1. Install the base package in a dedicated virtual environment (no `server`
+   extra, separate from `/usr/local/lib/privilege-broker` so legacy SSH
+   rollback and updater-managed releases stay intact). Replace `<version>` with
+   the release version you downloaded:
+
+   ```sh
+   python3 -m venv /usr/local/lib/privilege-broker-pve-executor
+   /usr/local/lib/privilege-broker-pve-executor/bin/pip install --no-index \
+       --find-links wheels --force-reinstall privilege-broker==<version>
+   /usr/local/lib/privilege-broker-pve-executor/bin/pip show privilege-broker
+   ```
+
+   Without the exact version and `--force-reinstall`, pip can keep old code and
+   still report success.
+
+2. Create a dedicated unprivileged account with no login shell:
+
+   ```sh
+   useradd --system --shell /usr/sbin/nologin --home-dir / \
+       --no-create-home --password '*' pve-pull-executor
+   ```
+
+3. Create the configuration and state directories (`StateDirectory=` also
+   manages the `0700` state directory when systemd starts the unit):
+
+   ```sh
+   install -d -m 0755 /etc/privilege-broker
+   install -d -m 0700 -o pve-pull-executor -g pve-pull-executor \
+       /var/lib/privilege-broker-pve-executor
+   ```
+
+4. Install the files. Review every path, `PVE_EXECUTOR_ID`, capabilities
+   (`ct.lifecycle` by default; add `ct.snapshot` only when intended), and
+   timeouts in `pve-executor.env` before starting:
+
+   ```sh
+   install -m 0644 broker-ca.pem executor-cert.pem lease.pub pve-ca.pem \
+       policy.json /etc/privilege-broker/
+   install -m 0400 -o pve-pull-executor -g pve-pull-executor \
+       executor-key.pem pve-executor.token /etc/privilege-broker/
+   install -m 0600 -o root -g root pve-executor.env /etc/privilege-broker/
+   install -m 0644 privilege-broker-pve-executor.service /etc/systemd/system/
+   ```
+
+   To keep `pve-executor.token` root-owned (`0400`) instead, uncomment
+   `LoadCredential=pve_token:/etc/privilege-broker/pve-executor.token` in the
+   unit and set `PVE_EXECUTOR_PVE_TOKEN_FILE` directly in
+   `/etc/privilege-broker/pve-executor.env` to
+   `/run/credentials/privilege-broker-pve-executor.service/pve_token` (`%d` is
+   not expanded in `EnvironmentFile=`, and `EnvironmentFile=` overrides
+   `Environment=`). See
+   [private secret files](configuration.md#private-secret-files).
+
+5. Run offline, side-effect-free validation as the executor account. It sends
+   no network request and creates or modifies nothing in the original state
+   database (though `DurableStore.copy_in_memory()` writes a private temporary
+   copy when inspecting an existing WAL-mode database):
+
+   ```sh
+   set -a && . /etc/privilege-broker/pve-executor.env && set +a
+   setpriv --reuid=pve-pull-executor --regid=pve-pull-executor --clear-groups \
+       /usr/local/lib/privilege-broker-pve-executor/bin/privilege-broker-pve-executor --check
+   ```
+
+   Wait for the single `check passed` line (exit `0`). Exit `2` reports missing
+   or invalid environment settings without echoing values; exit `1` reports an
+   unusable file, token, or state database. If using `LoadCredential`, test
+   against the systemd credential path (for example via `systemd-run`) because
+   `/run/credentials/...` exists only inside a running unit.
+
+6. Enable and start the unit:
+
+   ```sh
+   systemctl daemon-reload
+   systemctl enable --now privilege-broker-pve-executor.service
+   ```
+
+   Keep `executions.sqlite3` across upgrades, stops, and reinstalls; it holds
+   claimed and in-flight execution records used for `/recovery` reconciliation.
+
+### Cutover scope and stopping behavior
+
+This section covers standalone node-side executor installation and `--check`
+only. Broker and MCP pull-mode cutover and rollback controls are tracked in
+[Issue #397](https://github.com/mikomiel/privilege-broker/issues/397) and are
+not yet part of this base revision; keep legacy SSH components (the SSH daemon
+unit, `sshd_config`, `pve-typed-dispatcher`, `sudoers`, worker unit, and claim
+database) untouched until `#397` lands and runtime verification completes.
+
+On `systemctl stop`, `SIGTERM` only sets a flag checked between items in
+`run_once()`, so an active recovery (`2 * B + P`, `300s` at defaults) or
+candidate (`2 * B + 5 * P`, `1260s` at defaults, where `B` is
+`PVE_EXECUTOR_BROKER_TIMEOUT` and `P` is `PVE_EXECUTOR_PVE_TIMEOUT`) runs to
+completion before `STOPPING=1` is sent; the unit sets `TimeoutStopSec=1320`
+accordingly. Stopping the executor never cancels an already-dispatched PVE
+task: the task continues inside Proxmox VE and is reconciled read-only via
+`/recovery` on restart.
