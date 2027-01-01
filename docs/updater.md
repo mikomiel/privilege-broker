@@ -243,6 +243,10 @@ start the program through the link, so the next run of the timer uses the new ve
   gh attestation download privilege_broker-X.Y.Z-py3-none-any.whl --repo mikomiel/privilege-broker
   ```
 
+- `--github-token-file FILE` reads an optional read-only GitHub API token from a root-owned regular file with
+  mode `0600` or `0400` and no symlink in its path. The updater sends it only to `https://api.github.com`
+  (default port, no redirects to other hosts) for attestation lookups; release downloads and child tools do
+  not receive it. It cannot be used with `--return` or `--from`. Without this option, requests are anonymous.
 - It needs the same network access as an [update of the components](component-updates.md).
 
 ### First use of self-upgrade
@@ -377,6 +381,11 @@ that is not the default; then add the other [options](#check-the-host) of this h
 information only: it is not an attestation or a consent, and it does not change a file or
 the status. A failed lookup gives one line. `--no-release-notice` turns the lookup off.
 `apply`, `approve` and `doctor` do not do it.
+
+`--github-token-file FILE` reads an optional read-only GitHub API token from a root-owned regular
+file with mode `0600` or `0400` (no symlink in its path) and sends it only to
+`https://api.github.com` for the release lookup; it cannot be used with `--no-release-notice`.
+Without it, requests are anonymous. If GitHub refuses the token, a second line says so.
 
 ## Check the host
 
