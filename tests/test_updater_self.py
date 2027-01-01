@@ -205,7 +205,7 @@ def test_self_upgrade_with_github_token_file(person, tmp_path, capsys) -> None:
     token_file.chmod(0o600)
     assert person.run(NEW, "--github-token-file", str(token_file)) == 0
     output = capsys.readouterr()
-    assert token not in output.out + output.err and not updater._ACTIVE_SECRETS
+    assert token not in output.out + output.err
     api = [req for req in person.release.requests if "/attestations/" in req.full_url]
     files = [req for req in person.release.requests if req.full_url.endswith(WHEEL)]
     assert api and all(req.get_header("Authorization") == f"Bearer {token}" for req in api)

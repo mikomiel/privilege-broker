@@ -243,7 +243,7 @@ def test_a_failed_check_of_a_return_names_the_way_by_hand(two, capsys, reply, re
 
 
 def test_an_interrupted_download_stops_nothing(person, capsys, monkeypatch) -> None:
-    def fetch(*_):
+    def fetch(*_, **__):
         raise KeyboardInterrupt
 
     monkeypatch.setattr(updater_files, "fetch", fetch)
@@ -272,7 +272,7 @@ def test_upgrade_with_github_token_file(person, tmp_path, capsys, monkeypatch) -
     assert person.upgrade(NEW, "--github-token-file", str(token_file)) == 0
     output = capsys.readouterr()
     assert person.github_token == token and token not in output.out + output.err
-    assert all(token not in value for value in os.environ.values()) and not updater._ACTIVE_SECRETS
+    assert all(token not in value for value in os.environ.values())
 
 
 def test_upgrade_refuses_token_file_with_from_or_bad_mode(person, tmp_path, capsys, monkeypatch) -> None:
@@ -398,6 +398,9 @@ def test_a_first_version_needs_the_link_path_and_a_stopped_worker(person, capsys
     assert person.upgrade(NEW, *options) == 1
     words = f"{NEW} --from '{tmp_path}/my files' --with-mcp-server --worker-unit my-worker.service"
     assert f"  run upgrade {words}\n" in capsys.readouterr().err
+    monkeypatch.setattr(updater_files, "_read_github_token", lambda path: "ghp_synthValue")
+    assert person.upgrade(NEW, "--github-token-file", "/etc/token") == 1
+    assert f"  run upgrade {NEW} --github-token-file /etc/token" in capsys.readouterr().err
     assert person.upgrade(NEW, "--from", "files\x1b[2J") == 1  # No quoting makes it safe on a terminal.
     error = capsys.readouterr().err
     assert "upgrade: the path of --from has a character that a terminal cannot show" in error and "\x1b" not in error

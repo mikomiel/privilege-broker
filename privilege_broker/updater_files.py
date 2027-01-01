@@ -28,6 +28,7 @@ import stat
 import sys
 import tarfile
 import tempfile
+import time
 import urllib.parse
 import urllib.request
 import zipfile
@@ -169,6 +170,10 @@ def _require_only_root(step: str, path: str, expected: Callable[[int], bool]) ->
 def _read_github_token(path: str) -> str:
     """Read one GitHub API token from a root-only file without echoing its content."""
     step = "github token"
+    if not path.startswith("/"):  # It can be the token itself, so the message does not repeat it.
+        raise UpdaterError(f"{step}: the path of --github-token-file must be absolute")
+    if not path.isprintable():  # The messages show it, also in a command to copy.
+        raise UpdaterError(f"{step}: the path of --github-token-file has a character that a terminal cannot show")
     _require_only_root(step, path, stat.S_ISREG)
     try:
         descriptor = os.open(path, updater_storage._READ)
@@ -240,29 +245,41 @@ def _download(url: str, path: Path, limit: int, seconds: int, *, github_token: s
     opener.add_handler(urllib.request.ProxyHandler())
     opener.add_handler(urllib.request.HTTPSHandler())
     step = f"download of {path.name}"
-    with updater._redacted_secret(github_token):
-        try:
-            with _time_limit(step, seconds):
-                for _ in range(_REDIRECT_LIMIT + 1):
-                    if not url.startswith("https://"):
-                        raise UpdaterError(f"{step}: a redirect does not go to an HTTPS address")
-                    headers = {}
-                    if github_token is not None and updater._is_github_api_url(url):
-                        headers["Authorization"] = f"Bearer {github_token}"
-                    request = urllib.request.Request(url, headers=headers)
-                    with opener.open(request, timeout=_SOCKET_SECONDS) as reply:
-                        if reply.status == 200:
-                            return _write(step, path, reply.read, limit)
-                        target = reply.headers["Location"]
-                        if reply.status not in (301, 302, 303, 307, 308) or not target:
-                            raise UpdaterError(f"{step}: the server answered with status {reply.status} and no file")
-                    url = urllib.parse.urljoin(url, target)
-                raise UpdaterError(f"{step}: there are more than {_REDIRECT_LIMIT} redirects")
-        except (OSError, http.client.HTTPException, ValueError) as exc:
-            # The complete text of the error can have the URL of a proxy with its password.
-            cause = exc.reason if isinstance(getattr(exc, "reason", None), Exception) else exc
-            reason = getattr(cause, "strerror", None) or type(cause).__name__
-            raise UpdaterError(f"{step}: the transfer over HTTPS failed: {updater._redact(reason)}") from None
+    try:
+        with _time_limit(step, seconds):
+            for _ in range(_REDIRECT_LIMIT + 1):
+                if not url.startswith("https://"):
+                    raise UpdaterError(f"{step}: a redirect does not go to an HTTPS address")
+                headers = {}
+                if github_token is not None and updater._is_github_api_url(url):
+                    headers["Authorization"] = f"Bearer {github_token}"
+                request = urllib.request.Request(url, headers=headers)
+                with opener.open(request, timeout=_SOCKET_SECONDS) as reply:
+                    if reply.status == 200:
+                        return _write(step, path, reply.read, limit)
+                    if reply.status == 401 and headers:
+                        raise UpdaterError(f"{step}: GitHub refused the token; check the file of --github-token-file")
+                    spent = reply.status in (403, 429) and reply.headers["x-ratelimit-remaining"] == "0"
+                    if spent and updater._is_github_api_url(url):
+                        raise UpdaterError(_quota(step, reply.headers["x-ratelimit-reset"], bool(headers)))
+                    target = reply.headers["Location"]
+                    if reply.status not in (301, 302, 303, 307, 308) or not target:
+                        raise UpdaterError(f"{step}: the server answered with status {reply.status} and no file")
+                url = urllib.parse.urljoin(url, target)
+            raise UpdaterError(f"{step}: there are more than {_REDIRECT_LIMIT} redirects")
+    except (OSError, http.client.HTTPException, ValueError) as exc:
+        # The complete text of the error can have the URL of a proxy with its password.
+        cause = exc.reason if isinstance(getattr(exc, "reason", None), Exception) else exc
+        reason = getattr(cause, "strerror", None) or type(cause).__name__
+        raise UpdaterError(f"{step}: the transfer over HTTPS failed: {reason}") from None
+
+
+def _quota(step: str, reset: str | None, with_token: bool) -> str:
+    """Return the message for a used up quota. *reset* is a header of the reply, so it is untrusted."""
+    message = f"{step}: the quota of the GitHub API is used up"
+    if re.fullmatch(r"[0-9]{1,10}", reset or ""):
+        message += f" until {time.strftime('%Y-%m-%d %H:%M:%S', time.gmtime(int(reset)))} UTC"
+    return message if with_token else f"{message}; --github-token-file gives a larger quota"
 
 
 def _copy(directory: int, name: str, path: Path, limit: int) -> None:

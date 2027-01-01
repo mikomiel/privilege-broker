@@ -103,61 +103,53 @@ def upgrade(
     source = source if source is None else os.path.abspath(source)
     if source is not None and not source.isprintable():  # The messages show it, also in a command to copy.
         raise UpdaterError("upgrade: the path of --from has a character that a terminal cannot show")
-    if github_token_file is not None and not github_token_file.isprintable():
-        raise UpdaterError("upgrade: the path of --github-token-file has a character that a terminal cannot show")
     token = None if github_token_file is None else updater_files._read_github_token(github_token_file)
     _reject_source_in_staging(_BASE, source)
     words = [version, *([] if source is None else ["--from", source])]
     if github_token_file is not None:
         words += ["--github-token-file", github_token_file]
     again = shlex.join(words + ["--with-mcp-server"] * with_mcp_server)  # For the steps of a first use.
-    with updater._redacted_secret(token):
-        with _open(unit, again) as versions:
-            host = _look(versions, unit)
-        current, name = host.current, unit or _UNIT
-        if current is not None and updater._order(version) < updater._order(current):
-            reason = f"{version} is older than {current}, which is current; nothing was changed"
-            raise UpdaterError(f"version: {reason}. The command return goes to the other installed version")
-        if version == current:
-            if with_mcp_server and not host.mcp_server:
-                raise UpdaterError(
-                    f"upgrade: {version} is current without an MCP server; only a newer version can add it"
-                )
-            print(f"{version} is current already. Nothing was changed, and the worker was not checked.")
-            return 0
-        if current is None and host.ran:
-            raise UpdaterError(f"worker: stop {name} first, because there is no version to go back to")
-        mcp_server = with_mcp_server or host.keeps_mcp_server
-        trial = f"it must run for {updater._STABLE_SECONDS} seconds, or {current} comes back"
-        origin = "GitHub" if source is None else f"the directory {source!r}, without a network"
-        print(f"\nCurrent version: {current or 'none'}\nNew version:     {version}\nFiles from:      {origin}")
-        print(f"Release notes:   {updater._NOTES}{version}\nMCP server:      {'yes' if mcp_server else 'no'}")
-        _ask("upgrade", host, name, trial, f"Update the broker first: {_BROKER_RULE}", f"Install {version}?")
-        with _open_again("upgrade", host, unit, again) as versions, _removes_failed(versions, version):
-            updater._report(f"Files and check of {version}. Nothing stops before they pass.")
-            with updater_exchange._names_current(versions, "nothing was stopped"):
-                if current is not None:
-                    change = updater_exchange.Change(current, version, version in host.others)
-                    updater_exchange._write_record(versions, change, _RECORD)
-                wanted = [updater_files.WHEELS, updater_files.MCP_SERVER][: 1 + mcp_server]
-                if token is None:
-                    _build(versions, version, wanted, source)
-                else:
-                    _build(versions, version, wanted, source, github_token=token)
-                _check(versions, version, name, host)
-                _check_dispatcher(versions, version, host)
-            try:
-                result = updater_exchange.exchange(
-                    versions, version, name, current=current, ran=host.ran, before_stop=lambda: _announce_stop(name)
-                )
-            except UpdaterError as exc:
-                raise UpdaterError(f"the update to {version} failed: {exc}") from exc
-            try:
-                versions.keep_only([version, current] if current else [version])
-                updater_exchange._remove_record(versions, _RECORD)
-            except (UpdaterError, KeyboardInterrupt) as exc:  # The new version is accepted already.
-                result += f".\nOlder versions were not removed: {str(exc) or 'interrupted'}"
-        return _done(result, version, mcp_server, host)
+    with _open(unit, again) as versions:
+        host = _look(versions, unit)
+    current, name = host.current, unit or _UNIT
+    if current is not None and updater._order(version) < updater._order(current):
+        reason = f"{version} is older than {current}, which is current; nothing was changed"
+        raise UpdaterError(f"version: {reason}. The command return goes to the other installed version")
+    if version == current:
+        if with_mcp_server and not host.mcp_server:
+            raise UpdaterError(f"upgrade: {version} is current without an MCP server; only a newer version can add it")
+        print(f"{version} is current already. Nothing was changed, and the worker was not checked.")
+        return 0
+    if current is None and host.ran:
+        raise UpdaterError(f"worker: stop {name} first, because there is no version to go back to")
+    mcp_server = with_mcp_server or host.keeps_mcp_server
+    trial = f"it must run for {updater._STABLE_SECONDS} seconds, or {current} comes back"
+    origin = "GitHub" if source is None else f"the directory {source!r}, without a network"
+    print(f"\nCurrent version: {current or 'none'}\nNew version:     {version}\nFiles from:      {origin}")
+    print(f"Release notes:   {updater._NOTES}{version}\nMCP server:      {'yes' if mcp_server else 'no'}")
+    _ask("upgrade", host, name, trial, f"Update the broker first: {_BROKER_RULE}", f"Install {version}?")
+    with _open_again("upgrade", host, unit, again) as versions, _removes_failed(versions, version):
+        updater._report(f"Files and check of {version}. Nothing stops before they pass.")
+        with updater_exchange._names_current(versions, "nothing was stopped"):
+            if current is not None:
+                change = updater_exchange.Change(current, version, version in host.others)
+                updater_exchange._write_record(versions, change, _RECORD)
+            wanted = [updater_files.WHEELS, updater_files.MCP_SERVER][: 1 + mcp_server]
+            _build(versions, version, wanted, source, github_token=token)
+            _check(versions, version, name, host)
+            _check_dispatcher(versions, version, host)
+        try:
+            result = updater_exchange.exchange(
+                versions, version, name, current=current, ran=host.ran, before_stop=lambda: _announce_stop(name)
+            )
+        except UpdaterError as exc:
+            raise UpdaterError(f"the update to {version} failed: {exc}") from exc
+        try:
+            versions.keep_only([version, current] if current else [version])
+            updater_exchange._remove_record(versions, _RECORD)
+        except (UpdaterError, KeyboardInterrupt) as exc:  # The new version is accepted already.
+            result += f".\nOlder versions were not removed: {str(exc) or 'interrupted'}"
+    return _done(result, version, mcp_server, host)
 
 
 def return_to_other(unit: str | None) -> int:
@@ -527,10 +519,7 @@ def _build(
     os.environ["HOME"] = base  # For the cache of cosign. With sudo, HOME can belong to another account.
     machine = os.uname().machine
     architecture = _ARCHITECTURES.get(machine, machine)
-    if github_token is None:
-        files = updater_files.fetch(version, architecture, wanted, base, source)
-    else:
-        files = updater_files.fetch(version, architecture, wanted, base, source, github_token=github_token)
+    files = updater_files.fetch(version, architecture, wanted, base, source, github_token=github_token)
     mcp_server, only_package = updater_files.MCP_SERVER in wanted, updater_files.WHEELS not in wanted
     try:
         versions.build(version, files, mcp_server=mcp_server, only_package=only_package)

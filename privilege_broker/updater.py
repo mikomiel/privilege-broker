@@ -34,6 +34,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterable, Iterator
@@ -215,9 +216,6 @@ def _command(step: str, program: str, arguments: list[str]) -> tuple[list[str], 
     return [executable, *arguments], environment
 
 
-_ACTIVE_SECRETS: dict[str, int] = {}
-
-
 def _is_github_api_url(url: str) -> bool:
     """Return True only for https://api.github.com on the default port with no userinfo."""
     try:
@@ -232,39 +230,6 @@ def _is_github_api_url(url: str) -> bool:
         and parsed.username is None
         and parsed.password is None
     )
-
-
-def _expand_secrets(tokens: Iterable[str], *, min_length: int = 4) -> list[str]:
-    """Return tokens and escaped variants sorted longest-first for redaction."""
-    expanded = {
-        variant
-        for token in tokens
-        for variant in (
-            token,
-            token.replace("/", r"\/"),
-            token.replace("\\", r"\\").replace('"', r"\"").replace("\n", r"\n").replace("\r", r"\r"),
-            token.replace("\t", r"\t"),
-        )
-        if len(variant) >= min_length
-    }
-    return sorted(expanded, key=len, reverse=True)
-
-
-@contextmanager
-def _redacted_secret(secret: str | None) -> Iterator[None]:
-    """Keep *secret* redacted from error and tool output while inside this block."""
-    if secret is None:
-        yield
-        return
-    _ACTIVE_SECRETS[secret] = _ACTIVE_SECRETS.get(secret, 0) + 1
-    try:
-        yield
-    finally:
-        remaining = _ACTIVE_SECRETS[secret] - 1
-        if remaining > 0:
-            _ACTIVE_SECRETS[secret] = remaining
-        else:
-            _ACTIVE_SECRETS.pop(secret, None)
 
 
 def _proxy_env_secrets() -> tuple[list[str], set[str]]:
@@ -292,7 +257,18 @@ def _proxy_env_secrets() -> tuple[list[str], set[str]]:
             if after and not re.fullmatch(r"\d+(?:/.*)?", after):
                 tokens.add(after)
                 segments.add(after)
-    return _expand_secrets(tokens), {item for item in segments if item}
+    expanded = {
+        variant
+        for token in tokens
+        for variant in (
+            token,
+            token.replace("/", r"\/"),
+            token.replace("\\", r"\\").replace('"', r"\"").replace("\n", r"\n").replace("\r", r"\r"),
+            token.replace("\t", r"\t"),
+        )
+        if len(variant) >= 4
+    }
+    return sorted(expanded, key=len, reverse=True), {item for item in segments if item}
 
 
 def _redact_scheme_urls(text: str) -> str:
@@ -317,10 +293,8 @@ def _redact_scheme_urls(text: str) -> str:
 
 
 def _redact(text: str) -> str:
-    """Remove proxy credentials, active tokens, and diagnostic host-segment leaks from tool output."""
+    """Remove proxy credentials and diagnostic host-segment leaks from tool output."""
     tokens, segments = _proxy_env_secrets()
-    if _ACTIVE_SECRETS:
-        tokens = sorted({*tokens, *_expand_secrets(_ACTIVE_SECRETS, min_length=1)}, key=len, reverse=True)
     text = _redact_scheme_urls(text)
     proxy_context = "proxy" in text.lower()
 
@@ -554,15 +528,16 @@ def _release_notice(known: str, pin: str, container: str, *, github_token: str |
     deadline = time.monotonic() + _LATEST_SECONDS
     try:
         body = bytearray()
-        with _redacted_secret(github_token):
-            with _open_release() if github_token is None else _open_release(github_token) as reply:
-                while chunk := reply.read1(65536):
-                    body += chunk
-                    if len(body) > _LATEST_LIMIT or time.monotonic() > deadline:
-                        raise ValueError("the reply is too large or too slow")
+        with _open_release(github_token=github_token) as reply:
+            while chunk := reply.read1(65536):
+                body += chunk
+                if len(body) > _LATEST_LIMIT or time.monotonic() > deadline:
+                    raise ValueError("the reply is too large or too slow")
         latest = re.fullmatch(f"v({_VERSION})", json.loads(body)["tag_name"])[1]
-    except Exception:  # The text of an error can have the URL of a proxy with its password.
+    except Exception as exc:  # The text of an error can have the URL of a proxy with its password.
         print("The lookup of a newer release failed.")
+        if github_token is not None and isinstance(exc, urllib.error.HTTPError) and exc.code == 401:
+            print("GitHub refused the token. Check the file of --github-token-file.")
         return
     if _order(latest) > _order(known):
         given = (("--pin", os.path.abspath(pin)), ("--container", container))
@@ -593,19 +568,15 @@ def check(pin: str, container: str, notice: bool, *, github_token_file: str | No
         from . import updater_files  # It imports this module.
 
         token = updater_files._read_github_token(github_token_file)
-    with _redacted_secret(token):
-        with _pinned_home(updater_storage.ensure_state_directory()):
-            version, _, release = find_update(pin, container)
-        if release is None:
-            print(f"The approved version {version} runs.")
-        else:
-            print(f"Approved update: {version} -> {release.version} {release.digest}")
-        if notice:
-            known = release.version if release else version
-            if token is None:
-                _release_notice(known, pin, container)  # The newest with consent.
-            else:
-                _release_notice(known, pin, container, github_token=token)
+    with _pinned_home(updater_storage.ensure_state_directory()):
+        version, _, release = find_update(pin, container)
+    if release is None:
+        print(f"The approved version {version} runs.")
+    else:
+        print(f"Approved update: {version} -> {release.version} {release.digest}")
+    if notice:
+        known = release.version if release else version
+        _release_notice(known, pin, container, github_token=token)  # The newest with consent.
     return 0 if release is None else 3
 
 
@@ -1441,8 +1412,6 @@ def main(argv: list[str] | None = None) -> int:
                 github_token_file=arguments.github_token_file,
             )
         if arguments.command == "check":
-            if arguments.github_token_file is None:
-                return check(arguments.pin, arguments.container, arguments.notice)
             return check(
                 arguments.pin,
                 arguments.container,

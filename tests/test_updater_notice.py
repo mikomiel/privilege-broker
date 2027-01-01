@@ -9,6 +9,7 @@ import shlex
 import stat
 import subprocess
 import threading
+import urllib.error
 import urllib.request
 import urllib.response
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -41,7 +42,7 @@ def notice(_no_release_lookup, monkeypatch) -> None:
 def answer(monkeypatch, body: bytes | Exception) -> list:
     calls = []
 
-    def open_release():
+    def open_release(*, github_token=None):
         calls.append(1)
         if isinstance(body, Exception):
             raise body
@@ -262,7 +263,7 @@ def test_check_github_token_file_sends_header_only_to_api_github(host, tmp_path,
     monkeypatch.setattr(updater, "_LATEST", "https://other.example/releases/latest")
     assert updater.main([*cmd, "--github-token-file", str(token_file)]) == 3
     capsys.readouterr()
-    assert not seen.pop().has_header("Authorization") and not updater._ACTIVE_SECRETS
+    assert not seen.pop().has_header("Authorization")
 
 
 def test_check_refuses_token_file_with_no_release_notice_or_bad_file(host, capsys) -> None:  # noqa: F811
@@ -273,12 +274,22 @@ def test_check_refuses_token_file_with_no_release_notice_or_bad_file(host, capsy
     assert "github token:" in capsys.readouterr().err
 
 
-def test_redacted_secret_redacts_variants_and_clears_after_nested_blocks() -> None:
-    token = 'tok/a\\b"c\td'
-    variants = (token, token.replace("/", r"\/"), r'tok/a\\b\"c' + "\td", r'tok/a\b"c\td')
-    with updater._redacted_secret(token):
-        with updater._redacted_secret(token):
-            for variant in variants:
-                assert updater._redact(f"err {variant}") == "err <redacted>"
-        assert updater._redact(f"err {token}") == "err <redacted>"
-    assert updater._redact(token) == token and not updater._ACTIVE_SECRETS
+@pytest.mark.parametrize("with_token", [True, False])
+def test_a_refused_token_adds_one_line_and_keeps_the_status(host, tmp_path, capsys, monkeypatch, with_token) -> None:  # noqa: F811
+    token, token_file = "ghp_synthRefusedToken", tmp_path / "github-token"
+    token_file.write_text(f"{token}\n")
+    token_file.chmod(0o600)
+    above = SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_uid=os.getuid())
+    monkeypatch.setattr(updater_files, "_ROOT_UID", os.getuid())
+    monkeypatch.setattr(updater_files, "_status", lambda p: above if p in tmp_path.parents else os.lstat(p))
+
+    def open_release(*, github_token=None):
+        raise urllib.error.HTTPError(updater._LATEST, 401, f"bad {github_token}", {}, None)
+
+    monkeypatch.setattr(updater, "_open_release", open_release)
+    options = ["--github-token-file", str(token_file)] if with_token else []
+    assert updater.main(["check", "--pin", str(host.pin), "--container", "broker", *options]) == 3
+    output = capsys.readouterr()
+    refusal = "GitHub refused the token. Check the file of --github-token-file.\n" if with_token else ""
+    assert output.out.split("\n", 1)[1] == FAILED + refusal
+    assert output.err == "" and token not in output.out
