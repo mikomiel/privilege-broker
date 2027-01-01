@@ -30,7 +30,7 @@ _FIRST_USE = '"First use of self-upgrade" in docs/updater.md'
 _BY_HAND = '"Change the version of the updater by hand" in docs/updater.md'
 
 
-def self_upgrade(version: str | None, source: str | None) -> int:
+def self_upgrade(version: str | None, source: str | None, *, github_token_file: str | None = None) -> int:
     """Make *version* current, or without it the one other installed version. Return 0 when it is.
 
     *source* is a directory with the copied files, for a host without a network.
@@ -40,8 +40,13 @@ def self_upgrade(version: str | None, source: str | None) -> int:
     updater._require_person(command)
     if returns and source is not None:
         raise UpdaterError(f"{command}: it uses an installed version, so it takes no --from")
+    if returns and github_token_file is not None:
+        raise UpdaterError(f"{command}: it uses an installed version, so it takes no --github-token-file")
+    if source is not None and github_token_file is not None:
+        raise UpdaterError(f"{command}: --github-token-file cannot be used with --from")
     if not returns and re.fullmatch(updater._VERSION, version) is None:
         raise UpdaterError(f"{command}: it needs a version X.Y.Z")
+    token = None if github_token_file is None else updater_files._read_github_token(github_token_file)
     with _open() as versions, _no_other_run():
         with updater_exchange._names_current(versions, f"an earlier self-upgrade is not complete; read {_BY_HAND}"):
             if updater_exchange.reconcile(versions, _RECORD):
@@ -77,7 +82,7 @@ def self_upgrade(version: str | None, source: str | None) -> int:
             else:
                 change = updater_exchange.Change(current, version, version in others)
                 updater_exchange._write_record(versions, change, _RECORD)
-                updater_components._build(versions, version, [updater_files.PACKAGE], source)
+                updater_components._build(versions, version, [updater_files.PACKAGE], source, github_token=token)
             # Not before the download: a run of the timer would fail.
             with _no_other_run():
                 if unsynced := updater_exchange._set_link(versions, version):

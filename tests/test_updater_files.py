@@ -135,9 +135,9 @@ class Release:
         body = io.BytesIO(content) if isinstance(content, bytes) else content
         return urllib.response.addinfourl(body, email.message_from_string(headers), request.full_url, status)
 
-    def fetch(self, *wanted: str, copied: bool = False) -> Path:
+    def fetch(self, *wanted: str, copied: bool = False, github_token: str | None = None) -> Path:
         source = str(self.source) if copied else None
-        return fetch("1.2.0", "amd64", wanted or (WHEELS,), str(self.parent), source)
+        return fetch("1.2.0", "amd64", wanted or (WHEELS,), str(self.parent), source, github_token=github_token)
 
     def refuse(self, reason: str, *wanted: str, copied: bool = False) -> None:
         with pytest.raises(UpdaterError, match=reason):
@@ -473,3 +473,155 @@ def test_fetch_refuses_unsafe_state_directory_before_cosign(release, tmp_path, m
         )
     release.refuse("^lock: ")
     assert release.calls() == []
+
+
+def test_github_token_is_sent_only_to_github_api_and_never_to_cosign(release, tmp_path, monkeypatch) -> None:
+    token = "ghp_synthToken123"
+    env_log, cosign = tmp_path / "cosign-env", tmp_path / "cosign"
+    snippet = f'import os, sys\nopen({str(env_log)!r}, "a").write(repr((sys.argv, dict(os.environ))) + "\\n")\n'
+    cosign.write_text(cosign.read_text().replace("import base64", f"{snippet}import base64", 1))
+    release.fetch()
+    assert not any(req.has_header("Authorization") for req in release.requests)
+    release.requests.clear()
+    release.fetch(github_token=token)
+    api = [req for req in release.requests if req.full_url.startswith("https://api.github.com/")]
+    files = [req for req in release.requests if req.full_url.startswith("https://github.com/")]
+    assert api and all(req.get_header("Authorization") == f"Bearer {token}" for req in api)
+    assert files and not any(req.has_header("Authorization") for req in files)
+    assert token not in env_log.read_text()
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "https://objects.githubusercontent.com/attestations",
+        "https://api.github.com:8443/attestations",
+        "https://api.github.com.evil.example/attestations",
+    ],
+)
+def test_github_token_is_dropped_on_redirect_off_api_github(release, tmp_path, target) -> None:
+    token, start = "ghp_synthToken123", "https://api.github.com/repos/mikomiel/privilege-broker/attestations/sha256:x"
+    release.replies |= {start: (302, f"Location: {target}\n\n", b""), target: (200, "", b"{}")}
+    updater_files._download(start, tmp_path / "out", 1024, 5, github_token=token)
+    first, second = release.requests
+    assert first.get_header("Authorization") == f"Bearer {token}"
+    assert not second.has_header("Authorization")
+
+
+@pytest.mark.parametrize(("mode", "content"), [(0o600, b"ghp_synthToken123\n"), (0o400, b"ghp_synthToken123\r\n")])
+def test_read_github_token_accepts_root_only_files(release, tmp_path, mode, content) -> None:
+    path = tmp_path / "github-token"
+    path.write_bytes(content)
+    path.chmod(mode)
+    assert updater_files._read_github_token(str(path)) == "ghp_synthToken123"
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "rel", "link", "dir_link", "owner", "0640", "0644", "0604", "fifo",
+        "big", "empty", "ws", "nl", "ctl", "non_ascii",
+    ],
+)
+def test_read_github_token_refuses_unsafe_or_malformed_files(release, tmp_path, monkeypatch, case) -> None:
+    secret, path = "ghp_synthSecret99", tmp_path / "github-token"
+    if case == "rel":
+        target = "github-token"
+    elif case == "link":
+        real = tmp_path / "real"
+        real.write_text(f"{secret}\n")
+        real.chmod(0o600)
+        path.symlink_to(real)
+        target = str(path)
+    elif case == "dir_link":
+        real_dir = tmp_path / "real-dir"
+        real_dir.mkdir(mode=0o700)
+        (real_dir / "github-token").write_text(f"{secret}\n")
+        (real_dir / "github-token").chmod(0o600)
+        (link_dir := tmp_path / "link-dir").symlink_to(real_dir)
+        target = str(link_dir / "github-token")
+    elif case == "fifo":
+        os.mkfifo(path, 0o600)
+        target = str(path)
+    else:
+        payloads = {
+            "big": b"x" * (updater_files._TOKEN_LIMIT + 1), "empty": b"", "ws": f"{secret} extra\n".encode(),
+            "nl": f"{secret}\nsecond\n".encode(), "ctl": f"{secret}\x00\n".encode(),
+            "non_ascii": f"{secret}\xff".encode(),
+        }
+        path.write_bytes(payloads.get(case, f"{secret}\n".encode()))
+        path.chmod(int(case, 8) if case.isdigit() else 0o600)
+        if case == "owner":
+            status = updater_files._status
+            other = SimpleNamespace(st_mode=stat.S_IFREG | 0o600, st_uid=os.getuid() + 1)
+            monkeypatch.setattr(updater_files, "_status", lambda p: other if p == path else status(p))
+        target = str(path)
+    with pytest.raises(UpdaterError) as error:
+        updater_files._read_github_token(target)
+    assert secret not in str(error.value)
+
+
+API = "https://api.github.com/repos/mikomiel/privilege-broker/attestations/sha256:x"
+SPENT = "download of out: the quota of the GitHub API is used up"
+REMEDY = "; --github-token-file gives a larger quota"
+
+
+def refusal(release, tmp_path, url: str, status: int, headers: str, token: str | None) -> str:
+    """Return the message of a download that gets this reply."""
+    release.replies[url] = (status, headers + "\n", b"")
+    with pytest.raises(UpdaterError) as error:
+        updater_files._download(url, tmp_path / "out", 1024, 5, github_token=token)
+    return str(error.value)
+
+
+@pytest.mark.parametrize("token", ["ghp_synthToken123", None])
+def test_a_status_401_names_the_token_file_only_with_a_token(release, tmp_path, token) -> None:
+    message = refusal(release, tmp_path, API, 401, "", token)
+    if token:
+        assert message == "download of out: GitHub refused the token; check the file of --github-token-file"
+    else:
+        assert message == "download of out: the server answered with status 401 and no file"
+
+
+@pytest.mark.parametrize("status", [403, 429])
+@pytest.mark.parametrize("token", ["ghp_synthToken123", None])
+def test_a_used_up_quota_is_named_with_its_end(release, tmp_path, status, token) -> None:
+    headers = "x-ratelimit-remaining: 0\nx-ratelimit-reset: 1798761600\n"
+    expected = f"{SPENT} until 2027-01-01 00:00:00 UTC" + ("" if token else REMEDY)
+    assert refusal(release, tmp_path, API, status, headers, token) == expected
+
+
+@pytest.mark.parametrize(
+    "reset", [None, "", "-1", "+5", "1.5", "1e9", "0x10", "12345678901", "9" * 5000, "1798761600 x", "\u0661"]
+)
+def test_an_unusable_end_of_the_quota_is_left_out(release, tmp_path, reset) -> None:
+    headers = "x-ratelimit-remaining: 0\n" + ("" if reset is None else f"x-ratelimit-reset: {reset}\n")
+    assert refusal(release, tmp_path, API, 403, headers, None) == SPENT + REMEDY
+
+
+@pytest.mark.parametrize(
+    ("url", "status", "remaining"),
+    [
+        (API, 403, "1"),
+        (API, 429, None),
+        (API, 500, "0"),
+        (URL, 403, "0"),
+        ("https://api.github.com:8443/x", 429, "0"),
+    ],
+)
+def test_another_refusal_is_not_a_used_up_quota(release, tmp_path, url, status, remaining) -> None:
+    headers = "" if remaining is None else f"x-ratelimit-remaining: {remaining}\n"
+    message = refusal(release, tmp_path, url, status, headers, None)
+    assert message == f"download of out: the server answered with status {status} and no file"
+
+
+def test_a_token_path_that_a_terminal_cannot_show_is_not_repeated(release, tmp_path) -> None:
+    with pytest.raises(UpdaterError, match="has a character that a terminal cannot show") as error:
+        updater_files._read_github_token(str(tmp_path / "token\x1b[2J"))
+    assert "\x1b" not in str(error.value) and "[2J" not in str(error.value)
+
+
+def test_a_token_in_place_of_its_file_is_not_repeated() -> None:
+    with pytest.raises(UpdaterError, match="must be absolute") as error:
+        updater_files._read_github_token("ghp_synthValue")
+    assert "ghp_synthValue" not in str(error.value)

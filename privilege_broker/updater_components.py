@@ -83,7 +83,14 @@ class _Host:
     dispatcher_unchecked: str | None
 
 
-def upgrade(version: str, source: str | None, unit: str | None, with_mcp_server: bool) -> int:
+def upgrade(
+    version: str,
+    source: str | None,
+    unit: str | None,
+    with_mcp_server: bool,
+    *,
+    github_token_file: str | None = None,
+) -> int:
     """Install *version*, make it current and keep the earlier one. Return 0 when it is current.
 
     *source* is a directory with the copied files, for a host without a network.
@@ -91,11 +98,16 @@ def upgrade(version: str, source: str | None, unit: str | None, with_mcp_server:
     updater._require_person("upgrade")
     if re.fullmatch(updater._VERSION, version) is None:
         raise UpdaterError("upgrade: it needs a version X.Y.Z")
+    if source is not None and github_token_file is not None:
+        raise UpdaterError("upgrade: --github-token-file cannot be used with --from")
     source = source if source is None else os.path.abspath(source)
     if source is not None and not source.isprintable():  # The messages show it, also in a command to copy.
         raise UpdaterError("upgrade: the path of --from has a character that a terminal cannot show")
+    token = None if github_token_file is None else updater_files._read_github_token(github_token_file)
     _reject_source_in_staging(_BASE, source)
     words = [version, *([] if source is None else ["--from", source])]
+    if github_token_file is not None:
+        words += ["--github-token-file", github_token_file]
     again = shlex.join(words + ["--with-mcp-server"] * with_mcp_server)  # For the steps of a first use.
     with _open(unit, again) as versions:
         host = _look(versions, unit)
@@ -122,7 +134,8 @@ def upgrade(version: str, source: str | None, unit: str | None, with_mcp_server:
             if current is not None:
                 change = updater_exchange.Change(current, version, version in host.others)
                 updater_exchange._write_record(versions, change, _RECORD)
-            _build(versions, version, [updater_files.WHEELS, updater_files.MCP_SERVER][: 1 + mcp_server], source)
+            wanted = [updater_files.WHEELS, updater_files.MCP_SERVER][: 1 + mcp_server]
+            _build(versions, version, wanted, source, github_token=token)
             _check(versions, version, name, host)
             _check_dispatcher(versions, version, host)
         try:
@@ -494,7 +507,9 @@ def _reject_source_in_staging(base: str, source: str | None) -> None:
             )
 
 
-def _build(versions: Versions, version: str, wanted: list[str], source: str | None) -> None:
+def _build(
+    versions: Versions, version: str, wanted: list[str], source: str | None, *, github_token: str | None = None
+) -> None:
     """Get, verify and build *version* from the *wanted* files. Also for ``self-upgrade``."""
     base = versions._base
     _reject_source_in_staging(base, source)
@@ -503,7 +518,8 @@ def _build(versions: Versions, version: str, wanted: list[str], source: str | No
             shutil.rmtree(f"{base}/{name}", ignore_errors=True)
     os.environ["HOME"] = base  # For the cache of cosign. With sudo, HOME can belong to another account.
     machine = os.uname().machine
-    files = updater_files.fetch(version, _ARCHITECTURES.get(machine, machine), wanted, base, source)
+    architecture = _ARCHITECTURES.get(machine, machine)
+    files = updater_files.fetch(version, architecture, wanted, base, source, github_token=github_token)
     mcp_server, only_package = updater_files.MCP_SERVER in wanted, updater_files.WHEELS not in wanted
     try:
         versions.build(version, files, mcp_server=mcp_server, only_package=only_package)
