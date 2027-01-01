@@ -537,10 +537,11 @@ own virtual environment so any existing legacy SSH dispatcher stays untouched.
 
    To keep `pve-executor.token` root-owned (`0400`) instead, uncomment
    `LoadCredential=pve_token:/etc/privilege-broker/pve-executor.token` in the
-   unit and point `PVE_EXECUTOR_PVE_TOKEN_FILE` at
-   `/run/credentials/privilege-broker-pve-executor.service/pve_token` (or set
-   `Environment=PVE_EXECUTOR_PVE_TOKEN_FILE=%d/pve_token` in a systemd drop-in;
-   `%d` is not expanded in `EnvironmentFile=`). See
+   unit and set `PVE_EXECUTOR_PVE_TOKEN_FILE` directly in
+   `/etc/privilege-broker/pve-executor.env` to
+   `/run/credentials/privilege-broker-pve-executor.service/pve_token` (`%d` is
+   not expanded in `EnvironmentFile=`, and `EnvironmentFile=` overrides
+   `Environment=`). See
    [private secret files](configuration.md#private-secret-files).
 
 5. Run offline, side-effect-free validation as the executor account. It sends

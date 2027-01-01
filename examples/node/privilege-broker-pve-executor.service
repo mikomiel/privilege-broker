@@ -13,10 +13,10 @@ User=pve-pull-executor
 Group=pve-pull-executor
 EnvironmentFile=/etc/privilege-broker/pve-executor.env
 # Optional: keep the PVE token file root-owned (0400) via systemd credentials,
-# and point PVE_EXECUTOR_PVE_TOKEN_FILE at
-# /run/credentials/privilege-broker-pve-executor.service/pve_token (or set
-# Environment=PVE_EXECUTOR_PVE_TOKEN_FILE=%d/pve_token in a drop-in; %d is not
-# expanded inside EnvironmentFile=).
+# and set PVE_EXECUTOR_PVE_TOKEN_FILE directly in
+# /etc/privilege-broker/pve-executor.env to
+# /run/credentials/privilege-broker-pve-executor.service/pve_token (%d is not
+# expanded inside EnvironmentFile=, and EnvironmentFile= overrides Environment=).
 #LoadCredential=pve_token:/etc/privilege-broker/pve-executor.token
 ExecStart=/usr/local/lib/privilege-broker-pve-executor/bin/privilege-broker-pve-executor
 Restart=on-failure
