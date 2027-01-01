@@ -159,7 +159,7 @@ def test_the_exactmerge_policy_is_exactly_the_intended_one() -> None:
                 "require_app_approval": False,
                 "required_checks": [
                     "checks",
-                    "checks-python-3.11",
+                    "checks-python-3.13",
                     "build",
                     "previous-release",
                     "public-content",
@@ -232,10 +232,15 @@ def test_the_review_relay_holds_no_permission_and_wakes_on_a_new_base() -> None:
     assert job["steps"] == [{"run": 'echo "Pull request or review event received"'}]
 
 
-@pytest.mark.parametrize("name", ["checks", "checks-python-3-11", "checks-python-3-13"])
-def test_both_test_jobs_run_the_complete_suite_in_parallel_with_a_margin(name: str) -> None:
+@pytest.mark.parametrize(
+    ("name", "python"),
+    [("checks", "3.12"), ("checks-python-3-11", "3.11"), ("checks-python-3-13", "3.13")],
+)
+def test_both_test_jobs_run_the_complete_suite_in_parallel_with_a_margin(name: str, python: str) -> None:
     """One process needed up to 15 minutes, so a slow runner reached the limit of the job."""
     job = workflow("ci.yml")["jobs"][name]
+    setup = next(step for step in job["steps"] if step.get("uses", "").startswith("actions/setup-python@"))
+    assert setup["with"]["python-version"] == python
     tests = [step for step in job["steps"] if "pytest" in step.get("run", "")]
     # The exact step: no path or marker that leaves tests out, no `if` and no `continue-on-error`.
     assert [step["run"] for step in tests] == ["uv run python -m pytest -q -n auto"]
