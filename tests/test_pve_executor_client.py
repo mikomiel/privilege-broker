@@ -231,7 +231,8 @@ def test_a_reply_of_another_form_is_refused(server) -> None:
         server.raw = _reply(body)
         _fails(OutcomeUnknownError, client.work)
     good = {"proposal": PROPOSAL, "read_back_permitted": True}
-    for change in ({"more": 1}, {"read_back_permitted": 1}, {"proposal": PROPOSAL | {"params": {"x": 1}}}):
+    proposals = ({"params": {"x": 1}}, {"action": "ct.exec"}, {"action": "vm.start"}, {"target_kind": "node"})
+    for change in ({"more": 1}, {"read_back_permitted": 1}, *({"proposal": PROPOSAL | wrong} for wrong in proposals)):
         server.raw = _reply(json.dumps(good | change).encode())
         _fails(OutcomeUnknownError, client.recovery, REQUEST)
     good = {"request_id": REQUEST, "state": "failed", "code": "X", "reported_at": NOW}

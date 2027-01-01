@@ -109,12 +109,17 @@ def _members(raw: bytes, names: set[str]) -> dict[str, Any]:
     return data
 
 
+def _require_known(target_kind: str, action: str) -> None:
+    _require(action in _ACTIONS.get(target_kind, ()))
+
+
 def _candidate(row: Any) -> Candidate:
     _require(isinstance(row, dict) and row.keys() == _CANDIDATE_KEYS)
     found = Candidate(**row)
     _request_id(found.request_id)
     _require(all(isinstance(text, str) for text in (found.action, found.target_kind, found.arguments_digest)))
-    _require(found.action in _ACTIONS.get(found.target_kind, ()) and bool(_DIGEST.fullmatch(found.arguments_digest)))
+    _require_known(found.target_kind, found.action)
+    _require(bool(_DIGEST.fullmatch(found.arguments_digest)))
     _require(all(type(number) is int and number > 0 for number in (found.target_id, found.expires_at)))
     return found
 
@@ -128,7 +133,9 @@ def _work(raw: bytes) -> Work:
 def _recovery(raw: bytes) -> tuple[dict[str, Any], bool]:
     data = _members(raw, {"proposal", "read_back_permitted"})
     _require(type(data["read_back_permitted"]) is bool)
-    return check_proposal(data["proposal"]), data["read_back_permitted"]
+    proposal = check_proposal(data["proposal"])
+    _require_known(proposal["target_kind"], proposal["action"])
+    return proposal, data["read_back_permitted"]
 
 
 class ExecutorClient:
