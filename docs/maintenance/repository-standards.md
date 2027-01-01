@@ -38,8 +38,19 @@ it stays `true` while `merge-guard review`, `merge-guard merge` and
 Only the maintainer changes the variable. `.github/merge-guard.toml` owns the merge policy. Every
 approval, also one from a maintainer, must end with the line
 `Reviewed-Head: <full head SHA>` and must not be edited later. A new head needs
-a new approval, and so does a change of the base branch. A person merges every
-pull request from a fork, whatever it changes.
+a new approval, and so does a change of the base branch, with one exception. A person
+merges every pull request from a fork, whatever it changes.
+
+The exception (`allow_clean_refresh` in `.github/merge-guard.toml`) is a pull request
+that only got the newer `main`. An earlier approval of the configured reviewer stays
+valid for the new head when Git proves both of these:
+
+- each commit after the approved head is a merge of `main`;
+- the changes of the pull request against `main` are still the approved ones, file by
+  file. If `main` changed one of these files, a new approval is necessary.
+
+The required checks run again on the new head in each case. An approval of a maintainer
+is always only for the head that it names.
 
 After each merge run, `merge-guard advance` updates one approved pull request of
 this repository that is behind `main`, so that its checks run again. It never
