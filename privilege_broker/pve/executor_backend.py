@@ -34,6 +34,15 @@ class PveApiError(RuntimeError):
 
 
 @dataclass(frozen=True)
+class DispatchResult:
+    """Validated task submission; callers persist ``upid`` before polling."""
+
+    upid: str
+    snapshot_name: str | None = None
+    remaining_expired: int = 0
+
+
+@dataclass(frozen=True)
 class TaskOutcome:
     """Normalized outcome of polling or reconciling one PVE task UPID."""
 
@@ -109,20 +118,19 @@ class PveApiBackend:
         return data
 
     def is_local(self, node: str, target_kind: str, target_id: int) -> bool:
-        """Return whether CT *target_id* exists on *node*; fail closed to ``False``."""
+        """Return whether CT *target_id* exists on *node*; raise ``PveApiError`` on probe failure."""
         if target_kind != "ct" or type(target_id) is not int or target_id < 1 or node != self._node:
             return False
-        with suppress(PveApiError):
-            data = self._request("GET", f"/nodes/{node}/lxc", deadline=time.monotonic() + self._timeout)
-            if isinstance(data, list):
-                return any(isinstance(r, dict) and type(r.get("vmid")) is int and r["vmid"] == target_id for r in data)
-        return False
+        data = self._request("GET", f"/nodes/{node}/lxc", deadline=time.monotonic() + self._timeout)
+        if not isinstance(data, list) or not all(isinstance(r, dict) and type(r.get("vmid")) is int for r in data):
+            raise PveApiError("the local PVE API returned an invalid guest list")
+        return any(r["vmid"] == target_id for r in data)
 
     def dispatch(
         self, action: str, target_id: int, lease_or_request_id: str, retention_days: int = 7,
         *, now: float | None = None,
-    ) -> str | None:
-        """Submit one typed ``ct.*`` operation and return its validated ``UPID:...``.
+    ) -> DispatchResult | None:
+        """Submit one typed ``ct.*`` operation and return its validated ``DispatchResult``.
 
         ``ct.snapshot_prune`` deletes at most one oldest expired ``broker-*`` snapshot so
         every write UPID can be persisted before polling; returns ``None`` if none expired.
@@ -133,10 +141,14 @@ class PveApiBackend:
             raise ValueError("target_id must be a positive integer")
         deadline, base = time.monotonic() + self._timeout, f"/nodes/{self._node}/lxc/{target_id}"
         if action in _STATUS_VERBS:
-            return _require_upid(self._request("POST", f"{base}/status/{_STATUS_VERBS[action][0]}", deadline=deadline))
+            upid = _require_upid(self._request("POST", f"{base}/status/{_STATUS_VERBS[action][0]}", deadline=deadline))
+            return DispatchResult(upid)
         if action == "ct.snapshot":
-            body = urlencode({"snapname": snapshot_name_for(lease_or_request_id)}).encode("ascii")
-            return _require_upid(self._request("POST", f"{base}/snapshot", deadline=deadline, body=body))
+            snap = snapshot_name_for(lease_or_request_id)
+            body = urlencode({"snapname": snap}).encode("ascii")
+            return DispatchResult(
+                _require_upid(self._request("POST", f"{base}/snapshot", deadline=deadline, body=body)), snap
+            )
         if type(retention_days) is not int or retention_days < 1:
             raise ValueError("retention_days must be a positive integer")
         cutoff = (time.time() if now is None else now) - retention_days * _SECONDS_PER_DAY
@@ -149,7 +161,9 @@ class PveApiBackend:
         ]
         if not expired:
             return None
-        return _require_upid(self._request("DELETE", f"{base}/snapshot/{min(expired)[1]}", deadline=deadline))
+        oldest = min(expired)[1]
+        upid = _require_upid(self._request("DELETE", f"{base}/snapshot/{oldest}", deadline=deadline))
+        return DispatchResult(upid, oldest, len(expired) - 1)
 
     def _task_status(self, upid: str, deadline: float) -> tuple[str | None, Any]:
         if not isinstance(upid, str) or not _UPID_RE.match(upid):
@@ -160,25 +174,30 @@ class PveApiBackend:
         return data["status"], data.get("exitstatus")
 
     @staticmethod
-    def _outcome(status: str | None, exitstatus: Any, *, running_code: str) -> TaskOutcome:
+    def _outcome(
+        status: str | None, exitstatus: Any, *, running_code: str, ok_code: str = "TASK_OK"
+    ) -> TaskOutcome:
         if status == "stopped" and exitstatus == "OK":
-            return TaskOutcome("SUCCEEDED", "TASK_OK")
+            return TaskOutcome("SUCCEEDED", ok_code)
         if status == "stopped" and isinstance(exitstatus, str) and exitstatus:
             return TaskOutcome("FAILED", "TASK_FAILED")
         if status == "running":
             return TaskOutcome("UNCERTAIN", running_code)
         return TaskOutcome("UNCERTAIN", "TASK_STATUS_UNKNOWN")
 
-    def poll_task(self, upid: str, deadline: float) -> TaskOutcome:
+    def poll_task(self, upid: str, deadline: float, *, remaining_expired: int = 0) -> TaskOutcome:
         """Poll a task until it stops or *deadline* passes; errors yield ``UNCERTAIN``."""
         _positive_finite(deadline, "deadline")
+        if type(remaining_expired) is not int or remaining_expired < 0:
+            raise ValueError("remaining_expired must be a non-negative integer")
+        ok_code = "PRUNED_PARTIAL" if remaining_expired > 0 else "TASK_OK"
         while time.monotonic() < deadline:
             try:
                 status, exitstatus = self._task_status(upid, deadline)
             except PveApiError:
                 return TaskOutcome("UNCERTAIN", "TASK_STATUS_UNKNOWN")
             if status != "running":
-                return self._outcome(status, exitstatus, running_code="TASK_STATUS_UNKNOWN")
+                return self._outcome(status, exitstatus, running_code="TASK_STATUS_UNKNOWN", ok_code=ok_code)
             wait = min(self._poll_interval, max(0.0, deadline - time.monotonic()))
             if wait <= 0:
                 break
@@ -203,8 +222,9 @@ class PveApiBackend:
                 data = self._request("GET", f"/nodes/{self._node}/lxc/{target_id}/status/current", deadline=deadline)
                 return isinstance(data, dict) and data.get("status") == _STATUS_VERBS[action][1]
             rows = self._snapshots(target_id, deadline)
-            valid = bool(snapshot_name and _SNAPSHOT_NAME_RE.fullmatch(snapshot_name))
+            if not snapshot_name or not _SNAPSHOT_NAME_RE.fullmatch(snapshot_name):
+                return False
             if action == "ct.snapshot":
-                return valid and any(row.get("name") == snapshot_name for row in rows)
-            return True if snapshot_name is None else valid and all(row.get("name") != snapshot_name for row in rows)
+                return any(row.get("name") == snapshot_name for row in rows)
+            return all(row.get("name") != snapshot_name for row in rows)
         return False

@@ -15,7 +15,13 @@ import pytest
 from test_mcp_server import _certificate
 
 from privilege_broker.pve.executor import _CONFLICTING_REPORTS, ExecutionStore
-from privilege_broker.pve.executor_backend import PveApiBackend, PveApiError, TaskOutcome, snapshot_name_for
+from privilege_broker.pve.executor_backend import (
+    DispatchResult,
+    PveApiBackend,
+    PveApiError,
+    TaskOutcome,
+    snapshot_name_for,
+)
 from privilege_broker.pve.results import CONFLICTING_REPORTS
 
 NODE = "pve-node-a"
@@ -88,7 +94,8 @@ def _backend(server, **options) -> PveApiBackend:
 )
 def test_dispatch_hits_closed_ct_endpoints(pve_server, monkeypatch, action: str, expected: tuple) -> None:
     monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:9")
-    assert _backend(pve_server).dispatch(action, 7001, REQ_ID) == UPID
+    snap = SNAP if action == "ct.snapshot" else None
+    assert _backend(pve_server).dispatch(action, 7001, REQ_ID) == DispatchResult(UPID, snap)
     assert pve_server.calls == [(*expected, f"PVEAPIToken={TOKEN}")]
 
 
@@ -101,7 +108,8 @@ def test_snapshot_prune_deletes_only_oldest_expired_broker_snapshot(pve_server) 
     ]
     pve_server.respond = lambda m, p, b: _json(rows) if m == "GET" else _json(UPID)
     backend = _backend(pve_server)
-    assert backend.dispatch("ct.snapshot_prune", 7001, REQ_ID, retention_days=7, now=NOW) == UPID
+    got = backend.dispatch("ct.snapshot_prune", 7001, REQ_ID, retention_days=7, now=NOW)
+    assert got == DispatchResult(UPID, "broker-aaaaaaaaaaaa", 1)
     assert [(m, p) for m, p, _, _ in pve_server.calls] == [
         ("GET", f"/api2/json/nodes/{NODE}/lxc/7001/snapshot"),
         ("DELETE", f"/api2/json/nodes/{NODE}/lxc/7001/snapshot/broker-aaaaaaaaaaaa"),
@@ -112,16 +120,20 @@ def test_snapshot_prune_deletes_only_oldest_expired_broker_snapshot(pve_server) 
     assert len(pve_server.calls) == 1
 
 
-def test_is_local_checks_ct_and_fails_closed(pve_server) -> None:
+def test_is_local_checks_ct_and_raises_on_probe_error(pve_server) -> None:
     backend = _backend(pve_server)
     pve_server.respond = lambda m, p, b: _json([{"vmid": 7001}])
     assert backend.is_local(NODE, "ct", 7001) is True
     assert not backend.is_local(NODE, "ct", 7002) and not backend.is_local(NODE, "vm", 7001)
     assert not backend.is_local("other-node", "ct", 7001)
-    pve_server.respond = lambda m, p, b: (200, {}, b'{"data":[{"vmid":7001}],"data":[]}')
-    assert backend.is_local(NODE, "ct", 7001) is False
-    pve_server.respond = lambda m, p, b: _json({"error": "nope"}, 500)
-    assert backend.is_local(NODE, "ct", 7001) is False
+    for reply in (
+        (200, {}, b'{"data":[{"vmid":7001}],"data":[]}'),
+        _json([{"vmid": True}]),
+        _json({"error": "nope"}, 500),
+    ):
+        pve_server.respond = lambda m, p, b, r=reply: r
+        with pytest.raises(PveApiError):
+            backend.is_local(NODE, "ct", 7001)
 
 
 def test_refuses_redirects_bad_token_mode_and_bad_upid(pve_server) -> None:
@@ -149,6 +161,9 @@ def test_poll_reconcile_and_read_back(pve_server) -> None:
     assert all(m == "GET" and f"/tasks/{quoted}/status" in p for m, p, _, _ in pve_server.calls)
     pve_server.respond = lambda m, p, b: _json({"status": "stopped", "exitstatus": "OK"})
     assert backend.reconcile_task(UPID) == TaskOutcome("SUCCEEDED", "TASK_OK")
+    assert backend.poll_task(UPID, time.monotonic() + 1.0, remaining_expired=1) == TaskOutcome(
+        "SUCCEEDED", "PRUNED_PARTIAL"
+    )
     pve_server.respond = lambda m, p, b: _json({"status": "stopped", "exitstatus": "command failed"})
     assert backend.reconcile_task(UPID) == TaskOutcome("FAILED", "TASK_FAILED")
     pve_server.respond = lambda m, p, b: _json({"status": "stopped", "exitstatus": None})
@@ -157,8 +172,9 @@ def test_poll_reconcile_and_read_back(pve_server) -> None:
     assert backend.read_back("ct.start", 7001) is True and backend.read_back("ct.stop", 7001) is False
     pve_server.respond = lambda m, p, b: _json([{"name": SNAP}])
     assert backend.read_back("ct.snapshot", 7001, snapshot_name=SNAP) is True
+    assert backend.read_back("ct.snapshot_prune", 7001) is False
     assert backend.read_back("ct.snapshot_prune", 7001, snapshot_name=SNAP) is False
-    other = snapshot_name_for("00000000-0000-4000-8000-000000000002")
+    other = snapshot_name_for("11111111-1111-4000-8000-000000000002")
     assert backend.read_back("ct.snapshot_prune", 7001, snapshot_name=other) is True
 
 
