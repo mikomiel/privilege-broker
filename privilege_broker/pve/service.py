@@ -114,6 +114,7 @@ from ..core.pickup import (
     pve_pickup_deadline,
     pve_row_expired,
 )
+from ..core.private_file import read_private_file
 from ..core.refusals import Refusal, install_refusal_format
 from ..core.registrations import (
     BOOTSTRAP_CLOSED,
@@ -2059,6 +2060,29 @@ def _integer_setting(name: str, default: int, minimum: int, maximum: int) -> int
     raise RuntimeError(f"{name} is invalid: it must be a plain integer from {minimum} to {maximum}")
 
 
+def _secret_setting(name: str) -> tuple[str, str]:
+    """Read a secret from the variable *name*, or from the file that ``name_FILE`` names.
+
+    Return the variable that is in use and the secret. No error has the value or the path.
+    """
+    value, variable = os.environ.get(name, ""), f"{name}_FILE"
+    path = os.environ.get(variable, "")
+    if not path:
+        return name, value
+    if value:
+        raise RuntimeError(f"{name} and {variable} are both set: use only one of them")
+    try:
+        value = read_private_file(path)
+        # The secret is the value of a header. With another character, no request could match it.
+        if not value.strip() or not value.isprintable():
+            raise ValueError("the file needs one line of printable ASCII text")
+    except OSError as exc:
+        raise RuntimeError(f"{variable} is invalid: the file cannot be read ({exc.strerror})") from None
+    except ValueError as exc:
+        raise RuntimeError(f"{variable} is invalid: {exc}") from None
+    return variable, value
+
+
 def _mtls_identities(variable: str) -> tuple[set[str], TrustedProxyMtlsExtractor | None]:
     """Read the identities of one role and their addresses. Without the setting, the role has no identity."""
     raw = os.environ.get(variable, "")
@@ -2081,13 +2105,13 @@ def read_settings() -> tuple[Path, dict[str, Any]]:
     key_path = os.environ.get("PVE_BROKER_LEASE_KEY_PATH", "")
     rp_id = os.environ.get("PVE_BROKER_RP_ID", "")
     origin = os.environ.get("PVE_BROKER_ORIGIN", "")
-    enrollment_key = os.environ.get("PVE_BROKER_ENROLLMENT_KEY", "")
+    _, enrollment_key = _secret_setting("PVE_BROKER_ENROLLMENT_KEY")
     enrollment_enabled = _boolean_setting("PVE_BROKER_ENROLLMENT_ENABLED")
     policy_path = os.environ.get("PVE_BROKER_POLICY_FILE", "")
     cert_source = os.environ.get("PVE_BROKER_CERT_SOURCE", "")
     ca_key_path = os.environ.get("PVE_BROKER_CA_KEY_PATH", "")
     unifi_policy_path = os.environ.get("UNIFI_BROKER_POLICY_FILE", "")
-    unifi_operator_token = os.environ.get("UNIFI_BROKER_OPERATOR_PROXY_TOKEN", "")
+    operator_token_setting, unifi_operator_token = _secret_setting("UNIFI_BROKER_OPERATOR_PROXY_TOKEN")
     required = {
         "PVE_BROKER_DATABASE": database_path,
         "PVE_BROKER_LEASE_KEY_PATH": key_path,
@@ -2132,7 +2156,7 @@ def read_settings() -> tuple[Path, dict[str, Any]]:
             raise RuntimeError("UNIFI_BROKER_POLICY_FILE is invalid") from None
         if len(unifi_operator_token) < OPERATOR_TOKEN_MIN_LENGTH:
             raise RuntimeError(
-                f"UNIFI_BROKER_OPERATOR_PROXY_TOKEN must have at least {OPERATOR_TOKEN_MIN_LENGTH} characters"
+                f"{operator_token_setting} must have at least {OPERATOR_TOKEN_MIN_LENGTH} characters"
             )
     unifi_identities = {*unifi_policy.requesters, unifi_policy.executor} if unifi_policy is not None else set()
     clients, extractor = _mtls_identities("PVE_BROKER_MTLS_CLIENTS_JSON")
