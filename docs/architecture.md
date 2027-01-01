@@ -158,9 +158,13 @@ report or a result is stored, not that the operation succeeded.
 The query accepts `limit` (`1` to `100`, default `20`) and `cursor`, the `next_cursor`
 of the page before. `next_cursor` is `null` on the last page. A client must not make or
 change a cursor. The broker refuses an unknown, a repeated or an invalid parameter with
-HTTP 422. A new request does not move the next pages. The list does not have a request
-without a stored creation time, which only release 0.4.0 or earlier creates. The index
-`idx_broker_requests_requester_created` of schema step 16 serves each page.
+HTTP 422. No request is in two pages, and a new request does not push another one out of
+the next pages. A request that is created in the same second as the last one of a page can
+appear in the next page. A page can have fewer requests than `limit`, also none, when
+retention deletes some during the call; continue until `next_cursor` is `null`. The list
+does not have a request without a stored creation time, which only release 0.4.0 or
+earlier creates. The index `idx_broker_requests_requester_created` of schema step 16
+serves each page.
 
 The create reply of both providers contains `approval_url`, the same link as in
 the notification. The create and status replies contain `expires_at`, the

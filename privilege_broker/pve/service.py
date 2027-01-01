@@ -251,7 +251,7 @@ _PRUNE_SQL = f"""
 #: One page of the requests of one client, newest first, after the cursor. The first page uses the greatest integer.
 #: The index has each term, so a page reads no older row. A row without a creation time is never in a page.
 _LIST_SQL = """
-    SELECT request_id FROM broker_requests
+    SELECT created_at, request_id FROM broker_requests
     WHERE mtls_identity = :identity AND observed_source_ip = :source
       AND (created_at, request_id) < (:created_at, :request_id)
     ORDER BY created_at DESC, request_id DESC LIMIT :rows
@@ -762,6 +762,7 @@ class BrokerStore(PasskeyStore):
 
         Each row comes from :meth:`get_broker_request`, so it has the same status
         as in a read of that request, and an expiry that this finds is stored.
+        A row that another process deletes after the query is left out.
         """
         created_at, request_id = _LIST_START
         if cursor is not None:
@@ -779,10 +780,17 @@ class BrokerStore(PasskeyStore):
                     "rows": limit + 1,
                 },
             ).fetchall()
-            rows = [self.get_broker_request(row["request_id"], now) for row in found[:limit]]
+            rows = []
+            for row in found[:limit]:
+                try:
+                    rows.append(self.get_broker_request(row["request_id"], now))
+                except RefusedError as exc:
+                    if exc.code != Code.REQUEST_NOT_FOUND:
+                        raise
         if len(found) <= limit:
             return rows, None
-        return rows, f"{rows[-1]['created_at']}.{rows[-1]['request_id']}"
+        last = found[limit - 1]
+        return rows, f"{last['created_at']}.{last['request_id']}"
 
     def _expire(self, request_id: str, status: str, expires_at: int, now: int) -> bool:
         """Store the expiry and its event, unless the request changed. The caller has a transaction."""

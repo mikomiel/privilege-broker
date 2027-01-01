@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from contextlib import closing
 
 import pytest
@@ -94,6 +95,35 @@ def test_the_pages_are_newest_first_without_a_gap_or_a_repeat(broker):
     _add(store, request_id=_uuid(8), created_at=NOW + 9)
     store.connection.execute("DELETE FROM broker_requests WHERE request_id = ?", (_uuid(5),))
     assert _ids(_list(client, limit=2, cursor=cursor)) == [_uuid(4), _uuid(3)]
+
+
+def test_a_request_of_the_same_second_can_join_a_next_page_but_none_is_repeated_or_lost(broker):
+    store, client = broker
+    for number in (2, 4, 6):
+        _add(store, request_id=_uuid(number), created_at=NOW)
+    first = _list(client, limit=2)
+    for number in (1, 5, 7):
+        _add(store, request_id=_uuid(number), created_at=NOW)
+    rest = _list(client, limit=100, cursor=first["next_cursor"])
+    assert (_ids(first), _ids(rest)) == ([_uuid(6), _uuid(4)], [_uuid(2), _uuid(1)])
+
+
+@pytest.mark.parametrize("deleted", [(3,), (4, 3)], ids=["last of the page", "complete page"])
+def test_a_request_that_another_process_deletes_during_the_list_is_left_out(broker, monkeypatch, deleted):
+    store, client = broker
+    for number in range(1, 5):
+        _add(store, request_id=_uuid(number), created_at=NOW + number)
+    read = store.get_broker_request
+
+    def read_after_the_deletion(request_id, now=None):
+        with closing(sqlite3.connect(store.connection.execute("PRAGMA database_list").fetchone()[2])) as other, other:
+            other.executemany("DELETE FROM broker_requests WHERE request_id = ?", [(_uuid(n),) for n in deleted])
+        return read(request_id, now)
+
+    monkeypatch.setattr(store, "get_broker_request", read_after_the_deletion)
+    page = _list(client, limit=2)
+    assert _ids(page) == [_uuid(number) for number in (4, 3) if number not in deleted]
+    assert _ids(_list(client, limit=2, cursor=page["next_cursor"])) == [_uuid(2), _uuid(1)]
 
 
 def test_the_page_size_has_a_default_and_a_maximum(broker):
