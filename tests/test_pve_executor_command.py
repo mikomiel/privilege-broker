@@ -231,7 +231,6 @@ def test_non_ed25519_key_and_bad_state_db_are_rejected(tmp_path: Path, monkeypat
         monkeypatch.setenv("PVE_EXECUTOR_STATE_DB", str(bad_db))
         assert executor_command.main(["--check"]) == 1 and "PVE_EXECUTOR_STATE_DB" in capsys.readouterr().err
 
-
 def test_executor_command_needs_no_server_package() -> None:
     server = ("fastapi", "pydantic", "slowapi", "starlette", "uvicorn", "webauthn")
     code = (
