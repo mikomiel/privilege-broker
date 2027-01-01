@@ -589,6 +589,60 @@ def test_result_persistence_failure_reports_uncertainty_without_reexecution(conf
     assert replay.calls == []
 
 
+@pytest.mark.parametrize("action", ["ct.start", "ct.snapshot_prune"])
+def test_a_lease_that_expires_during_the_claim_runs_nothing(config, private_key, action) -> None:
+    def present(times: list[int]) -> tuple[int, dict, Runner]:
+        runner = Runner()
+        out = io.StringIO()
+        ticks = iter(times)
+        exit_code = main(
+            [
+                "--policy",
+                str(config.policy_path),
+                "--lease-public-key",
+                str(config.lease_public_key_path),
+                "--claim-db",
+                str(config.claim_db_path),
+                "--lxc-conf-dir",
+                str(config.lxc_conf_dir),
+            ],
+            stdin=io.StringIO(_request_json(private_key, action)),
+            stdout=out,
+            runner=runner,
+            clock=lambda: next(ticks),
+        )
+        return exit_code, json.loads(out.getvalue()), runner
+
+    exit_code, output, runner = present([NOW + 60, NOW + 61])
+    assert exit_code == 1
+    assert output == {
+        "error": "lease expired before the operation could start; nothing was executed",
+        "exit_code": 1,
+    }
+    assert runner.calls == []
+
+    # The stored result is final, so the same lease never runs later.
+    exit_code, output, runner = present([NOW + 60, NOW + 60])
+    assert exit_code == 1
+    assert output["replayed"] is True
+    assert output["stderr"] == "lease expired before the start"
+    assert runner.calls == []
+
+
+def test_a_lease_runs_in_its_last_second(config, private_key) -> None:
+    runner = Runner()
+    exit_code, _ = dispatch(
+        parse_request(_request_json(private_key)),
+        config,
+        public_key=private_key.public_key(),
+        now=NOW,
+        runner=runner,
+        clock=lambda: NOW + 60.9,
+    )
+    assert exit_code == 0
+    assert len(runner.calls) == 1
+
+
 def test_unusable_claim_store_is_refused_without_running(config, private_key) -> None:
     config.claim_db_path.parent.mkdir(parents=True, exist_ok=True)
     config.claim_db_path.write_bytes(b"not a sqlite database")
