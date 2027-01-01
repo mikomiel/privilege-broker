@@ -567,6 +567,17 @@ def _strict_proposal_json(value: dict[str, Any], detail: str) -> str:
         raise RefusedError(detail, Code.INVALID_REQUEST) from exc
 
 
+def _canonical_document(
+    canonical: CanonicalRequest, *, execution_mode: str = "ssh", arguments_digest: str | None = None
+) -> tuple[str, str]:
+    """Return canonical JSON and SHA-256 digest; pull mode binds ``arguments_digest`` without altering SSH."""
+    if execution_mode == "pull":
+        payload = canonical.to_payload() | {"execution_mode": "pull", "arguments_digest": arguments_digest}
+        text = _strict_proposal_json(payload, "request cannot be represented as strict JSON")
+        return text, sha256(text.encode("ascii"))
+    return canonical.canonical(), canonical.digest()
+
+
 #: The input of a create call that must be the same when a client repeats it.
 _CREATE_INPUT = (
     "action",
@@ -706,10 +717,10 @@ class BrokerStore(PasskeyStore):
                 ssh_public_key="",
                 ssh_fingerprint="",
                 self_reported_hostname=self_reported_hostname.strip(),
-                execution_mode="pull",
-                arguments_digest=arguments_digest,
             )
-            _strict_proposal_json(canonical.to_payload(), "request cannot be represented as strict JSON")
+            canonical_str, request_digest = _canonical_document(
+                canonical, execution_mode="pull", arguments_digest=arguments_digest
+            )
         else:
             if ssh_public_key is None:
                 raise RefusedError("ssh_public_key is required", Code.INVALID_REQUEST)
@@ -724,6 +735,7 @@ class BrokerStore(PasskeyStore):
                 ssh_public_key=ssh_public_key,
                 self_reported_hostname=self_reported_hostname.strip(),
             )
+            canonical_str, request_digest = _canonical_document(canonical)
         request_id = str(uuid.uuid4())
         expires_at = now + BROKER_GRANT_TTL_SECONDS
 
@@ -774,8 +786,8 @@ class BrokerStore(PasskeyStore):
                     canonical.ssh_public_key,
                     canonical.ssh_fingerprint,
                     canonical.request_nonce,
-                    canonical.canonical(),
-                    canonical.digest(),
+                    canonical_str,
+                    request_digest,
                     expires_at,
                     now,
                     key,
@@ -929,11 +941,16 @@ class BrokerStore(PasskeyStore):
             passkeys = self.list_passkeys()
             if not passkeys:
                 raise RefusedError("no registered passkeys", Code.NO_PASSKEY)
+            _, request_digest = _canonical_document(
+                self._reconstruct_canonical(request),
+                execution_mode="pull" if pve_is_pull(request) else "ssh",
+                arguments_digest=request.get("arguments_digest"),
+            )
             _, challenge = begin(
                 self,
                 Purpose.PVE_APPROVAL,
                 request_id,
-                self._reconstruct_canonical(request).digest(),
+                request_digest,
                 now=now,
                 expires_at=now + CHALLENGE_TTL_SECONDS,
             )
@@ -972,8 +989,13 @@ class BrokerStore(PasskeyStore):
             if request["status"] != "pending":
                 raise CeremonyError("request is not awaiting approval", Code.REQUEST_STATE_CONFLICT)
             canonical = self._reconstruct_canonical(request)
-            passkey = ceremony.verify(self, credential, canonical.digest(), verifier)
             is_pull = pve_is_pull(request)
+            _, request_digest = _canonical_document(
+                canonical,
+                execution_mode="pull" if is_pull else "ssh",
+                arguments_digest=request.get("arguments_digest"),
+            )
+            passkey = ceremony.verify(self, credential, request_digest, verifier)
             lease = None
             lease_id: str | None = None
             lease_json: str | None = None
@@ -1233,7 +1255,6 @@ class BrokerStore(PasskeyStore):
 
     def _reconstruct_canonical(self, request: dict[str, Any]) -> CanonicalRequest:
         """Rebuild a ``CanonicalRequest`` from stored field values."""
-        is_pull = pve_is_pull(request)
         return CanonicalRequest(
             action=request["action"],
             ct_id=request["ct_id"],
@@ -1245,8 +1266,6 @@ class BrokerStore(PasskeyStore):
             ssh_public_key=request["ssh_public_key"],
             ssh_fingerprint=request["ssh_fingerprint"],
             self_reported_hostname=request["self_reported_hostname"],
-            execution_mode="pull" if is_pull else "ssh",
-            arguments_digest=request.get("arguments_digest") if is_pull else None,
         )
 
     def audit_events(self, request_id: str) -> list[dict[str, Any]]:

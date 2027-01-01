@@ -158,11 +158,9 @@ class CanonicalRequest:
     ssh_public_key: str
     ssh_fingerprint: str
     self_reported_hostname: str
-    execution_mode: str = "ssh"
-    arguments_digest: str | None = None
 
     def to_payload(self) -> dict[str, Any]:
-        payload: dict[str, Any] = {
+        return {
             "action": self.action,
             "ct_id": self.ct_id,
             "reason": self.reason,
@@ -174,10 +172,6 @@ class CanonicalRequest:
             "ssh_fingerprint": self.ssh_fingerprint,
             "self_reported_hostname": self.self_reported_hostname,
         }
-        if self.execution_mode == "pull":
-            payload["execution_mode"] = "pull"
-            payload["arguments_digest"] = self.arguments_digest
-        return payload
 
     def canonical(self) -> str:
         """Return the deterministic canonical JSON representation."""

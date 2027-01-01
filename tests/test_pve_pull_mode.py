@@ -112,7 +112,7 @@ def test_pull_create_keyless_idempotency_and_strict_json(tmp_path, clock) -> Non
                 policy=POLICY, execution_mode="pull", now=NOW,
             )
         assert exc.value.code == Code.INVALID_REQUEST
-        idem = AGENT | {"Idempotency-Key": "pull-key-1"}
+        idem = AGENT | {"Idempotency-Key": "00000000-0000-4000-8000-000000000001"}
         first = client.post("/v1/broker/requests", headers=idem, json=CREATE_BODY)
         replay = client.post("/v1/broker/requests", headers=idem, json=CREATE_BODY)
         assert (first.status_code, replay.status_code) == (201, 200)
