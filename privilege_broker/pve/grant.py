@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 import time
 from dataclasses import dataclass, replace
+from enum import StrEnum
 from typing import Any
 
 from ..core.canonical import b64decode, b64encode, canonical_json
@@ -24,6 +25,30 @@ _CLAIM_KEYS: frozenset[str] = frozenset({
     "schema", "request_id", "approval_id", "request_digest", "arguments_digest",
     "executor", "policy_version", "policy_revision", "issued_at", "expires_at",
 })
+
+
+class GrantRefusal(StrEnum):
+    """Why an executor refuses a grant or its proposal. The list is closed."""
+
+    MALFORMED = "malformed"
+    LIFETIME = "lifetime"
+    NOT_YET_VALID = "not_yet_valid"
+    EXPIRED = "expired"
+    WRONG_EXECUTOR = "wrong_executor"
+    WRONG_REQUEST = "wrong_request"
+    WRONG_POLICY = "wrong_policy"
+    DIGEST_MISMATCH = "digest_mismatch"
+    BAD_SIGNATURE = "bad_signature"
+    UNSUPPORTED_OPERATION = "unsupported_operation"
+    POLICY_REFUSED = "policy_refused"
+
+
+class GrantError(ValueError):
+    """A refused grant with its closed *reason*."""
+
+    def __init__(self, reason: GrantRefusal, message: str) -> None:
+        super().__init__(message)
+        self.reason = reason
 
 
 def _require_int(value: Any, name: str) -> int:
@@ -119,7 +144,7 @@ def _validate_claims(grant: PveGrant) -> None:
         _require_sha256_hex(grant.policy_revision, "policy_revision")
     ttl = _require_int(grant.expires_at, "expires_at") - _require_int(grant.issued_at, "issued_at")
     if ttl <= 0 or ttl > PVE_GRANT_MAX_TTL_SECONDS:
-        raise ValueError(f"grant TTL must be between 1 and {PVE_GRANT_MAX_TTL_SECONDS} seconds")
+        raise GrantError(GrantRefusal.LIFETIME, f"grant TTL must be between 1 and {PVE_GRANT_MAX_TTL_SECONDS} seconds")
 
 
 def sign_grant(grant: PveGrant, signer: SigningKey) -> PveGrant:
@@ -143,7 +168,8 @@ def verify_grant(
 
     Enforces schema, field formats, integer ``policy_version`` (2 or 3, no bool),
     TTL in ``(0, 90]``, half-open validity ``[issued_at, expires_at)``, caller
-    bindings, and the Ed25519 signature. Raises ``ValueError`` on any failure.
+    bindings, and the Ed25519 signature. Raises ``ValueError`` on any failure; for a
+    failed check of a well-formed grant, it is a ``GrantError``.
     """
     _validate_claims(grant)
     _require_text(expected_executor, "expected_executor")
@@ -152,21 +178,21 @@ def verify_grant(
         _require_sha256_hex(expected_policy_revision, "expected_policy_revision")
     checked_at = int(time.time()) if now is None else _require_int(now, "now")
     if checked_at < grant.issued_at:
-        raise ValueError("grant is not yet valid")
+        raise GrantError(GrantRefusal.NOT_YET_VALID, "grant is not yet valid")
     if checked_at >= grant.expires_at:
-        raise ValueError("grant has expired")
+        raise GrantError(GrantRefusal.EXPIRED, "grant has expired")
     checks = (
-        ("executor", expected_executor),
-        ("policy_version", expected_ver),
-        ("policy_revision", expected_policy_revision),
-        ("request_id", expected_request_id),
-        ("arguments_digest", expected_arguments_digest),
+        ("executor", expected_executor, GrantRefusal.WRONG_EXECUTOR),
+        ("policy_version", expected_ver, GrantRefusal.WRONG_POLICY),
+        ("policy_revision", expected_policy_revision, GrantRefusal.WRONG_POLICY),
+        ("request_id", expected_request_id, GrantRefusal.WRONG_REQUEST),
+        ("arguments_digest", expected_arguments_digest, GrantRefusal.DIGEST_MISMATCH),
     )
-    for field, expected in checks:
+    for field, expected, reason in checks:
         if expected is not None and getattr(grant, field) != expected:
-            raise ValueError(f"grant {field} does not match expected {field}")
+            raise GrantError(reason, f"grant {field} does not match expected {field}")
     if not isinstance(grant.signature, bytes) or len(grant.signature) != 64:
-        raise ValueError("grant signature is missing or malformed")
+        raise GrantError(GrantRefusal.BAD_SIGNATURE, "grant signature is missing or malformed")
     if not verify_signature(public_key, grant.signature, grant.to_canonical().encode("ascii")):
-        raise ValueError("grant signature is invalid")
+        raise GrantError(GrantRefusal.BAD_SIGNATURE, "grant signature is invalid")
     return grant.to_claims()
