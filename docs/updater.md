@@ -387,8 +387,32 @@ installation and after a change of the host. It has the options and the defaults
 /usr/local/lib/privilege-broker-updater/bin/privilege-broker-updater doctor
 ```
 
-Each check gives one line: `ok`, `FAIL` with one correction, or `not checked` with
-the reason. Status 0 means that no check failed, else the status is 1. An approved
+The first line names the version of the updater, which can differ from the version
+of the service. Then each check gives one line: `ok`, `FAIL` with one correction, or
+`not checked` with the reason. Some `ok` lines name in parentheses what was checked,
+for example:
+
+```text
+Updater 0.16.0
+ok: root
+ok: Podman (5.4.2)
+ok: cosign (3.0.2)
+...
+ok: running image (0.16.0)
+...
+ok: database (schema step 16)
+...
+ok: approved release (0.16.0, it runs)
+...
+```
+
+With an approved newer version, the last of these lines is
+`ok: approved release (0.17.0, the update waits)`. A line has no other text of another
+program: without a version in the expected form, it has no parentheses.
+The schema step comes from the `schema` command in the running container.
+The text in parentheses is only information.
+
+Status 0 means that no check failed, else the status is 1. An approved
 newer version is `ok`, but not an older version, another digest of the running version,
 or the digest of the last failed attempt. It does not check an attestation or the
 registry; [`check`](#check-first) does.
@@ -399,7 +423,8 @@ then does not check the settings while the service runs. Only the closed trial p
 it. This line does not change the status.
 
 It changes no file, image, tag or unit. It runs the readiness command in the running
-container, as `apply` does, so the service writes its own readiness row.
+container, as `apply` does, so the service writes its own readiness row. The `schema`
+command only reads the database.
 
 ## Install the units
 
@@ -622,6 +647,7 @@ scripts/release_trial.sh --this-host-is-disposable
 
 It checks the attestations of the image, the wheel and the sample files of the public release with the
 real cosign, installs them, and writes an admin, a passkey and a request. A setting that the new version
-refuses, a forced return and a good update must then keep each stored value. Only the new version is a local
+refuses, a forced return and a good update must then keep each stored value and its storage type.
+Only the new version is a local
 image with a substitute for its signature. The trial does not update the updater and does not
 restart the host.

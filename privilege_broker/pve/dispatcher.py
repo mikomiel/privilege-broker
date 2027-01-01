@@ -61,7 +61,7 @@ from collections.abc import Iterator
 from contextlib import ExitStack, closing, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Self
 
 from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
@@ -400,14 +400,8 @@ def _copy_fd(src_fd: int, dst_path: Path) -> None:
         os.close(dst_fd)
 
 
-class ClaimStore:
-    """Durable SQLite claim boundary: one execution per lease, ever.
-
-    States are ``CLAIMED``, ``SUCCEEDED``, ``FAILED`` and ``UNKNOWN``. The claim
-    is an atomic ``INSERT OR IGNORE``, so exactly one caller wins it across
-    threads and processes. A stored claim whose action or target differs from
-    the presented request is treated as ``UNKNOWN``, never executed.
-    """
+class DurableStore:
+    """A private SQLite file on this host whose commits survive a crash. A subclass owns the table."""
 
     def __init__(self, db_path: Path) -> None:
         db_path = Path(db_path)
@@ -437,7 +431,7 @@ class ClaimStore:
             pass
 
     @classmethod
-    def copy_in_memory(cls, db_path: Path) -> ClaimStore:
+    def copy_in_memory(cls, db_path: Path) -> Self:
         """Open a copy of an existing database in memory, for ``--check`` (copying WAL DBs to a tempdir)."""
         with ExitStack() as stack:
             db_fd = _open_regular_ro(db_path)
@@ -527,6 +521,42 @@ class ClaimStore:
         # FULL fsyncs every commit, so a claim is durable before the operation
         # starts. NORMAL can lose an acknowledged claim.
         self._connection.execute("PRAGMA synchronous=FULL")
+        self._create_tables(deadline)
+
+    def _create_tables(self, deadline: float) -> None:
+        """Create or migrate the table, with ``_wait_for_the_next_statement`` before each statement that can block."""
+        raise NotImplementedError
+
+    @property
+    def synchronous_level(self) -> int:
+        """SQLite durability of this connection: 2 is ``FULL``, 1 is ``NORMAL``."""
+        return int(self._connection.execute("PRAGMA synchronous").fetchone()[0])
+
+    @property
+    def busy_timeout_milliseconds(self) -> int:
+        """Lock wait this connection allows: the statement timeout once bootstrap ends."""
+        return int(self._connection.execute("PRAGMA busy_timeout").fetchone()[0])
+
+    def close(self) -> None:
+        self._connection.close()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self.close()
+
+
+class ClaimStore(DurableStore):
+    """Durable SQLite claim boundary: one execution per lease, ever.
+
+    States are ``CLAIMED``, ``SUCCEEDED``, ``FAILED`` and ``UNKNOWN``. The claim
+    is an atomic ``INSERT OR IGNORE``, so exactly one caller wins it across
+    threads and processes. A stored claim whose action or target differs from
+    the presented request is treated as ``UNKNOWN``, never executed.
+    """
+
+    def _create_tables(self, deadline: float) -> None:
         self._wait_for_the_next_statement(deadline)
         self._connection.execute(
             """
@@ -559,25 +589,6 @@ class ClaimStore:
             except sqlite3.Error:
                 pass
             raise
-
-    @property
-    def synchronous_level(self) -> int:
-        """SQLite durability of this connection: 2 is ``FULL``, 1 is ``NORMAL``."""
-        return int(self._connection.execute("PRAGMA synchronous").fetchone()[0])
-
-    @property
-    def busy_timeout_milliseconds(self) -> int:
-        """Lock wait this connection allows: the statement timeout once bootstrap ends."""
-        return int(self._connection.execute("PRAGMA busy_timeout").fetchone()[0])
-
-    def close(self) -> None:
-        self._connection.close()
-
-    def __enter__(self) -> ClaimStore:
-        return self
-
-    def __exit__(self, *exc_info: object) -> None:
-        self.close()
 
     def claim(self, lease_id: str, action: str, ct_id: int, now: int) -> tuple[str, dict[str, Any] | None]:
         """Claim *lease_id*, or report the state and result of the existing claim."""

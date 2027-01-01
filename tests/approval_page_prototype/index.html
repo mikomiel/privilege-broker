@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Approval page (prototype)</title>
+<link rel="stylesheet" href="style.css">
+<p id="status" role="status"></p>
+<main id="approval" hidden>
+  <h1><span id="action"></span> - container <span id="container"></span></h1>
+  <p id="effect"></p>
+  <h2>Claims of the broker - not verified</h2>
+  <dl class="claims">
+    <dt>Requester</dt><dd id="requester"></dd>
+    <dt>Reason</dt><dd id="reason"></dd>
+    <dt>Source</dt><dd id="source"></dd>
+  </dl>
+  <details><summary>Details</summary><dl class="claims" id="details"></dl></details>
+  <button id="approve" type="button">Approve</button>
+</main>
+<main id="new-key" hidden>
+  <h1>New approver key</h1>
+  <p>Use a security key with a PIN. Prove the key with fido2-assert before you pin it.</p>
+  <button id="make" type="button">Make a key</button>
+  <h2>Public key (PEM)</h2><pre id="pem"></pre>
+  <h2>Credential ID (base64, for fido2-assert)</h2><pre id="id-base64"></pre>
+  <h2>Credential ID (base64url, for the key file)</h2><pre id="id-base64url"></pre>
+</main>
+<script src="config.js"></script>
+<script src="page.js"></script>
+</html>

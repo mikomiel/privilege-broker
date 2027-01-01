@@ -26,7 +26,9 @@ COMPONENTS = frozenset({"bridge", "worker"})
 #: The UniFi components accepted for requester and executor roles.
 UNIFI_REQUESTER_COMPONENTS = frozenset({"unifi-mcp"})
 UNIFI_EXECUTOR_COMPONENTS = frozenset({"unifi-executor"})
-#: All components recognized in ``COMPONENT_HEADER`` by ``ComponentVersions.note()``.
+#: The component accepted from a PVE executor, and from no other role.
+PVE_EXECUTOR_COMPONENTS = frozenset({"pve-executor"})
+#: The components that ``ComponentVersions.note()`` accepts when its caller names no role.
 REPORTED_COMPONENTS = COMPONENTS | UNIFI_REQUESTER_COMPONENTS | UNIFI_EXECUTOR_COMPONENTS
 _MCP_SERVER = "MCP server"
 #: The label of each component in the metrics.
@@ -69,9 +71,11 @@ class ComponentVersions:
     #: One identity has at most six entries.
     MAX_ENTRIES = 200
 
-    def __init__(self) -> None:
+    def __init__(self, *, pve_executors: bool = False) -> None:
+        """With *pve_executors*, the last calls also have the label of a PVE executor."""
+        self._labels = _LABELS | {name: name for name in PVE_EXECUTOR_COMPONENTS if pve_executors}
         self._seen: dict[tuple[str, str], tuple[str, int]] = {}
-        self._last_calls = dict.fromkeys(_LABELS.values(), 0)
+        self._last_calls = dict.fromkeys(self._labels.values(), 0)
         self._lock = Lock()
 
     def note(
@@ -94,8 +98,8 @@ class ComponentVersions:
                 # Delete first, so that the order of the entries is the order of the last call.
                 self._seen.pop((identity, name), None)
                 self._seen[identity, name] = (reported, now)
-                if name in _LABELS:
-                    self._last_calls[_LABELS[name]] = now
+                if name in self._labels:
+                    self._last_calls[self._labels[name]] = now
             while len(self._seen) > self.MAX_ENTRIES:
                 del self._seen[next(iter(self._seen))]
 

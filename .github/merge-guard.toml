@@ -15,7 +15,15 @@ reviewer_type = "Bot"
 # needs the `Reviewed-Head:` line too. An unattended merge always needs the
 # configured reviewer.
 require_app_approval = false
-required_checks = ["checks", "public-content", "dependency-review"]
+required_checks = [
+    "checks",
+    "checks-python-3.11",
+    "build",
+    "previous-release",
+    "public-content",
+    "dependency-review",
+    "go",
+]
 gate_context = "review"
 review_workflow = "merge-guard-review.yml"
 merge_workflow = "merge-guard-merge.yml"
@@ -24,6 +32,9 @@ merge_workflow = "merge-guard-merge.yml"
 carry_unchanged_diff = false
 require_reviewed_head = true
 allow_clean_refresh = true
+# A pull request from an author without verified write access also needs a later approval
+# of the same head from a person with write access. Merged pull requests give no trust.
+human_approval_below = "write"
 
 [paths]
 # An allowlist. A person merges everything else.
@@ -41,3 +52,11 @@ ordinary = [
   "tests/vectors/*.json",
 ]
 dependency_update_exemption = false
+
+[advance]
+# After each merge run, update one approved pull request that is behind `main`. To stop
+# it, a maintainer merges `false` for both keys.
+enabled = true
+# Most changes here touch a path that only a person merges. Without this key they would
+# never be updated.
+include_sensitive = true

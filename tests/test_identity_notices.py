@@ -28,7 +28,7 @@ from privilege_broker.core.maintenance import Maintenance
 from privilege_broker.core.migrations import migrate
 from privilege_broker.core.passkeys import BrokerPasskey
 from privilege_broker.identity_notices import ATTEMPTS, RETRY_SECONDS, IdentityNotices
-from privilege_broker.notifications import DiscordNotifier, NotificationError, NtfyNotifier
+from privilege_broker.notifications import AppriseNotifier, DiscordNotifier, NotificationError, NtfyNotifier
 from privilege_broker.pve.authorization import LeaseSigner
 from privilege_broker.pve.common import Policy
 from privilege_broker.pve.service import BrokerStore, create_broker_app
@@ -199,6 +199,15 @@ def test_ntfy_gets_the_plain_form_of_a_notice(store) -> None:
     with listener() as (url, received):
         assert IdentityNotices(store, ORIGIN, NtfyNotifier(url)).attempt(int(time.time()))
     lines = received[0][1].decode().split("\n")
+    assert lines[0] == "🔑 Identity change: session.end-all"
+    assert lines[-1] == f"Broker: {ORIGIN}"
+
+
+def test_apprise_gets_the_plain_form_of_a_notice(store) -> None:
+    _change(store)
+    with listener() as (url, received):
+        assert IdentityNotices(store, ORIGIN, AppriseNotifier(url)).attempt(int(time.time()))
+    lines = json.loads(received[0][1])["body"].split("\n")
     assert lines[0] == "🔑 Identity change: session.end-all"
     assert lines[-1] == f"Broker: {ORIGIN}"
 

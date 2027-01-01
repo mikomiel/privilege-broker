@@ -32,6 +32,10 @@ with open(here / "calls", "a") as log:
 answer = here / (tool + "-" + sys.argv[1])
 if answer.with_suffix(".hang").exists():
     time.sleep(60)
+if answer.with_suffix(".once").exists():
+    sys.stderr.write(answer.with_suffix(".once").read_text())
+    answer.with_suffix(".once").unlink()
+    sys.exit(1)
 if answer.with_suffix(".out").exists():
     print(answer.with_suffix(".out").read_text())
 if answer.with_suffix(".err").exists():
@@ -84,6 +88,7 @@ def host(tmp_path, monkeypatch) -> Host:
     monkeypatch.setattr(updater, "_PATH", str(fake.tools))
     monkeypatch.setattr(updater, "_COSIGN", str(fake.tools / "cosign"))
     monkeypatch.setattr(updater, "_PIN_OWNER", os.getuid())
+    monkeypatch.setattr(updater, "_RETRY_SECONDS", 0)  # The pause between two calls of cosign.
     monkeypatch.setattr(updater_storage, "_STATE_DIRECTORY", str(tmp_path / "updater-state"))
     return fake
 
@@ -298,7 +303,27 @@ def test_an_invalid_container_name_reaches_no_tool(host, capsys, name) -> None:
 def test_a_refused_attestation_shows_the_end_of_the_error(host, capsys) -> None:
     host.answer("cosign-verify-attestation.err", "first\n" + "x" * 400 + "\x1b[31m\n\n")
     error = refused(host, capsys, "attestation: cosign failed with status 1: xxx")
-    assert error.rstrip("\n").endswith(": " + "x" * 295 + "?[31m")
+    assert error.rstrip("\n").split("; the registry")[0].endswith(": " + "x" * 295 + "?[31m")
+
+
+def cosign_calls(host: Host) -> list:
+    return [arguments for tool, arguments, _ in host.calls() if tool == "cosign"]
+
+
+def test_a_cosign_that_fails_once_is_called_again(host, capsys) -> None:
+    host.answer("cosign-verify-attestation.once", "no valid bundles exist in registry\n")
+    assert host.check() == 3
+    assert capsys.readouterr().out == f"Approved update: 0.7.0 -> 0.8.0 {DIGEST}\n"
+    first, second = cosign_calls(host)
+    assert first == second
+
+
+def test_a_cosign_that_always_fails_is_called_three_times(host, capsys) -> None:
+    host.answer("cosign-verify-attestation.err", "no valid bundles exist in registry\n")
+    error = refused(host, capsys, "attestation: cosign failed with status 1: no valid bundles exist in registry; ")
+    assert "the registry can fail for a short time, and you can run the same command again" in error
+    first, second, third = cosign_calls(host)
+    assert first == second == third
 
 
 def test_a_missing_cosign_is_a_failure(host, capsys) -> None:
@@ -310,6 +335,7 @@ def test_a_cosign_that_hangs_is_a_failure(host, capsys, monkeypatch) -> None:
     host.answer("cosign-verify-attestation.hang", "")
     monkeypatch.setattr(updater, "_COSIGN_SECONDS", 1)
     refused(host, capsys, "attestation: cosign did not end in 1 seconds")
+    assert len(cosign_calls(host)) == 1
 
 
 def test_the_module_needs_only_the_standard_library() -> None:

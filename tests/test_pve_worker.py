@@ -1434,11 +1434,25 @@ class ContactBroker:
         return {"public_key": "synthetic-reply-text"}
 
 
-@pytest.mark.parametrize("poll_interval", [5, 100])
+@pytest.mark.parametrize("poll_interval", [1, 5, 100])
 def test_an_idle_worker_contacts_the_broker_at_the_start_and_every_30_seconds(config, clock, poll_interval) -> None:
     broker = ContactBroker(clock)
     worker.run(broker, replace(config, poll_interval=poll_interval), stopping=lambda: clock[0] >= 65)
     assert broker.times == [0, 30, 60]
+
+
+def test_a_poll_and_a_contact_that_are_due_together_start_with_the_poll(config, clock, monkeypatch) -> None:
+    events: list[tuple[str, float]] = []
+    monkeypatch.setattr(worker, "process_pending_once", lambda *args, **kwargs: events.append(("poll", clock[0])))
+
+    class SlowBroker:
+        def request(self, *args: object, **options: object) -> dict:
+            events.append(("contact", clock[0]))
+            clock[0] += 2  # The broker does not answer before the timeout.
+            raise BrokerUnavailable("synthetic-reply-text")
+
+    worker.run(SlowBroker(), replace(config, poll_interval=30), stopping=lambda: clock[0] >= 65)
+    assert events == [(name, due) for due in (0, 30, 60) for name in ("poll", "contact")]
 
 
 def test_the_requests_and_reports_come_before_the_contact(config: WorkerConfig, clock) -> None:

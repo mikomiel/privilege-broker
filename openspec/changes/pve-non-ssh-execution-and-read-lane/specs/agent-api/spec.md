@@ -12,7 +12,7 @@ When the broker runs with `PVE_BROKER_EXECUTION_MODE=pull`, `POST /v1/broker/req
 - **THEN** the broker refuses with HTTP 409 (`execution_mode_mismatch`) and issues no certificate
 
 ### Requirement: Requesters can list their own PVE requests with non-secret summaries
-`GET /v1/broker/requests` MUST return only requests belonging to the caller's verified `(mtls_identity, observed_source_ip)`, ordered newest-first with a bounded `limit` (default 20, max 100) and optional effective-status filter. Each entry MUST include only non-secret summary fields (`request_id`, `action`, `target_kind`, `target_id`, `execution_mode`, `status`, `execution_state`, `pickup_state`, `created_at`, `expires_at`, `pickup_deadline`) and MUST omit SSH keys, reasons from other callers, and lease/grant payloads.
+`GET /v1/broker/requests` MUST return only requests belonging to the caller's verified `(mtls_identity, observed_source_ip)`, ordered newest-first with a bounded `limit` (default 20, max 100), a `cursor` for the next page and optional effective-status filter. Each entry MUST include only non-secret summary fields (`request_id`, `action`, `target_kind`, `target_id`, `execution_mode`, `status`, `execution_state`, `pickup_state`, `created_at`, `expires_at`, `pickup_deadline`, `has_result`) and MUST omit SSH keys, reasons from other callers, and lease/grant payloads.
 
 #### Scenario: Requester lists requests with another identity present
 - **WHEN** requester A calls `GET /v1/broker/requests` while requester B has requests in the same database

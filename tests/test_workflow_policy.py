@@ -28,7 +28,7 @@ PINNED_ACTION = re.compile(r"^[^@]+@[0-9a-f]{40}$")
 LOCAL_RELEASE = "./.github/workflows/release-please.yml"
 SHARED_SCAN = "mikomiel/merge-guard/.github/workflows/reusable-public-content.yml"
 FORK_SCAN = "mikomiel/merge-guard/.github/workflows/fork-scan.yml"
-MERGE_GUARD_WORKFLOWS = ("merge-guard-review.yml", "merge-guard-merge.yml")
+MERGE_GUARD_WORKFLOWS = ("merge-guard-review.yml", "merge-guard-merge.yml", "merge-guard-advance.yml")
 
 
 def workflow(name: str) -> dict:
@@ -42,12 +42,16 @@ def triggers(document: dict) -> dict:
     return value
 
 
-def test_the_merge_guard_kill_switch_guards_both_workflows() -> None:
-    """Both merge-guard jobs require MERGE_GUARD_ACTIVE == 'true' as a kill-switch."""
+def test_the_merge_guard_kill_switch_guards_every_workflow() -> None:
+    """Each merge-guard job requires MERGE_GUARD_ACTIVE == 'true' as a kill-switch."""
     assert workflow("merge-guard-review.yml")["jobs"]["gate"]["if"] == "vars.MERGE_GUARD_ACTIVE == 'true'"
     assert workflow("merge-guard-merge.yml")["jobs"]["merge"]["if"] == (
         "vars.MERGE_GUARD_ACTIVE == 'true' && "
         "(github.event_name != 'workflow_run' || github.event.workflow_run.event != 'schedule')"
+    )
+    assert workflow("merge-guard-advance.yml")["jobs"]["advance"]["if"] == (
+        "vars.MERGE_GUARD_ACTIVE == 'true' && "
+        "(github.event_name != 'workflow_run' || github.event.workflow_run.conclusion != 'skipped')"
     )
 
 
@@ -102,10 +106,38 @@ def test_merge_guard_runs_only_from_the_default_branch_and_a_full_pin(
     assert execute["with"] == {"mode": mode, "token": "${{ github.token }}"}
 
 
-def test_both_merge_guard_workflows_run_one_commit() -> None:
+def test_the_advance_workflow_keeps_the_app_key_away_from_pull_requests() -> None:
+    document = workflow("merge-guard-advance.yml")
+    assert triggers(document) == {
+        "workflow_run": {"workflows": ["merge-guard merge"], "types": ["completed"]},
+        "schedule": [{"cron": "37 * * * *"}],
+    }
+    assert document["permissions"] == {"contents": "read"}
+    assert document["concurrency"]["cancel-in-progress"] is False
+    (job,) = document["jobs"].values()
+    assert set(job) == {"if", "runs-on", "timeout-minutes", "environment", "steps"}
+    # Only the default branch can use this environment, which holds the key.
+    assert job["environment"] == {"name": "merge-guard-advance", "deployment": False}
+    checkout, token, execute = job["steps"]
+    assert checkout["with"] == {"ref": DEFAULT_BRANCH, "persist-credentials": False}
+    assert PINNED_ACTION.match(token["uses"])
+    assert token["with"] == {
+        "client-id": "${{ vars.ADVANCE_APP_CLIENT_ID }}",
+        "private-key": "${{ secrets.ADVANCE_APP_PRIVATE_KEY }}",
+        "permission-contents": "write",
+        "permission-pull-requests": "write",
+        "permission-actions": "read",
+        "permission-checks": "read",
+        "permission-issues": "read",
+        "permission-statuses": "read",
+    }
+    assert execute["with"] == {"mode": "advance", "token": "${{ steps.app-token.outputs.token }}"}
+
+
+def test_the_merge_guard_workflows_run_one_commit() -> None:
     text = "".join((WORKFLOWS / name).read_text(encoding="utf-8") for name in MERGE_GUARD_WORKFLOWS)
     pins = re.findall(r"mikomiel/merge-guard@(\S+)", text)
-    assert len(pins) == 2
+    assert len(pins) == len(MERGE_GUARD_WORKFLOWS)
     assert len(set(pins)) == 1
 
 
@@ -125,13 +157,22 @@ def test_the_merge_guard_policy_is_exactly_the_intended_one() -> None:
                 "reviewer_login": "ecomwizards-gandalf[bot]",
                 "reviewer_type": "Bot",
                 "require_app_approval": False,
-                "required_checks": ["checks", "public-content", "dependency-review"],
+                "required_checks": [
+                    "checks",
+                    "checks-python-3.11",
+                    "build",
+                    "previous-release",
+                    "public-content",
+                    "dependency-review",
+                    "go",
+                ],
                 "gate_context": "review",
                 "review_workflow": "merge-guard-review.yml",
                 "merge_workflow": "merge-guard-merge.yml",
                 "carry_unchanged_diff": False,
                 "require_reviewed_head": True,
                 "allow_clean_refresh": True,
+                "human_approval_below": "write",
             },
             "paths": {
                 "ordinary": [
@@ -149,6 +190,7 @@ def test_the_merge_guard_policy_is_exactly_the_intended_one() -> None:
                 ],
                 "dependency_update_exemption": False,
             },
+            "advance": {"enabled": True, "include_sensitive": True},
         }
 
 
@@ -190,6 +232,17 @@ def test_the_review_relay_holds_no_permission_and_wakes_on_a_new_base() -> None:
     assert job["steps"] == [{"run": 'echo "Pull request or review event received"'}]
 
 
+@pytest.mark.parametrize("name", ["checks", "checks-python-3-11"])
+def test_both_test_jobs_run_the_complete_suite_in_parallel_with_a_margin(name: str) -> None:
+    """One process needed up to 15 minutes, so a slow runner reached the limit of the job."""
+    job = workflow("ci.yml")["jobs"][name]
+    tests = [step for step in job["steps"] if "pytest" in step.get("run", "")]
+    # The exact step: no path or marker that leaves tests out, no `if` and no `continue-on-error`.
+    assert [step["run"] for step in tests] == ["uv run python -m pytest -q -n auto"]
+    assert set(tests[0]) == {"name", "run"}
+    assert job["timeout-minutes"] == 25
+
+
 def test_validation_ci_is_read_only_and_runs_the_declared_checks() -> None:
     document = workflow("ci.yml")
     assert document["permissions"] == {"contents": "read"}
@@ -200,7 +253,6 @@ def test_validation_ci_is_read_only_and_runs_the_declared_checks() -> None:
         assert job.get("permissions") is None
     commands = [step["run"] for step in jobs["checks"]["steps"] if "run" in step]
     assert "uv run ruff check ." in commands
-    assert "uv run python -m pytest -q" in commands
     assert "uv sync --frozen" in commands
     checkout = next(step for step in jobs["checks"]["steps"] if step.get("uses", "").startswith("actions/checkout@"))
     assert checkout["with"]["persist-credentials"] is False
@@ -621,13 +673,27 @@ def test_each_change_that_can_break_an_update_starts_the_release_trial() -> None
     assert paths >= {"privilege_broker/**", "Containerfile", "pyproject.toml", "uv.lock", "examples/updater/**"}
     assert paths >= {"scripts/release_trial.sh", "scripts/updater_trial.sh", ".github/workflows/release-trial.yml"}
     assert document["permissions"] == {"contents": "read"}
-    (job,) = document["jobs"].values()
+    assert set(document["jobs"]) == {"newest-release", "release-trial"}
+    # Only this job has a token, and it has no checkout, so it never runs the source of a pull request.
+    find, upload = document["jobs"]["newest-release"]["steps"]
+    assert find["env"] == {"GH_TOKEN": "${{ github.token }}"} and "uses" not in find
+    assert upload["uses"].startswith("actions/upload-artifact@") and PINNED_ACTION.match(upload["uses"])
+    # The files are at the top level of the artifact, and a second attempt of the run replaces them.
+    assert upload["with"]["path"] == "attestations/*.json" and upload["with"]["overwrite"] is True
+    job = document["jobs"]["release-trial"]
+    assert job["needs"] == "newest-release"
     assert job["strategy"]["matrix"] == workflow("container.yml")["jobs"]["smoke"]["strategy"]["matrix"]
     assert not {"permissions", "env", "if", "continue-on-error"} & set(job)
-    checkout, trial, _ = job["steps"]
+    checkout, download, trial, _ = job["steps"]
     assert PINNED_ACTION.match(checkout["uses"]) and checkout["with"]["persist-credentials"] is False
-    assert trial["run"] == "sudo scripts/release_trial.sh --this-host-is-disposable"
-    assert not {"if", "env", "continue-on-error"} & set(trial)
+    assert download["uses"].startswith("actions/download-artifact@") and PINNED_ACTION.match(download["uses"])
+    assert trial["run"].replace("\\\n", "").split() == [
+        "sudo", 'PRIVILEGE_BROKER_PREVIOUS_VERSION="$VERSION"',
+        'PRIVILEGE_BROKER_PREVIOUS_ATTESTATIONS="$RUNNER_TEMP/attestations"',
+        "scripts/release_trial.sh", "--this-host-is-disposable",
+    ]  # fmt: skip
+    assert trial["env"] == {"VERSION": "${{ needs.newest-release.outputs.version }}"}
+    assert not {"if", "continue-on-error"} & set(trial)
     assert "secrets." not in str(job) and "github.token" not in str(job)
 
 

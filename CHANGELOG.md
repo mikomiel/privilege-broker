@@ -1,5 +1,35 @@
 # Changelog
 
+## [0.17.0](https://github.com/mikomiel/privilege-broker/compare/v0.16.0...v0.17.0) (2026-12-31)
+
+
+### Features
+
+* hold the approval of a sensitive operation for a short time ([#451](https://github.com/mikomiel/privilege-broker/issues/451)) ([e8a9391](https://github.com/mikomiel/privilege-broker/commit/e8a9391ad10d0d263416dec173ab6ecc8bb7aff6))
+* **notify:** send the notifications through an Apprise API server ([#454](https://github.com/mikomiel/privilege-broker/issues/454)) ([f894681](https://github.com/mikomiel/privilege-broker/commit/f89468141fc2d35944c5dc1b8d8d6294a33072c7))
+* **pve:** add the foundation of the read lane ([#435](https://github.com/mikomiel/privilege-broker/issues/435)) ([259f1b2](https://github.com/mikomiel/privilege-broker/commit/259f1b2b95112495b900af8770833a600c8bcf81)), refs [#398](https://github.com/mikomiel/privilege-broker/issues/398)
+* **pve:** compare the policy files of the broker and a dispatcher ([#433](https://github.com/mikomiel/privilege-broker/issues/433)) ([52de3cd](https://github.com/mikomiel/privilege-broker/commit/52de3cdb505335b32320e8476e6c4c715029102b)), refs [#412](https://github.com/mikomiel/privilege-broker/issues/412)
+* **pve:** let an executor find and claim an approved request once ([#442](https://github.com/mikomiel/privilege-broker/issues/442)) ([589285f](https://github.com/mikomiel/privilege-broker/commit/589285f5c85838e846bae416dc9f16b7f5796820)), refs [#395](https://github.com/mikomiel/privilege-broker/issues/395)
+* **pve:** let an executor recover its claim and report the result ([#444](https://github.com/mikomiel/privilege-broker/issues/444)) ([b210aea](https://github.com/mikomiel/privilege-broker/commit/b210aea6ec30aebf666ff333ac1a305c33723dee))
+* **pve:** read a claimed request as picked up everywhere ([#434](https://github.com/mikomiel/privilege-broker/issues/434)) ([42fe612](https://github.com/mikomiel/privilege-broker/commit/42fe612dee3e1657b0547ef3843bc89b3245d628))
+* **pve:** read R0 metadata from the PVE API for the read lane ([#443](https://github.com/mikomiel/privilege-broker/issues/443)) ([cb11a8f](https://github.com/mikomiel/privilege-broker/commit/cb11a8f0710d2a92fcbd88d3870c9979475c44a3)), refs [#398](https://github.com/mikomiel/privilege-broker/issues/398)
+* **pve:** serve the metadata reads with a separate process ([#450](https://github.com/mikomiel/privilege-broker/issues/450)) ([fff37d0](https://github.com/mikomiel/privilege-broker/commit/fff37d00fbdac79f31264b73ba94773f086cdbe6))
+* **ui:** let an admin withdraw an approval before its pickup ([#446](https://github.com/mikomiel/privilege-broker/issues/446)) ([848cc87](https://github.com/mikomiel/privilege-broker/commit/848cc877f35556efa16ca3f762992fe08a3f47a3))
+
+## [0.16.0](https://github.com/mikomiel/privilege-broker/compare/v0.15.0...v0.16.0) (2026-12-30)
+
+
+### Features
+
+* **pve:** add Policy v3 schema, canonical policy_revision, and EXCLUDED_ACTIONS ([#418](https://github.com/mikomiel/privilege-broker/issues/418)) ([32979f8](https://github.com/mikomiel/privilege-broker/commit/32979f85e26c330b89fd32eddeb3131ab9fc1ec3)), refs [#394](https://github.com/mikomiel/privilege-broker/issues/394)
+* **pve:** add step-16 pull schema, pve-grant-v1, and pull expiry alignment ([#417](https://github.com/mikomiel/privilege-broker/issues/417)) ([fb36fde](https://github.com/mikomiel/privilege-broker/commit/fb36fde437e4571b3e44fe038e64800b9cfaa72a))
+
+
+### Bug Fixes
+
+* **ui:** find PVE requests with uppercase letters outside ASCII ([#427](https://github.com/mikomiel/privilege-broker/issues/427)) ([ab0addd](https://github.com/mikomiel/privilege-broker/commit/ab0addd35cc06efd095b0aec34e59239dfec2ecf)), refs [#422](https://github.com/mikomiel/privilege-broker/issues/422)
+* **ui:** keep a filter change during a refresh and show a failed one ([#428](https://github.com/mikomiel/privilege-broker/issues/428)) ([216ac42](https://github.com/mikomiel/privilege-broker/commit/216ac42e61f5ff85863aa5a35f43e5d08fd91abc)), refs [#423](https://github.com/mikomiel/privilege-broker/issues/423)
+
 ## [0.15.0](https://github.com/mikomiel/privilege-broker/compare/v0.14.0...v0.15.0) (2026-12-28)
 
 

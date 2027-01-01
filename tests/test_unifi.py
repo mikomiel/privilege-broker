@@ -1675,6 +1675,7 @@ def test_calls_and_the_creation_of_the_app_do_not_run_the_retention(tmp_path):
     [
         ("discord", r"Zone A \-\> Zone B", r"enabled is now true \(was false\)"),
         ("ntfy", "Zone A -> Zone B", "enabled is now true (was false)"),
+        ("apprise", "Zone A -> Zone B", "enabled is now true (was false)"),
     ],
 )
 def test_unifi_policy_labels_validation_and_approval_page_view(tmp_path, backend, target, change):
@@ -1723,6 +1724,7 @@ def test_unifi_policy_labels_validation_and_approval_page_view(tmp_path, backend
     try:
         payload = proposal("update")
         payload["after"]["enabled"] = True
+        payload["before"]["name"], payload["after"]["name"] = "Current rule", "@" * 90
         created = client.post(API_PREFIX, json=payload, headers=REQUESTER)
         assert created.status_code == 201
         req_id = created.json()["request_id"]
@@ -1731,6 +1733,9 @@ def test_unifi_policy_labels_validation_and_approval_page_view(tmp_path, backend
         assert target in sent[0][1]
         assert change in sent[0][1]
         assert "UTC" in sent[0][1]
+        if backend != "discord":
+            # A new name that grows in the plain form does not push the current name out.
+            assert '; rule "Current rule"\n' in sent[0][1]
 
         page = client.get(f"{url}/approval", headers=OPERATOR)
         assert page.status_code == 200

@@ -48,7 +48,7 @@ TRUSTED = {
 # The service reads these too, but they say nothing about who the caller is.
 PLAIN = {
     "origin", "idempotency-key", "execution-report", "x-unifi-executor-capabilities",
-    "component-version", "mcp-server-version",
+    "x-pve-executor-capabilities", "component-version", "mcp-server-version",
 }
 
 
@@ -319,6 +319,19 @@ def test_each_route_has_exactly_one_port(host: Path, monkeypatch: pytest.MonkeyP
     assert {path for path, found in ports.items() if found == {"8443"}} == agents | {"/v1/broker/lease-public-key"}
     for path in ("/ready", "/metrics", "/v1/unifi/work", "/v1/unifi/requests/0f0e/approval"):
         assert _ports(path) == set()
+
+
+def test_each_clone_of_the_installation_guides_takes_the_release_tag() -> None:
+    """The default branch can have samples that do not match the images and the wheels."""
+    for guide in (GUIDE, (ROOT / "docs/node-installation.md").read_text()):
+        commands = re.findall(r"git clone (?:.*\\\n)*.*", guide)
+        clones = [command for command in commands if "mikomiel/privilege-broker" in command]
+        assert clones
+        for clone in clones:
+            assert re.search(r"--branch vX\.Y\.Z\s", clone), clone
+    # The move of an old installation has a clone already, and it can follow the default branch.
+    assert "git -C /root/privilege-broker checkout --detach vX.Y.Z\n" in "".join(_blocks(MOVE))
+    assert not re.search(r"^git .*\bpull\b", GUIDE, re.MULTILINE)
 
 
 def test_the_guide_and_the_move_install_the_sample_unit_with_its_names() -> None:

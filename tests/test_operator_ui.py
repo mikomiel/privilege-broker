@@ -519,6 +519,44 @@ def test_history_raw_uuid_search_and_pve_label_search(tmp_path: Path):
         store.close()
 
 
+@pytest.mark.parametrize("provider", ["pve", "all"])
+def test_history_search_ignores_the_case_of_non_ascii_letters(tmp_path: Path, provider: str):
+    store, client = _make_app(tmp_path)
+
+    def _request(reason: str, requester: str = "demo") -> str:
+        body = {"action": "ct.reboot", "ct_id": 9001, "reason": reason, "requester": requester}
+        created = client.post("/v1/broker/requests", headers=PVE_REQ, json=body | {"ssh_public_key": _ssh_pubkey()})
+        return created.json()["request_id"]
+
+    def _search(query: str, **page) -> tuple[int, list[str]]:
+        data = client.get("/v1/operator/requests", params={"q": query, "provider": provider} | page).json()
+        return data["total"], [item["request_id"] for item in data["items"]]
+
+    try:
+        hits = [_request("Łatanie ŻÓŁTEGO Kernel", requester) for requester in ("agent-Świt", "demo", "demo")]
+        _request("Scheduled maintenance")
+        with store.transaction():
+            store.connection.execute(
+                "UPDATE broker_requests SET approved_by = 'operator-Źródło' WHERE request_id = ?", (hits[1],)
+            )
+        _sign_in(client)
+
+        for query in ("Łatanie", "łatanie", "ŻÓŁTEGO", "atanie", "KERNEL", "kernel"):
+            total, found = _search(query)
+            assert (total, sorted(found)) == (3, sorted(hits)), query
+        assert _search("nieistniejące") == (0, [])
+        for query, hit in (("Świt", hits[0]), ("świt", hits[0]), ("Źródło", hits[1]), ("źródło", hits[1])):
+            assert _search(query) == (1, [hit]), query
+
+        first = _search("łatanie", limit=2)
+        second = _search("łatanie", limit=2, offset=2)
+        assert (first[0], second[0]) == (3, 3)
+        assert (len(first[1]), len(second[1])) == (2, 1)
+        assert sorted(first[1] + second[1]) == sorted(hits)
+    finally:
+        store.close()
+
+
 def test_history_sql_pagination_bounds_row_decoding_and_uses_indexes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     from privilege_broker.ui import operator as operator_mod
 

@@ -79,13 +79,13 @@ and earlier do not have it. [`ready`](#check-that-the-service-is-ready) and
 
 | Command | Result |
 | --- | --- |
-| `in-progress --database FILE` | Status 3 while a request waits for its decision or its pickup, or a UniFi grant has no result, each only until its deadline. Else status 0. It prints both numbers |
+| `in-progress --database FILE` | Status 3 while a request waits for its decision or its pickup, or the grant of a claimed request has no result, each only until its deadline. Else status 0. It prints both numbers |
 | `backup --database FILE` | Writes a copy to the standard output, also of the changes that are only in the `-wal` file. Status 0 only for a complete copy that passed the integrity check of SQLite |
 | `schema --database FILE` | One line of JSON, for example `{"database": 15, "release": 16}`: the last schema step of the database, and the last step that this release knows. Status 0 also for the database of a newer release, whose number is then higher |
 
 Status 1 means that the command cannot do its work, and status 2 that the
 command line is wrong. Each case that `in-progress` counts ends within minutes.
-It does not count a PVE operation after its pickup.
+It does not count a PVE operation after the worker fetched its certificate.
 
 As for [`privilege-broker-admin`](#show-the-admins-revoke-a-passkey-and-end-sessions),
 the command must run as the account that owns the database. Give the copy its
@@ -251,6 +251,14 @@ Release 0.7.0 and earlier ignore the schema number and keep the columns and
 indexes without using them. A release that knows only 15 steps does not start on
 this database.
 
+Schema step 17 adds the nullable column `hold_until` to `broker_requests` and
+`unifi_broker_requests`: the first second in which a pickup is possible after an approval with a
+[hold](configuration.md#hold-after-an-approval). It also adds this column to the index
+`idx_unifi_work_approved`. An approval that exists at the upgrade has no value and thus no hold.
+Release 0.7.0 and earlier ignore the schema number and the column, so an approval that is on hold
+can be picked up at once in such a release. A release that knows only 16 steps, for example 0.16.0,
+does not start on this database: a return needs the backup from before the upgrade.
+
 The table `broker_enrollments` stays for earlier releases. This release does not
 use it, so an enrollment that was open during the upgrade must start again.
 
@@ -302,7 +310,8 @@ The commands read the path from `PVE_BROKER_DATABASE` and never migrate the
 database, so they also work on the database of an earlier release, except
 `recover`. They can run
 while the service runs. A revocation has effect on the next decision of the
-service. An approval from before the revocation stays usable until its deadline.
+service. An approval from before the revocation stays usable until its deadline, or until
+an admin [withdraws it](configuration.md#withdraw-an-approval).
 Each change writes an audit event with the actor `host`.
 
 The command must run as the account that owns the database. Each other account
@@ -398,8 +407,10 @@ To use the same one, first revoke that passkey, with `--last` if necessary.
 6. Sign in one time with the new passkey. Then run `privilege-broker-admin list`, and
    check each admin and passkey.
 7. Check the recent approvals. The recovery does not recall an approval that was not
-   picked up yet. It stays usable for at most 5 minutes after the approval. To
-   prevent the pickup, close or stop the service.
+   picked up yet. It stays usable for at most 5 minutes after the approval.
+   [Withdraw](configuration.md#withdraw-an-approval) each one that you do not trust.
+   A pickup can come before your withdrawal. Only a closed or stopped service prevents
+   each pickup, but it also refuses the withdrawal.
 
 ## Restore a backup
 
@@ -409,6 +420,7 @@ backup:
 - A passkey that was removed is active again, and so are a removed admin and an
   ended operator session.
 - A denied or cancelled request can be pending again.
+- A withdrawn approval can be usable again until its deadline.
 - A certificate or a UniFi grant that was already picked up can be available a
   second time, so an operation can run twice.
 - If the backup is older than the first enrollment, the bootstrap enrollment is
