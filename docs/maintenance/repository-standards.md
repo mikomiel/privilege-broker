@@ -21,7 +21,7 @@ No automatic stale-issue closer is installed.
 
 ## Review and merge
 
-Required checks are `checks`, `checks-python-3.11`, `build`, `previous-release`,
+Required checks are `checks`, `checks-python-3.13`, `build`, `previous-release`,
 `public-content`, `dependency-review`, `go` and `review`, all bound to GitHub Actions. Main requires strict current-base checks and keeps admin
 enforcement, conversation resolution and force-push/deletion protection.
 The native approval count is zero: the required `review` status enforces
