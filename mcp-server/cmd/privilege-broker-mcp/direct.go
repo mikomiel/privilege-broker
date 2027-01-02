@@ -13,9 +13,11 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -23,6 +25,8 @@ import (
 var (
 	errRedirect     = errors.New("broker redirect refused")
 	sha256Hex       = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	listCursor      = regexp.MustCompile(`^[0-9]{1,15}\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+	listStatuses    = []string{"pending", "approved", "denied", "expired"}
 	approvalStates  = []string{"pending", "approved", "denied", "expired", "cancelled"}
 	executionStates = []string{
 		"not_executed", "claimed", "awaiting_report", "executing", "succeeded", "failed", "refused", "uncertain",
@@ -79,33 +83,81 @@ func newUUIDv4() string {
 	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:32]
 }
 
-func (d *directClient) buildRequest(ctx context.Context, op string, args map[string]any) (*http.Request, error) {
+func (d *directClient) supportsList() bool { return true }
+
+type preparedRequest struct {
+	method, url, idempotencyKey string
+	body                        []byte
+}
+
+func checkListArguments(args map[string]any) (url.Values, error) {
+	query := url.Values{}
+	for name, raw := range args {
+		switch name {
+		case "limit":
+			n, ok := raw.(json.Number)
+			v, err := strconv.ParseInt(n.String(), 10, 64)
+			if !ok || err != nil || v < 1 || v > 100 {
+				return nil, errors.New("limit must be an integer from 1 to 100")
+			}
+			query.Set("limit", strconv.FormatInt(v, 10))
+		case "status":
+			s, ok := raw.(string)
+			if !ok || !slices.Contains(listStatuses, s) {
+				return nil, errors.New("status must be one of " + strings.Join(listStatuses, ", "))
+			}
+			query.Set("status", s)
+		case "cursor":
+			s, ok := raw.(string)
+			if !ok || !listCursor.MatchString(s) {
+				return nil, errors.New("cursor must be <timestamp>.<uuid>")
+			}
+			query.Set("cursor", s)
+		default:
+			return nil, errors.New("the arguments are not valid")
+		}
+	}
+	return query, nil
+}
+
+func (d *directClient) prepareRequest(op string, args map[string]any) (preparedRequest, error) {
+	if op == "list" {
+		query, err := checkListArguments(args)
+		if err != nil {
+			return preparedRequest{}, err
+		}
+		target := d.brokerURL + "/v1/broker/requests"
+		if encoded := query.Encode(); encoded != "" {
+			target += "?" + encoded
+		}
+		return preparedRequest{method: http.MethodGet, url: target}, nil
+	}
 	if err := checkArguments(op, args); err != nil {
-		return nil, err
+		return preparedRequest{}, err
 	}
 	if op == "status" {
 		id := args["request_id"].(string)
-		return http.NewRequestWithContext(ctx, http.MethodGet, d.brokerURL+"/v1/broker/requests/"+id, nil)
+		return preparedRequest{method: http.MethodGet, url: d.brokerURL + "/v1/broker/requests/" + id}, nil
 	}
 	body, err := json.Marshal(map[string]any{
 		"action": args["action"], "ct_id": args["ct_id"], "reason": args["reason"], "requester": d.requester,
 	})
 	if err != nil {
-		return nil, err
+		return preparedRequest{}, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.brokerURL+"/v1/broker/requests", bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Idempotency-Key", newUUIDv4())
-	return req, nil
+	return preparedRequest{
+		method: http.MethodPost, url: d.brokerURL + "/v1/broker/requests",
+		idempotencyKey: newUUIDv4(), body: body,
+	}, nil
 }
 
 func (d *directClient) call(ctx context.Context, op string, args map[string]any) (result map[string]any, failed *failure) {
 	uncertain := failedUnknown
-	if op == "status" {
+	switch op {
+	case "status":
 		uncertain = failedStatus
+	case "list":
+		uncertain = failedList
 	}
 	defer func() {
 		if recover() != nil {
@@ -113,9 +165,8 @@ func (d *directClient) call(ctx context.Context, op string, args map[string]any)
 			result, failed = nil, &uncertain
 		}
 	}()
-	reqCtx, cancel := context.WithTimeout(context.Background(), d.timeout)
-	defer cancel()
-	req, err := d.buildRequest(reqCtx, op, args)
+	// Validate arguments and build the payload before acquiring the slot.
+	prep, err := d.prepareRequest(op, args)
 	if err != nil {
 		return nil, invalidCall(err)
 	}
@@ -129,6 +180,21 @@ func (d *directClient) call(ctx context.Context, op string, args map[string]any)
 	defer func() { <-d.slot }()
 	if wait.Err() != nil {
 		return nil, &failedBusy
+	}
+	// Start the HTTP timeout after acquiring the slot so a queued call gets its full budget.
+	reqCtx, cancel := context.WithTimeout(context.Background(), d.timeout)
+	defer cancel()
+	var bodyReader io.Reader
+	if prep.body != nil {
+		bodyReader = bytes.NewReader(prep.body)
+	}
+	req, err := http.NewRequestWithContext(reqCtx, prep.method, prep.url, bodyReader)
+	if err != nil {
+		return nil, invalidCall(err)
+	}
+	if prep.body != nil {
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Idempotency-Key", prep.idempotencyKey)
 	}
 	resp, err := d.http.Do(req)
 	if err != nil {
@@ -159,6 +225,12 @@ func (d *directClient) call(ctx context.Context, op string, args map[string]any)
 		if err != nil {
 			return nil, &uncertain
 		}
+		if op == "list" {
+			if !validDirectList(obj) {
+				return nil, &uncertain
+			}
+			return visibleResult(obj), nil
+		}
 		if op == "status" {
 			if !validDirectStatus(args["request_id"].(string), obj) {
 				return nil, &uncertain
@@ -173,6 +245,47 @@ func (d *directClient) call(ctx context.Context, op string, args map[string]any)
 	}
 	log.Printf("%s: unexpected broker status %d", op, resp.StatusCode)
 	return nil, &uncertain
+}
+
+func isPosInt(v any) bool {
+	n, ok := v.(json.Number)
+	return ok && positiveInt.MatchString(n.String())
+}
+
+func validDirectList(obj map[string]any) bool {
+	items, ok := obj["requests"].([]any)
+	if !ok {
+		return false
+	}
+	nc, hasNC := obj["next_cursor"]
+	if !hasNC || (nc != nil && (func() bool { s, ok := nc.(string); return !ok || !listCursor.MatchString(s) })()) {
+		return false
+	}
+	for _, raw := range items {
+		item, ok := raw.(map[string]any)
+		if !ok {
+			return false
+		}
+		id, _ := item["request_id"].(string)
+		action, _ := item["action"].(string)
+		kind, _ := item["target_kind"].(string)
+		mode, _ := item["execution_mode"].(string)
+		status, _ := item["status"].(string)
+		execState, _ := item["execution_state"].(string)
+		ps, hasPS := item["pickup_state"]
+		_, psIsStr := ps.(string)
+		_, hasResult := item["has_result"].(bool)
+		pd, hasPD := item["pickup_deadline"]
+		if !requestID.MatchString(id) || action == "" || (kind != "ct" && kind != "vm") ||
+			!isPosInt(item["target_id"]) || (mode != "pull" && mode != "ssh") ||
+			!slices.Contains(approvalStates, status) || !slices.Contains(executionStates, execState) ||
+			!hasPS || (ps != nil && !psIsStr) || !hasResult ||
+			!isPosInt(item["created_at"]) || !isPosInt(item["expires_at"]) ||
+			!hasPD || (pd != nil && !isPosInt(pd)) {
+			return false
+		}
+	}
+	return true
 }
 
 func validDirectStatus(requestedID string, obj map[string]any) bool {

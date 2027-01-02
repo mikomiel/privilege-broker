@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -83,9 +84,24 @@ func TestDirectMTLSRequestStatusAndOutcomes(t *testing.T) {
 	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
 	const testDigest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	var posts atomic.Int32
-	var statusBody atomic.Value
+	var statusBody, listBody atomic.Value
+	const validCursor = "1800000000.123e4567-e89b-42d3-a456-426614174000"
 	statusBody.Store(fmt.Sprintf(`{"request_id":%q,"status":"pending","execution_state":"not_executed","execution_mode":"pull"}`, testRequestID))
+	listBody.Store(fmt.Sprintf(`{"requests":[{"request_id":%q,"action":"ct.start\u200b","target_kind":"ct","target_id":7001,"execution_mode":"pull","status":"approved","execution_state":"claimed","pickup_state":"picked_up","has_result":false,"created_at":1800000000,"expires_at":1800000090,"pickup_deadline":1800000090}],"next_cursor":%q}`, testRequestID, validCursor))
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/broker/requests", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if q.Get("status") == "expired" && q.Get("limit") == "1" {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			fmt.Fprint(w, `{"detail":"bad filter\u200b","code":"invalid_request"}`)
+			return
+		}
+		if q.Get("limit") != "5" || q.Get("status") != "approved" || q.Get("cursor") != validCursor {
+			http.Error(w, `{"detail":"unexpected query"}`, http.StatusUnprocessableEntity)
+			return
+		}
+		fmt.Fprint(w, listBody.Load().(string))
+	})
 	mux.HandleFunc("POST /v1/broker/requests", func(w http.ResponseWriter, r *http.Request) {
 		posts.Add(1)
 		body, _ := io.ReadAll(r.Body)
@@ -187,6 +203,70 @@ func TestDirectMTLSRequestStatusAndOutcomes(t *testing.T) {
 	}
 	if _, s := f.failedCall(t, "pve_mutation_status", map[string]any{"request_id": "../x"}); s != outcomeContent("not_sent") {
 		t.Errorf("bad id: %s", s)
+	}
+	tools, err := f.session.ListTools(t.Context(), nil)
+	if err != nil || len(tools.Tools) != 3 ||
+		tools.Tools[0].Name != "pve_mutation_list" ||
+		tools.Tools[1].Name != "pve_mutation_request" ||
+		tools.Tools[2].Name != "pve_mutation_status" {
+		t.Fatalf("tools: %v %v", tools, err)
+	}
+	if ann := tools.Tools[0].Annotations; !ann.ReadOnlyHint || !ann.IdempotentHint || *ann.DestructiveHint || *ann.OpenWorldHint {
+		t.Errorf("list annotations: %+v", ann)
+	}
+	text, failed := f.call(t.Context(), t, "pve_mutation_list", map[string]any{"limit": 5, "status": "approved", "cursor": validCursor})
+	if failed || !strings.Contains(text, `"status":"approved"`) || !strings.Contains(text, `"execution_state":"claimed"`) || !strings.Contains(text, `ct.start⟦U+200B⟧`) {
+		t.Errorf("list ok: failed=%v text=%s", failed, text)
+	}
+	listBody.Store(fmt.Sprintf(`{"requests":[{"request_id":%q,"action":"ct.stop","target_kind":"vm","target_id":8001,"execution_mode":"ssh","status":"pending","execution_state":"not_executed","pickup_state":null,"has_result":false,"created_at":1800000000,"expires_at":1800000090,"pickup_deadline":null}],"next_cursor":null}`, testRequestID))
+	if text, failed := f.call(t.Context(), t, "pve_mutation_list", map[string]any{"limit": 5, "status": "approved", "cursor": validCursor}); failed || !strings.Contains(text, `"pickup_state":null`) {
+		t.Errorf("list null fields: failed=%v text=%s", failed, text)
+	}
+	if text, s := f.failedCall(t, "pve_mutation_list", map[string]any{"limit": 1, "status": "expired"}); s != outcomeContent("refused") || text != textListRefused+"bad filter⟦U+200B⟧" {
+		t.Errorf("list refused: %q %s", text, s)
+	}
+	for _, bad := range []string{`{"requests":[],"next_cursor":"bad"}`, `{"requests":[{"request_id":"bad"}],"next_cursor":null}`, `{"next_cursor":null}`} {
+		listBody.Store(bad)
+		if text, s := f.failedCall(t, "pve_mutation_list", map[string]any{"limit": 5, "status": "approved", "cursor": validCursor}); s != outcomeContent("uncertain") || text != textListFailed {
+			t.Errorf("list malformed %s: %q %s", bad, text, s)
+		}
+	}
+	for _, args := range []map[string]any{{"limit": 0}, {"status": "cancelled"}, {"cursor": "bad"}} {
+		if _, s := client.call(t.Context(), "list", args); s == nil || s.outcome != outcomeNotSent {
+			t.Errorf("list invalid %v: %+v", args, s)
+		}
+	}
+}
+
+func TestDirectQueuedCallGetsFullTimeout(t *testing.T) {
+	certPath, keyPath, caPath, srvTLS := newMTLSPaths(t)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(110 * time.Millisecond)
+		fmt.Fprintf(w, `{"request_id":%q,"status":"pending","execution_state":"not_executed","execution_mode":"pull"}`, testRequestID)
+	}))
+	srv.TLS = srvTLS
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	client, err := newDirectClient(directConfig{
+		brokerURL: srv.URL, publicURL: testURL, certPath: certPath, keyPath: keyPath, caPath: caPath,
+		requester: "demo-agent", timeout: 170 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	errs := make([]*failure, 2)
+	for i := range 2 {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			_, errs[idx] = client.call(t.Context(), "status", statusArguments)
+		}(i)
+		time.Sleep(15 * time.Millisecond)
+	}
+	wg.Wait()
+	if errs[0] != nil || errs[1] != nil {
+		t.Fatalf("expected both queued calls to succeed with fresh timeouts, got %+v %+v", errs[0], errs[1])
 	}
 }
 

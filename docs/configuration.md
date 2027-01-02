@@ -164,6 +164,7 @@ find it there, and the lines of that logger appear twice.
 | `PVE_BROKER_ENROLLMENT_ENABLED` | On or off (see below), default off. On enables initial bootstrap enrollment |
 | `PVE_BROKER_MTLS_CLIENTS_JSON` | Explicit identity-to-observed-IP map; unset rejects all agent calls. A value may be one address or a non-empty list, for example `{"agent-demo":"192.0.2.10"}`. An identity must not be empty or appear twice |
 | `PVE_BROKER_EXECUTORS_JSON` | Optional map of the [PVE executors](#pve-executor-routes) to their addresses, in the same form, for example `{"pve-node-a.example.test":"192.0.2.20"}`. An executor must not be a PVE requester or a UniFi identity. Without it, the executor routes do not exist |
+| `PVE_BROKER_EXECUTION_MODE` | Optional: `ssh` (default, also when empty) or `pull`. Any other value stops the start without echoing it. In `pull` mode, create calls omit `ssh_public_key` and do not require `PVE_BROKER_CA_KEY_PATH` or `PVE_BROKER_CERT_SOURCE` |
 | `PVE_BROKER_CA_KEY_PATH` | Optional private, unencrypted OpenSSH CA key for local `ssh-keygen`; absent returns `not_ready` for certificate fetch |
 | `PVE_BROKER_CERT_SOURCE` | Required when CA signing is configured: one explicit restricted address or CIDR with a prefix length (lists, netmasks and IPv6 zones are not supported) |
 | `PVE_BROKER_NOTIFY_BACKEND` | `discord` (default, also when empty), `ntfy` or `apprise`. Any other value stops the start |
@@ -275,7 +276,10 @@ check:
 | `temporary_directory` | A file can be written in the temporary directory | `unusable` |
 
 The last two checks have the code `not_required` when the policy grants no PVE
-operation. The check signs nothing, issues no certificate and sends no
+operation. In `pull` mode they also return `not_required` when no active
+pending or unpicked SSH rows remain; if active SSH rows remain without a CA they
+return `missing`, and lock contention or database errors return `busy` or `error`.
+The check signs nothing, issues no certificate and sends no
 notification. It ends in less than 10 seconds, and a result stays valid for 5
 seconds.
 
@@ -1784,7 +1788,9 @@ The bridge and the worker share two files, both readable only by their owner.
 ### MCP server
 
 `privilege-broker-mcp` is a Go program in `mcp-server/`. It gives an MCP client
-the tools `pve_mutation_request` and `pve_mutation_status` over stdio. It has no
+the tools `pve_mutation_request` and `pve_mutation_status` over stdio, and in
+`PVE_MCP_MODE=direct` also `pve_mutation_list` (wrapping `GET /v1/broker/requests`
+with distinct approval `status` and `execution_state`). It has no
 network listener. In default `command` mode it reads no credential: for each call
 it starts the configured command once, sends one frame through stdin and reads one
 reply. In `PVE_MCP_MODE=direct` it reads explicit mTLS client certificate, private
