@@ -30,7 +30,7 @@ def test_the_skill_covers_every_action_state_and_tool() -> None:
 def test_the_skill_calls_each_tool_with_its_arguments() -> None:
     server = (ROOT / "mcp-server/cmd/privilege-broker-mcp/server.go").read_text(encoding="utf-8")
     schemas = {name: json.loads(text) for name, text in re.findall(r"const (\w+)Schema = `([^`]+)`", server)}
-    assert schemas.keys() == {"request", "status"}
+    assert schemas.keys() == {"request", "status", "list"}
     calls = {f"pve_mutation_{name}({', '.join(schema['properties'])})" for name, schema in schemas.items()}
     assert set(re.findall(r"`(pve_\w+\(.*?\))`", SKILL)) == calls
     assert set(re.findall(r'Name: +"(pve_\w+)"', server)) == {call.split("(")[0] for call in calls}
