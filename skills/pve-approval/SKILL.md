@@ -48,7 +48,11 @@ is on hold for some seconds, or that the operation runs now. Stop when the statu
 If the tool says that the status could not be read, nothing changed. Wait and ask
 again with the same `request_id`.
 
-A failed call of one of the two tools has an `outcome` field in its structured
+In direct mTLS mode only, `pve_mutation_list(limit, status, cursor)` lists your
+own requests with optional filters (approval `status` is distinct from
+`execution_state`).
+
+A failed call of one of the tools has an `outcome` field in its structured
 content:
 
 - `refused`: the bridge command or the broker refused the call. For a request call,
