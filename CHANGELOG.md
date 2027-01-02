@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.19.0](https://github.com/mikomiel/privilege-broker/compare/v0.18.0...v0.19.0) (2027-01-02)
+
+
+### Features
+
+* **config:** read two more secrets from files of a secret manager ([#490](https://github.com/mikomiel/privilege-broker/issues/490)) ([ec28fd4](https://github.com/mikomiel/privilege-broker/commit/ec28fd4beecee50bde664bbb5c587f57d0135feb))
+* **mcp:** add direct-mTLS stdio broker client mode ([#504](https://github.com/mikomiel/privilege-broker/issues/504)) ([ef301d5](https://github.com/mikomiel/privilege-broker/commit/ef301d51b9c292e8e70f57137e3d009db7d7d41b))
+* **mcp:** add pve_mutation_list in direct mode and update docs ([#505](https://github.com/mikomiel/privilege-broker/issues/505)) ([26c2fb6](https://github.com/mikomiel/privilege-broker/commit/26c2fb6055bd72239c7341afb69a619825f3b8d3))
+* **mcp:** name the outcome of a failed call ([#485](https://github.com/mikomiel/privilege-broker/issues/485)) ([0121375](https://github.com/mikomiel/privilege-broker/commit/0121375afcda9a17d542489e2761cb1501127408))
+* **pve:** add broker pull execution mode and digest-bound approval ([#503](https://github.com/mikomiel/privilege-broker/issues/503)) ([904ca8e](https://github.com/mikomiel/privilege-broker/commit/904ca8ef0428bd521be4f675e2bc544dacf584a1))
+* **pve:** add pull executor CLI (--check/--version) and API-only backend ([#496](https://github.com/mikomiel/privilege-broker/issues/496)) ([fb12b95](https://github.com/mikomiel/privilege-broker/commit/fb12b951676a9eb6171e3ffcc2066ecf2cd011f7))
+* **pve:** add pull executor loop, --once, and sd_notify ([#499](https://github.com/mikomiel/privilege-broker/issues/499)) ([32e9fa4](https://github.com/mikomiel/privilege-broker/commit/32e9fa47d552fb639b69a75123f2c626580e9694))
+* **pve:** add the broker client of the pull executor ([#487](https://github.com/mikomiel/privilege-broker/issues/487)) ([e16c00b](https://github.com/mikomiel/privilege-broker/commit/e16c00b3803ed78e72093ae58ee278c15f4d928f))
+* **pve:** filter the request list by status ([#491](https://github.com/mikomiel/privilege-broker/issues/491)) ([a425215](https://github.com/mikomiel/privilege-broker/commit/a4252151dfcd890d8c5e0423e6a9bd4df502d39b))
+* **updater:** support optional --github-token-file for GitHub API calls ([#462](https://github.com/mikomiel/privilege-broker/issues/462)) ([a929017](https://github.com/mikomiel/privilege-broker/commit/a929017d79906522a533863bd1f4833ad962b7cf))
+
+
+### Bug Fixes
+
+* **container:** exit 0 on SIGTERM without self-signal under AppArmor ([#495](https://github.com/mikomiel/privilege-broker/issues/495)) ([8ad58fc](https://github.com/mikomiel/privilege-broker/commit/8ad58fcba53accf845a08a6173b888f83fbf9c83))
+* **dispatcher:** check the lease expiry again after the claim ([#482](https://github.com/mikomiel/privilege-broker/issues/482)) ([eadf932](https://github.com/mikomiel/privilege-broker/commit/eadf932b83d94070da6b0bf2cd0d81c3730fd891))
+* **updater:** correct three results after a failed or wrong run ([#489](https://github.com/mikomiel/privilege-broker/issues/489)) ([a710a36](https://github.com/mikomiel/privilege-broker/commit/a710a365d85c019c4bad7faee3f1d2758919d885))
+* **worker:** check each SSH target in one place ([#486](https://github.com/mikomiel/privilege-broker/issues/486)) ([f2611ca](https://github.com/mikomiel/privilege-broker/commit/f2611caa8f8b89f3de3870a9fe17406d98ead423))
+* **worker:** read no code from a refusal with duplicate names ([#492](https://github.com/mikomiel/privilege-broker/issues/492)) ([6dd3a16](https://github.com/mikomiel/privilege-broker/commit/6dd3a16e52fb2e26c8942dec1d41fb3283572f5a))
+
 ## [0.18.0](https://github.com/mikomiel/privilege-broker/compare/v0.17.0...v0.18.0) (2027-01-01)
 
 
